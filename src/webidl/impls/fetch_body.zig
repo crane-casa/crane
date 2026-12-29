@@ -1942,7 +1942,7 @@ const PipeStream = struct {
     fn runTask(context: ?*anyopaque) void {
         const self: *PipeStream = @ptrCast(@alignCast(context.?));
         self.task_queued = false;
-        if (self.detached or self.ctx.engine_ctx == null) return self.freeIfDone();
+        if (self.detached or !self.ctx.hasEngine()) return self.freeIfDone();
         // A task from the event loop, not from script: HTML "queue a global
         // task" - it runs in the realm, which ends it (a microtask
         // checkpoint; a worker's end of task).

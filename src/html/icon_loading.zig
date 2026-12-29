@@ -1046,7 +1046,7 @@ fn startCandidateFetch(load: *IconLoad, cand: *const Candidate) !?*AsyncFetch {
 
 fn fetchAlive(context: *anyopaque) bool {
     const load: *IconLoad = @ptrCast(@alignCast(context));
-    return !load.destroying and load.realm.engine_ctx != null and load.documentIsLive();
+    return !load.destroying and load.realm.hasEngine() and load.documentIsLive();
 }
 
 fn fetchGone(context: *anyopaque) void {

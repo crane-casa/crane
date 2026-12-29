@@ -71,7 +71,7 @@ const Recorder = struct {
 /// Whether the network thread has published the end of a transfer of
 /// `fetches` (read on the agent's thread, as its pump would).
 fn endPublished(fetches: *AgentFetches) bool {
-    for (fetches.scheduler.jobs.items) |job| {
+    for (fetches.scheduler.jobs.keys()) |job| {
         const ex = job.exchange;
         std.Io.Threaded.mutexLockUncancelable(&ex.mutex);
         defer std.Io.Threaded.mutexUnlock(&ex.mutex);
@@ -108,11 +108,11 @@ test "responseEnd is when the network had the body's end, not when a busy agent 
     // Until its transfer is handed to the network, the agent takes steps;
     // from then on it takes none until the end is published.
     const deadline = clock.monotonicMillis() + 10_000;
-    while (fetches.scheduler.jobs.items.len == 0 and recorder.done_calls == 0 and clock.monotonicMillis() < deadline) {
+    while (fetches.scheduler.inFlight() == 0 and recorder.done_calls == 0 and clock.monotonicMillis() < deadline) {
         _ = fetches.pump();
         clock.sleep(std.time.ns_per_ms / 2);
     }
-    try testing.expectEqual(@as(usize, 1), fetches.scheduler.jobs.items.len);
+    try testing.expectEqual(@as(usize, 1), fetches.scheduler.inFlight());
     while (!endPublished(&fetches) and clock.monotonicMillis() < deadline) clock.sleep(std.time.ns_per_ms / 2);
     try testing.expect(endPublished(&fetches));
 

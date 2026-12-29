@@ -69,11 +69,8 @@ pub const Harness = struct {
 
     fn sinkPost(context: *anyopaque, side: *devtools.BrowserSide, event: devtools.browser_side.TargetEvent) void {
         _ = context;
-        switch (event) {
-            .navigated => |navigated| side.allocator.free(navigated.url),
-            .title_changed => |changed| side.allocator.free(changed.title),
-            else => {},
-        }
+        // What it carries is its own (TargetSink.post).
+        event.deinit(side.allocator);
     }
 
     pub fn deinit(self: *Harness) void {

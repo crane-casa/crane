@@ -240,7 +240,7 @@ test "parse2_left_fetches: what ended workers leave is one fetch group, waiting 
     // Taken up they count as before, for as long as they wait.
     const held = window.fetches.left.bytes;
     _ = window.fetches.pump();
-    try testing.expectEqual(2, window.fetches.live.items.len);
+    try testing.expectEqual(2, window.fetches.live.len);
     try testing.expectEqual(held, window.fetches.left.bytes);
     try Leaving.worker(&net, 30_000);
     try testing.expectEqual(0, window.waiting());

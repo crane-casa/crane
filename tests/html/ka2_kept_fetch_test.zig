@@ -248,7 +248,7 @@ test "a kept keepalive fetch reports to no one: the request's client reporters a
             try page.leave();
             // Kept: its request names no reporter of the realm that went.
             try std.testing.expectEqual(before + 1, page.fetches().inFlight());
-            const kept = page.fetches().live.items[page.fetches().live.items.len - 1];
+            const kept = page.fetches().newest().?;
             try std.testing.expect(kept.job.request.csp_violation_reporter == null);
             try std.testing.expect(kept.job.request.timing_reporter == null);
             try std.testing.expect(kept.job.request.integrity_violation_reporter == null);

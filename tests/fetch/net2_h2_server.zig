@@ -168,6 +168,10 @@ pub const Server = struct {
     /// Each response's body (content-length set to match).
     body: []const u8 = "",
     table_update_before_ack: bool = false,
+    /// Each connection answers what waits in no order, one now and one then, and some are longer in the
+    /// making than a request waits for one that the others make (`Options.at_random`).
+    at_random: ?u64 = null,
+    max_streams: ?u32 = null,
     thread: ?platform.Thread = null,
 
     pub const Options = struct {
@@ -182,13 +186,17 @@ pub const Server = struct {
         /// as wptserve's HTTP/2 server can (queue 248-H2's A/B:
         /// resource-timing/interim-response-times.h2.html).
         table_update_before_ack: bool = false,
+        /// Answer in a random order, from this seed.
+        at_random: ?u64 = null,
+        /// SETTINGS_MAX_CONCURRENT_STREAMS.
+        max_streams: ?u32 = null,
     };
 
     pub fn start(allocator: std.mem.Allocator, options: Options) !*Server {
         _ = mbedtls.psa_crypto_init();
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .first_handshake_delay_ms = options.first_handshake_delay_ms, .body = options.body, .table_update_before_ack = options.table_update_before_ack };
+        self.* = .{ .allocator = allocator, .first_handshake_delay_ms = options.first_handshake_delay_ms, .body = options.body, .table_update_before_ack = options.table_update_before_ack, .at_random = options.at_random, .max_streams = options.max_streams };
         mbedtls.mbedtls_ssl_config_init(&self.conf);
         mbedtls.mbedtls_x509_crt_init(&self.cert);
         mbedtls.mbedtls_pk_init(&self.key);
@@ -317,6 +325,11 @@ pub const Server = struct {
         while (self.live.load(.acquire) != 0 and waiting.on("self.live to be 0")) clock.sleep(std.time.ns_per_ms);
     }
 
+    /// Have every connection that is open now closed soon, while clients go on and make new ones.
+    pub fn cutConnections(self: *Server) void {
+        _ = self.generation.fetchAdd(1, .acq_rel);
+    }
+
     pub fn deinit(self: *Server) void {
         self.stop.store(true, .release);
         if (self.thread) |t| platform.joinThread(t);
@@ -355,7 +368,7 @@ pub const Server = struct {
                 .number = number,
                 .fd = fd,
                 .generation = self.generation.load(.acquire),
-                .delay_ms = if (number == 0) self.first_handshake_delay_ms else 0,
+                .delay_ms = if (number == 0) self.first_handshake_delay_ms else if (self.at_random) |seed| @as(u32, if ((seed +% number) % 3 == 0) 400 else 0) else 0,
             };
             self.connections[self.connection_count] = conn;
             self.connection_count += 1;
@@ -443,7 +456,9 @@ const Connection = struct {
         if (made != 0) return;
         defer ng.nghttp2_session_del(self.session.?);
         const session = self.session.?;
-        if (ng.nghttp2_submit_settings(session, ng.FLAG_NONE, &[_]ng.SettingsEntry{}, 0) != 0) return;
+        const limit = [_]ng.SettingsEntry{.{ .settings_id = 3, .value = self.server.max_streams orelse 0 }};
+        if (ng.nghttp2_submit_settings(session, ng.FLAG_NONE, &limit, if (self.server.max_streams == null) 0 else 1) != 0) return;
+        var random: std.Random.DefaultPrng = .init((self.server.at_random orelse 0) +% self.number);
         var buffer: [16384]u8 = undefined;
         while (!self.over()) {
             if (readable(self.fd, 2) or mbedtls.mbedtls_ssl_get_bytes_avail(&self.ssl) > 0) {
@@ -458,10 +473,15 @@ const Connection = struct {
                 const length = std.fmt.bufPrint(&length_buf, "{d}", .{self.server.body.len}) catch unreachable;
                 const fields = [_]ng.Nv{ .of(":status", "200"), .of("content-length", length) };
                 const provider: ng.DataProvider = .{ .source = .{ .ptr = self.server }, .read_callback = readBody };
-                for (self.pending[0..self.pending_len]) |stream_id| {
+                var left: usize = 0;
+                if (self.server.at_random != null) {
+                    random.random().shuffle(i32, self.pending[0..self.pending_len]);
+                    left = random.random().uintAtMost(usize, self.pending_len);
+                }
+                for (self.pending[left..self.pending_len]) |stream_id| {
                     _ = ng.nghttp2_submit_response2(session, stream_id, &fields, fields.len, if (self.server.body.len > 0) &provider else null);
                 }
-                self.pending_len = 0;
+                self.pending_len = left;
             }
             while (true) {
                 var data: [*]const u8 = undefined;
