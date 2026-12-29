@@ -4,7 +4,7 @@
 //! storage commit timers and memory-pressure listeners outlive each of a
 //! BrowserContext's renderers.
 //!
-//! Three kinds of work, one at a time, on the one thread:
+//! Four kinds of work, one at a time, on the one thread:
 //! - the profile directory's commit timers (storage.profile.CommitTimer: a
 //!   localStorage area's commit, the cookie jar's, the HTTP cache's), armed
 //!   from any Browser's thread and run here once due. A callback runs with
@@ -17,6 +17,9 @@
 //!   link's owner sink this is - joined and forgotten here, apart from any
 //!   Browser's loop, as Chrome's browser process keeps a
 //!   SharedWorkerServiceImpl per StoragePartition, not per renderer;
+//! - what any thread frees in the Profile's heap, whose memory goes back to
+//!   the system once it has rested (`giveBack`; GitHub #2012, #2197): no
+//!   event loop is that heap's own, and those of the Profile's Browsers sleep;
 //! - the memory pressure the Profile's Browsers and its heap report
 //!   (`relieve`): the Profile's HTTP cache gives memory back. A heap's
 //!   pressure hook may call it from inside an allocation, so it only stores
@@ -55,6 +58,10 @@ pub const ProfileThread = struct {
     /// The pressure level to answer next (a MemoryPressureLevel's value; 0:
     /// none). Atomic: `relieve` takes no lock.
     pressure: std.atomic.Value(u8) = .init(0),
+    /// The Profile's heap, where that is its general memory: set before `start`. BORROWED: it ends after this.
+    heap: ?*runtime.heap.Engine = null,
+    /// Something waits there (`heapHasFree`), and nobody has looked yet. As it starts: what was freed before is not told of.
+    has_free: std.atomic.Value(bool) = .init(true),
     timers: std.ArrayListUnmanaged(Timer) = .empty,
     next_id: u64 = 1,
     state: State = .idle,
@@ -90,6 +97,8 @@ pub const ProfileThread = struct {
     /// Profile whose start failed stops it here.
     pub fn deinit(self: *ProfileThread) void {
         self.stop();
+        if (self.heap) |heap| heap.free_hook = null;
+        if (self.sink) |sink| sink.release();
         self.timers.deinit(self.allocator);
         invariant.assert(self.hearers.items.len == 0, @src());
         self.hearers.deinit(self.allocator);
@@ -106,7 +115,9 @@ pub const ProfileThread = struct {
         self.state = .running;
         self.sink = sink;
         unlock(&self.mutex);
+        if (self.heap) |heap| heap.free_hook = .{ .context = self, .call = heapHasFree };
         self.thread = platform.spawnThread(.{ .name = .from("crane-profile"), .qos = .utility }, threadMain, self) catch |err| {
+            if (self.heap) |heap| heap.free_hook = null;
             lock(&self.mutex);
             self.state = .idle;
             self.sink = null;
@@ -138,15 +149,17 @@ pub const ProfileThread = struct {
         var dropped = left;
         for (dropped.items) |timer| timer.drop(timer.data);
         dropped.deinit(self.allocator);
-        if (sink) |s| s.release();
-        self.sink = null;
+        // The sink stays until the end: the network's thread, which ends after
+        // this one, frees in the heap still, and wakes it.
     }
 
     /// The loop's inbox: what a thread posts to run on this one (TaskSink
     /// .post; a closed sink drops it). BORROWED: a holder that posts later
-    /// retains it. Null before `start`.
+    /// retains it. Null before `start` and after `stop`.
     pub fn taskSink(self: *ProfileThread) ?*runtime.TaskSink {
-        return self.sink;
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return if (self.state == .running) self.sink else null;
     }
 
     /// The profile directory's commit timers, on this thread.
@@ -214,6 +227,30 @@ pub const ProfileThread = struct {
         self.relieve(.critical);
     }
 
+    /// The Profile heap's free hook (runtime.heap.Engine.free_hook): a word and a wake, from inside a free.
+    fn heapHasFree(context: *anyopaque) void {
+        const self: *ProfileThread = @ptrCast(@alignCast(context));
+        self.has_free.store(true, .release);
+        self.wake();
+    }
+
+    /// What has rested in `heap` goes back, a slice at a time. When there is more to do: at once, when the next of it has rested, or null - then the heap
+    /// says when there is something again.
+    fn giveBack(heap: *runtime.heap.Engine, now: i128) ?i128 {
+        const now_ms = heapTime(now);
+        heap.setNow(now_ms);
+        heap.askOfFree();
+        const result = heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
+        if (result.more) return now;
+        const due = result.next_due_ms orelse return null;
+        return now + @as(i128, @max(1, due -% now_ms)) * std.time.ns_per_ms;
+    }
+
+    /// The heap's clock, which the Browsers' loops tell it too (event_loop.zig `realMonotonicMs`).
+    fn heapTime(now: i128) u32 {
+        return @truncate(@as(u64, @intCast(now)) / std.time.ns_per_ms);
+    }
+
     fn selfOf(context: *anyopaque) *ProfileThread {
         return @ptrCast(@alignCast(context));
     }
@@ -267,6 +304,8 @@ pub const ProfileThread = struct {
         const sink = self.sink.?;
         var posted: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
         defer posted.deinit(self.allocator);
+        // When what waits in the heap has rested; null while nothing is known to wait.
+        var rested: ?i128 = null;
         while (true) {
             // The word first: work posted after the look below has bumped
             // it, and the wait returns at once.
@@ -282,8 +321,20 @@ pub const ProfileThread = struct {
                 continue;
             }
             const now = @as(i128, platform.monotonicNow().ns);
+            if (self.heap) |heap| {
+                if (self.has_free.swap(false, .acq_rel) and rested == null) {
+                    // (No loop may have told the heap the time for long: what is freed from now on is as old as this.)
+                    heap.setNow(heapTime(now));
+                    rested = now + runtime.heap.decommit_age_ms * std.time.ns_per_ms;
+                }
+                if (rested) |at| if (now >= at) {
+                    rested = giveBack(heap, now);
+                    // What came meanwhile goes before the next slice.
+                    continue;
+                };
+            }
             var due: ?Timer = null;
-            var next_due: ?i128 = null;
+            var next_due: ?i128 = rested;
             lock(&self.mutex);
             if (self.state == .stopped) {
                 unlock(&self.mutex);
