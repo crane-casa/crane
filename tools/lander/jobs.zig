@@ -280,10 +280,11 @@ fn waitFor(arena: Allocator, jobs: Jobs, ask: Ask) !u8 {
     };
 }
 
-/// A job's command that goes on until `file` is in its checkout. A test that failed takes that directory away.
+/// A job's command that goes on until `file` is in its checkout, or until nobody can put it there any
+/// more. A job outlives whoever started it. A test that failed takes the directory away; one that ran
+/// over its limit is killed and takes nothing away, but its process, `by`, is gone.
 fn until(arena: Allocator, file: []const u8, by: std.posix.pid_t) ![]const u8 {
-    _ = by;
-    return std.fmt.allocPrint(arena, "while [ ! -e {s} ]; do [ -e ../checkout ] || exit 9; sleep 0.01; done", .{file});
+    return std.fmt.allocPrint(arena, "while [ ! -e {s} ]; do [ -e ../checkout ] && kill -0 {d} 2>/dev/null || exit 9; sleep 0.01; done", .{ file, by });
 }
 
 /// The number of the process that runs the tests: a shell says whose child it is.
