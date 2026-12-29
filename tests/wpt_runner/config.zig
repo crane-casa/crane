@@ -225,6 +225,8 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "clipboard-apis", .description = "Clipboard API and events" },
     // The user, 2026-10-29: Web Animations joins the 0.1 worklist.
     .{ .name = "web-animations", .description = "Web Animations" },
+    // GitHub #1657: animations that go with the scrolling join the worklist.
+    .{ .name = "scroll-animations", .description = "Scroll-driven Animations" },
     // Approved worklist expansion (the user, 2026-10-22). These categories
     // must also be discoverable without --from-file; the worklist carries
     // their per-file scope, including the approved mixed geometry cases.
