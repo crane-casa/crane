@@ -78,12 +78,22 @@ const Fixture = struct {
         }
     }
 
-    /// One waits that nobody has asked for a copy yet, where processes are copied: one that gave none stays until the next tab is asked for.
-    fn waitsUnasked(self: *Fixture) !i64 {
+    /// The process that waits ready, as soon as one does. The caller lets go of it.
+    fn heldReady(self: *Fixture) !Waiting {
+        const until: give_up.Deadline = .default();
         while (true) {
-            const ready = try self.waitsReady();
-            const copier = self.server.ready.?.copier orelse return ready;
-            if (!copier.is_over.load(.acquire)) return ready;
+            if (try Waiting.of(self.server)) |its| return its;
+            if (!until.on("a process that waits ready")) return error.NoneReady;
+        }
+    }
+
+    /// One that nobody has asked for a copy yet, where processes are copied: one that gave none stays until the next tab is asked for.
+    fn waitsUnasked(self: *Fixture) !Waiting {
+        while (true) {
+            const its = try self.heldReady();
+            const copier = its.copier orelse return its;
+            if (!copier.is_over.load(.acquire)) return its;
+            its.release();
             (try Tab.open(self.client, self.allocator)).deinit();
         }
     }
@@ -221,6 +231,38 @@ const Look = struct {
         if (!server.postTask(Task, .{ .look = &look })) return error.OutOfMemory;
         look.is_over.waitUncancelable(testing.io);
         return look.found;
+    }
+};
+
+/// The process that waits for the next tab. The devtools thread lets go of it whenever it likes - of one that gives no copy as the next one
+/// is to be started - so a test has references of its own to whatever it reads of it.
+const Waiting = struct {
+    id: i64,
+    channel: @FieldType(devtools.remote_renderer.Started, "channel"),
+    copier: ?*devtools.remote_renderer.Copier,
+
+    const Task = struct {
+        found: *?Waiting,
+        is_over: *std.Io.Event,
+
+        pub fn run(self: *const Task, server: *devtools.Server) void {
+            if (server.ready) |ready| self.found.* = .{ .id = ready.process.runs, .channel = ready.channel.retain(), .copier = if (ready.copier) |copier| copier.retain() else null };
+            self.is_over.set(testing.io);
+        }
+    };
+
+    /// Null: none waits.
+    fn of(server: *devtools.Server) !?Waiting {
+        var found: ?Waiting = null;
+        var is_over: std.Io.Event = .unset;
+        if (!server.postTask(Task, .{ .found = &found, .is_over = &is_over })) return error.OutOfMemory;
+        is_over.waitUncancelable(testing.io);
+        return found;
+    }
+
+    fn release(self: Waiting) void {
+        if (self.copier) |copier| copier.release();
+        self.channel.release();
     }
 };
 
@@ -1255,21 +1297,23 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         const tab = try Tab.open(fixture.client, testing.allocator);
         defer tab.deinit();
         try tab.expect(fixture.client, "String(6 * 7)", "42");
-        const ready = try fixture.waitsReady();
+        const ready = try fixture.heldReady();
+        defer ready.release();
         if (killed) {
-            platform.killPageProcess(ready);
+            platform.killPageProcess(ready.id);
             // It goes a little later: its end of the channel is closed then. (One that is killed as it is taken is a page that crashed.)
             var nothing: [1]u8 = undefined;
-            _ = platform.pageChannelRead(fixture.server.ready.?.channel.stream, &nothing) catch {};
+            _ = platform.pageChannelRead(ready.channel.stream, &nothing) catch {};
         }
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
         try next.expect(fixture.client, "String(6 * 7)", "42");
-        const then = try fixture.waitsReady();
-        const is_copied = fixture.server.ready.?.copier != null;
-        try testing.expectEqual(!killed and !is_copied, try processOf(fixture.server, next.target) == ready);
+        const then = try fixture.heldReady();
+        defer then.release();
+        const is_copied = then.copier != null;
+        try testing.expectEqual(!killed and !is_copied, try processOf(fixture.server, next.target) == ready.id);
         // One that is copied stays for the next.
-        if (is_copied) try testing.expectEqual(!killed, then == ready);
+        if (is_copied) try testing.expectEqual(!killed, then.id == ready.id);
     }
 }
 
@@ -1279,8 +1323,9 @@ test "the profiler sees what a page does whose process is a copy of the one that
     const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
     defer fixture.stop();
     const client = fixture.client;
-    _ = try fixture.waitsReady();
-    try testing.expect(fixture.server.ready.?.copier != null);
+    const waits = try fixture.heldReady();
+    defer waits.release();
+    try testing.expect(waits.copier != null);
     const tab = try Tab.open(client, allocator);
     defer tab.deinit();
     for ([_][2][]const u8{
@@ -1463,24 +1508,23 @@ test "a process that waits and gives no copy is no end of what was to have one: 
         try page.navigateIn(client, site, "/page");
         for ([_]bool{ true, false }) |for_workers| {
             const waited = try fixture.waitsUnasked();
-            // (Null where processes are not copied: it is the page's or the workers' itself.)
-            const copier = fixture.server.ready.?.copier;
+            defer waited.release();
             if (is_killed) {
-                platform.killPageProcess(waited);
+                platform.killPageProcess(waited.id);
                 // It goes a little later, and its end of this is closed then. (Until it has gone it may take the word that asks for a copy.)
                 var nothing: [1]u8 = undefined;
-                _ = platform.pageChannelRead(copier.?.end, &nothing) catch {};
+                _ = platform.pageChannelRead(waited.copier.?.end, &nothing) catch {};
             }
             if (for_workers) {
                 try page.expect(client, loaded ++ worker_says ++ ")", "here");
-                // It was asked, and gave none.
-                if (copier) |its| try testing.expect(its.is_over.load(.acquire));
+                // It was asked, and gave none. (Null where processes are not copied: it is the workers' itself.)
+                if (waited.copier) |its| try testing.expect(its.is_over.load(.acquire));
             } else {
                 const next = try Tab.open(client, allocator);
                 defer next.deinit();
                 try next.expect(client, "String(6 * 7)", "42");
                 // And another one waits for the next tab.
-                try testing.expect(try fixture.waitsReady() != waited);
+                try testing.expect(try fixture.waitsReady() != waited.id);
             }
         }
         try testing.expectEqual(0, client.dropQueued("Target.targetCrashed"));
