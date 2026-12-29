@@ -199,6 +199,7 @@ pub const table = [_]Row{
     .{ "layout.thrash-1000", "Reading offsetWidth after a width changed, in a page of 1,000 rows" },
     .{ "load.app", "Loading a page that an app draws" },
     .{ "load.docs", "Loading a documentation page" },
+    .{ "load.kept", "Loading 1,500 rows; pages kept for Back: Crane 8, Chrome 6, Firefox 3, Safari 2" },
     .{ "load.news", "Loading a news page" },
     .{ "memory.idle-page", "A small page, left alone" },
     .{ "memory.instances", "Four copies of the browser at once" },
