@@ -2445,8 +2445,7 @@ pub fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, adde
         // client handled user input (GH #560; `urgentStart`).
         .urgent_start = urgentStart(request),
         .keepalive = request.keepalive,
-        // The browsers' connect limit (network.backend.connect_cap_ms): the
-        // operating system's own TCP timeout under Chrome's 4 minutes.
+        // How long it may take to be connected, a navigation's too.
         .connect_timeout_ms = network.backend.connect_cap_ms,
         .timeout_ms = 0, // No timeout by default
         .follow_redirects = false, // WHATWG Fetch handles redirects
@@ -3382,12 +3381,8 @@ test "HTTP-network-or-cache fetch sends the Origin header without adding it to t
     try std.testing.expect(!request.header_list.contains("Origin"));
 }
 
-test "a fetch's network request leaves the connect to the OS under Chrome's caps, not a 30 s one of its own (GH #119)" {
-    // Finish-line item 3 of GitHub #119 ([ruling load119-1]): a tracking
-    // pixel to an address that drops SYNs held a frame's load 30 s in Crane
-    // and 75 s - macOS's own TCP connect timeout - in Chrome 158, Firefox 161
-    // and Safari 27. Chrome caps DNS and TCP at 4 minutes and the TLS
-    // handshake at 30 s on its own (network.NetworkRequest's two caps).
+// GitHub #2190; what the two limits are of: tests/fetch/sites2_connect_limit_test.zig.
+test "a fetch's network request has 30 seconds to be connected, and 30 for its TLS handshake" {
     const allocator = std.testing.allocator;
     const FetchController = @import("../internal/fetch_controller.zig").FetchController;
     const FetchTimingInfo = @import("../internal/fetch_timing.zig").FetchTimingInfo;
@@ -3404,7 +3399,7 @@ test "a fetch's network request leaves the connect to the OS under Chrome's caps
     const started = try httpNetworkOrCacheFetchStart(allocator, params, .{});
     const network_request = started.network.request;
     defer freeNetworkRequest(allocator, network_request);
-    try std.testing.expectEqual(@as(u32, 240_000), network_request.connect_timeout_ms);
+    try std.testing.expectEqual(@as(u32, 30_000), network_request.connect_timeout_ms);
     try std.testing.expectEqual(@as(u32, 30_000), network_request.tls_handshake_timeout_ms);
 }
 

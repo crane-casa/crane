@@ -66,12 +66,17 @@ pub fn held(gpa: Allocator, processes: []const u8, roots: []const i64, out: []u6
     for (out) |*o| o.* >>= 10;
 }
 
-/// This host's memory now: what is free, and in `out` what each process of
-/// `roots` holds with all that it started (0: none is asked about).
-pub fn now(gpa: Allocator, io: Io, roots: []const i64, out: []u64) !u64 {
+/// What each process of `roots` holds now, with all that it started, in `out`
+/// (0: none is asked about).
+pub fn heldNow(gpa: Allocator, io: Io, roots: []const i64, out: []u64) !void {
     const processes = try answerOf(gpa, io, &.{ "ps", "-A", "-o", "pid=,ppid=,rss=" });
     defer gpa.free(processes);
     try held(gpa, processes, roots, out);
+}
+
+/// This host's memory now: what is free, and in `out` what `heldNow` says.
+pub fn now(gpa: Allocator, io: Io, roots: []const i64, out: []u64) !u64 {
+    try heldNow(gpa, io, roots, out);
     switch (builtin.os.tag) {
         .linux => {
             // Plain reads: a file under /proc says that it is empty, and a

@@ -71,6 +71,7 @@ pub const Place = struct {
             .waiting => destination.waiting.append(&self.node),
             .sent, .carried => {
                 destination.out += 1;
+                destination.ran_out = false;
                 if (self.waited) destination.out_after_wait += 1;
                 if (to == .carried) destination.carried += 1;
             },
@@ -96,6 +97,9 @@ pub const Destination = struct {
     /// request waits for it; and the request that waits for one.
     early: ?*Place = null,
     awaits_early: ?*Place = null,
+    /// The last connection that was tried here was not made in its time, and no request has gone out
+    /// since: who waited for its turn meanwhile has had that time too (GitHub #2190).
+    ran_out: bool = false,
 
     /// Whether `place` was the first to wait here for a session: the connection that the others
     /// wait for is being made for it.

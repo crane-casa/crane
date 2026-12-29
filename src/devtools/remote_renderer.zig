@@ -1322,6 +1322,7 @@ pub const RemoteRenderer = struct {
                 .headers = .{ .object = object },
                 .resourceIPAddressSpace = events.addressSpaceOf(response.address_space),
                 .statusCode = response.status,
+                .headersText = events.headersText(arena, response) catch return,
             });
         }
     };
