@@ -463,8 +463,17 @@ pub const Channel = struct {
     /// Read until the end, on the calling thread: the channel's. When it returns every
     /// waiting call has failed and every listener has heard `over`.
     pub fn run(self: *Channel) void {
-        const end = self.readAll();
-        self.finish(end);
+        self.endWith(self.readAll());
+    }
+
+    /// In the place of `run`, where the other end is nobody's that this side knows: the channel is over at once, and no listener
+    /// hears what was said there by now.
+    pub fn runUnheard(self: *Channel) void {
+        self.endWith(.closed);
+    }
+
+    fn endWith(self: *Channel, how: End) void {
+        self.finish(how);
         // The calls first: a listener's end may wait for a thread that stands in one.
         var left: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty;
         {
@@ -650,6 +659,26 @@ test "a call is answered with what the browser says, from any thread, and a mess
         try testing.expect(two.page.send(.permissions, "?"));
     }
     try testing.expectEqual(1, echo.over.load(.acquire));
+}
+
+test "a channel that is run unheard is over at once, for both ends, and what was said on it by then reaches nobody" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    const streams = try platform.newPageChannelPair();
+    const browser: *Channel = try .create(testing.allocator, streams[0], .browser);
+    defer browser.release();
+    const page: *Channel = try .create(testing.allocator, streams[1], .page);
+    defer page.release();
+    browser.listen(.cookies, echo.listener());
+    try testing.expect(page.send(.cookies, "one"));
+    browser.runUnheard();
+    try testing.expectEqual(0, echo.messages.items.len);
+    try testing.expectEqual(1, echo.over.load(.acquire));
+    try testing.expect(!browser.send(.cookies, "two"));
+    // (It returns: the other end hears of it.)
+    page.run();
+    try testing.expect(page.isOver());
 }
 
 test "values of the services' own types, both ways" {
