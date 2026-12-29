@@ -60,6 +60,9 @@ pub const Settings = struct {
     /// The branch of the remote that names the newest commit which has passed every check. A
     /// nightly is made from it. Empty: nobody is told.
     proven: []const u8 = "",
+    /// The program that says which tags a nightly wants and could not make itself
+    /// (tools/release/night_tags.zig), "<tag> <commit>" in a line for each. Empty: nobody is asked.
+    night_tags: []const []const u8 = &.{},
     /// How long main goes on with a failure behind it that nobody's change was found for.
     search_minutes: u32 = 60,
     /// The check that starts a release once more, before main goes back to a tree that has passed it.
