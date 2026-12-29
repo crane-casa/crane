@@ -18,10 +18,10 @@ const Browser = browser_mod.Browser;
 const BackForwardCache = browser_mod.back_forward_cache.BackForwardCache;
 
 const rows = 1500;
-/// A page whose script has a list and looks at each row of it.
+/// A page whose script has a list, and looks once at what each row of it has.
 const html = "<!doctype html><title>rows</title><ul id=list></ul><script>" ++
     std.fmt.comptimePrint("list.innerHTML = '<li><a href=#>row</a><b>1</b><i>text</i></li>'.repeat({d}); ", .{rows}) ++
-    "globalThis.kept = [...list.children]; onload = () => { document.title = 'complete'; };</script>";
+    "globalThis.kept = [...list.children]; for (const row of kept) for (const node of row.childNodes) node.isConnected; onload = () => { document.title = 'complete'; };</script>";
 
 const routes = blk: {
     var made: [10]http.Route = undefined;
@@ -109,14 +109,19 @@ const Tab = struct {
 
     /// The engine's full collections, but for those that V8 has by the clock.
     fn collections(_: *const Tab) !i64 {
+        return try counted("full_gc_count") - try counted("full_gcs_by_the_clock");
+    }
+
+    /// How many nodes have a wrapper.
+    fn wrappers(_: *const Tab) !i64 {
+        return counted("node_wrappers");
+    }
+
+    fn counted(name: []const u8) !i64 {
         const counters = try engine.diagnosticCounters(testing.allocator);
         defer testing.allocator.free(counters);
-        var count: i64 = 0;
-        for (counters) |counter| {
-            if (std.mem.eql(u8, counter.name, "full_gc_count")) count += @intCast(counter.value);
-            if (std.mem.eql(u8, counter.name, "full_gcs_by_the_clock")) count -= @intCast(counter.value);
-        }
-        return count;
+        for (counters) |counter| if (std.mem.eql(u8, counter.name, name)) return @intCast(counter.value);
+        return error.NoCounter;
     }
 };
 
@@ -142,6 +147,21 @@ test "bst598: a page that the back/forward cache lets go has one full collection
     const waiting: give_up.Deadline = .default();
     while (tab.live() > kept + tab.nodes / 2) {
         if (!waiting.on("the pages that were let go are collected")) return error.PagesStay;
+        _ = try tab.browser.runEventLoopBlocking(5);
+    }
+}
+
+test "bst598: a page that the back/forward cache keeps has no wrappers that its script has dropped" {
+    var tab: Tab = undefined;
+    try tab.open();
+    defer tab.close();
+    for (0..4) |_| try tab.go();
+    const waiting: give_up.Deadline = .default();
+    const kept: i64 = browser_mod.back_forward_cache.default_size;
+    // A page has its rows and a few other nodes, and dropped the wrappers of three for each row.
+    while (try tab.wrappers() > (kept + 1) * (rows + 100) + 3 * rows) {
+        std.debug.print("{d} wrappers\n", .{try tab.wrappers()});
+        if (!waiting.on("the wrappers that were dropped are gone")) return error.WrappersStay;
         _ = try tab.browser.runEventLoopBlocking(5);
     }
 }

@@ -313,6 +313,32 @@ test "bst598: a page that the back/forward cache lets go while a collection is u
     try testing.expectEqual(0, pages.holds(10 * megabyte, 3));
 }
 
+test "bst598: what script has dropped goes before V8 marks for a page that the back/forward cache let go" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var memory: ExternalMemory = .{};
+    var tab = try Tab.open(&queue, &memory);
+    defer tab.close();
+    const kept = try tab.keep();
+    v8.ffi.v8_Isolate_RequestGarbageCollection(tab.isolate());
+    _ = protocol.runEngineTasks(tab.agent);
+    v8.protocol_agents.setNavigationCollectionThreshold(tab.isolate(), tab.heapHeld() / 2);
+    // A page has made something since. (V8 has a young one to run from the first object on.)
+    memory.add(megabyte);
+    defer memory.sub(megabyte);
+    try tab.callBinding();
+    const young = v8.ffi.v8_Debug_MinorGCCount(tab.isolate());
+    const full = tab.fullCollections();
+    const sent = tab.collectionsSent();
+    protocol.destroyWindowRealm(kept, .global_detached);
+    v8.protocol_agents.payNavigationCollection(tab.agent);
+    try testing.expectEqual(sent + 1, tab.collectionsSent());
+    try testing.expectEqual(young + 1, v8.ffi.v8_Debug_MinorGCCount(tab.isolate()));
+    try testing.expectEqual(full, tab.fullCollections());
+    // What it found says nothing of the page that is there.
+    try testing.expect(tab.pace().last == null and tab.pace().mayAsk());
+}
+
 test "bst598: a page that the back/forward cache lets go is collected in steps, and those that go meanwhile together" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
