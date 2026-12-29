@@ -184,7 +184,7 @@ fn keepDenied(realm: runtime.Context) !void {
     defer global.ctx.allocator.free(key);
     const store = try scope.of(permissions.BrowserStore);
     // The statuses that pages have of it hear the change, each on its thread.
-    for ([_]permissions.PermissionDescriptor{ .simple(.notifications), .push(true), .push(false) }) |descriptor| (try store.answer(key, descriptor, .denied)).release();
+    try store.answer(key, &.{ .simple(.notifications), .push(true), .push(false) }, .denied);
 }
 
 /// `instance`'s relevant global object, from its realm record.

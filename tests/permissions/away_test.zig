@@ -90,8 +90,10 @@ test "what a page was answered stands for every page of its site" {
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
-    (try its.page.answer(key, .simple(.notifications), .denied)).release();
-    while (its.browser.get(key, .simple(.notifications)) != .denied) clock.sleep(std.time.ns_per_ms / 4);
+    try its.page.answer(key, &.{.simple(.notifications)}, .denied);
+    try testing.expectEqual(.denied, its.browser.get(key, .simple(.notifications)));
+    // The page that asked for it without a look at what it was has it too.
+    try testing.expectEqual(.denied, its.page.get(key, .simple(.notifications)));
 }
 
 /// The names of one permission (src/webidl/impls/Notification.zig `keepDenied`).
@@ -99,7 +101,7 @@ const one_permission = [_]permissions.PermissionDescriptor{ .simple(.notificatio
 
 /// The page is refused the permission, by each of its names.
 fn refuse(page: *BrowserStore) !void {
-    for (one_permission) |descriptor| (try page.answer(key, descriptor, .denied)).release();
+    try page.answer(key, &one_permission, .denied);
 }
 
 /// Hears what the browser's process has been told before the page's is told of it. As long as that is a part of the refusal it is held back until the page goes on,
@@ -164,12 +166,27 @@ test "a page that is refused a permission finds it refused by each of its names,
     try testing.expectEqual(0, status.getState(Status).prompts);
 }
 
+test "what a client says of a permission is said of each of its names at once" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var its: Fixture = undefined;
+    try its.init();
+    defer its.deinit();
+    try testing.expectEqual(null, its.page.get(key, .simple(.notifications)));
+    try testing.expectEqual(1, its.said());
+    for ([_]PermissionState{ .granted, .denied }, 2..) |state, said| {
+        (try its.browser.setEach(.{ .origin = key, .sites = key }, &one_permission, state)).release();
+        try testing.expectEqual(said, its.said());
+        try its.becomes(.notifications, state);
+        for (one_permission) |descriptor| try testing.expectEqual(state, its.page.get(key, descriptor));
+    }
+}
+
 test "a page's process grants itself nothing" {
     if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
-    its.channel.answer(key, .simple(.camera), .granted);
+    try its.page.answer(key, &.{.simple(.camera)}, .granted);
     while (!its.ends[0].isOver()) clock.sleep(std.time.ns_per_ms / 4);
     try testing.expectEqual(ipc.End.malformed, its.ends[0].ended.load(.acquire));
     try testing.expectEqual(null, its.browser.get(key, .simple(.camera)));

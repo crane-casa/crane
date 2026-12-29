@@ -14,7 +14,7 @@ test "an answer of the browser's own gives way to a client's word, and is there 
     defer store.deinit();
     const asked: permissions.PermissionDescriptor = .simple(.notifications);
     try testing.expectEqual(@as(?State, null), store.get(here, asked));
-    (try store.answer(here, asked, .denied)).release();
+    try store.answer(here, &.{asked}, .denied);
     try testing.expectEqual(@as(?State, .denied), store.get(here, asked));
     try testing.expectEqual(@as(?State, null), store.get("https://b.test", asked));
     // A client's, of the origin and of every one, "prompt" said outright among them.
