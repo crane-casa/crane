@@ -397,6 +397,8 @@ const TestLaunch = struct {
     /// into no Browser of their own (tests/devtools/page_ways.zig; GitHub
     /// #691).
     page_processes: bool,
+    /// No page of this build can have one: there is no such variant.
+    one_process: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information, but for the few whose root another program
     /// imports and the few that read their own (stripTests). Two thirds of such
@@ -3397,7 +3399,7 @@ fn addEngineLateRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
 /// sees no difference (GitHub #691). The same executable, so nothing more is
 /// compiled; only the plain run of the whole directory has it.
 fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8) ?*std.Build.Step.Run {
-    if (launch.page_processes or launch.sanitize_thread or launch.many_browsers or launch.held_loop != null or launch.filters.len != 0) return null;
+    if (launch.one_process or launch.page_processes or launch.sanitize_thread or launch.many_browsers or launch.held_loop != null or launch.filters.len != 0) return null;
     if (!test_suites.isSuiteOf(name, "tests/devtools")) return null;
     const config = suiteConfig(launch.engine, name);
     const run = b.addRunArtifact(launch.launcher);
@@ -4204,6 +4206,10 @@ pub fn build(b: *std.Build) void {
     const chosen_platform = platform_build.choose(b, target);
     // -Dcdp=false compiles the remote end's transport out of the platform too.
     const platform_without = if (enable_cdp) chosen_platform.without else withCapability(b, chosen_platform.without, "devtools_transport");
+    // A Crane with every page in its one process (GitHub #2149).
+    const one_process = for (platform_without) |capability| {
+        if (std.mem.eql(u8, capability, "page_processes")) break true;
+    } else false;
     // Looks at the files that the C libraries have compiled in units (kit_build.zig
     // `inUnits`), for check-c-files.
     const c_units_module = b.createModule(.{ .root_source_file = b.path("tools/c_units.zig"), .target = b.graph.host });
@@ -4464,6 +4470,7 @@ pub fn build(b: *std.Build) void {
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
+        if (page_processes and one_process) std.debug.panic("-Dpage-processes needs what -Dplatform-without=page_processes leaves out", .{});
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
         // scribbling in every test child (child.zig, `malloc_scribble`), as
@@ -4706,6 +4713,7 @@ pub fn build(b: *std.Build) void {
             .many_browsers = many_browsers,
             .held_loop = held_loop,
             .page_processes = page_processes,
+            .one_process = one_process,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,
@@ -7088,7 +7096,7 @@ pub fn build(b: *std.Build) void {
         }),
     }));
     crane_smoke.addFileArg(crane_release_program);
-    for (platform_without) |capability| if (std.mem.eql(u8, capability, "page_processes")) crane_smoke.addArg("--one-process");
+    if (one_process) crane_smoke.addArg("--one-process");
     crane_smoke.has_side_effects = true;
     b.step("crane-smoke", "Run the release crane that this build makes, as its users do: a page, an evaluation with arguments over the DevTools port and over MCP, Ctrl-C; prints one line, crane-smoke: PASS or FAIL (tools/release/smoke.zig)").dependOn(&crane_smoke.step);
 

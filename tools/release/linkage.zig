@@ -46,8 +46,9 @@ pub const Linkage = struct {
     /// minos, or LC_VERSION_MIN_MACOSX's version) - dyld refuses to start it
     /// on an older one; null when it names none, or ELF.
     min_macos: ?std.SemanticVersion = null,
-    /// Mach-O: its pointers are a list that dyld works through at every start (LC_DYLD_INFO_ONLY), which makes
-    /// each page of constants with one the process's own, and not chains that a page is read with.
+    /// Mach-O for a Mac with an Apple processor: its pointers are a list that dyld works through at every start
+    /// (LC_DYLD_INFO_ONLY), which makes each page of constants with one the process's own, and not chains that a page
+    /// is read with. A program for an Intel Mac has the list as Zig's linker left it (platform_build.finished).
     lists_pointers: bool = false,
     /// Mach-O: what dyld would refuse of those chains (`refusedOfChains`); null: nothing.
     refused_of_chains: ?[]const u8 = null,
@@ -193,6 +194,7 @@ pub fn parseVersion(text: []const u8) ?std.SemanticVersion {
 }
 
 fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
+    const processor: std.macho.cpu_type_t = @bitCast(try int(u32, bytes, 4));
     const ncmds = try int(u32, bytes, 16);
     const sizeofcmds = try int(u32, bytes, 20);
     const commands = try slice(bytes, 32, sizeofcmds);
@@ -231,7 +233,7 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
             min_macos = nibbleVersion(try int(u32, commands, at + 8));
         } else if (cmd == @backingInt(std.macho.LC.DYLD_INFO_ONLY) or cmd == @backingInt(std.macho.LC.DYLD_INFO)) {
             // dyld_info_command: cmd, cmdsize, rebase_off, rebase_size.
-            lists_pointers = try int(u32, commands, at + 12) != 0;
+            lists_pointers = processor == std.macho.CPU_TYPE_ARM64 and try int(u32, commands, at + 12) != 0;
         } else if (cmd == @backingInt(std.macho.LC.SEGMENT_64)) {
             const command = try slice(commands, at, @sizeOf(std.macho.segment_command_64));
             try segments.append(arena, std.mem.bytesToValue(std.macho.segment_command_64, command[0..@sizeOf(std.macho.segment_command_64)]));
