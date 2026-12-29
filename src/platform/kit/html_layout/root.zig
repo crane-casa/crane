@@ -1823,4 +1823,6 @@ test {
     _ = @import("first_letter_test.zig");
     _ = @import("first_line_test.zig");
     _ = @import("machine_fonts.zig");
+    _ = @import("syllabic.zig");
+    _ = @import("conjuncts.zig");
 }

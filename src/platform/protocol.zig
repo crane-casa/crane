@@ -5134,6 +5134,8 @@ pub const FontAdvances = struct {
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
     joins: FontJoins = .{},
+    /// Of a face that has rules for the letters of a script of India.
+    syllables: ?FontSyllables = null,
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;
@@ -5145,6 +5147,14 @@ pub const FontAdvances = struct {
         const units = self.pages[self.tops[top] - 1][character & 0xFF];
         return if (units == absent) null else units;
     }
+};
+
+/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig).
+pub const FontSyllables = struct {
+    context: *anyopaque,
+    /// How far each syllable of `characters`, a word of one script, takes the line on, in 1/2048 em, into `each`, which has room for as many as there are characters: how many they are; 0 where the face has no
+    /// rules for that script. On the thread that the face's letters are asked on.
+    widths: *const fn (context: *anyopaque, characters: []const u21, each: []i32) usize,
 };
 
 /// By how much the letters of Arabic, Syriac and N'Ko in a face are wider where they are joined to those beside them, in 1/2048 em (src/picture/glyphs/joining.zig `Widths`): of each from U+0600 to

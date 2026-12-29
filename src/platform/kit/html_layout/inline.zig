@@ -925,7 +925,7 @@ pub const Collector = struct {
     /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
     fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) callconv(hot) Allocator.Error!void {
         const from = it.start.?;
-        const width = it.font.widthAsOne(data[from..to]) orelse it.word.width(it.font);
+        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.has_syllables) it.font.width(data[from..to]) else it.word.width(it.font);
         try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
         it.start = null;
         it.ended = self.pieces.items.len - 1;
