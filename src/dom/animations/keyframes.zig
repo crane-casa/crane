@@ -16,6 +16,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const dictionaries = @import("dictionaries");
 const enums = @import("enums");
 const typedefs = @import("typedefs");
@@ -404,7 +405,7 @@ pub fn computeMissingOffsets(frames: []Keyframe) void {
             if (frame.range != null) continue;
             if (!std.math.isNan(frame.computed_offset)) break i;
             between += 1;
-        } else unreachable;
+        } else invariant.fail(@src(), "the last keyframe has an offset");
         const start = frames[a].computed_offset;
         const end = frames[b].computed_offset;
         const n: f64 = @floatFromInt(between + 1);

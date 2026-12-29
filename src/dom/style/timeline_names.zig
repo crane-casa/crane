@@ -12,6 +12,7 @@ const std = @import("std");
 const css = @import("css");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
+const hot = @import("invariant").hot;
 const instance_bridge = @import("../instance_bridge.zig");
 const layout_source = @import("../layout_source.zig");
 const refcount = @import("../refcount.zig");
@@ -279,7 +280,7 @@ fn saysAny(style: *const ComputedStyle) bool {
 }
 
 /// Whether `style` may name one: one question of each style that is resolved.
-pub inline fn mayName(style: *const ComputedStyle) bool {
+pub fn mayName(style: *const ComputedStyle) callconv(hot) bool {
     return style.held.mask & named.mask != 0;
 }
 

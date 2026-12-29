@@ -302,7 +302,7 @@ pub const RangeEnd = struct {
     /// text says nothing of it).
     fn on(self: RangeEnd, sample: *const scroll_timelines.Sample, allocator: Allocator, is_end: bool) f64 {
         const offset = self.offset orelse return if (is_end) scroll_timelines.whole else 0;
-        return sample.placeIn(allocator, if (sample.ranges == null) null else self.name, offset) orelse unreachable;
+        return sample.placeIn(allocator, if (sample.ranges == null) null else self.name, offset) orelse invariant.fail(@src(), "a timeline without named ranges has all of itself for each");
     }
 };
 

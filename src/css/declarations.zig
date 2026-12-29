@@ -2182,13 +2182,13 @@ test "a shorthand with mixed importance or a missing longhand reads as empty" {
 }
 
 test "unsupported properties a CSS spec defines are kept for read-back only; any other unknown name is dropped" {
-    // scroll-timeline-name: in webref's CSS data, not in Crane's table.
+    // animation-trigger: in webref's CSS data, not in Crane's table.
     // css/cssom/style-set-cssText.html: "invalid: rule" is dropped, as in
     // Chrome, Firefox and Safari.
-    var block = try DeclarationBlock.parse(testOptions(), "Scroll-Timeline-Name: --t; not-a-property: spin 1s; invalid: rule; --x: { a }; color: red");
+    var block = try DeclarationBlock.parse(testOptions(), "Animation-Trigger: --t; not-a-property: spin 1s; invalid: rule; --x: { a }; color: red");
     defer block.deinit();
-    try expectValue(&block, "scroll-timeline-name", "--t");
-    try expectValue(&block, "SCROLL-TIMELINE-NAME", "--t");
+    try expectValue(&block, "animation-trigger", "--t");
+    try expectValue(&block, "ANIMATION-TRIGGER", "--t");
     try expectValue(&block, "not-a-property", "");
     try expectValue(&block, "invalid", "");
     var it = block.typed();
