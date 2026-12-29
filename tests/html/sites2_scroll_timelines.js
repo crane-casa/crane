@@ -1,6 +1,6 @@
 // Animations that the scrolling drives (Scroll-driven Animations 1; GitHub #1657). Each row is a name, what its function answers, and the function. A browser runs the file as it stands, in a page with
-// nothing but a body, and `scrollTimelines.wrong()` says which rows it answers otherwise. Asked of Firefox 162 and Safari 27.3 (its WebKit) on December 29, 2026, which both answer every row as it is
-// here; where Chrome 160 has something else, the row says so. (And for `timeline-scope: all`, which it does not have.)
+// nothing but a body, and `scrollTimelines.wrong()` says which rows it answers otherwise. Asked of Firefox 162 and Safari 27.3 (its WebKit) on December 29, 2026, which both answer every one of `rows` as it
+// is here; where Chrome 160 has something else, the row says so. (And for `timeline-scope: all`, which it does not have.)
 globalThis.scrollTimelines = (() => {
   const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
   const frames = async (n) => { for (let i = 0; i < n; i++) await frame(); };
@@ -15,6 +15,16 @@ globalThis.scrollTimelines = (() => {
   const box = (more, css = 'in') => { const e = document.createElement('div'); e.className = 'e ' + css; e.style.cssText = more || ''; s.append(e); return e; };
   const scroll = async (y, e = s) => { e.scrollTop = y; await frames(2); };
   const at = async (e, ...places) => { const said = []; for (const y of places) { await scroll(y); said.push(opacity(e)); } return all(...said); };
+  // Boxes in the scroll container: `#t` in a box of 600 pixels that begins at 200, with 400 below it.
+  const stick = (inside) => { document.body.innerHTML = `<style>${style}</style><div id=s>${inside}</div>`; };
+  const holder = (css, id = 't', inside = '') => `<div style="height: 200px"></div><div style="height: 600px; display: flow-root"><div id=${id} style="margin: 0; position: sticky; ${css}">${inside}</div></div><div style="height: 400px"></div>`;
+  const nested = holder('top: 0; height: 160px', 'x', '<div id=t style="margin: 0; height: 20px; position: sticky; top: 40px"></div>');
+  // The scroll positions at which each range of its view timeline begins and ends.
+  const places = async (e, axis = 'block') => {
+    const l = new ViewTimeline({ subject: e, axis }), start = l.startOffset.value, whole = l.endOffset.value - start, said = [`cover ${say(start)} ${say(start + whole)}`];
+    for (const range of ['contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing']) { const both = []; for (const end of ['0%', '100%']) { const a = e.animate({ opacity: 1 }, { timeline: l, rangeStart: `${range} ${end}` }); await a.ready; both.push(say(start + whole * a.startTime.value / 100)); a.cancel(); } said.push(`${range} ${both.join(' ')}`); }
+    return said.join(', ');
+  };
   const thrown = (f) => { try { f(); return 'nothing'; } catch (e) { return e.name; } };
   const rows = [
     ['the page of the issue', '0.08 0.33 0.83, 0 0 1, 0 0.07 0.21, 1 1 1', async () => {
@@ -89,6 +99,24 @@ globalThis.scrollTimelines = (() => {
     ['what is supported', '111111111 000', () => ['animation-timeline: scroll()', 'scroll-timeline: --a y', 'scroll-timeline-name: --a, none', 'scroll-timeline-axis: x', 'view-timeline: --a x 10px auto', 'view-timeline-inset: auto 1%', 'timeline-scope: all', 'timeline-scope: --a, --b', 'animation-range: scroll 10% exit-crossing'].map((v) => +CSS.supports(v)).join('') + ' ' + ['scroll-timeline: x --a', 'timeline-scope: all, --a', 'view-timeline-inset: none'].map((v) => +CSS.supports(v)).join('')],
     ['the styles', '--a, --b | block | --c y 10px 5% | all', () => { make(); s.style.cssText += 'scroll-timeline: --a, --b; view-timeline: --c 10px 5% y; timeline-scope: all'; const c = getComputedStyle(s); return [c.scrollTimeline, c.scrollTimelineAxis.split(', ')[0], c.viewTimeline, c.timelineScope].join(' | '); }],
   ];
-  const run = async (name) => { const [, , f] = rows.find((r) => r[0] === name); try { return String(await f()); } catch (e) { return 'threw ' + e; } finally { document.body.innerHTML = ''; } };
-  return { names: rows.map((r) => r[0]), want: (name) => rows.find((r) => r[0] === name)[1], run, wrong: async () => { const said = []; for (const [name, want] of rows) { const got = await run(name); if (got !== want) said.push(`${name}: ${got} (and not ${want})`); } return said; } };
+  // A box that sticks, and what is in one (GitHub #2228), by the words of the text: where one of the three browsers has something else, its row says so.
+  const stuck = [
+    ['a box that sticks', '0 0.4 0.94', async () => { stick('<div style="height: 200px"></div><div style="height: 600px"><div id=t class=view style="margin: 0; position: sticky; top: 50px"></div></div><div style="height: 400px"></div>'); return at(t, 0, 320, 750); }],
+    ['where one that sticks to the top is', 'cover 0 800, contain 100 700, entry 0 100, exit 700 800, entry-crossing 0 100, exit-crossing 700 800', () => { stick(holder('top: 50px')); return places(t); }],
+    ['to the bottom', 'cover 300 600, contain 400 500, entry 300 400, exit 500 600, entry-crossing 300 400, exit-crossing 500 600', () => { stick(holder('bottom: 20px; margin: 300px 0 0')); return places(t); }],
+    ['to both, with margins', 'cover 250 770, contain 350 670, entry 250 350, exit 670 770, entry-crossing 250 350, exit-crossing 670 770', () => { stick(holder('top: 10px; bottom: 20px; margin: 250px 0 30px')); return places(t); }],
+    // (Chrome 160 and Safari 27.3 have its contain range end at 300, where its end comes to the end of what is shown. It stands there until 600, and "the latest position" is asked for.)
+    ['one that is longer than what is shown', 'cover 0 800, contain 200 600, entry 0 200, exit 600 800, entry-crossing 0 300, exit-crossing 200 800', () => { stick(holder('top: -100px; bottom: -40px; height: 300px; margin: 0')); return places(t); }],
+    ['a box in one that sticks', 'cover 30 740, contain 50 720, entry 30 50, exit 720 740, entry-crossing 30 50, exit-crossing 720 740', () => { stick(holder('top: 0; height: 80px', 'x', '<div id=t style="margin: 30px 0 0; height: 20px"></div>')); return places(t); }],
+    // (At 790 it is in view with 10 pixels in each of the three. Chrome and Safari have it gone at 360, and Firefox at 220.)
+    ['where one is that sticks in one that sticks', '10 -10', async () => { stick(nested); const said = []; for (const y of [790, 810]) { await scroll(y); said.push(t.getBoundingClientRect().bottom - s.getBoundingClientRect().top); } return all(...said); }],
+    ['one that sticks in one that sticks', 'cover 0 800, contain 20 780, entry 0 20, exit 780 800, entry-crossing 0 20, exit-crossing 780 800', () => { stick(nested); return places(t); }],
+    ['one that sticks in the scroll container itself', 'cover 100 700, contain 200 600, entry 100 200, exit 600 700, entry-crossing 100 200, exit-crossing 600 700', () => { stick('<div style="height: 300px"></div><div id=t style="margin: 0; position: sticky; top: 0"></div><div style="height: 300px"></div>'); return places(t); }],
+    ['with paddings and a border', 'cover 50 830, contain 150 730, entry 50 150, exit 730 830, entry-crossing 50 150, exit-crossing 730 830', () => { stick(holder('top: 5%')); s.style.cssText = 'padding: 30px 0 20px; border: 10px solid; box-sizing: border-box'; return places(t); }],
+    ['one that is scrolled when it is looked at', 'cover 0 800, contain 100 700, entry 0 100, exit 700 800, entry-crossing 0 100, exit-crossing 700 800', () => { stick(holder('top: 50px')); s.scrollTop = 420; return places(t); }],
+    // (Chrome has its cover range from 700 to 1000, and Safari from 200 to 1000.)
+    ['one that sticks across, from right to left', 'cover 0 800, contain 100 700, entry 0 100, exit 700 800, entry-crossing 0 100, exit-crossing 700 800', () => { stick('<div style="direction: rtl; width: 200px; overflow: auto; height: 60px" id=x><div style="width: 1200px; height: 50px; display: flex"><div style="flex: 0 0 200px"></div><div style="flex: 0 0 600px"><div id=t style="margin: 0; width: 100px; height: 40px; position: sticky; right: 20px"></div></div></div></div>'); return places(t, 'x'); }],
+  ];
+  const run = async (name) => { const [, , f] = [...rows, ...stuck].find((r) => r[0] === name); try { return String(await f()); } catch (e) { return 'threw ' + e; } finally { document.body.innerHTML = ''; } };
+  return { names: rows.map((r) => r[0]), stuck: stuck.map((r) => r[0]), want: (name) => [...rows, ...stuck].find((r) => r[0] === name)[1], run, wrong: async () => { const said = []; for (const [name, want] of [...rows, ...stuck]) { const got = await run(name); if (got !== want) said.push(`${name}: ${got} (and not ${want})`); } return said; } };
 })();

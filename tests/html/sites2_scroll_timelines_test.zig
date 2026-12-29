@@ -9,17 +9,18 @@ const dom = @import("dom");
 const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-fn everyRow() !void {
+/// Each row of `scrollTimelines[list]`.
+fn rowsOf(comptime list: []const u8) !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(@embedFile("sites2_scroll_timelines.js"));
-    const text = try page.evaluate("scrollTimelines.names.length");
+    const text = try page.evaluate("scrollTimelines." ++ list ++ ".length");
     defer testing.allocator.free(text);
     var wrong: usize = 0;
     for (0..try std.fmt.parseInt(usize, text, 10)) |i| {
         var buffer: [256]u8 = undefined;
-        try page.run(try std.fmt.bufPrint(&buffer, "globalThis.said = 'nothing'; {{ const n = scrollTimelines.names[{d}], want = scrollTimelines.want(n); scrollTimelines.run(n).then((v) => {{ said = v === want ? '' : `${{n}}: ${{v}} (and not ${{want}})`; }}); }}", .{i}));
+        try page.run(try std.fmt.bufPrint(&buffer, "globalThis.said = 'nothing'; {{ const n = scrollTimelines." ++ list ++ "[{d}], want = scrollTimelines.want(n); scrollTimelines.run(n).then((v) => {{ said = v === want ? '' : `${{n}}: ${{v}} (and not ${{want}})`; }}); }}", .{i}));
         try page.settle();
         const said = try page.evaluate("said");
         defer testing.allocator.free(said);
@@ -28,6 +29,18 @@ fn everyRow() !void {
         std.debug.print("{s}\n", .{said});
     }
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+fn everyRow() !void {
+    try rowsOf("names");
+}
+
+fn everyStuckRow() !void {
+    try rowsOf("stuck");
+}
+
+test "a view timeline knows when a box that sticks stands still (GitHub #2228)" {
+    try helpers.onFreshThread(everyStuckRow);
 }
 
 test "an animation goes with the scrolling of what its timeline names" {

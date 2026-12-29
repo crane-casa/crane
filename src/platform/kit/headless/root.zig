@@ -153,6 +153,11 @@ pub fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode
     return null;
 }
 
+pub fn stickyBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: std.mem.Allocator) Error![]platform.StickyBox {
+    _ = .{ browser, document, node, scroller };
+    return allocator.alloc(platform.StickyBox, 0);
+}
+
 pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]platform.Rect {
     _ = .{ browser, document, node, first, last };
     return allocator.alloc(platform.Rect, 0);
