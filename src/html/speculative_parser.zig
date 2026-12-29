@@ -158,7 +158,7 @@ const Foreign = enum { svg, math };
 /// 4.8.4.3.9 steps 2-5), OWNED copies.
 const PictureSource = struct {
     srcset: []u8,
-    sizes: []u8,
+    sizes: ?[]u8,
 };
 
 pub const Scanner = struct {
@@ -589,7 +589,8 @@ pub const Scanner = struct {
         if (attr(tag, "type")) |mime| if (!image_source_selection.sourceTypeSupported(self.allocator, mime)) return;
         const srcset_copy = try self.allocator.dupe(u8, srcset);
         errdefer self.allocator.free(srcset_copy);
-        const sizes_copy = try self.allocator.dupe(u8, attr(tag, "sizes") orelse "");
+        // (Without its own it goes by those of the img, which comes behind it: steps 5.7-9.)
+        const sizes_copy: ?[]u8 = if (attr(tag, "sizes")) |sizes| try self.allocator.dupe(u8, sizes) else null;
         self.picture_source = .{ .srcset = srcset_copy, .sizes = sizes_copy };
     }
 
@@ -602,9 +603,9 @@ pub const Scanner = struct {
         const srcset = attr(tag, "srcset");
         const in_picture = self.in_picture;
         const selected = if (in_picture and self.picture_source != null)
-            image_source_selection.selectFromAttributes(self.allocator, "", self.picture_source.?.srcset, self.picture_source.?.sizes, self.options.media)
+            image_source_selection.selectFromAttributes(self.allocator, "", self.picture_source.?.srcset, self.picture_source.?.sizes orelse attr(tag, "sizes") orelse "", null, self.options.media)
         else if (srcset != null or in_picture)
-            image_source_selection.selectFromAttributes(self.allocator, attr(tag, "src") orelse "", srcset orelse "", attr(tag, "sizes") orelse "", self.options.media)
+            image_source_selection.selectFromAttributes(self.allocator, attr(tag, "src") orelse "", srcset orelse "", attr(tag, "sizes") orelse "", null, self.options.media)
         else if (attr(tag, "src")) |src| image_source_selection.ImageSource{ .url = src, .density = 1 } else null;
         const chosen = selected orelse return;
         var f = self.found(.image, chosen.url);
@@ -661,7 +662,7 @@ pub const Scanner = struct {
     fn clearPicture(self: *Scanner) void {
         const picked = self.picture_source orelse return;
         self.allocator.free(picked.srcset);
-        self.allocator.free(picked.sizes);
+        if (picked.sizes) |sizes| self.allocator.free(sizes);
         self.picture_source = null;
     }
 };
