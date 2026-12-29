@@ -8,6 +8,8 @@
 //! then each static library artifact and archive file - and the system
 //! libraries and frameworks the graph names. The tool:
 //!
+//! - gives an archive that ends without its last filling byte that byte
+//!   (`wholeInputs`);
 //! - merges the archives with the pinned toolchain's `zig ar` (llvm-ar):
 //!   `qcL` appends each input archive's members (llvm-ar's L: members, not
 //!   the archive), then `s` writes the symbol table. The archive format is
@@ -107,10 +109,21 @@ pub fn linkLine(arena: Allocator, os: []const u8, abi: []const u8, libs: []const
     return out.items;
 }
 
-/// The archives that `ar` can join into `out`, for `inputs`.
+/// The archives that `ar` can join into `out`, for `inputs`. The member of an archive begins at an
+/// even place, and Zig writes a Mach-O library without the filling byte behind the last one (its
+/// `flushStaticLib` fills up in front of each): when that has an odd size, as an assembled file may,
+/// `ar` takes the archive for a damaged one ("offset to next archive member past the end of the
+/// archive"). So such a one is joined as a copy with that byte, beside `out`. The others stay as they are.
 pub fn wholeInputs(arena: Allocator, io: Io, out: []const u8, inputs: []const []const u8) ![]const []const u8 {
-    _ = .{ arena, io, out };
-    return inputs;
+    const whole = try arena.dupe([]const u8, inputs);
+    for (whole, 0..) |*path, i| {
+        if ((try Io.Dir.cwd().statFile(io, path.*, .{})).size % 2 == 0) continue;
+        const copy = try std.fmt.allocPrint(arena, "{s}.whole-{d}.a", .{ out, i });
+        const text = try Io.Dir.cwd().readFileAlloc(io, path.*, arena, .unlimited);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = copy, .data = try std.mem.concat(arena, u8, &.{ text, "\n" }) });
+        path.* = copy;
+    }
+    return whole;
 }
 
 /// The `zig ar` commands that write `out` from `inputs` in `format`: the
@@ -171,7 +184,9 @@ pub fn main(init: std.process.Init) !u8 {
     const format = formatOf(head[0..n]);
 
     Io.Dir.cwd().deleteFile(io, out.?) catch {};
-    const commands = try arCommands(arena, zig.?, format, out.?, try wholeInputs(arena, io, out.?, inputs.items));
+    const whole = try wholeInputs(arena, io, out.?, inputs.items);
+    defer for (whole, inputs.items) |path, given| if (!std.mem.eql(u8, path, given)) Io.Dir.cwd().deleteFile(io, path) catch {};
+    const commands = try arCommands(arena, zig.?, format, out.?, whole);
     for (commands) |argv| {
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore });
         const term = try child.wait(io);
