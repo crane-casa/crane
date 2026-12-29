@@ -1262,7 +1262,7 @@ pub fn uninstallAndWait(side: *BrowserSide) void {
 /// discards it later.
 pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession, leaves: ?*const std.atomic.Value(bool)) void {
     // Its process ends, and all that listened with it: nothing to wait for.
-    if (side.remote) |remote| return remote.end();
+    if (side.remote) |remote| return remote.leave();
     // Its thread runs on in its page, and has the record for as long as the process lives (`free` is after `uninstall`).
     defer if (side.host.leaveBehindIfStuck()) {
         _ = side.retain();

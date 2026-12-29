@@ -90,6 +90,8 @@ pub const BrowserHost = struct {
     stop_requested: bool = false,
     /// The process ends behind the Browser (`endsWithProcess`).
     leaves: std.atomic.Value(bool) = .init(false),
+    /// What is done then, set before `leaves` is (`leavesAnd`).
+    last: ?Last = null,
     /// The Browser crashed (Browser.crashed; GH #418): its thread told the
     /// listeners and ended it, and every command since is dropped
     /// (error.BrowserGone). Written once on the Browser's thread before its
@@ -1497,8 +1499,10 @@ pub const BrowserHost = struct {
         // The Browser's end answers the evaluations still pending
         // (failPendingEvaluations -> EvaluationWaiter.answered), which take
         // themselves off `evaluations`: the list outlives it.
-        if (self.leaves.load(.acquire)) b.leave() else b.deinit();
+        const has_left = self.leaves.load(.acquire);
+        if (has_left) b.leave() else b.deinit();
         self.evaluations.deinit(self.allocator);
+        if (has_left) if (self.last) |last| last.run(last.context);
     }
 
     const EndOf = enum(u8) { undecided, its_thread, left_behind };
@@ -1569,6 +1573,19 @@ pub const BrowserHost = struct {
     pub fn endsWithProcess(self: *BrowserHost) void {
         self.leaves.store(true, .release);
     }
+
+    /// `endsWithProcess` and `endPages` for a process that nobody but the Browser's thread ends: `last` is
+    /// the last that it does, once it has left. (Not where the Browser is stuck, whose process others end.)
+    pub fn leavesAnd(self: *BrowserHost, last: Last) void {
+        self.last = last;
+        self.endsWithProcess();
+        self.endPages();
+    }
+
+    pub const Last = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) void,
+    };
 
     /// Stop the script tab `tab` is running, if it is running one now -
     /// never another tab's (HTML 8.1.4.5 "abort a running script"; CDP's

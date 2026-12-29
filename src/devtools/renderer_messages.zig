@@ -221,6 +221,9 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any
+    /// more, what they put off until their end is done (Browser.leave), and the process ends itself (RemoteRenderer.leave).
+    leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
 

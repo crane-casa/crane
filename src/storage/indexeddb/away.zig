@@ -60,6 +60,9 @@ pub const Question = union(enum) {
     delete: Id,
     /// Answered once what `delete` began has been written.
     is_deleted: Id,
+    /// Whether a transaction has started, once all has been heard that was said before. Its
+    /// `News.started` comes before the answer.
+    has_started: Id,
     clear: []const u8,
     get: struct { transaction: Id, key: []const u8 },
     /// The first entries of `lower` <= key < `upper`, or the last ones, at most `most`.
@@ -424,6 +427,10 @@ pub const DatabaseChannel = struct {
 
     pub fn areClosed(self: *DatabaseChannel, entry: Id) bool {
         return self.askWhether(.{ .are_closed = entry }, true);
+    }
+
+    pub fn hasStarted(self: *DatabaseChannel, transaction: Id) bool {
+        return self.askWhether(.{ .has_started = transaction }, false);
     }
 
     pub fn clear(self: *DatabaseChannel, storage_key: StorageKey) void {
