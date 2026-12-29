@@ -492,14 +492,6 @@ pub const one_by_one = [_][]const u8{
     "nasm",
 };
 
-/// Whether a library that is compiled in this mode has its files in units (`inUnits`):
-/// a Debug build's. In an optimized one the functions of a unit are copied into each
-/// other, which makes another program of it, with 3.6 percent more code in the picture
-/// decoder. The program that ships is changed for its own sake or not at all.
-pub fn hasUnits(mode: std.builtin.OptimizeMode) bool {
-    return mode == .debug;
-}
-
 /// Has the C and C++ files of `library` compiled in units. A unit is a file that
 /// includes up to `unit_size` of them, in their order, and is compiled as one.
 ///
@@ -522,7 +514,6 @@ pub fn hasUnits(mode: std.builtin.OptimizeMode) bool {
 /// `check`: tools/c_units.zig, which is given the files. The lints have it.
 pub fn inUnits(library: *std.Build.Step.Compile, check: *std.Build.Step.Run, alone: []const []const u8) void {
     const module = library.root_module;
-    if (!hasUnits(module.optimize orelse .debug)) return;
     const b = module.owner;
     var others: std.ArrayList(std.Build.Module.AddCSourceFilesOptions) = .empty;
     var number: usize = 0;
@@ -1079,11 +1070,6 @@ test "the C libraries whose functions are pieces of their own to a link: an opti
 fn expectFiles(expected: []const []const u8, files: []const []const u8) !void {
     try testing.expectEqual(expected.len, files.len);
     for (expected, files) |want, file| try testing.expectEqualStrings(want, file);
-}
-
-test "the C files of a Debug build are compiled in units, and those of an optimized one each by itself" {
-    try testing.expect(hasUnits(.debug));
-    for ([_]std.builtin.OptimizeMode{ .safe, .fast, .small }) |mode| try testing.expect(!hasUnits(mode));
 }
 
 test "a library's C files are compiled in units, in their order, and those that cannot stand with others by themselves" {
