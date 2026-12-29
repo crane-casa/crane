@@ -97,6 +97,8 @@ fn faultOf(list: *const dl.List, width: u32, height: u32, comptime around: u32, 
     defer allocator.free(all);
     multiply(all);
     var worst: ?Fault = null;
+    // (Each sheet is rounded to whole numbers before it is put down, and a mode such as `hard-light` may make twice as much of that.)
+    const blends_twice = blendsTwice(list);
     for (0..height) |y| for (0..width) |x| {
         const own = mine[(y * width + x) * 4 ..][0..4].*;
         const i = ((y + around) * wide + x + around) * 4;
@@ -113,7 +115,7 @@ fn faultOf(list: *const dl.List, width: u32, height: u32, comptime around: u32, 
         }
         const sliver: u32 = if (own_spread > allowed.level) 2 * 255 / 40 else 0;
         // (What was an edge before it was blurred is one still, a softer one.)
-        const may = if (spread > allowed.level) allowed.edge else if (spread != 0 and list.tables.filters.len != 0) @max(sliver, 2 * allowed.level) else @max(sliver, allowed.level);
+        const may = if (spread > allowed.level) allowed.edge else if (blends_twice or spread != 0 and list.tables.filters.len != 0) @max(sliver, 2 * allowed.level) else @max(sliver, allowed.level);
         for (own, theirs) |a, b| {
             const off: u32 = @max(a, b) - @min(a, b);
             if (off <= may or (worst != null and off <= worst.?.off)) continue;
@@ -121,6 +123,26 @@ fn faultOf(list: *const dl.List, width: u32, height: u32, comptime around: u32, 
         }
     };
     return worst;
+}
+
+/// Whether a layer with a mode of its own is in another one that has one.
+fn blendsTwice(list: *const dl.List) bool {
+    var held: [64]bool = undefined;
+    var depth: usize = 0;
+    var blends: usize = 0;
+    for (list.commandsOf(list.main)) |command| {
+        if (command.op == .pop) {
+            depth -= 1;
+            blends -= @intFromBool(held[depth]);
+        } else if (command.op.holds()) {
+            const item = list.item(command);
+            held[depth] = item == .layer and item.layer.mode != .normal;
+            blends += @intFromBool(held[depth]);
+            depth += 1;
+            if (blends > 1) return true;
+        }
+    }
+    return false;
 }
 
 fn multiply(picture: []u8) void {
