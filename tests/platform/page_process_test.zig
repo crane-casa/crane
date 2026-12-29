@@ -293,16 +293,39 @@ test "a process that is copied gives one as it is by then, with a channel of its
     // The one that is copied ends when nobody asks any more, and gives none then.
     platform.pageChannelShutdown(process.copier);
     try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 5 }, platform.waitPageProcess(process.id));
-    try testing.expectError(error.Io, Copy.of(process.copier));
+    // (Nobody was asked, so nobody made one.)
+    try testing.expectError(error.NotFound, Copy.of(process.copier));
 }
 
-test "a process with a thread that it does not know of is not copied" {
+test "a process with a thread that it does not know of is not copied, and who asked hears that it is busy" {
     if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
     const process = try startCopied("busy");
     defer platform.pageChannelClose(process.channel);
     defer platform.pageChannelClose(process.copier);
-    try testing.expectError(error.OutOfMemory, Copy.of(process.copier));
+    try testing.expectError(error.Busy, Copy.of(process.copier));
     try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 6 }, platform.waitPageProcess(process.id));
+}
+
+/// Ends a process once it was asked for a copy: the word lies there, and it reads none (unix(7), SIOCOUTQ).
+fn endOnceAsked(process: platform.PageProcess) void {
+    const waiting: give_up.Deadline = .default();
+    var unread: c_int = 0;
+    while (unread == 0 and waiting.on("the word that asks for a copy")) _ = std.c.ioctl(@intCast(process.copier.handle), std.os.linux.T.IOCOUTQ, &unread);
+    platform.killPageProcess(process.id);
+}
+
+test "who asks a process for a copy that ends without a word hears whether it had read that, and may have made one" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    for ([_]struct { []const u8, anyerror }{ .{ "sleep", error.NotFound }, .{ "wordless", error.Io } }) |one| {
+        const process = try startCopied(one[0]);
+        defer platform.pageChannelClose(process.channel);
+        defer platform.pageChannelClose(process.copier);
+        const reads = one[1] == error.Io;
+        const ending: ?std.Thread = if (reads) null else try std.Thread.spawn(.{}, endOnceAsked, .{process});
+        defer if (ending) |thread| thread.join();
+        try testing.expectError(one[1], Copy.of(process.copier));
+        try testing.expectEqual(platform.PageProcessEnd{ .how = if (reads) .exited else .signaled, .code = if (reads) 4 else 9 }, platform.waitPageProcess(process.id));
+    }
 }
 
 test "a write that does not wait takes what there is room for" {
