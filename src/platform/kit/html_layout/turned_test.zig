@@ -776,3 +776,11 @@ test "a picture that says no size is 300 by 150 px of the page whichever way the
         .{ .what = "vertical-rl block none [height:50%;] position:absolute;", .page = "<div t=g style=\"position:relative;writing-mode:horizontal-tb;width:400px;height:360px;font-size:10px;line-height:1;text-orientation:sideways\"><div t=h style=\"writing-mode:vertical-rl;text-orientation:sideways;width:200px;height:100px;\"><svg t=a style=\"position:absolute;height:50%;\"></svg></div></div>", .browser = "g=0,0,400,360 | h=0,0,200,100 | a=-100,0,300,180" },
     });
 }
+
+test "an item that is held as wide as what is in it, and is as if it were empty, has its last line there, beside a grid whose lines go down (CSS Contain 2 3.2; GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "as if it were empty, from the right", .page = "<div t=g style=\"display:grid;writing-mode:vertical-rl;height:min-content;justify-items:last baseline;width:300px;align-content:start;font-size:10px;line-height:1\"><div t=a style=\"writing-mode:horizontal-tb;height:56px;contain:size;width:stretch;min-width:fit-content\">XX XXX XX XX</div><div t=b style=\"height:50px;width:10px\"></div></div>", .browser = "g=0,0,300,63 | a=300,0,0,56 | b=290,13,10,50" },
+        .{ .what = "as if it were empty, from the left", .page = "<div t=g style=\"display:grid;writing-mode:vertical-lr;height:min-content;justify-items:last baseline;width:300px;align-content:start;font-size:10px;line-height:1\"><div t=a style=\"writing-mode:horizontal-tb;height:56px;contain:size;width:stretch;min-width:fit-content\">XX XXX XX XX</div><div t=b style=\"height:50px;width:20px\"></div></div>", .browser = "g=0,0,300,63 | a=0,0,0,56 | b=0,13,20,50" },
+        .{ .what = "by its contents", .page = "<div t=g style=\"display:grid;writing-mode:vertical-rl;height:min-content;justify-items:last baseline;width:300px;align-content:start;font-size:10px;line-height:1\"><div t=a style=\"writing-mode:horizontal-tb;height:56px;width:stretch;min-width:fit-content\">XX XXX XX XX</div><div t=b style=\"height:50px;width:10px\"></div></div>", .browser = "g=0,0,300,73 | a=180,17,120,56 | b=170,0,10,50" },
+    });
+}

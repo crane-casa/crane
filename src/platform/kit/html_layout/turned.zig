@@ -326,7 +326,8 @@ pub noinline fn tableLine(ctx: *block.Context, index: Index, said: f64) Allocato
 fn heldByLines(ctx: *block.Context, index: Index, own: Index, line: f64, around: [2]?f64) Allocator.Error!f64 {
     const style = ctx.tree.get(index).style;
     if (!ctx.tree.turnOf(own).crosses or !block.isHeldHigh(style)) return line;
-    const wants = try wantedAround(ctx, index, own);
+    // (By its contents one that is as high as if it were empty is no higher than that: CSS Contain 2 3.2.)
+    const wants = if (style_mod.holdsHeight(style)) block.evenly(block.Midway.contained(ctx.tree, index, 0)) else try wantedAround(ctx, index, own);
     var out = line;
     for ([_]platform.LayoutLength{ style.max_height, style.min_height }, [_]bool{ true, false }) |length, is_most| {
         const said = switch (length.kind) {

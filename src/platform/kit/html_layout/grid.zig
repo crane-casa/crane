@@ -2737,6 +2737,9 @@ pub const Grid = struct {
             defer self.ctx.known = known;
             const height = item.asked_in orelse self.mostOf(item, 1);
             self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
+            // (Where a line is, is of the height, and says nothing of the width: `isByHeight` is of that.)
+            const by_height = tree.itemOf(item.box).?.widths_by_height;
+            defer tree.itemOf(item.box).?.widths_by_height = by_height;
             _ = try turned.widths(self.ctx, item.box, .{ .baseline = self.baselineAsked(item), .width = @max(0, item.own.max - around) });
         };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
