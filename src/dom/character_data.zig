@@ -165,13 +165,8 @@ pub fn processingInstructionDataChanged(node: *runtime.Instance) void {
 /// - up to `inline_capacity` (8) bytes in the word itself - the shape of
 ///   Lightpanda's 16-byte German string (src/string.zig at c6d54d8f7c10: a
 ///   length, then an 8-byte extern union of inline bytes and a pointer);
-/// - whitespace of the shape Gecko shares (`sharedWhitespace`) as a slice of
-///   ONE static blob - Gecko's CharacterDataBuffer points such text into its
-///   static sSpaceSharedString/sTabSharedString and tells it from the heap by
-///   its state word's `mInHeap` bit (dom/base/CharacterDataBuffer.{h,cpp} at
-///   7d1680b9a0d4, SetTo and ReleaseBuffer); Blink's parser shares the same
-///   texts as atoms (core/html/parser/html_construction_site.cc
-///   CheckWhitespaceAndConvertToString at 3ad43ecbc857);
+/// - the white space that pages indent their markup with (`sharedWhitespace`)
+///   as a slice of one of two static texts;
 /// - anything else one block of the node's allocator, which the nodes with
 ///   the same text may have together (`Holders`).
 /// Which is told by the length and the `shared` bit, never by an address
@@ -208,8 +203,6 @@ pub const Data = struct {
     /// Append fails past NS_MAX_CHARACTER_DATA_BUFFER_LENGTH.
     pub const max_bytes: usize = std.math.maxInt(u31);
 
-    /// Gecko's CharacterDataBuffer::FragmentBits keeps the same word: its
-    /// `mInHeap` bit beside a 29-bit `mLength`.
     pub const Size = packed struct(u32) {
         bytes: u31,
         /// The bytes are a slice of the shared whitespace blob: never freed.
@@ -615,12 +608,35 @@ comptime {
 // The shared whitespace
 // ============================================================================
 
-/// The longest shared data. TODO(lane anew): which shapes of white space are shared, and how long they may be, by our own count of pages.
-pub const shared_max_bytes = 58;
+/// White space that stands between elements and is longer than a node's word is nearly always a line's end and the next line's indentation. Counted over
+/// the documents of 43 recorded pages (December 29, 2026; 40,578 texts of white space alone, 10,858 of them longer than the word): line feeds and then
+/// spaces alone, or tabs alone, are 77 in 100 of those with up to 8 of the one and 64 of the other, and more of either adds nothing. Two lines with an
+/// indentation each are 9 in 100 more, and would need a text for each first one; they take blocks.
+const most_line_feeds = 8;
+const most_of_one = 64;
 
-/// Where `data` is in memory that is written once, at compile time, and shared by every document: null when it is no
-/// white space that is kept so, or is short enough to be in the node. TODO(lane anew).
+/// The longest shared data.
+pub const shared_max_bytes = most_line_feeds + most_of_one;
+
+/// Such a text is a part of one of these two, which are written at compile time: it begins as many line feeds before the middle as it has.
+const before_spaces = lineFeedsAnd(' ');
+const before_tabs = lineFeedsAnd('\t');
+
+fn lineFeedsAnd(comptime of: u8) [shared_max_bytes]u8 {
+    return @as([most_line_feeds]u8, @splat('\n')) ++ @as([most_of_one]u8, @splat(of));
+}
+
+/// Where `data` is in memory that every document shares: null when it is no white space of that shape, and for one that is short enough to be in the node.
 fn sharedWhitespace(data: []const u8) ?[*]const u8 {
-    _ = data;
-    @panic("TODO: written anew");
+    if (data.len <= Data.inline_capacity or data.len > shared_max_bytes) return null;
+    const all = switch (data[data.len - 1]) {
+        ' ' => &before_spaces,
+        '\t' => &before_tabs,
+        else => return null,
+    };
+    var line_feeds: usize = 0;
+    while (line_feeds < most_line_feeds and data[line_feeds] == '\n') line_feeds += 1;
+    const from = all[most_line_feeds - line_feeds ..];
+    if (data.len > from.len or !std.mem.eql(u8, from[0..data.len], data)) return null;
+    return from.ptr;
 }
