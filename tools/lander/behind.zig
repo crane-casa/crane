@@ -553,6 +553,44 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
 }
 
+test "what somebody landed by hand is not taken out by a program, and that is said once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    try d.world.change("batch", "main", "src/b.zig", "2", 8);
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.world.repository.do(&.{ "merge", "-q", "--no-ff", "-m", "Merge lane/batch (Refs #8): ten changes, joined", d.world.candidates.getLast().commit });
+    const landed = try d.at("main");
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = try Trial.log(arena, "src/b.zig") }});
+    try t.work(arena);
+    try testing.expectEqualStrings(landed, try d.at("main"));
+    try testing.expectEqualStrings("stuck\npassed\n", try d.told());
+    const said = (try d.lander.journal(arena))[0].text;
+    try testing.expect(std.mem.find(u8, said, "web behind main: it fails with batch, which the lander did not land: ") != null);
+}
+
+test "a landing of text alone asks nothing behind main" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    try d.handIn("words", "main", "docs/x.md", "1", 7);
+    try d.handIn("list", "main", "tools/wpt_loss_dispositions.txt", "1", 8);
+    try t.work(arena);
+    try testing.expectEqual(1, d.fake.started.items.len);
+    try testing.expectEqualStrings("tests", d.fake.started.items[0].name);
+    try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+}
+
 test "a revert that does not pass itself is the integrator's to look at, and after an hour main goes back" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

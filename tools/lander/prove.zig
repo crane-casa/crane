@@ -47,6 +47,8 @@ pub const Options = struct {
     tests: []const []const u8 = &.{},
     /// What it is compared with, where that is not main.
     base: ?[]const u8 = null,
+    /// Only text: no job, and it lands with the next round.
+    rides: bool = false,
 };
 
 // What a change needs, from its files alone.
@@ -456,6 +458,8 @@ pub const Paper = struct {
     base: ?[]const u8 = null,
     /// It takes another change out of main again.
     takes_out: bool = false,
+    /// It lands with the next round, and begins none by itself.
+    rides: bool = false,
 };
 
 /// The change's paper, and its branch, by which whoever lands it finds it.
@@ -749,6 +753,33 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     try lane.expectSaid("not clean:\nA  src/csp/b.zig");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqual(null, try git.commit(arena, "ready/x"));
+}
+
+test "text and the lists of the web tests can ride with the next round, without a job of their own; code cannot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+    defer fake.deinit();
+    const message = try lane.message();
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .rides = true, .no_red = "x", .message = message }));
+    try lane.expectSaid("src/csp/a.zig is no text");
+    try lane.repository.do(&.{ "switch", "-q", "main" });
+    try lane.repository.do(&.{ "switch", "-q", "-c", "lane/list" });
+    try lane.write("tools/wpt_generation_hosts.txt", "a line\n");
+    const tip = try lane.repository.commit("a line", 1_700_000_400);
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .rides = true }));
+    try lane.expectSaid("--rides hands in: it needs --message=");
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .rides = true, .message = message }));
+    try lane.expectSaid("lands with the next round");
+    try testing.expectEqual(0, fake.started.items.len);
+    try testing.expectEqualStrings(tip, (try lane.repository.git.commit(arena, "ready/list")).?);
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ lane.settings.ready, "list.json" }), arena, .unlimited);
+    try testing.expect((try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).rides);
 }
 
 test "a test that stands beside the code in src/ is repeated and seen to fail as one below tests/ is" {
