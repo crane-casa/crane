@@ -50,10 +50,13 @@ pub const Facts = struct {
             .has_colours = has_colours,
         };
         if (self.characters.data.len == 0 or self.metrics == 0) return null;
+        self.linesOf(hhea, 4);
         if (files.tableOf(data, face, "post")) |post| {
             self.is_fixed = (bytes.u32At(post, 12) catch 0) != 0;
         } else |_| {}
         const os2 = files.tableOf(data, face, "OS/2") catch return self;
+        // fsSelection bit 7, "USE_TYPO_METRICS".
+        if ((bytes.u16At(os2, 62) catch 0) & 1 << 7 != 0 or self.ascent == 0 and self.descent == 0) self.linesOf(os2, 68);
         const weight = bytes.u16At(os2, 4) catch return self;
         if (weight >= 1 and weight <= 1000) self.weight = weight;
         self.has_serifs = hasSerifs(os2) catch false;
@@ -63,6 +66,13 @@ pub const Facts = struct {
         const pages = if ((bytes.u16At(os2, 0) catch 0) == 0) 0 else bytes.u32At(os2, 78) catch 0;
         self.written = .{ .japan = pages & 1 << 17 != 0, .china = pages & 1 << 18 != 0, .korea = pages & (1 << 19 | 1 << 21) != 0, .taiwan = pages & 1 << 20 != 0 };
         return self;
+    }
+
+    /// Of three numbers in a row in `table`: how far up, down (negative) and between.
+    fn linesOf(self: *Facts, table: []const u8, at: usize) void {
+        var own: [3]f32 = undefined;
+        for (&own, 0..) |*number, i| number.* = @as(f32, @floatFromInt(@as(i16, @bitCast(bytes.u16At(table, at + 2 * i) catch return)))) / @as(f32, @floatFromInt(self.units_per_em));
+        self.ascent, self.descent, self.line_gap = .{ own[0], -own[1], @max(0, own[2]) };
     }
 
     /// `OS/2` panose, of a Latin text its second number; and where that says nothing, sFamilyClass.

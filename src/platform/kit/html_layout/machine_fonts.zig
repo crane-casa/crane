@@ -9,6 +9,7 @@ const std = @import("std");
 const glyphs = @import("glyphs");
 const builtin = @import("builtin");
 const emoji = @import("emoji.zig");
+const font_advances = @import("font_advances.zig");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 
@@ -17,25 +18,50 @@ const is_there = platform.capabilities.font_fallback != .unsupported;
 /// (A test brings its own: `of_test`.)
 const asks = is_there or builtin.is_test;
 
-/// The answers for one kind of text: `rows[plane][page][character]`, in 1/2048 em.
-const Table = struct {
-    planes: [17]std.atomic.Value(?*Plane) = @splat(.init(null)),
+/// The answers for one kind of text, by the plane, the page and the character.
+fn Table(comptime Answer: type) type {
+    return struct {
+        planes: [17]std.atomic.Value(?*Plane) = @splat(.init(null)),
 
-    const Plane = [256]std.atomic.Value(?*Page);
-    const Page = [256]std.atomic.Value(u16);
+        const Plane = [256]std.atomic.Value(?*Page);
+        const Page = [256]std.atomic.Value(Answer);
 
-    /// Nobody asked yet, and no font has it.
-    const unasked = 0xFFFF;
-    const nobody = 0xFFFE;
-};
+        /// Nobody asked yet, and no font has it.
+        const unasked = std.math.maxInt(Answer);
+        const nobody = unasked - 1;
+
+        /// Null without memory for the table.
+        fn entryOf(self: *@This(), character: u21) ?*std.atomic.Value(Answer) {
+            const plane = made(Plane, &self.planes[character >> 16], .init(null)) orelse return null;
+            const page = made(Page, &plane[character >> 8 & 0xFF], .init(unasked)) orelse return null;
+            return &page[character & 0xFF];
+        }
+
+        fn forget(self: *@This()) void {
+            const allocator = std.heap.c_allocator;
+            for (&self.planes) |*place| if (place.swap(null, .acquire)) |plane| {
+                for (plane) |*page| if (page.load(.acquire)) |own| allocator.destroy(own);
+                allocator.destroy(plane);
+            };
+        }
+    };
+}
+
+/// How wide, in 1/2048 em; and which of `Machine.lines`.
+const Widths = Table(u16);
+const Whose = Table(u8);
 
 /// All that is known of them.
 const Machine = struct {
     /// What they answered: each entry is written once, by whoever asks first, with what anybody would write.
-    tables: [pictures + 1]Table = @splat(.{}),
+    tables: [pictures + 1]Widths = @splat(.{}),
+    /// Whose lines a line with the character has room for, by the same kinds, and those fonts: each has its place for as long as the process runs.
+    whose: [pictures + 1]Whose = @splat(.{}),
+    lines: [Whose.nobody]std.atomic.Value(?*Lines) = @splat(.init(null)),
+    line_count: usize = 0,
     /// How much wider the letters of Arabic, Syriac and N'Ko are where they are joined, by the kinds of `tables` and by `probes`: made once, by whoever meets one first.
     joins: [4][probes.len]std.atomic.Value(?*glyphs.joining.Widths) = @splat(@splat(.init(null))),
-    /// Of the two that come.
+    /// Of what comes, and of a new place among `lines`.
     mutex: std.Io.Mutex = .init,
     /// The fonts that something was asked of beside how wide a letter is, open: there are as many as kinds of texts, and they stay as long as the process.
     fonts: std.ArrayList(*Shaped) = .empty,
@@ -58,18 +84,21 @@ const Joined = std.AutoHashMapUnmanaged(u64, i32);
 /// A letter of each script that no font of it is without: which font has all of them.
 const probes = [_]u21{ 0x628, 0x712, 0x7CC };
 
+/// A font of the machine as far as a line is concerned: how high it is, and nothing of its letters.
+const Lines = struct { key: u64, which: u32, face: Face };
+
 const Shaped = struct { key: u64, which: u32, font: glyphs.Font, forms: glyphs.joining.Forms };
 
 /// How wide `character` is in the font of the machine that a text in `face`, a built-in one without it, has for it, in 1/2048 em; null where there is none.
 pub fn unitsOf(face: *const Face, character: u21) ?u16 {
     if (!asks) return null;
-    const table = &machine.tables[@as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs)];
-    const entry = entryOf(table, character) orelse return ask(face, character);
+    const table = &machine.tables[kindOf(face)];
+    const entry = table.entryOf(character) orelse return ask(face, character);
     const known = entry.load(.monotonic);
-    if (known == Table.nobody) return null;
-    if (known != Table.unasked) return known;
+    if (known == Widths.nobody) return null;
+    if (known != Widths.unasked) return known;
     const found = ask(face, character);
-    entry.store(found orelse Table.nobody, .monotonic);
+    entry.store(found orelse Widths.nobody, .monotonic);
     return found;
 }
 
@@ -82,12 +111,12 @@ noinline fn ask(face: *const Face, character: u21) ?u16 {
 /// How wide `character`, an emoji, is as a picture in the font of the machine that has those; null where there is none.
 pub noinline fn unitsOfPicture(character: u21) ?u16 {
     if (!asks) return null;
-    const entry = entryOf(&machine.tables[pictures], character) orelse return askPicture(character);
+    const entry = machine.tables[pictures].entryOf(character) orelse return askPicture(character);
     const known = entry.load(.monotonic);
-    if (known == Table.nobody) return null;
-    if (known != Table.unasked) return known;
+    if (known == Widths.nobody) return null;
+    if (known != Widths.unasked) return known;
     const found = askPicture(character);
-    entry.store(found orelse Table.nobody, .monotonic);
+    entry.store(found orelse Widths.nobody, .monotonic);
     return found;
 }
 
@@ -97,7 +126,79 @@ fn askPicture(character: u21) ?u16 {
 }
 
 fn unitsIn(advance: f32) u16 {
-    return @intFromFloat(std.math.clamp(@round(advance * text_metrics.units_per_em), 0, Table.nobody - 1));
+    return @intFromFloat(std.math.clamp(@round(advance * text_metrics.units_per_em), 0, Widths.nobody - 1));
+}
+
+/// Whether a text in `face`, a built-in one, asks the machine for `character`.
+pub fn isAskedFor(face: *const Face, character: u21) bool {
+    if (!asks or character <= 0xFF or face.square) return false;
+    if (emoji.isPictureAlone(character)) return true;
+    return !text_metrics.isZeroWidth(character) and font_advances.of(face.past, face.instead, character) == null;
+}
+
+/// The machine's fonts that `text`, in `face`, has letters of, each once, into `out`: a line with it is as high as theirs too where nothing says how high (`line-height: normal`; CSS 2 10.8.1).
+/// (APPROXIMATION: the font that has a text's ideographs goes by its language, which nobody says here: they are as high as those of a text that has none.)
+pub noinline fn othersIn(face: *const Face, text: []const u8, out: *[4]*const Face) []const *const Face {
+    if (!asks) return &.{};
+    var count: usize = 0;
+    var at: usize = 0;
+    while (at < text.len) {
+        if (text[at] < 0x80) {
+            at += 1;
+            continue;
+        }
+        const character = text_metrics.decoded(text, &at);
+        if (!isAskedFor(face, character)) continue;
+        const its = linesOf(face, character) orelse continue;
+        if (its.ascent <= face.ascent and its.descent <= face.descent and its.line_gap <= face.line_gap) continue;
+        if (std.mem.indexOfScalar(*const Face, out[0..count], its) != null) continue;
+        out[count] = its;
+        count += 1;
+        if (count == out.len) break;
+    }
+    return out[0..count];
+}
+
+/// The font of the machine that has `character` for a text in `face`; null where there is none.
+pub fn linesOf(face: *const Face, character: u21) ?*const Face {
+    const is_picture = emoji.isPictureAlone(character);
+    // A font with one ideograph has those of its page, and one with one kana has all.
+    const one: u21 = switch (character) {
+        0x3040...0x30FF => 0x3042,
+        0x2E80...0x303F, 0x3100...0xA4CF => 0x4E00,
+        else => character,
+    };
+    const table = &machine.whose[if (is_picture) pictures else kindOf(face)];
+    const entry = table.entryOf(one) orelse return null;
+    var known = entry.load(.monotonic);
+    if (known == Whose.unasked) {
+        known = askWhose(if (is_picture) .{ .character = one, .in_colours = true } else requestOf(face, one));
+        entry.store(known, .monotonic);
+    }
+    return if (known == Whose.nobody) null else &machine.lines[known].load(.acquire).?.face;
+}
+
+noinline fn askWhose(request: platform.FallbackRequest) u8 {
+    var font: platform.FallbackFont = .{};
+    if (!find(&request, &font)) return Whose.nobody;
+    std.Io.Threaded.mutexLockUncancelable(&machine.mutex);
+    defer std.Io.Threaded.mutexUnlock(&machine.mutex);
+    for (machine.lines[0..machine.line_count], 0..) |*place, i| {
+        const own = place.load(.monotonic).?;
+        if (own.key == font.key and own.which == font.which) return @intCast(i);
+    }
+    // (No page has letters of more fonts than there are places.)
+    if (machine.line_count == machine.lines.len) return Whose.nobody;
+    const own = std.heap.c_allocator.create(Lines) catch return Whose.nobody;
+    own.* = .{ .key = font.key, .which = font.which, .face = .ofLines(font.ascent, font.descent, font.line_gap) };
+    machine.lines[machine.line_count].store(own, .release);
+    machine.line_count += 1;
+    return @intCast(machine.line_count - 1);
+}
+
+/// Which of the four kinds of texts one in `face` is.
+fn kindOf(face: *const Face) usize {
+    return @as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs);
 }
 
 /// How wide the one letter is that this font has for `all`, the characters of an emoji (emoji.zig); null where it has none for them.
@@ -125,7 +226,7 @@ pub noinline fn joined(face: *const Face, is_joined: bool, before: u21, after: u
         0x7C0...0x7FF => 2,
         else => 0,
     };
-    const place = &machine.joins[@as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs)][which];
+    const place = &machine.joins[kindOf(face)][which];
     const widths = place.load(.acquire) orelse widths: {
         const allocator = std.heap.c_allocator;
         const own = allocator.create(glyphs.joining.Widths) catch return 0;
@@ -182,13 +283,6 @@ pub fn find(request: *const platform.FallbackRequest, out: *platform.FallbackFon
 /// What is asked for a character of a text in `face`.
 pub fn requestOf(face: *const Face, character: u21) platform.FallbackRequest {
     return .{ .character = character, .weight = if (face.is_bold) 700 else 400, .has_serifs = face.has_serifs };
-}
-
-/// Null without memory for the table.
-fn entryOf(table: *Table, character: u21) ?*std.atomic.Value(u16) {
-    const plane = made(Table.Plane, &table.planes[character >> 16], .init(null)) orelse return null;
-    const page = made(Table.Page, &plane[character >> 8 & 0xFF], .init(Table.unasked)) orelse return null;
-    return &page[character & 0xFF];
 }
 
 /// What `place` points to, made by the first who asks. (It stays as long as the process.)
@@ -264,10 +358,10 @@ fn made(comptime T: type, place: *std.atomic.Value(?*T), empty: @typeInfo(T).arr
 /// For a test with fonts of its own (`of_test`): nothing was asked. No other thread measures a text.
 fn forget() void {
     const allocator = std.heap.c_allocator;
-    for (&machine.tables) |*table| for (&table.planes) |*place| if (place.swap(null, .acquire)) |plane| {
-        for (plane) |*page| if (page.load(.acquire)) |own| allocator.destroy(own);
-        allocator.destroy(plane);
-    };
+    for (&machine.tables) |*table| table.forget();
+    for (&machine.whose) |*table| table.forget();
+    for (&machine.lines) |*place| if (place.swap(null, .acquire)) |own| allocator.destroy(own);
+    machine.line_count = 0;
     for (&machine.joins) |*of_kind| for (of_kind) |*place| if (place.swap(null, .acquire)) |own| allocator.destroy(own);
     for (machine.fonts.items) |own| {
         own.forms.deinit(allocator);
