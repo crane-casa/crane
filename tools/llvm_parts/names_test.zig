@@ -568,3 +568,37 @@ test "what stands in a function that the program does not have has the number of
     try testing.expect(said);
     try testing.expect(!std.mem.allEqual(u8, digits, '0'));
 }
+
+test "what stands in a function is called the same whether the function is the one of before or made anew" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // From nothing: two instances of a generic function, each with a structure's function in it.
+    const fresh = [_]Function{
+        .{ .name = "main.visit__func_500", .adds = 3, .calls = 2 },
+        .{ .name = "main.visit__func_501", .adds = 4, .calls = 3 },
+        .{ .name = "main.visit__func_500.Walk.each", .adds = 1 },
+        .{ .name = "main.visit__func_501.Walk.each", .adds = 2 },
+        .{ .name = "main.says", .says = "visit__func_500.Walk" },
+    };
+    // And from a compiler that stayed: both were made anew, and what stands in them was not.
+    const stayed = [_]Function{
+        .{ .name = "main.visit__func_710", .adds = 3, .calls = 2 },
+        .{ .name = "main.visit__func_720", .adds = 4, .calls = 3 },
+        .{ .name = "main.visit__func_900.Walk.each", .adds = 1 },
+        .{ .name = "main.visit__func_400.Walk.each", .adds = 2 },
+        .{ .name = "main.says", .says = "visit__func_900.Walk" },
+        .{ .name = "main.visit__func_900", .calls = 2, .left = true },
+        .{ .name = "main.visit__func_400", .calls = 3, .left = true },
+    };
+    for ([_]u32{ 1, 8 }) |parts| {
+        const one: Made = try .of(arena, &fresh, 100, parts);
+        const other: Made = try .of(arena, &stayed, 100, parts);
+        for (one.parts, other.parts) |a, b| try testing.expectEqualSlices(u8, a.text, b.text);
+    }
+    // Another code of the function is no other name for what stands in it.
+    var changed = fresh;
+    changed[0].adds = 30;
+    const before = try walksOf(arena, &fresh);
+    for (before, try walksOf(arena, &changed)) |a, b| try testing.expectEqualStrings(a, b);
+}
