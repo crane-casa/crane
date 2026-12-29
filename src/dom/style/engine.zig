@@ -4062,6 +4062,27 @@ pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldS
     return held_style.hold(element.ctx, style);
 }
 
+/// `computedStyle` for native code that asks for one element's again and again: a canvas whose every text goes by its direction, a frame's element that its
+/// document asks at each read. As `scriptStyle`, but of any element.
+pub fn repeatedStyle(element: *runtime.Instance) Error!?HeldStyle {
+    if (try provenStyle(element)) |style| return held_style.hold(element.ctx, style);
+    return computedStyle(element, null);
+}
+
+/// The color scheme that the element whose frame shows `window` is shown in; null for a window in no frame, and for an element without a style. Asked once in
+/// a read (dom.frame_reads).
+pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
+    const container = navigable_container.of(window) orelse return null;
+    const read: frame_reads.Read = .begin(window);
+    defer read.end();
+    if (read.scheme()) |known| return known;
+    const held = (try repeatedStyle(container)) orelse return null;
+    defer held.release();
+    const scheme: frame_reads.Scheme = if (held.style.flags.used_color_scheme == .dark) .dark else .light;
+    read.keepScheme(scheme);
+    return scheme;
+}
+
 /// The names of the custom properties `style`, a computed style of `element`
 /// or of a pseudo-element of it, has a value for: what CSSOM 7.2 lists after
 /// every longhand, in code-point order. Its document keeps the list until
@@ -4667,16 +4688,24 @@ pub const WalkedStyles = struct {
 };
 
 /// Whether the frame showing `window` still has a container that is being
-/// rendered (`hasComputedStyle`), and the viewport `active` - its document's
+/// rendered (`hasComputedStyle`), and the viewport and the color scheme `active` - its document's
 /// active sheets - were chosen with: what a style read of its document reads
-/// of its parent. Both are asked, not kept; the container's own style read
-/// is usually proven in its turn.
+/// of its parent. All are asked, not kept; the container's own style read
+/// is usually proven in its turn. (Where a client has the tab emulate forced colors their
+/// theme says the scheme: one that is not the container's makes no proof.)
 fn frameHolds(window: *runtime.Instance, element: *runtime.Instance, active: *const Active) Error!bool {
     const container = navigable_container.of(window) orelse return false;
-    if (container == element or !try frameRendered(window, .boxed)) return false;
+    if (container == element) return false;
+    const read: frame_reads.Read = .begin(window);
+    defer read.end();
+    if (!try frameRendered(window, .boxed)) return false;
     const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return false);
     const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return false);
-    return active.media.width == width and active.media.height == height;
+    if (active.media.width != width or active.media.height != height) return false;
+    return switch (try frameScheme(window) orelse return false) {
+        .light => active.media.prefers_color_scheme == .light,
+        .dark => active.media.prefers_color_scheme == .dark,
+    };
 }
 
 /// Debug builds: `style`, `provenRead`'s answer for `element`, is what a
