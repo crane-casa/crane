@@ -41,3 +41,30 @@ fn listsCome() !void {
 test "a list that comes to a page with pictures is not gone over again for post-connection steps that none of it has" {
     try helpers.onFreshThread(listsCome);
 }
+
+/// What a list of a hundred rows moves of its document's tree version when it comes to an element with nothing in it.
+fn rowsMoveOnce() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\globalThis.list = document.body.appendChild(document.createElement('ul'));
+        \\globalThis.rows = '<li><b class="view">x</b></li>'.repeat(100);
+        \\list.innerHTML = rows; list.textContent = '';
+    );
+    const document = page.browser.current_context.?.document_instance.?;
+    const before = dom.refcount.treeVersion(document).?;
+    try page.run("list.innerHTML = rows;");
+    const moves = dom.refcount.treeVersion(document).? - before;
+    errdefer std.debug.print("{d} moves\n", .{moves});
+    // Each row comes, and the parser's own fragment says nothing of its going.
+    try testing.expect(moves >= 100 and moves < 110);
+    try page.run(
+        \\const all = [...list.childNodes];
+        \\if (all.length !== 100 || !all.every((row, i) => row.parentNode === list && row.isConnected && row.previousSibling === (all[i - 1] ?? null) && row.nextSibling === (all[i + 1] ?? null))) throw new Error('the rows are not in their places');
+        \\if (list.innerHTML !== rows) throw new Error('they are others');
+    );
+}
+
+test "the rows of a list go from the parser's fragment to the list, and are nowhere in between" {
+    try helpers.onFreshThread(rowsMoveOnce);
+}
