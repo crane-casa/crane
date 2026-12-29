@@ -23,9 +23,16 @@ const ShadowIncludingWalk = @import("../tree_helpers.zig").ShadowIncludingWalk;
 /// Once settled, the owner keeps the promise through a collector-traced
 /// edge. Pending reactions that reach the owner can retain it until its
 /// realm ends; a traced-capability engine operation is a recorded follow-up.
+///
+/// Nobody can tell a promise that is made when it is first read, as far as its owner
+/// is by then, from one that was made with its owner. So it is made then: of most
+/// owners nobody asks for it, and a page without a script has no context to make
+/// it in (GitHub #1981).
 pub const OwnerPromise = struct {
     capability: ?engine.PromiseCapability = null,
+    /// There is a promise.
     initialized: bool = false,
+    /// It is fulfilled, or will be as it is made.
     fulfilled: bool = false,
     slot: engine.TracedSlot,
 
@@ -39,6 +46,18 @@ pub const OwnerPromise = struct {
         try self.ensure(owner);
         if (self.capability) |capability| return engine.retainValue(owner.ctx, capability.promiseValue().?);
         return engine.tracedValue(owner, self.slot) orelse error.InvalidStateError;
+    }
+
+    /// `get` of a promise that its owner itself fulfills, with itself (`fulfill`).
+    pub fn getOwn(self: *OwnerPromise, owner: *runtime.Instance) !engine.Owned {
+        if (!self.initialized and self.fulfilled) try self.settle(owner, .{ .instance = owner }, false);
+        return self.get(owner);
+    }
+
+    /// Fulfill it with its owner: now, or as it is made (`getOwn`).
+    pub fn fulfill(self: *OwnerPromise, owner: *runtime.Instance) !void {
+        if (self.initialized) return self.settle(owner, .{ .instance = owner }, false);
+        self.fulfilled = true;
     }
 
     pub fn settle(self: *OwnerPromise, owner: *runtime.Instance, value: runtime.JSValue, rejected: bool) !void {
@@ -3613,7 +3632,6 @@ pub const Set = struct {
             if (self.ready.fulfilled) {
                 self.ready.deinit(self.owner, true);
                 self.ready = .{ .slot = .{ .name = "FontFaceSet:ready" } };
-                self.ready.ensure(self.owner) catch {};
             }
             self.queueEvent(.loading);
         }
@@ -3695,7 +3713,7 @@ pub const Set = struct {
         self.environment_pending = false;
         const was_loading = self.status == .loading;
         self.status = .loaded;
-        self.ready.settle(self.owner, .{ .instance = self.owner }, false) catch return;
+        self.ready.fulfill(self.owner) catch return;
         if (was_loading) self.queueEvent(.done);
     }
     fn queueEvent(self: *Set, kind: EventTask.Kind) void {
@@ -3763,6 +3781,9 @@ pub const Set = struct {
         }
     };
     fn fire(self: *Set, name: []const u8, candidates: []const InstanceLink) void {
+        // Nobody listens in a realm that waits for its context: a set of fonts has no
+        // handlers in the markup.
+        if (self.realm.waitsForEngine()) return;
         var members: std.ArrayList(*runtime.Instance) = .empty;
         defer members.deinit(self.allocator);
         for (candidates) |face| if (face.isLive() and self.indexOf(face.instance) != null) {

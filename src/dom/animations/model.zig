@@ -849,7 +849,8 @@ pub const Animation = struct {
     pub fn tellFinishedState(self: *Animation, current_finished_state: bool, synchronously_notify: bool) void {
         // 5.
         if (current_finished_state and !self.finished.isResolved()) {
-            if (synchronously_notify) {
+            // (And where no script is, which alone could tell the microtask from now: it would have a context made for a page that has none.)
+            if (synchronously_notify or self.instance.ctx.waitsForEngine()) {
                 // 5.2: cancel a queued microtask and notify now.
                 self.finish_serial +%= 1;
                 self.finish_queued = false;
