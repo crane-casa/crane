@@ -23,8 +23,8 @@
 //!   no identity. It holds `entry_count` short Strings alive, no more, until its agent's end or memory pressure.
 //!
 //! `Results` is direct-mapped: a new String takes its slot. An argument's String has two that it may be in (`Arguments.slotFor`), and takes one -
-//! for a direct member, the second time it is passed (`Arguments.asked`, `Arguments.once`). `longest` covers names, ids, tokens and enumeration
-//! values, not text.
+//! for a direct member, the second time it is passed (`Arguments.asked`, `Arguments.once`). The one that is asked for often gets the first of its
+//! two (`Arguments.foundBeside`). `longest` covers names, ids, tokens and enumeration values, not text.
 //!
 //! What a page reads again and again is longer too: its own address, a base URL, a list of utility classes. A result of up to
 //! `longest_long` bytes that was asked for twice has its String in a table of its own, `LongResults`, which an agent makes at the
@@ -120,7 +120,7 @@ pub const StringCaches = struct {
     pub fn letGoOfForgotten(self: *StringCaches) void {
         if (self.keeper.held == 0) return;
         const arguments = &self.arguments;
-        for (&arguments.short, 0..) |*one, slot| if (!arguments.names(@intCast(slot), &one.text)) dom.character_data.letGoOfBlock(&one.text);
+        for (&arguments.short, 0..) |*one, place| if (!arguments.names(arguments.placeOf(@intCast(place)), &one.text)) dom.character_data.letGoOfBlock(&one.text);
         if (arguments.long) |long| for (&long.texts, long.slots) |*one, slot| {
             if (slot == null or !arguments.names(slot.?, &one.text)) dom.character_data.letGoOfBlock(&one.text);
         };
@@ -161,7 +161,7 @@ noinline fn make(isolate: *Isolate) ?*StringCaches {
 pub const Arguments = struct {
     /// What the collector's prologue empties.
     keys: ffi.ArgumentKeys = .{},
-    /// Where the text of each slot's String is, once it has one: `short`'s place of the slot, or a place of `long`'s.
+    /// Where the text of each slot's String is, once it has one: `short`'s place of the slot (`placeOf`), or a place of `long`'s.
     texts: [entry_count]*CallText = undefined,
     short: [entry_count]ShortText = undefined,
     /// The texts longer than `longest`: none before the first.
@@ -181,6 +181,10 @@ pub const Arguments = struct {
     asked: [entry_count / 2]u64 = @splat(0),
     /// Of each pair of slots, which one's text was written last, the even one or the odd: the next one takes the other's place.
     last: [entry_count / 2]u1 = @splat(0),
+    /// Of each pair, how often a text was found in the second of its String's two slots since the two texts changed places last (`foundBeside`).
+    beside_hits: [entry_count / 2]u8 = @splat(0),
+    /// Of each pair, whether each of the two slots has the other's place of `short` (`placeOf`).
+    changed: [entry_count / 2]u1 = @splat(0),
 
     const ShortText = CallText.Kept(longest);
 
@@ -193,15 +197,47 @@ pub const Arguments = struct {
         return @truncate((key >> 2) ^ (key >> 10));
     }
 
+    /// Which place of `short` is this slot's, and which slot's this place is.
+    fn placeOf(self: *const Arguments, slot: Index) callconv(hot) Index {
+        return slot ^ self.changed[slot >> 1];
+    }
+
     /// The other slot that the text of a String of this first slot may be in: asked where the first has another's, out of line.
     pub inline fn beside(slot: Index) Index {
         return slot ^ 1;
     }
 
     /// The text of the String at `key`, when `first`, its first slot, has not got it and the other has.
-    inline fn textBeside(self: *const Arguments, key: u32, first: Index) ?*CallText {
+    inline fn textBeside(self: *Arguments, key: u32, first: Index) ?*CallText {
+        return if (self.keys.keys[beside(first)] == key) self.foundBeside(first) else null;
+    }
+
+    /// How often a text is found in the second slot until it gets the first.
+    const often = 32;
+
+    /// The text in the second slot of a String whose first one is `first`: found there `often` times, it changes places with the first one's.
+    ///
+    /// Which String has the first of the two is where the heap has put them, and who came first. A String that a page passed at its start had it for
+    /// good, and one that the page passes in every loop was asked for out of line: 33 instructions more of 424 for a `getAttribute`, in one build of
+    /// Crane and not in the next, whose heap had one name more (GitHub #2221). Two of one first slot that are passed in turn change places every 32nd
+    /// time, which is less than an instruction for each call.
+    noinline fn foundBeside(self: *Arguments, first: Index) *CallText {
         const slot = beside(first);
-        return if (self.keys.keys[slot] == key) self.texts[slot] else null;
+        const pair = first >> 1;
+        const text = self.texts[slot];
+        self.beside_hits[pair] += 1;
+        if (self.beside_hits[pair] < often) return text;
+        self.beside_hits[pair] = 0;
+        // A long text's place says in which slot it is.
+        if (self.long) |long| for ([2]Index{ first, slot }) |one| if (self.keys.keys[one] != 0 and self.texts[one].len > longest) {
+            long.slots[long.placeOf(self.texts[one])] = beside(one);
+        };
+        std.mem.swap(u32, &self.keys.keys[first], &self.keys.keys[slot]);
+        self.texts[slot] = self.texts[first];
+        self.texts[first] = text;
+        self.last[pair] ^= 1;
+        self.changed[pair] ^= 1;
+        return text;
     }
 
     /// Whether the String at `key`, which has no slot and whose first one is `first`, was asked for a short while ago (`noteAsked`).
@@ -234,7 +270,7 @@ pub const Arguments = struct {
     /// Keep `text`'s first `length` bytes as the text of the String at `key` now.
     fn keepAs(self: *Arguments, key: u32, text: *const [longest]u8, length: usize) *CallText {
         const slot = self.slotFor(slotOf(key));
-        const kept = &self.short[slot];
+        const kept = &self.short[self.placeOf(slot)];
         dom.character_data.letGoOfBlock(&kept.text);
         kept.room = text.*;
         kept.text = .about(kept.room[0..length]);
@@ -284,7 +320,7 @@ pub const Arguments = struct {
         if (once) |one| if (!self.askedBefore(key, first)) return .{ .one = one, .slot = null };
         const slot = self.slotFor(first);
         self.keys.keys[slot] = 0;
-        const own = &self.short[slot];
+        const own = &self.short[self.placeOf(slot)];
         dom.character_data.letGoOfBlock(&own.text);
         return .{ .one = own, .slot = slot };
     }
@@ -333,6 +369,11 @@ const LongTexts = struct {
     slots: [long_count]?Index = @splat(null),
     /// The place the next one takes.
     next: u8 = 0,
+
+    /// The place of `text`, which is one of these.
+    fn placeOf(self: *const LongTexts, text: *const CallText) usize {
+        return @divExact(@intFromPtr(text) - @intFromPtr(&self.texts), @sizeOf(CallText.Kept(longest_long)));
+    }
 
     /// The text in `place` is written over from here on: the String it is of, if its slot still says so, has it no more.
     /// A slot that names another text since, or whose String a collection moved, says so already.
