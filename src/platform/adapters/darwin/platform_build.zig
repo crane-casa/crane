@@ -272,7 +272,8 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
 }
 
 /// The program with its constants' pointers in chains, which the system writes when it first reads the page that they
-/// are in: Zig's linker leaves a list, which each start works through (tools/pointer_chains.zig, GitHub #1219).
+/// are in: Zig's linker leaves a list, which each start works through (tools/pointer_chains.zig, GitHub #1219). One for an
+/// Intel Mac, whose kernel has pages of 4 KB, keeps the list: every start of it goes on as before.
 pub fn finished(b: *std.Build, exe: *std.Build.Step.Compile) std.Build.LazyPath {
     const target = exe.rootModuleTarget();
     if (target.os.tag != .macos or target.cpu.arch != .aarch64) return exe.getEmittedBin();

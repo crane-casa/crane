@@ -357,18 +357,19 @@ test "a Mach-O binary's minimum macOS is held to the stated floor: a native buil
     try testing.expectEqual(@as(?std.SemanticVersion, null), ios.min_macos);
 }
 
-test "a Mach-O binary whose pointers dyld writes at every start fails the check" {
+test "a Mach-O binary whose pointers dyld writes at every start fails the check, but for one of an Intel Mac, which has them so" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const bytes = try machoWithMinos(arena.allocator(), 1, 0x000d0000);
     // In place of the version: dyld_info_command, whose list has as many bytes, or is empty.
     std.mem.writeInt(u32, bytes[32..36], @backingInt(std.macho.LC.DYLD_INFO_ONLY), .little);
-    for ([_]u32{ 8, 0 }) |size| {
+    for ([_]std.macho.cpu_type_t{ std.macho.CPU_TYPE_ARM64, std.macho.CPU_TYPE_X86_64 }) |processor| for ([_]u32{ 8, 0 }) |size| {
+        std.mem.writeInt(u32, bytes[4..8], @bitCast(processor), .little);
         std.mem.writeInt(u32, bytes[44..48], size, .little);
         const p = try problems(try linkage.read(arena.allocator(), bytes), .{});
         defer testing.allocator.free(p.text);
-        try testing.expectEqual(@as(usize, @intFromBool(size != 0)), p.count);
-    }
+        try testing.expectEqual(@as(usize, @intFromBool(size != 0 and processor == std.macho.CPU_TYPE_ARM64)), p.count);
+    };
 }
 
 /// A program of a page of commands and one of constants, with a pointer to a place of its own and behind it one to a
