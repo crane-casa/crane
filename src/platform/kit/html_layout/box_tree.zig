@@ -1287,6 +1287,8 @@ pub const Tree = struct {
     /// the tree's life: what a test reads to see a change laid out only what
     /// it reached.
     layouts: u64 = 0,
+    /// How many times a positioned box was asked whether it has to be placed (block.layoutPositioned): what a test counts.
+    asked: u64 = 0,
     /// How many times an item got its `Item.reads_height`: an incremental layout asks
     /// whether one did.
     heights_read: u32 = 0,

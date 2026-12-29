@@ -3585,6 +3585,7 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
 fn isDue(ctx: *const Context, index: Index) bool {
     const fresh = ctx.fresh orelse return true;
     const tree = ctx.tree;
+    tree.asked += 1;
     const box = tree.get(index);
     if (box.flags.needs_layout or !box.flags.laid_out) return true;
     const to_viewport = box.out_of_flow == .fixed or box.out_of_flow == .page;
