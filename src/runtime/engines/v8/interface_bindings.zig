@@ -700,6 +700,14 @@ pub fn installWindowConstructs(context: *v8.Context, secure: bool) void {
     if (secure) installOnGlobal(context, &ScopeConstructs(.Window).secure_only);
 }
 
+/// The exposed constructs that a Window context made afresh does not have from
+/// its template: the [SecureContext] ones on a secure page, and all of them where
+/// the template is the snapshot's, whose own context could not be restored.
+pub fn installFreshWindowConstructs(isolate: *v8.Isolate, context: *v8.Context) void {
+    if (v8.v8_Isolate_IsFromSnapshot(isolate)) return installWindowConstructs(context, interface_mod.realmIsSecureContext(context));
+    installConditionalConstructs(.Window, context);
+}
+
 fn installOnGlobal(context: *v8.Context, indices: []const u16) void {
     // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;

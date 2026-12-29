@@ -474,7 +474,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // built-ins' toLocaleString are V8's own, from ICU, in every context
     // (lane icu1): a fresh context needs nothing the snapshot's has beside
     // the template's and these.
-    if (!restored) installFreshConstructs(isolate, context, realm.secure_context);
+    if (!restored) interface_bindings.installFreshWindowConstructs(isolate, context);
     // The Console Standard's console over V8's own, and the testing APIs.
     interface_bindings.installNamespaces(isolate, context);
     // Step 5: no SharedArrayBuffer global where the agent cluster is not
@@ -671,15 +671,6 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
     interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
     interface_bindings.installExposedConstructs(.Window, instance_template);
     return template;
-}
-
-/// The exposed constructs that a new Window context does not have from its
-/// template: the [SecureContext] ones on a secure page, and all of them where the
-/// template is the snapshot's (its context could not be restored), which has none
-/// (interface_bindings.installWindowConstructs says why).
-pub fn installFreshConstructs(isolate: *ffi.Isolate, context: *ffi.Context, secure: bool) void {
-    if (ffi.v8_Isolate_IsFromSnapshot(isolate)) return interface_bindings.installWindowConstructs(context, secure);
-    interface_bindings.installConditionalConstructs(.Window, context);
 }
 
 /// The Window contexts of the snapshot, by their index (snapshot_maker.zig):
