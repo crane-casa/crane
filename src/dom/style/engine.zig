@@ -1071,6 +1071,10 @@ pub const StyleEngine = struct {
         /// because the first one's match read more than its path
         /// (tests/html/sel667_languages_test.zig).
         path_retests: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: the ::before, ::after and ::marker whose rules were matched in full, and those that took the answers of an
+        /// earlier one (`collectMatchedKeyed`), while this Rare exists. (tests/html/lists2252_shared_pseudos_test.zig)
+        pseudo_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        shared_pseudo_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
@@ -9916,6 +9920,9 @@ fn collectMatchedKeyed(res: *Resolution, element: *runtime.Instance, node: *Node
     if (sharing) |s| if (s.mode == .replay) return replayMatched(res, s, element, node, state, reads);
     var scratch: KeyScratch = undefined;
     if (sharing) |s| return recordMatched(&scratch, s, res, element, node, state, reads);
+    if (pseudo) |name| if (builtin.mode == .debug) if (res.engine.rare) |rare| if (isGeneratedPseudo(name)) {
+        rare.pseudo_matches += 1;
+    };
     return collectMatchedWith(false, &scratch, res, element, node, state, pseudo, reads);
 }
 
