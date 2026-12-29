@@ -50,7 +50,7 @@ pub const Out = struct {
 /// A failure that is no member's.
 pub const Note = struct {
     kind: enum {
-        /// It passed three times alone.
+        /// The test passed three times alone, or the whole check at the same tree.
         chance,
         /// What the round stands on fails too.
         there_before,
@@ -90,6 +90,10 @@ const Judging = struct {
     d: *const Desk,
     round: *const Round,
     maps: blame_.Maps,
+    /// What the checks are about; `{commit}` stands for the tree that is asked.
+    about: checks_.About,
+    /// Whether a failure is one that stays, and not the machine's or the network's.
+    certain: bool = false,
     running: usize = 0,
     stuck: ?[]const u8 = null,
     out: std.ArrayList(Out) = .empty,
@@ -109,7 +113,10 @@ const Judging = struct {
                 .checkout = "",
                 // As many trees on the machines as may run at once, whatever the rounds are about.
                 // What a landing waits for goes first there, by this name.
-                .place = if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-"))
+                // The whole check once more takes the tree that it had: what it built is there.
+                .place = if (std.mem.startsWith(u8, name, "whole-") and std.mem.eql(u8, commit, self.round.head()))
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}", .{ stands, name["whole-".len..] })
+                else if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-") or std.mem.startsWith(u8, name, "whole-"))
                     try std.fmt.allocPrint(d.arena, "{s}-q{d}", .{ stands, std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8 })
                 else
                     try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, if (try_ == 1) "" else "-2" }),
@@ -180,7 +187,24 @@ const Judging = struct {
         if (left.items.len == 0) return;
         const kind = left.items[0].kind;
         const is_program = kind == .web or kind == .row;
-        const name, const command = try self.question(check, left.items);
+        var name, var command = try self.question(check, left.items);
+
+        // Nothing is named that could be asked for alone: a machine without room says that too.
+        const says_nothing = kind == .step or kind == .unexplained;
+        if (says_nothing) {
+            const head = self.round.head();
+            // A part of the check, where the table has one, is sooner through.
+            const part = check.program == null and check.retry != null;
+            if (!part or ((try self.result(name, head, check, command)) orelse return).exit == 0) {
+                name = try std.fmt.allocPrint(arena, "whole-{s}", .{check.name});
+                command = (try checks_.commandOf(arena, check, self.d.settings.programs, self.about)).?;
+                if (((try self.result(name, head, check, command)) orelse return).exit == 0) {
+                    var f = left.items[0];
+                    f.names = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "the check {s}", .{check.name})});
+                    return self.note(.chance, check, f, log);
+                }
+            }
+        } else self.certain = true;
 
         if (kind == .@"test") {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
@@ -202,6 +226,12 @@ const Judging = struct {
         // A program compares with what was there before, and has asked more than once.
         if (!is_program and left.items.len > 0) {
             const before = (try self.result(name, main, check, command)) orelse return;
+            if (says_nothing and check.stands == .behind and try failsIn(arena, before, left.items[0])) {
+                // It has passed there: what changed since is not in the tree.
+                self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which it has passed: {s}", .{ check.name, main[0..9], log });
+                return;
+            }
+            self.certain = true;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| if (try failsIn(arena, before, f)) try self.note(.there_before, check, f, log) else try still.append(arena, f);
             left = still;
@@ -349,21 +379,33 @@ pub fn judge(d: *const Desk, round: *const Round) !Verdict {
 /// The verdict of these checks on what the round's members brought. A round may be a part
 /// of main's history as well: what it stands on is the commit that passed last.
 pub fn judgeBy(d: *const Desk, round: *const Round, checks: []const *const Check) !Verdict {
+    var certain = false;
+    return judgeAsking(d, round, checks, &certain);
+}
+
+/// The same; `certain` becomes true when a failure is one that stays: it names a test, a file or
+/// a row, or it came twice at the same tree and not at the one before.
+pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const Check, certain: *bool) !Verdict {
     const arena = d.arena;
-    var j: Judging = .{ .d = d, .round = round, .maps = .{
-        .web = (try d.git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_ab_dirs.txt", .{round.main}) })) orelse "",
-        .rows = (try d.git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_cost_rows.txt", .{round.main}) })) orelse "",
-    } };
     var paths: std.ArrayList([]const u8) = .empty;
     const members = try arena.alloc(blame_.Member, round.members.len);
     for (round.members, members) |m, *b| {
         b.* = .{ .change = m.change, .paths = m.paths };
         try paths.appendSlice(arena, m.paths);
     }
-    const tests = try reaches.testFiles(arena, d.git, round.head(), paths.items);
+    var j: Judging = .{
+        .d = d,
+        .round = round,
+        .maps = .{
+            .web = (try d.git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_ab_dirs.txt", .{round.main}) })) orelse "",
+            .rows = (try d.git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_cost_rows.txt", .{round.main}) })) orelse "",
+        },
+        .about = .{ .paths = paths.items, .tests = try reaches.testFiles(arena, d.git, round.head(), paths.items), .commit = "{commit}", .base = round.main },
+    };
+    defer certain.* = j.certain;
     var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
     for (checks) |c| {
-        const command = (try checks_.commandOf(arena, c, d.settings.programs, .{ .paths = paths.items, .tests = tests, .commit = round.head(), .base = round.main })) orelse continue;
+        const command = (try checks_.commandOf(arena, c, d.settings.programs, j.about)) orelse continue;
         const done = (try j.result(c.name, round.head(), c, command)) orelse continue;
         try ended.append(arena, .{ c, done });
     }

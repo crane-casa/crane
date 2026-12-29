@@ -42,7 +42,7 @@ const Pass = struct {
     /// Where it is now.
     at: ?[]const u8 = null,
     since: i64 = 0,
-    /// When its job said that something is wrong.
+    /// Since when something is known to be wrong with the tree.
     failed: ?i64 = null,
     /// The reverts that it waits for.
     waits_for: []const []const u8 = &.{},
@@ -121,17 +121,14 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
     const at = p.at.?;
     const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], at);
     const d = try l.desk(arena);
-    if (p.failed == null) switch (try l.jobs.state(arena, .{ .name = c.name, .commit = at, .checkout = "", .place = "", .command = "" })) {
-        .ended => |exit| if (exit != 0) {
-            p.failed = l.now;
-        },
-        else => {},
-    };
-    switch (try round_.judgeBy(&d, &range, &.{c})) {
+    var certain = false;
+    const verdict = try round_.judgeAsking(&d, &range, &.{c}, &certain);
+    // The hour runs from the first failure that is the tree's.
+    if (certain) p.failed = p.failed orelse l.now;
+    switch (verdict) {
         .wait => {},
         .stuck => |why| if (!std.mem.eql(u8, why, p.told)) {
             p.told = why;
-            p.failed = p.failed orelse l.now;
             try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = at, .text = try std.fmt.allocPrint(arena, "{s} behind main: {s}", .{ c.name, why }) });
         },
         .green => |notes| {
@@ -246,6 +243,21 @@ fn lastGood(chain: []const []const u8, passes: []const Pass) ?[]const u8 {
 pub fn good(l: *Lander, arena: Allocator) !?[]const u8 {
     const main = (try l.git.commit(arena, l.settings.main)) orelse return error.NoMain;
     return lastGood(try history(arena, l.git, main), (try l.read(arena, []const Pass, "passes.json")) orelse return null);
+}
+
+/// Has a check done anew whose failure somebody has removed the reason of, on a machine or in the
+/// network: what it said, and what was asked because of it, is forgotten. Answers how many jobs.
+pub fn askAgain(l: *Lander, arena: Allocator, local: *jobs_.Local, check: []const u8) !usize {
+    var commits: std.ArrayList([]const u8) = .empty;
+    if (try l.read(arena, struct { round: round_.Round }, "round.json")) |s| if (s.round.members.len > 0) try commits.appendSlice(arena, &.{ s.round.main, s.round.head() });
+    for ((try l.read(arena, []const Pass, "passes.json")) orelse &[_]Pass{}) |p| if (std.mem.eql(u8, p.check, check)) {
+        if (p.at) |at| try commits.appendSlice(arena, &.{ p.passed[p.passed.len - 1], at });
+    };
+    var n: usize = 0;
+    for (commits.items) |commit| for ([_][]const u8{ "", "again-", "whole-" }) |before| for ([_][]const u8{ "", "-2", "-3" }) |after| {
+        if (try local.forget(arena, commit, try std.mem.concat(arena, u8, &.{ before, check, after }))) n += 1;
+    };
+    return n;
 }
 
 /// What landed after `from` until `to`, each landing a member.

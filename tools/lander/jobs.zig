@@ -162,8 +162,10 @@ pub const Local = struct {
 
     /// Forgets that a job failed, so that whoever asks for it next has it done anew. False when it did not fail.
     pub fn forget(self: *Local, arena: Allocator, commit: []const u8, name: []const u8) !bool {
-        _ = .{ self, arena, commit, name };
-        return false;
+        const path = try self.logPath(arena, .{ .name = name, .commit = commit, .checkout = "", .place = "", .command = "" });
+        if (((try self.ended(arena, path)) orelse return false) == 0) return false;
+        for ([_][]const u8{ ".end", ".pid" }) |suffix| try Io.Dir.cwd().deleteFile(self.io, try std.mem.concat(arena, u8, &.{ path, suffix }));
+        return true;
     }
 
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
