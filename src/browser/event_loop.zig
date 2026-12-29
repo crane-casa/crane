@@ -1833,6 +1833,11 @@ pub const EventLoop = struct {
         self.runTask(taskOfScheduled(entry), after);
     }
 
+    /// Whether the page's scheduler has raised a task that waits.
+    pub fn hasRaised(self: *const Self) bool {
+        return self.scheduled.any(.raised);
+    }
+
     /// The task of the page's own scheduler that is next at this boundary, or
     /// null where another task is (`scheduled`). `before`: the enqueue order
     /// when the drain began. A user-visible one that was queued since waits
