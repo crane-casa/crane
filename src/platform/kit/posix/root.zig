@@ -99,8 +99,9 @@ pub fn initializeBeforeThreadCreation() void {
 fn openMissingStreams() void {
     for (0..3) |stream| {
         if (std.c.fcntl(@as(c_int, @intCast(stream)), std.c.F.GETFD) != -1) continue;
-        // (It gets the lowest number that is free, and those below this one are taken.)
-        _ = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+        // It gets the lowest number that is free, and those below this one are taken. (Another thread of a host's may have this one by now.)
+        const opened = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+        if (opened > stream) _ = std.c.close(opened);
     }
 }
 

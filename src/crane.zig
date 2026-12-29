@@ -63,7 +63,9 @@ pub const Runtime = struct {
 ///
 /// Attaches the main thread's alternate signal stack, initializes engine
 /// per-process state before thread creation, starts the platform and JavaScript
-/// engine, initializes networking, and installs DOM hooks.
+/// engine, initializes networking, and installs DOM hooks. A standard stream
+/// that is closed as this is called is `/dev/null` from then on, so that no file
+/// of Crane's gets its number; one that is open stays what it is.
 ///
 /// The engine starts from the snapshot built into Crane (GitHub #211).
 /// `options.snapshot_path` is an optional override: a snapshot file, which
