@@ -24,14 +24,14 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
 | 5 | **LLVM's work in four parts,** each a process of its own. | A Debug `crane` on arm64 Linux 11.0 to 4.9 GB, all processes together, and its largest process 2.8 GB; with debug information on macOS 12.2 to 6.5 GB (measured); a thread-checked test program on x86-64 Linux 14 to 8.7 GB (measured) | made for every Debug program with the browser in it |
 | 6 | **The code between V8 and Crane as tables** in place of a copy for each member ([#960](https://github.com/crane-casa/crane/issues/960)). | 15 to 25 % of every build on every system (estimated) | to do |
 | 7 | **Unchanged parts are not compiled again:** 64 parts, each with tables of its own. | A Debug `crane` after one changed function on arm64 Linux 79 to 57 seconds (measured) | made |
-| 8 | **The release's last optimization over the parts,** each a process of its own. | The release from 33 to 56 GB down to under 12 (estimated) | later, only at equal speed |
+| 8 | **The release in steps, each a process of its own:** its analysis, LLVM's two optimizations of the whole, and the machine code in eight parts. | The release from 33 to 56 GB down to 10.3 on Linux and 5.6 on macOS (measured) | made |
 
 **What it reaches.**
 
-- **Memory:** every documented Debug build, and every build of the tests with `-j2`, stays under 12 GB (measured, the table below). The release, and the web tests' runner that is built like it, follow with step 8. Until that is proved as fast, they keep today's way: 22 to 40 GB with a counted profile that fits, and half as much again with an old one (GitHub #1841).
+- **Memory:** every documented Debug build, and every build of the tests with `-j2`, stays under 12 GB (measured, the table below). So does a release: 10.3 GB on x86-64 Linux, 10.2 on arm64 Linux and 5.6 on macOS (measured). The library for arm64 Linux does not, 19.3 GB: one process of LLVM's makes it. The web tests' runner is built like a release, and was not measured.
 - **Half of the instructions, one changed line:** reached on every system (measured).
 - **Half, Debug from nothing:** reached on arm64 Linux and on macOS (measured). On x86-64 Linux the C libraries alone are more than half of the build, so it is not reached unless they are fetched ready made.
-- **Half, a release from nothing:** just reached for the release that our machines make (11.1 of an allowed 11.2 trillion, estimated: a margin of one percent). **Not reached for the one that ships:** 15 trillion if a release may lose some of its forced inlining, 19.6 if not.
+- **Half, a release from nothing:** reached on arm64 Linux and on macOS, 10.2 and 10.3 trillion (measured). On x86-64 Linux it takes 11.7 of an allowed 11.2: the C libraries again, and there NASM as well, which assembles the AV1 decoder ([#2042](https://github.com/crane-casa/crane/issues/2042)).
 
 **What steps 0 to 5 reached,** Debug builds without debug information, December 26 and 27, 2026:
 
@@ -191,11 +191,14 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 ### 8. The release over the parts
 
 - **What:** each part gets its first optimization and the counted profile by itself. LLVM's thin link then decides from summaries what goes where, and each part is finished in a process of its own.
-- **Ships only when** instructions and cycles of the whole performance suite are not worse on any of the four targets. If the thin link loses, the hot parts are joined into one that still fits. If that loses too, the release keeps today's way and its memory stays an open part of #1453.
-- **Also here:** what ships keeps only names, lines and inlined frames. LLVM cuts the rest first, if the machine code is the same byte for byte and a crash still names its inlined frames.
-- **Done of it** by December 28, 2026, with the same program as before each time or one that is as fast ([#2038](https://github.com/crane-casa/crane/issues/2038), [#2039](https://github.com/crane-casa/crane/issues/2039)):
+- **Ships only when** instructions and cycles of the whole performance suite are not worse on any of the four targets.
+- **Made of it** by December 29, 2026 ([#2038](https://github.com/crane-casa/crane/issues/2038), [#2039](https://github.com/crane-casa/crane/issues/2039)):
   - Zig's analysis and LLVM's first optimization are two processes, and LLVM copies the small hot functions, not the compiler.
-  - On Linux LLVM's second optimization ends with its own code of the program in a file, and the machine code is made of that in eight parts, by processes of their own. The parts are those that the linker made for its threads, so the program is the same file ([building.md](../building.md#a-release-in-five-steps)).
+  - LLVM gets no types and no variables of a release. What ships has names, lines and copied calls, which is all that a crash report asks for.
+  - LLVM's second optimization ends with its own code of the program in a file, and the machine code is made of that in eight parts, by processes of their own. On Linux the parts are those that the linker made for its threads. For macOS the linker made one, and the tool that divides the program knows what a Mach-O link cannot say ([building.md](../building.md#a-release-in-five-steps)).
+- **Tried and left out,** with what it showed:
+  - *LLVM's first optimization in 16 parts.* Cut by namespace it cost speed. What repaired it: all that runs in one part, by a list from the counted profile; the value of each constant in every part that names it; and a variable that changes in one part with everything that touches it. Then the 402 rows of the suite took 1.0015 times the instructions, the middle row 1.0001 times. But some rows stayed over 3 %: those of the canvas, up to 7 %, whose code no recorded page runs, and at least four others whose cause was not found. And it saved about 6 % of the work of a release.
+  - *Parts that are kept from one build to the next* ([#2201](https://github.com/crane-casa/crane/issues/2201)). A change that moves no line left all 16 parts of the machine code as they were. One that adds a line made all of them anew: it moves the lines of the rest of its file, and functions of that file are copied everywhere.
 - **Size:** 2,500 to 5,000.
 
 ### Later, one at a time

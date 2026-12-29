@@ -11271,8 +11271,8 @@ fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_b
 const machine_code_parts = 8;
 
 /// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
-/// process that optimizes it, and holds both then: for a Mac's program 12.7 GB, where the parts
-/// hold @@MAC (GitHub #2039). Only a test has it do so.
+/// process that optimizes it, and holds both then: 12.4 GB for a Mac's program, where the
+/// optimization alone holds 5.6 and each part 1.9 (GitHub #2039). Only a test has it do so.
 const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its
