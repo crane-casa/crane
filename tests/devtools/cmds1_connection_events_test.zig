@@ -14,6 +14,10 @@ const pages = [_]events.Page{
     .{ "/text", "twelve bytes", "" },
     .{ "/gone", "", "Location: /text\r\n" },
     .{ "/worker.js", script, "" },
+    .{ "/fetches.js", "onmessage = e => fetch(e.data).then(r => r.text()).then(postMessage)", "" },
+    .{ "/kept", "kept for a while", "Cache-Control: max-age=1000\r\n" },
+    .{ "/to-kept", "", "Location: /kept\r\n" },
+    .{ "/asked", "asked about each time", events.unchanged },
 };
 
 /// The bytes of the head that the site sends (page_events.zig `Site.answer`).
@@ -100,4 +104,82 @@ test "a client of a worker hears over which connection its responses came" {
     try tab.expect("twelve bytes", "told");
     const fetched = fx.rec.at(try worker.hears("Network.responseReceived", from, &.{.{ .path = "params.type", .equals = "Fetch" }}));
     try expectConnection(tab, cdp.at(fetched, "params.response").?, try headOf(tab, "200 OK", "text/html", 12, ""));
+}
+
+/// What `who`, a page or a worker, is told of its request for `path`, whose answer the cache has: nobody sent it, and it came at a time.
+/// (GitHub #1555: a HAR had no time for it, and its whole body as if it had come over the network again.)
+fn expectKept(who: Tab, from: usize, path: []const u8) !void {
+    const rec = &who.fx.rec;
+    const url = [_]@import("cdpr_replay.zig").Check{.{ .path = "params.response.url", .equals = try who.format("{s}{s}", .{ who.fx.origin, path }) }};
+    const received = rec.at(try who.hears("Network.responseReceived", from, &url));
+    errdefer std.debug.print("{s}: {f}\n", .{ path, std.json.fmt(received, .{}) });
+    const response = cdp.at(received, "params.response").?;
+    try testing.expect(cdp.at(response, "fromDiskCache").?.bool);
+    try testing.expectEqual(0, try number(response, "encodedDataLength"));
+    try testing.expectEqual(0, try number(response, "connectionId"));
+    for ([_][]const u8{ "proxyStart", "dnsStart", "dnsEnd", "connectStart", "connectEnd", "sslStart", "sslEnd", "workerStart" }) |phase| try testing.expectEqual(-1, try number(response, try who.format("timing.{s}", .{phase})));
+    var last: f64 = 0;
+    for ([_][]const u8{ "sendStart", "sendEnd", "receiveHeadersStart", "receiveHeadersEnd" }) |phase| {
+        const at = try number(response, try who.format("timing.{s}", .{phase}));
+        try testing.expect(at >= last);
+        last = at;
+    }
+    // Between the two events, by the clock that they are told by.
+    const id = [_]@import("cdpr_replay.zig").Check{.{ .path = "params.requestId", .equals = cdp.stringAt(received, "params.requestId").? }};
+    var asked = rec.at(try who.hears("Network.requestWillBeSent", from, &id));
+    var at = from;
+    while (rec.eventIndex("Network.requestWillBeSent", who.session, at, &id)) |i| : (at = i + 1) asked = rec.at(i);
+    try testing.expect(try number(response, "timing.requestTime") <= try number(asked, "params.timestamp"));
+    try testing.expect(try number(response, "timing.requestTime") > try number(asked, "params.timestamp") - 60);
+    try testing.expect(try number(response, "timing.requestTime") + last / std.time.ms_per_s <= try number(received, "params.timestamp"));
+    try testing.expectEqual(0, try number(rec.at(try who.hears("Network.loadingFinished", from, &id)), "params.encodedDataLength"));
+}
+
+/// `who`'s request for "/asked": the cache has the body, and what came is the head of an answer that says so.
+fn expectAsked(who: Tab, from: usize) !void {
+    const received = who.fx.rec.at(try who.hears("Network.responseReceived", from, &fetched_one));
+    const head: f64 = @floatFromInt(events.not_modified_head);
+    try expectConnection(who, cdp.at(received, "params.response").?, head);
+    const over = who.fx.rec.at(try who.hears("Network.loadingFinished", from, &.{.{ .path = "params.requestId", .equals = cdp.stringAt(received, "params.requestId").? }}));
+    try testing.expectEqual(head, try number(over, "params.encodedDataLength"));
+}
+
+test "a response from the cache is told with its time, and as one that nobody was sent" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const tab: Tab = .first(&fx);
+    try tab.go("/page");
+    // The cache has both from here on.
+    for ([_][]const u8{ "/kept", "/asked" }) |path| try tab.run(try tab.format("fetch('{s}').then(r => r.text())", .{path}));
+    try tab.expect("kept for a while", "fetch('/kept').then(r => r.text())");
+    try tab.expect("asked about each time", "fetch('/asked').then(r => r.text())");
+    _ = try tab.ok("Network.enable", .{});
+    var from = fx.rec.log.items.len;
+    try tab.expect("kept for a while", "fetch('/kept').then(r => r.text())");
+    try expectKept(tab, from, "/kept");
+    // The redirect's head came over the network, and is no part of what it led to.
+    from = fx.rec.log.items.len;
+    try tab.expect("kept for a while", "fetch('/to-kept').then(r => r.text())");
+    try expectKept(tab, from, "/kept");
+    from = fx.rec.log.items.len;
+    try tab.expect("asked about each time", "fetch('/asked').then(r => r.text())");
+    try expectAsked(tab, from);
+
+    // A worker's.
+    from = fx.rec.log.items.len;
+    _ = try tab.ok("Target.setAutoAttach", .{ .autoAttach = true, .waitForDebuggerOnStart = true, .flatten = true });
+    try tab.run("w = new Worker('/fetches.js'); ask = path => new Promise(r => { w.onmessage = e => r(e.data); w.postMessage(path); })");
+    const attached = fx.rec.at(try tab.hears("Target.attachedToTarget", from, &.{}));
+    const worker: Tab = .{ .fx = &fx, .target = "", .session = cdp.stringAt(attached, "params.sessionId").? };
+    _ = try worker.ok("Network.enable", .{});
+    _ = try worker.ok("Runtime.runIfWaitingForDebugger", .{});
+    for ([_][]const u8{ "/kept", "/to-kept" }) |path| {
+        from = fx.rec.log.items.len;
+        try tab.expect("kept for a while", try tab.format("ask('{s}')", .{path}));
+        try expectKept(worker, from, "/kept");
+    }
+    from = fx.rec.log.items.len;
+    try tab.expect("asked about each time", "ask('/asked')");
+    try expectAsked(worker, from);
 }
