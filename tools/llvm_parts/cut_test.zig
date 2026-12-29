@@ -2,6 +2,7 @@
 //! in the others, what belongs together is together, and everything else is as it was.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const bitstream = @import("bitstream.zig");
 const split = @import("split.zig");
 const cut = @import("cut.zig");
@@ -68,9 +69,14 @@ const Read = struct {
     fn isDefined(v: anytype) bool {
         return switch (v.kind) {
             module_code.function => v.fields[split.function_field.is_declaration - 2] == 0,
-            module_code.variable => v.fields[split.variable_field.value - 2] != 0,
+            module_code.variable => v.fields[split.variable_field.value - 2] != 0 and !isKnown(v),
             else => true,
         };
+    }
+
+    /// Whether it is a constant of another part whose value this part has as well.
+    fn isKnown(v: anytype) bool {
+        return v.kind == module_code.variable and v.fields[split.variable_field.linkage - 2] == linkage.available_externally;
     }
 
     fn linkageOf(v: anytype) u64 {
@@ -132,7 +138,10 @@ test "each thing is in one part and declared in the others, and nothing else is 
                     const local = Read.linkageOf(v) == linkage.internal or Read.linkageOf(v) == linkage.private;
                     const defined = p.kind == v.kind and Read.isDefined(p);
                     here += @intFromBool(defined);
-                    if (local or !defined) try testing.expectEqual(@as(u64, linkage.external), Read.linkageOf(p)) else try testing.expectEqual(Read.linkageOf(v), Read.linkageOf(p));
+                    if (Read.isKnown(p)) {
+                        try testing.expect(local and builtin.object_format == .macho);
+                        try testing.expectEqualSlices(u64, v.fields[0..3], p.fields[0..3]);
+                    } else if (local or !defined) try testing.expectEqual(@as(u64, linkage.external), Read.linkageOf(p)) else try testing.expectEqual(Read.linkageOf(v), Read.linkageOf(p));
                     const visibility: usize = if (p.kind == module_code.function) split.function_field.visibility else split.variable_field.visibility;
                     if (local) try testing.expectEqual(@as(u64, split.hidden), p.fields[visibility - 2]);
                     if (defined and v.kind == module_code.function) {
@@ -290,5 +299,26 @@ test "a Mach-O program's functions stand in the parts as they stood in it, and e
             bodies += part.bodies.items.len;
         }
         try testing.expectEqual(whole.bodies.items.len, bodies);
+    }
+}
+
+test "a Mach-O program's parts know the values of its private constants, and an ELF program's are the linker's" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const count = 6;
+    for ([_]std.Target.Os.Tag{ .macos, .linux }) |os| {
+        var defines: [3]usize = @splat(0);
+        var knows: [3]usize = @splat(0);
+        for (try partsOf(arena, try withDistances(arena, os), count)) |text| {
+            for ((try Read.of(arena, text)).values.items) |v| for (&defines, &knows, [_][]const u8{ "text.one", "text.two", "table.of.distances" }) |*d, *k, name| if (std.mem.eql(u8, v.name, name)) {
+                d.* += @intFromBool(Read.isDefined(v));
+                k.* += @intFromBool(Read.isKnown(v));
+                try testing.expectEqual(@as(u64, split.hidden), v.fields[split.variable_field.visibility - 2]);
+            };
+        }
+        try testing.expectEqual([_]usize{ 1, 1, 1 }, defines);
+        // How far it is from a table to a text an object can say of its own table alone.
+        try testing.expectEqual(if (os == .macos) [_]usize{ count - 1, count - 1, 0 } else [_]usize{ 0, 0, 0 }, knows);
     }
 }
