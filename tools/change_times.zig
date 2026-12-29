@@ -60,19 +60,48 @@ pub const Log = struct {
 };
 
 pub fn parse(arena: Allocator, text: []const u8) !Log {
-    _ = arena;
-    _ = text;
-    return .{ .records = &.{} };
+    var out: std.ArrayList(Record) = .empty;
+    var unread: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const l = std.json.parseFromSliceLeaky(Line, arena, line, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                unread += 1;
+                continue;
+            },
+        };
+        const at = parseIso(l.time) orelse {
+            unread += 1;
+            continue;
+        };
+        try out.append(arena, .{ .change = l.change, .commit = l.commit, .event = l.event, .at = at, .from = l.from orelse "" });
+    }
+    return .{ .records = out.items, .unread = unread };
 }
 
 /// Puts what the file at `path` does not have yet at its end, and answers that.
 /// Several programs may do so at once: whoever has the file open is alone with it.
 pub fn append(arena: Allocator, io: Io, path: []const u8, records: []const Record) ![]const Record {
-    _ = arena;
-    _ = io;
-    _ = path;
-    _ = records;
-    return &.{};
+    if (std.fs.path.dirname(path)) |dir| try Io.Dir.cwd().createDirPath(io, dir);
+    const file = try Io.Dir.cwd().createFile(io, path, .{ .read = true, .truncate = false, .lock = .exclusive });
+    defer file.close(io);
+    const old = try arena.alloc(u8, @intCast(try file.length(io)));
+    const had = old[0..try file.readPositionalAll(io, old, 0)];
+    var known: std.ArrayList(Record) = .empty;
+    try known.appendSlice(arena, (try parse(arena, had)).records);
+    var text: Io.Writer.Allocating = .init(arena);
+    if (had.len > 0 and had[had.len - 1] != '\n') try text.writer.writeByte('\n');
+    const before = known.items.len;
+    for (records) |r| {
+        if (has(known.items, r)) continue;
+        try known.append(arena, r);
+        var time: [20]u8 = undefined;
+        try std.json.Stringify.value(Line{ .change = r.change, .commit = r.commit, .event = r.event, .time = isoTime(&time, r.at), .from = if (r.from.len > 0) r.from else null }, .{ .emit_null_optional_fields = false }, &text.writer);
+        try text.writer.writeByte('\n');
+    }
+    try file.writePositionalAll(io, text.written(), had.len);
+    return known.items[before..];
 }
 
 /// An event happens once to a commit; only a joined one may be joined again, in the next round.
@@ -91,8 +120,12 @@ pub fn isoTime(buf: *[20]u8, at: i64) []const u8 {
 }
 
 pub fn parseIso(text: []const u8) ?i64 {
-    _ = text;
-    return null;
+    if (text.len != 20 or text[4] != '-' or text[7] != '-' or text[10] != 'T' or text[13] != ':' or text[16] != ':' or text[19] != 'Z') return null;
+    const day = dayOf(text[0..10]) orelse return null;
+    const hour = std.fmt.parseInt(i64, text[11..13], 10) catch return null;
+    const minute = std.fmt.parseInt(i64, text[14..16], 10) catch return null;
+    const second = std.fmt.parseInt(i64, text[17..19], 10) catch return null;
+    return day * std.time.s_per_day + hour * 3600 + minute * 60 + second;
 }
 
 /// Days from 1970-01-01 to "2026-12-28".
@@ -114,7 +147,12 @@ fn fromEastern(day: i64, second_of_day: i64) i64 {
 
 /// `lane/x`, `ready/x`, `ready30/x` and `refs/heads/lane/x` are the change `x`.
 pub fn changeName(branch: []const u8) []const u8 {
-    return branch;
+    const name = if (std.mem.startsWith(u8, branch, "refs/heads/")) branch["refs/heads/".len..] else branch;
+    const slash = std.mem.findScalar(u8, name, '/') orelse return name;
+    const directory = name[0..slash];
+    const of_a_lane = std.mem.eql(u8, directory, "lane") or
+        (std.mem.startsWith(u8, directory, "ready") and std.mem.findNone(u8, directory["ready".len..], "0123456789") == null);
+    return if (of_a_lane) name[slash + 1 ..] else name;
 }
 
 // A job's log.
@@ -123,8 +161,23 @@ pub fn changeName(branch: []const u8) []const u8 {
 pub const Job = struct { commit: []const u8, clean: bool, exit: u8, ended: i64 };
 
 pub fn parseJob(text: []const u8) error{ NoCommit, NoEnd }!Job {
-    _ = text;
-    return error.NoCommit;
+    const tree = lineAfter(text, "crane-remote: tree ") orelse return error.NoCommit;
+    var words = std.mem.tokenizeScalar(u8, tree, ' ');
+    const commit = words.next() orelse return error.NoCommit;
+    if (commit.len != 40) return error.NoCommit;
+    const clean = std.mem.eql(u8, words.next() orelse "", "clean");
+    // "1 at 3:51 PM ET 2026-12-28"
+    const end = lineAfter(text, "crane-remote: exit ") orelse return error.NoEnd;
+    words = std.mem.tokenizeScalar(u8, end, ' ');
+    const exit = std.fmt.parseInt(u8, words.next() orelse "", 10) catch return error.NoEnd;
+    if (!std.mem.eql(u8, words.next() orelse "", "at")) return error.NoEnd;
+    var clock = std.mem.splitScalar(u8, words.next() orelse "", ':');
+    const hour = std.fmt.parseInt(i64, clock.next() orelse "", 10) catch return error.NoEnd;
+    const minute = std.fmt.parseInt(i64, clock.next() orelse "", 10) catch return error.NoEnd;
+    const half: i64 = if (std.mem.eql(u8, words.next() orelse "", "PM")) 12 else 0;
+    _ = words.next();
+    const day = dayOf(words.next() orelse "") orelse return error.NoEnd;
+    return .{ .commit = commit, .clean = clean, .exit = exit, .ended = fromEastern(day, (@mod(hour, 12) + half) * 3600 + minute * 60) };
 }
 
 /// The rest of the last line that begins with `head`: a log may have another job's in it.
@@ -220,13 +273,45 @@ fn othersBelow(arena: Allocator, git: Git, known: []const Record, change: []cons
 
 /// Every event that main's own history has since `since`.
 pub fn landings(arena: Allocator, git: Git, known: []const Record, main_ref: []const u8, except: []const []const u8, since: i64) ![]const Record {
-    _ = arena;
-    _ = git;
-    _ = known;
-    _ = main_ref;
-    _ = except;
-    _ = since;
-    return &.{};
+    var out: std.ArrayList(Record) = .empty;
+    const moves = try git.moves(arena, main_ref);
+    // The oldest move first, so that a change that is taken out has landed.
+    var i = moves.len -| 1;
+    while (i > 0) {
+        i -= 1;
+        const move = moves[i];
+        if (move.at < since) continue;
+        const range = try std.fmt.allocPrint(arena, "{s}..{s}", .{ moves[i + 1].commit, move.commit });
+        var merges = std.mem.tokenizeScalar(u8, (try git.run(arena, &.{ "log", "--first-parent", "--merges", "--reverse", "--format=%P%x00%ct%x00%s", range, "--" })) orelse "", '\n');
+        while (merges.next()) |line| {
+            var fields = std.mem.splitScalar(u8, line, 0);
+            var parents = std.mem.tokenizeScalar(u8, fields.next().?, ' ');
+            const before = parents.next() orelse continue;
+            const commit = parents.next() orelse continue;
+            const joined = std.fmt.parseInt(i64, fields.next() orelse continue, 10) catch continue;
+            const branch = mergedBranch(fields.rest()) orelse continue;
+            if (for (except) |e| {
+                if (std.mem.startsWith(u8, branch, e)) break true;
+            } else false) continue;
+            const change = for (known) |r| {
+                // It may have been handed in under another name.
+                if (r.event == .@"handed-in" and std.mem.eql(u8, r.commit, commit)) break r.change;
+            } else changeName(branch);
+            if (!has(known, .{ .change = change, .commit = commit, .event = .started, .at = 0 })) {
+                if (try startOf(arena, git, branch, commit, before, &.{})) |s| try out.append(arena, .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from });
+            }
+            try out.append(arena, .{ .change = change, .commit = commit, .event = .joined, .at = joined, .from = "the merge" });
+            try out.append(arena, .{ .change = change, .commit = commit, .event = .landed, .at = move.at, .from = "main's reflog" });
+        }
+        var bodies = std.mem.tokenizeScalar(u8, (try git.run(arena, &.{ "log", "-z", "--format=%b", "--grep=^This reverts commit", range, "--" })) orelse "", 0);
+        while (bodies.next()) |body| {
+            const merge = revertedMerge(body) orelse continue;
+            const commit = (try git.commit(arena, try std.fmt.allocPrint(arena, "{s}^2", .{merge}))) orelse continue;
+            const change = nameLanded(out.items, commit) orelse nameLanded(known, commit) orelse continue;
+            try out.append(arena, .{ .change = change, .commit = commit, .event = .@"taken-out", .at = move.at, .from = "main's reflog" });
+        }
+    }
+    return out.items;
 }
 
 fn nameLanded(records: []const Record, commit: []const u8) ?[]const u8 {
@@ -282,9 +367,31 @@ pub const Life = struct {
 };
 
 pub fn lives(arena: Allocator, records: []const Record) ![]const Life {
-    _ = arena;
-    _ = records;
-    return &.{};
+    const sorted = try arena.dupe(Record, records);
+    std.mem.sort(Record, sorted, {}, struct {
+        fn earlier(_: void, a: Record, b: Record) bool {
+            return if (a.at != b.at) a.at < b.at else @backingInt(a.event) < @backingInt(b.event);
+        }
+    }.earlier);
+    var out: std.ArrayList(Life) = .empty;
+    for (sorted) |r| if (r.event == .landed) {
+        try out.append(arena, .{ .change = r.change, .commit = r.commit });
+        out.items[out.items.len - 1].take(r);
+    };
+    const landed = out.items.len;
+    for (sorted) |r| if (r.event != .landed) {
+        const life: *Life = for (out.items[0..landed]) |*l| {
+            if (std.mem.eql(u8, l.change, r.change) and std.mem.eql(u8, l.commit, r.commit)) break l;
+        } else for (out.items) |*l| {
+            // An earlier try of what landed next, or of what has not landed.
+            if (std.mem.eql(u8, l.change, r.change) and (l.at(.landed) orelse std.math.maxInt(i64)) >= r.at) break l;
+        } else blk: {
+            try out.append(arena, .{ .change = r.change });
+            break :blk &out.items[out.items.len - 1];
+        };
+        life.take(r);
+    };
+    return out.items;
 }
 
 pub const Wait = struct { name: []const u8, from: Event, to: Event };
@@ -304,10 +411,12 @@ pub const all_waits = [_]Wait{
 pub const Spread = struct { middle: i64, worst_tenth: i64, count: usize };
 
 pub fn spread(arena: Allocator, of: []const Life, wait: Wait) !?Spread {
-    _ = arena;
-    _ = of;
-    _ = wait;
-    return null;
+    var found: std.ArrayList(i64) = .empty;
+    for (of) |*l| if (l.between(wait.from, wait.to)) |s| try found.append(arena, s);
+    const n = found.items.len;
+    if (n == 0) return null;
+    std.mem.sort(i64, found.items, {}, std.sort.asc(i64));
+    return .{ .middle = found.items[(n + 1) / 2 - 1], .worst_tenth = found.items[(9 * n + 9) / 10 - 1], .count = n };
 }
 
 /// How long after its tests pass a change is to be on main (GitHub #2175): half of all changes.
@@ -323,11 +432,38 @@ pub const Work = struct {
     /// Adds a transcript: a line of JSON for each block of an answer, so that one call
     /// has several lines, which end with the call's whole figures.
     fn add(self: *Work, gpa: Allocator, transcript: []const u8, since: i64, until: i64) !void {
-        _ = self;
-        _ = gpa;
-        _ = transcript;
-        _ = since;
-        _ = until;
+        const Usage = struct { input_tokens: u64 = 0, cache_creation_input_tokens: u64 = 0, cache_read_input_tokens: u64 = 0, output_tokens: u64 = 0 };
+        const Answer = struct { type: []const u8, timestamp: []const u8, message: struct { id: []const u8, usage: Usage } };
+        var last_id: [64]u8 = undefined;
+        var last: []const u8 = "";
+        var counted: Work = .{};
+        var lines = std.mem.tokenizeScalar(u8, transcript, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.find(u8, line, "\"type\":\"assistant\"") == null) continue;
+            const answer = std.json.parseFromSlice(Answer, gpa, line, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                // Another line that holds such a text.
+                else => continue,
+            };
+            defer answer.deinit();
+            const a = answer.value;
+            // "2026-12-29T02:33:10.482Z"
+            if (!std.mem.eql(u8, a.type, "assistant") or a.timestamp.len < 20 or a.message.id.len > last_id.len) continue;
+            var whole_second: [20]u8 = undefined;
+            const at = parseIso(std.fmt.bufPrint(&whole_second, "{s}Z", .{a.timestamp[0..19]}) catch unreachable) orelse continue;
+            if (at < since or at >= until) continue;
+            if (!std.mem.eql(u8, a.message.id, last)) {
+                self.calls += 1;
+                @memcpy(last_id[0..a.message.id.len], a.message.id);
+                last = last_id[0..a.message.id.len];
+                counted = .{};
+            }
+            const u = a.message.usage;
+            const read = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;
+            self.read = self.read - counted.read + read;
+            self.written = self.written - counted.written + u.output_tokens;
+            counted = .{ .read = read, .written = u.output_tokens };
+        }
     }
 };
 
@@ -350,12 +486,52 @@ pub fn agentWork(gpa: Allocator, io: Io, path: []const u8, since: i64, until: i6
 
 /// The waits of the changes that landed from `since` until `until`, and what is missing.
 pub fn writeWaits(arena: Allocator, w: *Io.Writer, log: Log, work: ?Work, since: i64, until: i64) !void {
-    _ = arena;
-    _ = w;
-    _ = log;
-    _ = work;
-    _ = since;
-    _ = until;
+    const every = try lives(arena, log.records);
+    var here: std.ArrayList(Life) = .empty;
+    var under_way: std.ArrayList(Life) = .empty;
+    var again: usize = 0;
+    var out_again: usize = 0;
+    for (every) |l| if (l.at(.landed)) |at| {
+        if (at < since or at >= until) continue;
+        try here.append(arena, l);
+        if (l.hand_ins > 1) again += 1;
+        if (l.at(.@"taken-out") != null) out_again += 1;
+    } else try under_way.append(arena, l);
+    var from_buf: [32]u8 = undefined;
+    var to_buf: [32]u8 = undefined;
+    try w.print("{d} changes landed from {s} to {s}; {d} handed in more than once, {d} taken out\n", .{ here.items.len, common.easternTime(&from_buf, since, true), common.easternTime(&to_buf, until, true), again, out_again });
+    if (here.items.len > 0) try w.print("{s: <26}{s: >9}{s: >14}{s: >9}\n", .{ "", "middle", "worst tenth", "counted" });
+    for (all_waits) |wait| {
+        const s = (try spread(arena, here.items, wait)) orelse continue;
+        var middle: [16]u8 = undefined;
+        var worst: [16]u8 = undefined;
+        try w.print("{s: <26}{s: >9}{s: >14}{d: >9}\n", .{ wait.name, duration(&middle, s.middle), duration(&worst, s.worst_tenth), s.count });
+    }
+    var timed: usize = 0;
+    var soon: usize = 0;
+    for (here.items) |*l| if (l.between(.green, .landed)) |s| {
+        timed += 1;
+        if (s <= goal) soon += 1;
+    };
+    if (timed > 0) try w.print("on main within an hour and a half after the tests passed: {d} of {d}\n", .{ soon, timed });
+    if (work) |k| {
+        const n: f64 = @floatFromInt(@max(1, here.items.len));
+        try w.print("the agents called their model {d} times: {d:.0} calls, {d:.1} million tokens read and {d:.2} million written for each change that landed\n", .{ k.calls, @as(f64, @floatFromInt(k.calls)) / n, @as(f64, @floatFromInt(k.read)) / 1e6 / n, @as(f64, @floatFromInt(k.written)) / 1e6 / n });
+    }
+    for ([_]Event{ .started, .red, .green, .@"handed-in", .joined }) |event| {
+        var n: usize = 0;
+        for (here.items) |*l| if (l.at(event) == null) {
+            try w.print("{s}{s}", .{ if (n == 0) try std.fmt.allocPrint(arena, "no \"{t}\": ", .{event}) else ", ", l.change });
+            n += 1;
+        };
+        if (n > 0) try w.writeByte('\n');
+    }
+    for (under_way.items) |*l| {
+        const handed = l.at(.@"handed-in") orelse continue;
+        var buf: [32]u8 = undefined;
+        try w.print("not on main yet: {s}, handed in at {s}\n", .{ l.change, common.easternTime(&buf, handed, true) });
+    }
+    if (log.unread > 0) try w.print("{d} lines of the file could not be read\n", .{log.unread});
 }
 
 /// "1h 05m", "12m".
@@ -427,14 +603,30 @@ fn valueOf(argument: []const u8, flag: []const u8) ?[]const u8 {
 
 /// What a hand-in writes, or the reason that it is none, in `why`.
 fn handIn(arena: Allocator, git: Git, known: []const Record, o: *const Options, branch: []const u8, now: i64, why: *[]const u8) !?[]const Record {
-    _ = arena;
-    _ = git;
-    _ = known;
-    _ = o;
-    _ = branch;
-    _ = now;
-    _ = why;
-    return null;
+    const rev = o.commit orelse branch;
+    const commit = (try git.commit(arena, rev)) orelse {
+        why.* = try std.fmt.allocPrint(arena, "{s} is no commit here", .{rev});
+        return null;
+    };
+    const change = changeName(branch);
+    var out: std.ArrayList(Record) = .empty;
+    if (try startOf(arena, git, branch, commit, o.main, try othersBelow(arena, git, known, change, commit))) |s|
+        try out.append(arena, .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from });
+    // The first failure, and the last of the runs that had to pass.
+    var red: ?Record = null;
+    for (o.red.items) |path| {
+        const r = (try fromLog(arena, git.io, change, commit, .red, path, why)) orelse return null;
+        if (red == null or r.at < red.?.at) red = r;
+    }
+    var green: ?Record = null;
+    for (o.green.items) |path| {
+        const r = (try fromLog(arena, git.io, change, commit, .green, path, why)) orelse return null;
+        if (green == null or r.at > green.?.at) green = r;
+    }
+    if (red) |r| try out.append(arena, r);
+    if (green) |r| try out.append(arena, r);
+    try out.append(arena, .{ .change = change, .commit = commit, .event = .@"handed-in", .at = now });
+    return out.items;
 }
 
 /// An event at the end of a job. A red one ended with a failure, a green one without.
