@@ -140,6 +140,8 @@ pub const Profile = struct {
         // gives memory back there (`releaseMemory`), and the Profile heap's
         // pressure hook reports there.
         thread.on_pressure = .{ .context = scope, .call = releaseMemory };
+        // And what is freed in the heap goes back from there.
+        if (scope.general) thread.heap = scope.existingHeapEngine();
         try thread.start(allocator);
         if (scope.existingHeapEngine()) |heap| heap.pressure_hook = .{ .context = thread, .call = profile_thread.ProfileThread.heapPressure };
         // Its shared workers (lane conc1 B6a-1, [ruling conc1-43]): one

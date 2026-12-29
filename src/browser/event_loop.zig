@@ -381,9 +381,8 @@ pub const EventLoop = struct {
     heap: ?*runtime.heap.Engine = null,
 
     /// The heap of the Browser's Profile, where the network has its bodies and
-    /// its decoders: it is no loop's, so that an idle turn of any of the
-    /// Profile's Browsers gives back what is free in it too
-    /// (`decommitWhenIdle`). Null without a Profile. BORROWED: the Browser
+    /// its decoders: a turn tells it the time, and an idle one gives it what
+    /// this thread's agents keep of it (`decommitWhenIdle`). Null without a Profile. BORROWED: the Browser
     /// holds the Profile until after its loop has ended.
     profile_heap: ?*runtime.heap.Engine = null,
 
@@ -1395,8 +1394,7 @@ pub const EventLoop = struct {
     /// Step 6, the heap's half: on a turn of an idle stretch past
     /// memory_release.idle_delay_ns, decommit the heap's spans that have been
     /// empty for heap.decommit_age_ms (design 5.1: libpas's 1.5 s on Mac),
-    /// on this thread - the node partition has no lock - and then those of the
-    /// Profile's heap, in slices of
+    /// on this thread - the node partition has no lock - in slices of
     /// `decommit_slice_spans` while `decommit_turn_ns` lasts (Chrome keeps
     /// its foreground reclaim to about a millisecond). Asks again when the
     /// next empty span comes of age, on the idle turn the loop wakes for
@@ -1406,6 +1404,9 @@ pub const EventLoop = struct {
     /// millisecond - and was most of what an idle Browser's thread did
     /// (GH #138: decommitAged's drainMagazines in 35 of the 51 samples a
     /// tab-less Browser was awake in).
+    ///
+    /// The Profile's heap gives back by itself (profile_thread.zig `giveBack`),
+    /// but for what this thread's agents keep of it: that goes to it from here.
     fn decommitWhenIdle(self: *Self, did_work: bool) void {
         const h = self.heap orelse return;
         if (did_work) {
@@ -1421,22 +1422,19 @@ pub const EventLoop = struct {
         const now_ms = realMonotonicMs();
         if (self.heap_decommit_due_ms) |due| if (@as(i32, @bitCast(now_ms -% due)) < 0) return;
         h.setNow(now_ms);
-        if (self.profile_heap) |of_profile| of_profile.setNow(now_ms);
+        if (self.profile_heap) |of_profile| {
+            of_profile.setNow(now_ms);
+            of_profile.giveBackWhatAgentsKeep(now_ms, runtime.heap.decommit_age_ms);
+        }
         self.heap_decommit_due_ms = null;
-        for ([_]?*runtime.heap.Engine{ h, self.profile_heap }) |either| {
-            const heap = either orelse continue;
-            while (true) {
-                const result = if (heap == h) heap.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans) else heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
-                if (result.next_due_ms) |due| {
-                    const is_sooner = if (self.heap_decommit_due_ms) |other| @as(i32, @bitCast(due -% other)) < 0 else true;
-                    if (is_sooner) self.heap_decommit_due_ms = due;
-                }
-                if (!result.more) break;
-                if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
-                    // The rest on the next idle turn.
-                    self.heap_decommit_due_ms = now_ms;
-                    return;
-                }
+        while (true) {
+            const result = h.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans);
+            if (result.next_due_ms) |due| self.heap_decommit_due_ms = due;
+            if (!result.more) break;
+            if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
+                // The rest on the next idle turn.
+                self.heap_decommit_due_ms = now_ms;
+                return;
             }
         }
         if (self.heap_decommit_due_ms == null) self.heap_decommit_idle_done = true;
