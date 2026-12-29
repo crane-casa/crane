@@ -44,8 +44,8 @@ pub fn spawn(io: Io, options: std.process.SpawnOptions) std.process.SpawnError!S
         // The child has what this thread has when it starts it.
         defer linux.sched_setaffinity(0, &all) catch {};
         const child = try std.process.spawn(io, options);
-        const watch = std.Thread.spawn(.{}, giveBack, .{ child.id.?, all }) catch null;
-        if (watch == null) linux.sched_setaffinity(child.id.?, &all) catch {};
+        const watch = std.Thread.spawn(.{}, giveBack, .{ io, child.id.?, all }) catch null;
+        if (watch == null) give(io, child.id.?, &all);
         return .{ .child = child, .watch = watch };
     };
     return .{ .child = try std.process.spawn(io, options) };
@@ -66,24 +66,32 @@ fn runOnOne() ?Processors {
 }
 
 /// Lets the process run on `all` as soon as it works, and ends when it has ended.
-fn giveBack(pid: linux.pid_t, all: Processors) void {
-    while (heldBy(pid)) |bytes| {
-        if (bytes >= works_with) return linux.sched_setaffinity(pid, &all) catch {};
-        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null);
+fn giveBack(io: Io, pid: linux.pid_t, all: Processors) void {
+    while (heldBy(io, pid)) |bytes| {
+        if (bytes >= works_with) return give(io, pid, &all);
+        io.sleep(.fromMilliseconds(10), .awake) catch return;
+    }
+}
+
+/// A thread has the processors of the one that began it. So the first thread gets `all`, and then
+/// those that it began before.
+fn give(io: Io, pid: linux.pid_t, all: *const Processors) void {
+    linux.sched_setaffinity(pid, all) catch {};
+    var path: [32]u8 = undefined;
+    var threads = Io.Dir.cwd().openDir(io, std.fmt.bufPrint(&path, "/proc/{d}/task", .{pid}) catch unreachable, .{ .iterate = true }) catch return;
+    defer threads.close(io);
+    var each = threads.iterate();
+    while (each.next(io) catch null) |thread| {
+        linux.sched_setaffinity(std.fmt.parseInt(linux.pid_t, thread.name, 10) catch continue, all) catch {};
     }
 }
 
 /// The memory of its own that a process holds. Null when it has ended.
-fn heldBy(pid: linux.pid_t) ?u64 {
+fn heldBy(io: Io, pid: linux.pid_t) ?u64 {
     var path: [32]u8 = undefined;
-    const name = std.fmt.bufPrintSentinel(&path, "/proc/{d}/statm", .{pid}, 0) catch unreachable;
-    const file = linux.open(name, .{ .CLOEXEC = true }, 0);
-    if (linux.errno(file) != .SUCCESS) return null;
-    defer _ = linux.close(@intCast(file));
     var text: [256]u8 = undefined;
-    const length = linux.read(@intCast(file), &text, text.len);
-    if (linux.errno(length) != .SUCCESS) return null;
-    return heldIn(text[0..length]);
+    const file = std.fmt.bufPrint(&path, "/proc/{d}/statm", .{pid}) catch unreachable;
+    return heldIn(Io.Dir.cwd().readFile(io, file, &text) catch return null);
 }
 
 /// The same in the system's words: the pages that it has, those of them in memory, and those of
@@ -109,4 +117,30 @@ test "who starts such a process keeps its own processors" {
     var started = try spawn(testing.io, .{ .argv = &.{"true"} });
     try testing.expectEqualSlices(usize, &before, &try std.posix.sched_getaffinity(0));
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try started.wait(testing.io));
+}
+
+test "a thread that the process began before it works has all processors too" {
+    if (!has_rooms) return error.SkipZigTest;
+    const io = testing.io;
+    const Thread = struct {
+        number: linux.pid_t = 0,
+        began: Io.Event = .unset,
+        ends: Io.Event = .unset,
+
+        fn run(self: *@This()) void {
+            _ = runOnOne();
+            self.number = linux.gettid();
+            self.began.set(testing.io);
+            self.ends.waitUncancelable(testing.io);
+        }
+    };
+    const all = try std.posix.sched_getaffinity(0);
+    var other: Thread = .{};
+    const thread = try std.Thread.spawn(.{}, Thread.run, .{&other});
+    defer thread.join();
+    defer other.ends.set(io);
+    other.began.waitUncancelable(io);
+    try testing.expectEqual(1, linux.CPU_COUNT(try std.posix.sched_getaffinity(other.number)));
+    give(io, linux.getpid(), &all);
+    try testing.expectEqualSlices(usize, &all, &try std.posix.sched_getaffinity(other.number));
 }
