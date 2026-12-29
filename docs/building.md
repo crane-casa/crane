@@ -144,7 +144,7 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 
 ### A release in five steps
 
-LLVM works three times on a release, and on Linux each time in a process of its own, so that none holds more than one of them:
+LLVM works three times on a release, each time in processes of its own, so that none holds more than one of them:
 
 1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM.
 2. **LLVM's first optimization** of that file (`tools/llvm_parts`, `optimized`). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
@@ -152,7 +152,7 @@ LLVM works three times on a release, and on Linux each time in a process of its 
 4. **The machine code** of that file, in eight parts, each by a process of its own, as many beside each other as the memory has room for.
 5. **The link,** which puts what runs together side by side.
 
-The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. On macOS the program is one part (`linkTimeParts` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig) says why), and the linker still makes it: a process of its own would hold as much.
+The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. A program for macOS is divided by the places of its functions, so that they stand in the program as before; the linker made it in one part, because Mach-O objects cannot say all that the parts have to know of each other, and the tool says it for them.
 
 The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
 

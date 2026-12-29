@@ -60,13 +60,12 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   on an assertion of its own ("VPlan cost model and legacy cost model disagreed", kit_build.zig
   `vectorizesAtLink`). That optimization is a build step of its own, which begins when those before it have
   ended and given their memory back (GitHub #970, build.zig `addProgram`; the compile is two of them,
-  [docs/building.md](building.md#a-release-in-five-steps)). On Linux the machine code is made after it, in
-  eight parts, each by a process of its own (GitHub #2039). Until then eight threads of the linker's made them
+  [docs/building.md](building.md#a-release-in-five-steps)). The machine code is made after it, in
+  eight parts, each by a process of its own (GitHub #2039). On Linux eight threads of the linker's made them until then
   (GitHub #805): 886 s for the release build alone on
   linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
   cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says
-  so (`perf_bench toolchain`; `whole-1` for a Mac's program, which is made in one part: kit_build.zig
-  `linkTimeParts` says why), and
+  so (`perf_bench toolchain`; `whole-1` for a Mac's program of before, which was made in one part), and
   `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
   reader cannot follow a function inlined from another compile unit. Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed

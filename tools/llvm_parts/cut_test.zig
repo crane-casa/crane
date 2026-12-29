@@ -188,3 +188,107 @@ test "a file that ends early is refused, and so are more parts than anybody asks
         _ = partsOf(arena, damaged, 3) catch continue;
     }
 }
+
+/// A program for `os` with functions that call each other, two of them of a C++ header, and a table that
+/// has how far it is to two texts.
+fn withDistances(arena: Allocator, os: std.Target.Os.Tag) ![]const u8 {
+    const target: std.Target = .{ .cpu = .baseline(.x86_64, os.defaultVersionRange(.x86_64, .none)), .os = os.defaultVersionRange(.x86_64, .none), .abi = .none, .ofmt = if (os == .macos) .macho else .elf };
+    var b: std.zig.llvm.Builder = try .init(.{ .allocator = arena, .name = "distances", .target = &target });
+    const kind = try b.fnType(.ptr, &.{.ptr}, .normal);
+    var functions: [6]std.zig.llvm.Builder.Function.Index = undefined;
+    for (&functions, [_][]const u8{ "_ZN3box3putERKh", "_ZN3box4takeEv", "page.first", "page.second", "tree.first", "main" }, 0..) |*f, name, i| {
+        f.* = try b.addFunction(kind, try b.strtabString(name), .default);
+        if (i < 5) f.setLinkage(.internal, &b);
+    }
+    var texts: [2]std.zig.llvm.Builder.Variable.Index = undefined;
+    for (&texts, [_][]const u8{ "text.one", "text.two" }) |*text, name| {
+        text.* = try b.addVariable(try b.strtabString(name), .i32, .default);
+        try text.setInitializer(try b.intConst(.i32, name.len), &b);
+        text.ptrConst(&b).global.setLinkage(.internal, &b);
+        text.setMutability(.constant, &b);
+    }
+    const row = try b.arrayType(texts.len, .i32);
+    const table = try b.addVariable(try b.strtabString("table.of.distances"), row, .default);
+    table.ptrConst(&b).global.setLinkage(.internal, &b);
+    table.setMutability(.constant, &b);
+    var distances: [texts.len]std.zig.llvm.Builder.Constant = undefined;
+    for (&distances, texts) |*distance, text| {
+        const from = try b.castConst(.ptrtoint, table.toConst(&b), .i64);
+        const to = try b.castConst(.ptrtoint, text.toConst(&b), .i64);
+        distance.* = try b.castConst(.trunc, try b.binConst(.sub, to, from), .i32);
+    }
+    try table.setInitializer(try b.arrayConst(row, &distances), &b);
+    for (functions, 0..) |f, i| {
+        var wip: std.zig.llvm.Builder.WipFunction = try .init(&b, .{ .function = f, .strip = true });
+        defer wip.deinit();
+        wip.cursor = .{ .block = try wip.block(0, "") };
+        var value = wip.arg(0);
+        for (functions, 0..) |other, j| if (i != j) {
+            value = try wip.call(.normal, .default, .none, kind, other.toValue(&b), &.{value}, "");
+        };
+        _ = try wip.load(.normal, .i32, (if (i % 2 == 0) table else texts[i / 2 % 2]).toValue(&b), .default, "");
+        _ = try wip.ret(value);
+        try wip.finish();
+    }
+    return samples.bytesOf(&b, arena);
+}
+
+test "the head that LLVM has before its code for macOS is passed over" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const code = try (samples.Sample{}).text(arena);
+    var head: [20]u8 = @splat(0);
+    for ([_]u32{ 0x0b17c0de, 0, head.len, @intCast(code.len) }, 0..) |word, i| std.mem.writeInt(u32, head[4 * i ..][0..4], word, .little);
+    const with = try std.mem.concat(arena, u8, &.{ &head, code, &@as([12]u8, @splat(0)) });
+    for (try partsOf(arena, code, 3), try partsOf(arena, with, 3)) |a, b| try testing.expectEqualSlices(u8, a, b);
+    // One that says more than there is.
+    std.mem.writeInt(u32, with[12..16], @intCast(code.len + 64), .little);
+    try testing.expectError(error.Malformed, partsOf(arena, with, 3));
+}
+
+test "in a Mach-O program a private function of C++ has a name of its own, and a table of distances is with what it measures" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const count = 8;
+    for ([_]std.Target.Os.Tag{ .macos, .linux }) |os| {
+        var renamed: usize = 0;
+        var as_it_was: usize = 0;
+        var where: [3]?usize = @splat(null);
+        for (try partsOf(arena, try withDistances(arena, os), count), 0..) |text, number| {
+            const part: Read = try .of(arena, text);
+            for (part.values.items) |v| {
+                if (std.mem.startsWith(u8, v.name, "_Z")) (if (std.mem.endsWith(u8, v.name, ".own")) &renamed else &as_it_was).* += 1;
+                if (std.mem.startsWith(u8, v.name, "page.")) try testing.expect(!std.mem.endsWith(u8, v.name, ".own"));
+                for (&where, [_][]const u8{ "table.of.distances", "text.one", "text.two" }) |*at, name| if (std.mem.eql(u8, v.name, name) and Read.isDefined(v)) {
+                    try testing.expectEqual(null, at.*);
+                    at.* = number;
+                };
+            }
+        }
+        // Every part has the names of all, in this way of dividing.
+        try testing.expectEqual(if (os == .macos) [_]usize{ 2 * count, 0 } else [_]usize{ 0, 2 * count }, [_]usize{ renamed, as_it_was });
+        if (os == .macos) try testing.expect(where[0] == where[1] and where[1] == where[2] and where[0] != null);
+    }
+}
+
+test "a Mach-O program's functions stand in the parts as they stood in it, and each part has as many" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try withDistances(arena, .macos);
+    const whole: Read = try .of(arena, text);
+    try testing.expectEqual(@as(usize, 6), whole.bodies.items.len);
+    for ([_]u32{ 1, 2, 3, 6 }) |count| {
+        var bodies: usize = 0;
+        for (try partsOf(arena, text, count)) |part_text| {
+            const part: Read = try .of(arena, part_text);
+            // Each of them calls all the others and is as long as they are.
+            try testing.expectEqual(6 / count, part.bodies.items.len);
+            for (part.bodies.items, bodies..) |body, i| try testing.expectEqualSlices(u8, whole.bodies.items[i], body);
+            bodies += part.bodies.items.len;
+        }
+        try testing.expectEqual(whole.bodies.items.len, bodies);
+    }
+}
