@@ -196,7 +196,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
-        .hears_certificate = hearsCertificate,
+        .hears_details = hearsDetails,
         .watches = watches,
         .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
@@ -660,10 +660,11 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     }
 }
 
-/// Whether a session hears of the answer to `request`: the worker's, or its page's of its script.
-fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+/// Whether a session hears of the answer to `request`: the worker's, or its page's of its script,
+/// and of all that a dedicated one asks for (whether it has one, this thread does not know).
+fn hearsDetails(context: *anyopaque, request: *const InternalRequest) bool {
     const relay = relayOf(context);
-    return isMainScript(relay, request) or !sessionsOn(relay).isEmpty();
+    return isMainScript(relay, request) or relay.kind == .dedicated or !sessionsOn(relay).isEmpty();
 }
 
 /// fetch_observer's `watches`, for whom `extraInfo` tells: a worker's main script is named by
@@ -727,6 +728,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
     var headers: std.json.ObjectMap = .empty;
     for (network_response.headers) |h| events.putHeader(arena, &headers, h.name, h.value) catch return;
     events.sortHeaders(&headers);
+    const headers_text = events.headersText(arena, network_response) catch return;
     var id_buffer: [48]u8 = undefined;
     extraInfo(relay, request, main, N.responseReceivedExtraInfo, .{
         .requestId = networkIdOf(relay, request, main, &id_buffer),
@@ -734,6 +736,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
         .headers = .{ .object = headers },
         .resourceIPAddressSpace = events.addressSpaceOf(network_response.address_space),
         .statusCode = network_response.status,
+        .headersText = headers_text,
     });
 }
 

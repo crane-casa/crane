@@ -10,6 +10,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const fetch = @import("fetch");
+const infra = @import("infra");
 const platform = @import("platform");
 const protocol = @import("protocol/root.zig");
 const body_text = @import("body_text.zig");
@@ -342,6 +343,13 @@ fn joinHeader(allocator: Allocator, headers: *std.json.ObjectMap, name: []const 
     const copy = try allocator.dupe(u8, value);
     errdefer allocator.free(copy);
     try headers.put(allocator, key, .{ .string = copy });
+}
+
+/// `headersText` of the event that says a response's head as it came: each byte of it a
+/// character, for a client takes the head's size from its length (Playwright's
+/// `request.sizes()`). Null where the head did not come as text, or nobody kept it.
+pub fn headersText(allocator: Allocator, response: *const fetch.network.NetworkResponse) !?[]const u8 {
+    return if (response.head_text.len == 0) null else try infra.bytes.isomorphicDecodeToUtf8(allocator, response.head_text);
 }
 
 pub fn essence(content_type: []const u8) []const u8 {

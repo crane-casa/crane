@@ -76,6 +76,9 @@ const StubHost = struct {
     pub fn forgetTabAbort(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
+    pub fn tabBeginsToEnd(self: *StubHost, tab: TabId) void {
+        _ = .{ self, tab };
+    }
     pub fn abortTabEnd(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
@@ -193,6 +196,12 @@ pub fn abortTabEnd(host: *BrowserHost, tab: TabId) void {
 /// (BrowserHost.forgetTabAbort).
 pub fn forgetTabAbort(host: *BrowserHost, tab: TabId) void {
     host.forgetTabAbort(tab);
+}
+
+/// Any thread: `tab`'s page begins to end, and `abortTabScript` stops none
+/// of its handlers (BrowserHost.tabBeginsToEnd).
+pub fn tabBeginsToEnd(host: *BrowserHost, tab: TabId) void {
+    host.tabBeginsToEnd(tab);
 }
 
 /// Any thread: interrupt `tab`'s running script again while its abort is

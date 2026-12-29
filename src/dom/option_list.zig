@@ -98,18 +98,6 @@ pub fn selectAround(node: *const NodeBase) ?*const NodeBase {
     return null;
 }
 
-/// The option of `select`, or of the tree without one, that `node` is in, whose label may be of its text. An option in that one is none of the list's, but
-/// its text is a part of the label (HTML 4.10.7, 4.10.10).
-pub fn optionAround(node: *NodeBase, select: ?*const NodeBase) ?*NodeBase {
-    var found: ?*NodeBase = null;
-    var at = node.parent_node;
-    while (at) |ancestor| : (at = ancestor.parent_node) {
-        if (ancestor == select) break;
-        if (Kind.of(ancestor) == .option) found = ancestor;
-    }
-    return found;
-}
-
 /// The label of `node` alone into `out`: an option's (`appendLabel`), or that of an optgroup, on one line.
 pub fn writeLabel(node: *const NodeBase, what: Row, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
     switch (what) {
