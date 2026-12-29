@@ -754,6 +754,9 @@ pub fn convertToRecordOfStrings(_: Context, _: JSValue, _: engine.StringConversi
 pub fn enumerableOwnPropertyKeys(_: Context, _: JSValue, _: Allocator) Error![][]u8 {
     return error.NotSupported;
 }
+pub fn forInPropertyKeys(_: Context, _: JSValue, _: Allocator) Error![][]u8 {
+    return error.NotSupported;
+}
 pub fn getCopyOfBufferSourceBytes(_: Context, _: JSValue, _: Allocator) Error!?[]u8 {
     return error.NotSupported;
 }

@@ -4,10 +4,14 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const protocol = @import("protocol.zig");
+const build_options = @import("build_options");
+const platform = @import("platform");
+const capabilities = @import("capabilities.zig");
+const protocol = @import("webdriver_remote").protocol;
 const Session = @import("session.zig").Session;
-const remote_end = @import("remote_end.zig");
+const remote_end = @import("webdriver_remote").remote_end;
 const SessionManager = @import("session.zig").SessionManager;
+const SessionError = @import("session.zig").Error;
 
 /// Command result
 pub const CommandResult = struct {
@@ -64,13 +68,20 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
     // /session/{sessionId}/...
     if (parts.len >= 2 and std.mem.eql(u8, parts[0], "session")) {
         const session_id = parts[1];
-        const session = ctx.sessions.getSession(session_id) orelse {
+        // The session is there until this command is done, and the command has its turn after those
+        // that came before it.
+        const session = ctx.sessions.hold(session_id) orelse {
             return errorResponse(ctx.allocator, .invalid_session_id, "Session not found");
         };
+        defer ctx.sessions.letGo(session);
+        session.beginTurn();
+        defer session.endTurn();
+        if (session.is_over) return errorResponse(ctx.allocator, .invalid_session_id, "Session not found");
 
         // DELETE /session/{sessionId} - Delete session
         if (parts.len == 2 and ctx.method == .DELETE) {
-            return handleDeleteSession(ctx, session_id);
+            ctx.sessions.endSession(session);
+            return .{ .status = .ok, .body = try protocol.Response.successNull(ctx.allocator) };
         }
 
         // /session/{sessionId}/alert/... - the user prompt commands (W3C
@@ -79,14 +90,16 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
             return handleAlert(ctx, session, parts[3]);
         }
 
-        // Every other session command but the timeouts first "handles any
-        // user prompts" (W3C WebDriver 16.2): an open prompt is dismissed and
-        // the command fails with "unexpected alert open" (the default
-        // unhandled prompt behaviour, "dismiss and notify").
-        if (!(parts.len == 3 and std.mem.eql(u8, parts[2], "timeouts"))) {
-            session.handleUserPrompts() catch |err| switch (err) {
-                error.UnexpectedAlertOpen => return errorResponse(ctx.allocator, .unexpected_alert_open, "A user prompt was open: it was dismissed"),
-            };
+        // Every other session command first "handles any user prompts" (W3C
+        // WebDriver 16.2): an open prompt is dismissed and the command fails
+        // with "unexpected alert open" (the default unhandled prompt
+        // behaviour, "dismiss and notify"). Not those that ask no page: the
+        // timeouts, Get Window Handle and Handles, and Switch To Window.
+        const asks_a_page = !(parts.len == 3 and std.mem.eql(u8, parts[2], "timeouts")) and
+            !(parts.len == 3 and std.mem.eql(u8, parts[2], "window") and ctx.method != .DELETE) and
+            !(parts.len == 4 and std.mem.eql(u8, parts[2], "window") and std.mem.eql(u8, parts[3], "handles"));
+        if (asks_a_page) {
+            session.handleUserPrompts() catch |err| return refusal(ctx.allocator, session, err);
         }
 
         // /session/{sessionId}/url
@@ -102,7 +115,7 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
 
         // GET /session/{sessionId}/title
         if (parts.len == 3 and std.mem.eql(u8, parts[2], "title") and ctx.method == .GET) {
-            return handleGetTitle(ctx.allocator, session);
+            return handleRemote(ctx, session, .get_title, "");
         }
 
         // POST /session/{sessionId}/back, /forward, /refresh (W3C WebDriver
@@ -118,11 +131,11 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
             if (parts.len == 3) switch (ctx.method) {
                 .GET => return handleGetWindowHandle(ctx.allocator, session),
                 .POST => return handleSwitchToWindow(ctx, session),
-                .DELETE => return handleCloseWindow(ctx, session, session_id),
+                .DELETE => return handleCloseWindow(ctx, session),
                 else => return errorResponse(ctx.allocator, .unknown_method, "Method not allowed"),
             };
             if (parts.len == 4 and std.mem.eql(u8, parts[3], "handles") and ctx.method == .GET) return handleGetWindowHandles(ctx.allocator, session);
-            if (parts.len == 4 and std.mem.eql(u8, parts[3], "new") and ctx.method == .POST) return handleNewWindow(ctx.allocator, session);
+            if (parts.len == 4 and std.mem.eql(u8, parts[3], "new") and ctx.method == .POST) return handleNewWindow(ctx, session);
         }
 
         // /session/{sessionId}/timeouts
@@ -145,7 +158,19 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
         // The commands the remote end runs on the Browser's thread
         // (remote_end.zig): their URI templates.
         if (routeRemote(ctx.method, parts[2..])) |route| {
-            return handleRemote(ctx, session, route.command, route.id);
+            // The variables of a URL are percent-encoded: a cookie's name, an attribute's.
+            var arena_state: std.heap.ArenaAllocator = .init(ctx.allocator);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
+            return handleRemoteWith(ctx, session, route.command, std.Uri.percentDecodeInPlace(try arena.dupe(u8, route.id)), std.Uri.percentDecodeInPlace(try arena.dupe(u8, route.id2)));
+        }
+
+        // Take Screenshot, Take Element Screenshot (17) and Print Page (18.1).
+        // TODO(#717): the page is not drawn yet for a picture or a print of it.
+        if ((ctx.method == .GET and std.mem.eql(u8, parts[parts.len - 1], "screenshot") and (parts.len == 3 or (parts.len == 5 and std.mem.eql(u8, parts[2], "element")))) or
+            (ctx.method == .POST and parts.len == 3 and std.mem.eql(u8, parts[2], "print")))
+        {
+            return errorResponse(ctx.allocator, .unsupported_operation, "This browser draws no page yet");
         }
 
         return errorResponse(ctx.allocator, .unknown_command, "Unknown session command");
@@ -240,84 +265,84 @@ fn handleStatus(allocator: Allocator) !CommandResult {
     };
 }
 
-/// POST /session
+/// POST /session (8.2)
 fn handleNewSession(ctx: CommandContext) !CommandResult {
-    _ = protocol.NewSessionRequest.parse(ctx.allocator, ctx.body) catch {};
-
-    const session = ctx.sessions.createSession() catch |err| {
+    var arena_state: std.heap.ArenaAllocator = .init(ctx.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const itself: capabilities.Itself = .{ .version = build_options.crane_version, .platform = platformName() };
+    const matched = switch (try capabilities.process(arena, ctx.body, itself)) {
+        .matched => |its| its,
+        .not_matched => |why| return errorResponse(ctx.allocator, .session_not_created, why),
+        .invalid => |why| return errorResponse(ctx.allocator, .invalid_argument, why),
+    };
+    const session = ctx.sessions.createSessionWith(matched.wanted) catch |err| {
         std.log.err("Failed to create session: {}", .{err});
         return errorResponse(ctx.allocator, .session_not_created, "Failed to create browser session");
     };
-
-    // se:cdp (Selenium 4) and goog:chromeOptions.debuggerAddress
-    // (chromedriver): the session's Browser over the Chrome DevTools
-    // Protocol, as Playwright's SELENIUM_REMOTE_URL route takes it
-    // (devtools_endpoint.zig). A build without CDP answers neither.
-    session.cdp.start(ctx.allocator, session.host) catch |err| {
-        const any: anyerror = err;
-        if (any != error.CdpNotBuilt) std.log.warn("WebDriver: the session's CDP endpoint did not start: {}", .{err});
-    };
-    var url_buffer: [160]u8 = undefined;
-    var address_buffer: [32]u8 = undefined;
-    const cdp_url = session.cdp.url(&url_buffer);
-    const debugger_address = session.cdp.debuggerAddress(&address_buffer);
-
-    const Capabilities = struct {
-        base: protocol.SessionInfo.SessionCapabilities = .{},
-        @"se:cdp": ?[]const u8 = null,
-        @"goog:chromeOptions": ?struct { debuggerAddress: []const u8 } = null,
-
-        pub fn jsonStringify(self: @This(), jws: anytype) !void {
-            try jws.beginObject();
-            inline for (@typeInfo(protocol.SessionInfo.SessionCapabilities).@"struct".field_names) |name| {
-                try jws.objectField(name);
-                try jws.write(@field(self.base, name));
-            }
-            if (self.@"se:cdp") |v| {
-                try jws.objectField("se:cdp");
-                try jws.write(v);
-            }
-            if (self.@"goog:chromeOptions") |v| {
-                try jws.objectField("goog:chromeOptions");
-                try jws.write(v);
-            }
-            // WebAuthn 11.1: the endpoint node supports every Virtual
-            // Authenticators command.
-            try jws.objectField("webauthn:virtualAuthenticators");
-            try jws.write(true);
-            // 11.1.1: the authenticator extensions its virtual
-            // authenticators carry out (credentials.automation's
-            // supported_extensions).
-            inline for (.{ "credBlob", "largeBlob", "prf" }) |extension| {
-                try jws.objectField("webauthn:extension:" ++ extension);
-                try jws.write(true);
-            }
-            try jws.endObject();
-        }
-    };
-    const info = .{
-        .sessionId = session.id,
-        .capabilities = Capabilities{
-            .@"se:cdp" = cdp_url,
-            .@"goog:chromeOptions" = if (debugger_address) |a| .{ .debuggerAddress = a } else null,
-        },
-    };
-
-    return .{
-        .status = .ok,
-        .body = try protocol.Response.success(ctx.allocator, info),
-    };
+    var out: std.Io.Writer.Allocating = .init(ctx.allocator);
+    errdefer out.deinit();
+    var json: std.json.Stringify = .{ .writer = &out.writer };
+    writeSession(&json, session, itself, matched.wanted, matched.said) catch return error.OutOfMemory;
+    return .{ .status = .ok, .body = try out.toOwnedSlice() };
 }
 
-/// DELETE /session/{sessionId}
-fn handleDeleteSession(ctx: CommandContext, session_id: []const u8) !CommandResult {
-    if (ctx.sessions.deleteSession(session_id)) {
-        return .{
-            .status = .ok,
-            .body = try protocol.Response.successNull(ctx.allocator),
-        };
+/// The ASCII lowercase name of the platform, as chromedriver and geckodriver say it.
+fn platformName() []const u8 {
+    const token = platform.identity.ua_os_token.slice();
+    return if (std.mem.startsWith(u8, token, "Macintosh")) "mac" else if (std.mem.startsWith(u8, token, "Windows")) "windows" else "linux";
+}
+
+/// New Session's answer: the session's id and its capabilities (7.2, "match capabilities"), `said` with
+/// those that the client has said itself.
+fn writeSession(json: *std.json.Stringify, session: *Session, itself: capabilities.Itself, wanted: capabilities.Wanted, said: std.json.ObjectMap) !void {
+    try json.beginObject();
+    try json.objectField("value");
+    try json.beginObject();
+    try json.objectField("sessionId");
+    try json.write(session.id);
+    try json.objectField("capabilities");
+    try json.beginObject();
+    inline for (.{
+        .{ "browserName", "crane" },
+        .{ "browserVersion", itself.version },
+        .{ "platformName", itself.platform },
+        .{ "acceptInsecureCerts", wanted.accept_insecure_certs },
+        .{ "strictFileInteractability", wanted.strict_file_interactability },
+        .{ "pageLoadStrategy", @tagName(wanted.page_load_strategy) },
+        .{ "setWindowRect", true },
+        .{ "timeouts", wanted.timeouts },
+        .{ "proxy", said.get("proxy") orelse std.json.Value{ .object = .empty } },
+        .{ "unhandledPromptBehavior", said.get("unhandledPromptBehavior") orelse std.json.Value{ .string = "dismiss and notify" } },
+        .{ "userAgent", session.server.options.user_agent },
+    }) |its| {
+        try json.objectField(its[0]);
+        try json.write(its[1]);
     }
-    return errorResponse(ctx.allocator, .invalid_session_id, "Session not found");
+    // se:cdp (Selenium 4) and goog:chromeOptions.debuggerAddress
+    // (chromedriver): the session's pages over the Chrome DevTools Protocol, as
+    // Playwright's SELENIUM_REMOTE_URL route takes them (playwright-core
+    // chromium.ts launchWithSeleniumHub).
+    var url_buffer: [160]u8 = undefined;
+    try json.objectField("se:cdp");
+    try json.write(session.server.browserUrl(&url_buffer));
+    var address_buffer: [32]u8 = undefined;
+    try json.objectField("goog:chromeOptions");
+    try json.write(.{ .debuggerAddress = std.fmt.bufPrint(&address_buffer, "127.0.0.1:{d}", .{session.server.port}) catch return error.WriteFailed });
+    // WebAuthn 11.1: the endpoint node supports every Virtual
+    // Authenticators command.
+    try json.objectField("webauthn:virtualAuthenticators");
+    try json.write(true);
+    // 11.1.1: the authenticator extensions its virtual
+    // authenticators carry out (credentials.automation's
+    // supported_extensions).
+    inline for (.{ "credBlob", "largeBlob", "prf" }) |extension| {
+        try json.objectField("webauthn:extension:" ++ extension);
+        try json.write(true);
+    }
+    try json.endObject();
+    try json.endObject();
+    try json.endObject();
 }
 
 /// POST /session/{sessionId}/url
@@ -328,15 +353,7 @@ fn handleNavigate(ctx: CommandContext, session: *Session) !CommandResult {
     defer parsed.deinit();
     const req = parsed.value;
 
-    session.navigate(req.url) catch |err| {
-        std.log.err("Navigation failed: {}", .{err});
-        return switch (err) {
-            error.NoSuchWindow => errorResponse(ctx.allocator, .no_such_window, "No window"),
-            error.Timeout => errorResponse(ctx.allocator, .timeout, "The page load timed out"),
-            error.InvalidUrl => errorResponse(ctx.allocator, .invalid_argument, "Invalid URL"),
-            else => errorResponse(ctx.allocator, .unknown_error, "Navigation failed"),
-        };
-    };
+    session.navigate(req.url) catch |err| return refusal(ctx.allocator, session, err);
 
     return .{
         .status = .ok,
@@ -347,23 +364,21 @@ fn handleNavigate(ctx: CommandContext, session: *Session) !CommandResult {
 /// /session/{sessionId}/alert/dismiss, /accept (POST), /text (GET, POST).
 fn handleAlert(ctx: CommandContext, session: *Session, action: []const u8) !CommandResult {
     const allocator = ctx.allocator;
-    const result: anyerror!?[]u8 = if (std.mem.eql(u8, action, "dismiss") and ctx.method == .POST)
+    const result: SessionError!?[]u8 = if (std.mem.eql(u8, action, "dismiss") and ctx.method == .POST)
         if (session.dismissAlert()) null else |err| err
     else if (std.mem.eql(u8, action, "accept") and ctx.method == .POST)
         if (session.acceptAlert()) null else |err| err
     else if (std.mem.eql(u8, action, "text") and ctx.method == .GET)
         if (session.alertText(allocator)) |text| text else |err| err
     else if (std.mem.eql(u8, action, "text") and ctx.method == .POST) blk: {
-        const parsed = std.json.parseFromSlice(struct { text: []const u8 }, allocator, ctx.body, .{ .ignore_unknown_fields = true }) catch
-            return errorResponse(allocator, .invalid_argument, "Send Alert Text needs a string 'text'");
+        const message = "Send Alert Text needs a string 'text'";
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, ctx.body, .{}) catch return errorResponse(allocator, .invalid_argument, message);
         defer parsed.deinit();
-        break :blk if (session.sendAlertText(parsed.value.text)) null else |err| err;
+        const its = (if (parsed.value == .object) parsed.value.object.get("text") else null) orelse return errorResponse(allocator, .invalid_argument, message);
+        if (its != .string) return errorResponse(allocator, .invalid_argument, message);
+        break :blk if (session.sendAlertText(its.string)) null else |err| err;
     } else return errorResponse(allocator, .unknown_command, "Unknown alert command");
-    const text = result catch |err| return switch (err) {
-        error.NoSuchAlert => errorResponse(allocator, .no_such_alert, "No user prompt is open"),
-        error.ElementNotInteractable => errorResponse(allocator, .element_not_interactable, "The open prompt takes no text"),
-        else => errorResponse(allocator, .unknown_error, "The user prompt could not be handled"),
-    };
+    const text = result catch |err| return refusal(allocator, session, err);
     if (text) |t| {
         defer allocator.free(t);
         return .{ .status = .ok, .body = try protocol.Response.success(allocator, t) };
@@ -376,28 +391,24 @@ fn handleAlert(ctx: CommandContext, session: *Session, action: []const u8) !Comm
 /// then the wait for the navigation to complete.
 fn handleHistory(allocator: Allocator, session: *Session, action: enum { back, forward, refresh }) !CommandResult {
     const result = switch (action) {
-        .back => session.back(),
-        .forward => session.forward(),
+        .back => session.traverse(-1),
+        .forward => session.traverse(1),
         .refresh => session.refresh(),
     };
-    result catch |err| return switch (err) {
-        error.NoSuchWindow => errorResponse(allocator, .no_such_window, "No window"),
-        error.Timeout => errorResponse(allocator, .timeout, "The page load timed out"),
-        else => errorResponse(allocator, .unknown_error, "Navigation failed"),
-    };
+    result catch |err| return refusal(allocator, session, err);
     return .{ .status = .ok, .body = try protocol.Response.successNull(allocator) };
 }
 
 /// GET /session/{sessionId}/window
 fn handleGetWindowHandle(allocator: Allocator, session: *Session) !CommandResult {
-    const handle = session.windowHandle(allocator) catch return errorResponse(allocator, .no_such_window, "No window");
+    const handle = session.windowHandle(allocator) catch |err| return refusal(allocator, session, err);
     defer allocator.free(handle);
     return .{ .status = .ok, .body = try protocol.Response.success(allocator, handle) };
 }
 
 /// GET /session/{sessionId}/window/handles
 fn handleGetWindowHandles(allocator: Allocator, session: *Session) !CommandResult {
-    const handles = session.windowHandles(allocator) catch return errorResponse(allocator, .unknown_error, "No handles");
+    const handles = session.windowHandles(allocator) catch |err| return refusal(allocator, session, err);
     defer {
         for (handles) |h| allocator.free(h);
         allocator.free(handles);
@@ -410,55 +421,47 @@ fn handleSwitchToWindow(ctx: CommandContext, session: *Session) !CommandResult {
     const parsed = std.json.parseFromSlice(struct { handle: []const u8 }, ctx.allocator, ctx.body, .{ .ignore_unknown_fields = true }) catch
         return errorResponse(ctx.allocator, .invalid_argument, "Invalid handle");
     defer parsed.deinit();
-    session.switchToWindow(parsed.value.handle) catch return errorResponse(ctx.allocator, .no_such_window, "No such window");
+    session.switchToWindow(parsed.value.handle) catch |err| return refusal(ctx.allocator, session, err);
     return .{ .status = .ok, .body = try protocol.Response.successNull(ctx.allocator) };
 }
 
 /// DELETE /session/{sessionId}/window: the remaining handles; with none
 /// left the session ends (W3C WebDriver 11.2 step 5).
-fn handleCloseWindow(ctx: CommandContext, session: *Session, session_id: []const u8) !CommandResult {
-    const closed = session.closeWindow(ctx.allocator) catch return errorResponse(ctx.allocator, .no_such_window, "No window");
+fn handleCloseWindow(ctx: CommandContext, session: *Session) !CommandResult {
+    const left = session.closeWindow(ctx.allocator) catch |err| return refusal(ctx.allocator, session, err);
     defer {
-        for (closed.handles) |h| ctx.allocator.free(h);
-        ctx.allocator.free(closed.handles);
+        for (left) |handle| ctx.allocator.free(handle);
+        ctx.allocator.free(left);
     }
-    const body = try protocol.Response.success(ctx.allocator, closed.handles);
-    if (closed.ended) _ = ctx.sessions.deleteSession(session_id);
+    const body = try protocol.Response.success(ctx.allocator, left);
+    if (left.len == 0) ctx.sessions.endSession(session);
     return .{ .status = .ok, .body = body };
 }
 
 /// POST /session/{sessionId}/window/new
-fn handleNewWindow(allocator: Allocator, session: *Session) !CommandResult {
-    const handle = session.newWindow(allocator) catch return errorResponse(allocator, .unknown_error, "No new window");
+fn handleNewWindow(ctx: CommandContext, session: *Session) !CommandResult {
+    const allocator = ctx.allocator;
+    const message = "New Window takes a type, a string or null";
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, ctx.body, .{}) catch return errorResponse(allocator, .invalid_argument, message);
+    defer parsed.deinit();
+    if (parsed.value != .object) return errorResponse(allocator, .invalid_argument, message);
+    const asked = parsed.value.object.get("type") orelse .null;
+    if (asked != .null and asked != .string) return errorResponse(allocator, .invalid_argument, message);
+    // Nothing is around a tab here, so it is a window as well.
+    const kind = if (asked == .string and std.mem.eql(u8, asked.string, "window")) "window" else "tab";
+    const handle = session.newWindow(allocator) catch |err| return refusal(allocator, session, err);
     defer allocator.free(handle);
-    return .{ .status = .ok, .body = try protocol.Response.success(allocator, .{ .handle = handle, .type = "tab" }) };
+    return .{ .status = .ok, .body = try protocol.Response.success(allocator, .{ .handle = handle, .type = kind }) };
 }
 
 /// GET /session/{sessionId}/url
 fn handleGetUrl(allocator: Allocator, session: *Session) !CommandResult {
-    const url = session.getUrl(allocator) catch |err| {
-        std.log.err("Get URL failed: {}", .{err});
-        return errorResponse(allocator, .no_such_window, "No window");
-    };
+    const url = session.currentUrl(allocator) catch |err| return refusal(allocator, session, err);
     defer allocator.free(url);
 
     return .{
         .status = .ok,
         .body = try protocol.Response.success(allocator, url),
-    };
-}
-
-/// GET /session/{sessionId}/title
-fn handleGetTitle(allocator: Allocator, session: *Session) !CommandResult {
-    const title = session.getTitle(allocator) catch |err| {
-        std.log.err("Get title failed: {}", .{err});
-        return errorResponse(allocator, .no_such_window, "No window");
-    };
-    defer allocator.free(title);
-
-    return .{
-        .status = .ok,
-        .body = try protocol.Response.success(allocator, title),
     };
 }
 
@@ -472,22 +475,16 @@ fn handleGetTimeouts(allocator: Allocator, session: *Session) !CommandResult {
 
 /// POST /session/{sessionId}/timeouts
 fn handleSetTimeouts(ctx: CommandContext, session: *Session) !CommandResult {
-    const timeouts = protocol.Timeouts.parse(ctx.allocator, ctx.body) catch {
-        return errorResponse(ctx.allocator, .invalid_argument, "Invalid timeouts");
-    };
-
-    if (timeouts.script) |v| session.timeouts.script = v;
-    if (timeouts.pageLoad) |v| session.timeouts.pageLoad = v;
-    if (timeouts.implicit) |v| session.timeouts.implicit = v;
-
-    return .{
-        .status = .ok,
-        .body = try protocol.Response.successNull(ctx.allocator),
-    };
+    const message = "A timeout is null or a whole number of milliseconds";
+    const parsed = std.json.parseFromSlice(std.json.Value, ctx.allocator, ctx.body, .{}) catch return errorResponse(ctx.allocator, .invalid_argument, message);
+    defer parsed.deinit();
+    // (Those that are not named stay, as the web platform tests have it and every driver does.)
+    session.timeouts = capabilities.readTimeouts(parsed.value, session.timeouts) orelse return errorResponse(ctx.allocator, .invalid_argument, message);
+    return .{ .status = .ok, .body = try protocol.Response.successNull(ctx.allocator) };
 }
 
 /// The WebAuthn extension commands, as the remote end names them.
-const WebAuthnCommand = @import("state_commands.zig").WebAuthnCommand;
+const WebAuthnCommand = @import("webdriver_remote").state_commands.WebAuthnCommand;
 
 /// A remote end command (remote_end.zig): run on the session's Browser
 /// thread, its answer as the response - success data as "value", or the
@@ -497,12 +494,7 @@ fn handleRemote(ctx: CommandContext, session: *Session, command: remote_end.Comm
 }
 
 fn handleRemoteWith(ctx: CommandContext, session: *Session, command: remote_end.Command, id: []const u8, id2: []const u8) !CommandResult {
-    const answer = session.runRemote(ctx.allocator, command, id, id2, ctx.body) catch |err| return switch (err) {
-        error.InvalidJson => errorResponse(ctx.allocator, .invalid_argument, "The request body is not JSON"),
-        error.Timeout => errorResponse(ctx.allocator, .timeout, "The browser did not answer the command"),
-        error.BrowserGone => errorResponse(ctx.allocator, .no_such_window, "The browser has ended"),
-        else => errorResponse(ctx.allocator, .unknown_error, "The command failed"),
-    };
+    const answer = session.run(ctx.allocator, command, id, id2, ctx.body) catch |err| return refusal(ctx.allocator, session, err);
     defer answer.deinit(ctx.allocator);
     return switch (answer) {
         .success => |json| .{ .status = .ok, .body = try std.fmt.allocPrint(ctx.allocator, "{{\"value\":{s}}}", .{json}) },
@@ -512,8 +504,10 @@ fn handleRemoteWith(ctx: CommandContext, session: *Session, command: remote_end.
 
 const RemoteRoute = struct {
     command: remote_end.Command,
-    /// The template's URL variable: an element id or a shadow id.
+    /// The template's URL variable: an element id, a shadow id or a cookie's name.
     id: []const u8 = "",
+    /// The name of an attribute, a property or a style's.
+    id2: []const u8 = "",
 };
 
 /// The remote end command a method and the path after /session/{session id}
@@ -525,8 +519,10 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
             if (method == .POST and is(u8, rest[0], "frame")) return .{ .command = .switch_to_frame };
             if (method == .POST and is(u8, rest[0], "element")) return .{ .command = .find_element };
             if (method == .POST and is(u8, rest[0], "elements")) return .{ .command = .find_elements };
+            if (method == .GET and is(u8, rest[0], "source")) return .{ .command = .get_page_source };
             if (is(u8, rest[0], "cookie")) {
                 if (method == .GET) return .{ .command = .get_all_cookies };
+                if (method == .POST) return .{ .command = .add_cookie };
                 if (method == .DELETE) return .{ .command = .delete_all_cookies };
             }
             if (is(u8, rest[0], "actions")) {
@@ -545,8 +541,13 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
                 if (method == .GET) return .{ .command = .get_window_rect };
                 if (method == .POST) return .{ .command = .set_window_rect };
             }
-            if (method == .POST and is(u8, rest[0], "window") and is(u8, rest[1], "minimize")) return .{ .command = .minimize_window };
+            if (method == .POST and is(u8, rest[0], "window")) {
+                if (is(u8, rest[1], "maximize")) return .{ .command = .maximize_window };
+                if (is(u8, rest[1], "minimize")) return .{ .command = .minimize_window };
+                if (is(u8, rest[1], "fullscreen")) return .{ .command = .fullscreen_window };
+            }
             if (method == .GET and is(u8, rest[0], "cookie")) return .{ .command = .get_named_cookie, .id = rest[1] };
+            if (method == .DELETE and is(u8, rest[0], "cookie")) return .{ .command = .delete_cookie, .id = rest[1] };
         },
         3 => {
             const id = rest[1];
@@ -555,7 +556,16 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
                 if (method == .POST and is(u8, rest[2], "elements")) return .{ .command = .find_elements_from_element, .id = id };
                 if (method == .GET and is(u8, rest[2], "shadow")) return .{ .command = .get_element_shadow_root, .id = id };
                 if (method == .POST and is(u8, rest[2], "click")) return .{ .command = .element_click, .id = id };
+                if (method == .POST and is(u8, rest[2], "clear")) return .{ .command = .element_clear, .id = id };
                 if (method == .POST and is(u8, rest[2], "value")) return .{ .command = .element_send_keys, .id = id };
+                const states: std.StaticStringMap(remote_end.Command) = comptime .initComptime(.{
+                    .{ "selected", .is_element_selected },
+                    .{ "enabled", .is_element_enabled },
+                    .{ "text", .get_element_text },
+                    .{ "name", .get_element_tag_name },
+                    .{ "rect", .get_element_rect },
+                });
+                if (method == .GET) if (states.get(rest[2])) |command| return .{ .command = command, .id = id };
                 if (method == .GET and is(u8, rest[2], "computedrole")) return .{ .command = .get_computed_role, .id = id };
                 if (method == .GET and is(u8, rest[2], "computedlabel")) return .{ .command = .get_computed_label, .id = id };
             }
@@ -564,13 +574,18 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
                 if (is(u8, rest[2], "elements")) return .{ .command = .find_elements_from_shadow_root, .id = id };
             }
         },
+        4 => if (method == .GET and is(u8, rest[0], "element")) {
+            if (is(u8, rest[2], "attribute")) return .{ .command = .get_element_attribute, .id = rest[1], .id2 = rest[3] };
+            if (is(u8, rest[2], "property")) return .{ .command = .get_element_property, .id = rest[1], .id2 = rest[3] };
+            if (is(u8, rest[2], "css")) return .{ .command = .get_element_css_value, .id = rest[1], .id2 = rest[3] };
+        },
         else => {},
     }
     return null;
 }
 
 test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.3, 13.2)" {
-    const Case = struct { method: std.http.Method, rest: []const []const u8, command: ?remote_end.Command, id: []const u8 = "" };
+    const Case = struct { method: std.http.Method, rest: []const []const u8, command: ?remote_end.Command, id: []const u8 = "", id2: []const u8 = "" };
     const cases = [_]Case{
         .{ .method = .POST, .rest = &.{"frame"}, .command = .switch_to_frame },
         .{ .method = .POST, .rest = &.{ "frame", "parent" }, .command = .switch_to_parent_frame },
@@ -594,6 +609,14 @@ test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.
         .{ .method = .GET, .rest = &.{"cookie"}, .command = .get_all_cookies },
         .{ .method = .GET, .rest = &.{ "cookie", "c1" }, .command = .get_named_cookie, .id = "c1" },
         .{ .method = .DELETE, .rest = &.{"cookie"}, .command = .delete_all_cookies },
+        .{ .method = .POST, .rest = &.{"cookie"}, .command = .add_cookie },
+        .{ .method = .DELETE, .rest = &.{ "cookie", "c1" }, .command = .delete_cookie, .id = "c1" },
+        .{ .method = .GET, .rest = &.{"source"}, .command = .get_page_source },
+        .{ .method = .GET, .rest = &.{ "element", "e1", "text" }, .command = .get_element_text, .id = "e1" },
+        .{ .method = .GET, .rest = &.{ "element", "e1", "attribute", "href" }, .command = .get_element_attribute, .id = "e1", .id2 = "href" },
+        .{ .method = .POST, .rest = &.{ "element", "e1", "clear" }, .command = .element_clear, .id = "e1" },
+        .{ .method = .POST, .rest = &.{ "window", "maximize" }, .command = .maximize_window },
+        .{ .method = .POST, .rest = &.{ "element", "e1", "text" }, .command = null },
         .{ .method = .POST, .rest = &.{"actions"}, .command = .perform_actions },
         .{ .method = .DELETE, .rest = &.{"actions"}, .command = .release_actions },
         .{ .method = .POST, .rest = &.{"permissions"}, .command = .set_permission },
@@ -606,8 +629,35 @@ test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.
         if (case.command) |want| {
             try std.testing.expectEqual(want, route.?.command);
             try std.testing.expectEqualStrings(case.id, route.?.id);
+            try std.testing.expectEqualStrings(case.id2, route.?.id2);
         } else try std.testing.expect(route == null);
     }
+}
+
+/// Why the session did not do what it was asked, as WebDriver's error.
+fn refusal(allocator: Allocator, session: *const Session, err: SessionError) !CommandResult {
+    return switch (err) {
+        error.NoSuchWindow => errorResponse(allocator, .no_such_window, "No window"),
+        // chromedriver's words for it.
+        error.TabCrashed => errorResponse(allocator, .unknown_error, "tab crashed"),
+        error.Timeout => errorResponse(allocator, .timeout, "The browser did not do it in time"),
+        error.InvalidUrl => errorResponse(allocator, .invalid_argument, "Invalid URL"),
+        error.NoSuchAlert => errorResponse(allocator, .no_such_alert, "No user prompt is open"),
+        error.ElementNotInteractable => errorResponse(allocator, .element_not_interactable, "The open prompt takes no text"),
+        // 16.1, "annotated unexpected alert open error".
+        error.UnexpectedAlertOpen => .{
+            .status = protocol.ErrorCode.unexpected_alert_open.httpStatus(),
+            .body = try std.json.Stringify.valueAlloc(allocator, .{ .value = .{
+                .@"error" = protocol.ErrorCode.unexpected_alert_open.toString(),
+                .message = "A user prompt is open, or was",
+                .stacktrace = "",
+                .data = .{ .text = session.refusedFor() },
+            } }, .{}),
+        },
+        error.InvalidJson => errorResponse(allocator, .invalid_argument, "The request body is not JSON"),
+        error.BrowserGone => errorResponse(allocator, .unknown_error, "The browser did not do it"),
+        error.OutOfMemory => error.OutOfMemory,
+    };
 }
 
 /// Create error response

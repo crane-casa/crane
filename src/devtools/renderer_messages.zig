@@ -34,6 +34,23 @@ const Download = @import("html").navigation.download_events.Change;
 /// answer the browser waits for (`Answer`).
 pub const Line = u64;
 
+/// What the page's thread says of a marker (`ToPage.marker`) as it comes to it: `host_bridge.shownBy` its tab. Written there, or by the
+/// thread that hears it of the page's process; read by the devtools thread.
+pub const Passed = struct {
+    shown: host_bridge.Shown = .{},
+    is_there: std.atomic.Value(bool) = .init(false),
+
+    pub fn say(self: *Passed, shown: host_bridge.Shown) void {
+        self.shown = shown;
+        self.is_there.store(true, .release);
+    }
+
+    /// Null: it has not come to it.
+    pub fn heard(self: *const Passed) ?host_bridge.Shown {
+        return if (self.is_there.load(.acquire)) self.shown else null;
+    }
+};
+
 /// How many ids there are for what one process makes by itself - frames, popups. The first of them all
 /// are the browser's, which names a tab before it is made, and each page's process has its own
 /// (`Start.first_id`): the frames of the page that comes after a crash are not the last one's.
@@ -213,10 +230,10 @@ pub const ToPage = union(enum) {
 
     /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
     /// its page has queued.
-    marker: u64,
+    marker: struct { number: u64, tab: TabId },
     /// Stop the script that the tab runs now; and ask again, while that is undecided
-    /// (BrowserHost.renewTabAbort).
-    abort_script: TabId,
+    /// (BrowserHost.renewTabAbort). `document`: as host_bridge.abortTabScript has it.
+    abort_script: struct { tab: TabId, document: ?u64 },
     renew_abort: TabId,
     /// The tab's open dialog is answered.
     answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
@@ -280,7 +297,7 @@ pub const ToBrowser = union(enum) {
     /// the network, whose headers the page's process has not whole.
     hears_network: struct { line: Line, hears: bool },
     /// The page's thread came to that `marker`.
-    passed: u64,
+    passed: struct { number: u64, shown: host_bridge.Shown },
     /// `create_tab` was carried out: which tab it made (null: none).
     tab_made: struct { tab: TabId, made: ?TabId },
     /// A download began, went on or ended (html.navigation.download_events.Change). Its file's path is

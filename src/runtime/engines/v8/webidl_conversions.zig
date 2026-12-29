@@ -370,6 +370,28 @@ pub fn enumerableOwnPropertyKeys(realm: runtime.Context, value: runtime.JSValue,
     return listed;
 }
 
+/// Protocol `forInPropertyKeys`: ECMAScript EnumerateObjectProperties(O) (14.7.5.9), by V8's own steps for a for-in loop. OWNED.
+pub fn forInPropertyKeys(realm: runtime.Context, value: runtime.JSValue, allocator: std.mem.Allocator) EngineError![][]u8 {
+    switch (value) {
+        .handle, .instance => {},
+        else => return EngineError.TypeError,
+    }
+    const entered = try engine.enterRealm(realm);
+    defer entered.leaveAgent();
+    defer entered.leaveScope();
+    const isolate = entered.isolate;
+    const context = entered.scope.context;
+    const object = try ownHandle(isolate, context, value);
+    defer ffi.v8_Global_Dispose(object);
+    if (!ffi.v8_Value_IsObject(object)) return EngineError.TypeError;
+    var threw = false;
+    const names = ffi.v8_Object_ForInKeysCatching(context, object, &threw);
+    if (threw) return rethrow(isolate, names);
+    const listed: *ffi.Array = @ptrCast(names orelse return EngineError.OperationFailed);
+    defer ffi.v8_Global_Dispose(@ptrCast(listed));
+    return namesOf(isolate, context, listed, allocator);
+}
+
 /// The names of an object that a page wrote, by its shape. OWNED; null for any other object.
 fn namesByMap(context: *ffi.Context, object: *ffi.Value, allocator: std.mem.Allocator) EngineError!?[][]u8 {
     var text: [512]u8 = undefined;

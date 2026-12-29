@@ -82,7 +82,7 @@ fn performsActions() !void {
 
     // An element origin no command found: no such element, when dispatched.
     const unknown = try std.fmt.allocPrint(testing.allocator,
-        \\{{"actions":[{{"type":"pointer","id":"mouse","actions":[{{"type":"pointerMove","origin":{{"{s}":"nope"}}}}]}}]}}
+        \\{{"actions":[{{"type":"pointer","id":"mouse","actions":[{{"type":"pointerMove","origin":{{"{s}":"nope"}},"x":0,"y":0}}]}}]}}
     , .{h.element_identifier});
     defer testing.allocator.free(unknown);
     const unknown_answer = try harness.send(.perform_actions, unknown);
@@ -236,7 +236,7 @@ fn originsOfAMove() !void {
     defer testing.allocator.free(button);
     try harness.browser.current_context.?.runScript("document.getElementById('button').remove();");
     const params = try std.fmt.allocPrint(testing.allocator,
-        \\{{"actions":[{{"type":"pointer","id":"m","actions":[{{"type":"pointerMove","origin":{{"{s}":"{s}"}}}}]}}]}}
+        \\{{"actions":[{{"type":"pointer","id":"m","actions":[{{"type":"pointerMove","origin":{{"{s}":"{s}"}},"x":0,"y":0}}]}}]}}
     , .{ h.element_identifier, button });
     defer testing.allocator.free(params);
     const stale = try harness.send(.perform_actions, params);
