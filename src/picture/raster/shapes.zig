@@ -601,10 +601,11 @@ const Stroker = struct {
             const is_last = i + 1 == segments;
             const following: ?P = if (other.is_within) direction(other.p, points[(i + 2) % n].p) else null;
             const out = if (before == null) null else if (one.is_within) joint(before.?, way, half, @min(long, length)) else if (i != 0) self.mitred(one, before.?, way, @min(long, length)) else null;
-            const goes_back = (one.is_within and before != null and out == null) or
-                (following != null and joint(way, following.?, half, @min(long, geometry.long(points[(i + 2) % n].p.x - other.p.x, points[(i + 2) % n].p.y - other.p.y))) == null);
             const begins = if (one.is_within) one.arrives orelse between(before orelse way, way) else one.leaves orelse way;
             const ends = other.arrives orelse if (following) |next| between(way, next) else way;
+            const goes_back = (one.is_within and before != null and out == null) or
+                (following != null and joint(way, following.?, half, @min(long, geometry.long(points[(i + 2) % n].p.x - other.p.x, points[(i + 2) % n].p.y - other.p.y))) == null) or
+                ((one.leaves != null or other.arrives != null) and self.across(one.p, begins, other.p, ends) != null);
             defer {
                 before = way;
                 length = long;
@@ -678,23 +679,27 @@ const Stroker = struct {
         return self.piece(&.{ .{ .x = from.x + x, .y = from.y + y }, .{ .x = to.x + x, .y = to.y + y }, .{ .x = to.x - x, .y = to.y - y }, .{ .x = from.x - x, .y = from.y - y } });
     }
 
+    /// Where the line as it stands across `begins` in `one` meets itself as it stands across `ends` in `other`: how far from the middle along the first and along the other. Null: it does not.
+    fn across(self: *const Stroker, one: P, begins: P, other: P, ends: P) ?[2]f64 {
+        const turn = begins.x * ends.y - begins.y * ends.x;
+        const dx = other.x - one.x;
+        const dy = other.y - one.y;
+        const s = (dx * ends.x + dy * ends.y) / turn;
+        const t = (dx * begins.x + dy * begins.y) / turn;
+        return if (@abs(turn) > 1e-9 and @abs(s) < self.half and @abs(t) < self.half) .{ s, t } else null;
+    }
+
     /// All that the line covers while it goes from `one` to `other`, where it stands across `begins` and then across `ends`: what a stick does that is held in its middle and turned.
     fn fan(self: *Stroker, one: P, begins: P, other: P, ends: P) Allocator.Error!void {
         const half = self.half;
-        // Where the two lines across meet: `s` along the first and `t` along the other.
-        const turn = begins.x * ends.y - begins.y * ends.x;
         const a: P = .{ .x = -begins.y, .y = begins.x };
         const b: P = .{ .x = -ends.y, .y = ends.x };
-        const dx = other.x - one.x;
-        const dy = other.y - one.y;
-        const s = (dx * b.y - dy * b.x) / turn;
-        const t = (dx * a.y - dy * a.x) / turn;
-        if (!(@abs(turn) > 1e-9) or !(@abs(s) < half) or !(@abs(t) < half)) return self.piece(&.{
+        const s, const t = self.across(one, begins, other, ends) orelse return self.piece(&.{
             .{ .x = one.x + a.x * half, .y = one.y + a.y * half },     .{ .x = other.x + b.x * half, .y = other.y + b.y * half },
             .{ .x = other.x - b.x * half, .y = other.y - b.y * half }, .{ .x = one.x - a.x * half, .y = one.y - a.y * half },
         });
         const middle: P = .{ .x = one.x + a.x * s, .y = one.y + a.y * s };
-        const angle = std.math.atan2(turn, begins.x * ends.x + begins.y * ends.y);
+        const angle = std.math.atan2(begins.x * ends.y - begins.y * ends.x, begins.x * ends.x + begins.y * ends.y);
         // On both sides of that point.
         for ([_]f64{ half, -half }) |side| try self.sector(middle, a, side - s, side - t, angle);
     }
