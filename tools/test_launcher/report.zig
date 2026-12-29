@@ -33,6 +33,7 @@ pub fn writeLine(w: *std.Io.Writer, name: []const u8, index: u32, rec: *const sc
     }
     try w.writeAll("],\"replay\":");
     if (rec.replay) |s| try w.print("\"{t}\"", .{s}) else try w.writeAll("null");
+    if (rec.chance_runs != 0) try w.print(",\"chance\":[{d},{d}]", .{ rec.chance_ok, rec.chance_runs });
     if (rec.cause.len != 0) {
         try w.writeAll(",\"cause\":");
         try writeJsonString(w, std.mem.trimEnd(u8, rec.cause, "\n"));
@@ -121,6 +122,7 @@ pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.
     });
     for (rec.aloneRuns()) |s| try w.print(" {t}", .{s});
     if (rec.replay) |s| try w.print("; after the tests before it in its process (from position {d}): {t}", .{ rec.process_start, s });
+    if (rec.chance_runs != 0) try w.print("; alone again: {d} of {d}", .{ rec.chance_ok, rec.chance_runs });
     try w.writeAll(")\n");
     if (rec.cause.len != 0) try w.print("{s}\n", .{std.mem.trimEnd(u8, rec.cause, "\n")});
     try writeOutputExcerpt(w, rec.output, results);

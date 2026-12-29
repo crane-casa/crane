@@ -1069,6 +1069,8 @@ pub fn main(init: std.process.Init) !void {
         try filter.writeNote(&note.writer, listed.items.len, md.names.len);
         try note.writer.writeAll(if (listed.items.len == 0) "" else "; ");
     }
+    // Only where there is one: whoever reads the line knows it as it was.
+    const chance = if (c.chance == 0) "" else try std.fmt.allocPrint(arena, " CHANCE {d}", .{c.chance});
     if (filter.active() and listed.items.len == 0) {
         try out.print("test_launcher: {s}{s}: {s}\n", .{ name, variants, note.written() });
     } else if (args.listen) {
@@ -1076,17 +1078,17 @@ pub fn main(init: std.process.Init) !void {
         // which prints each suite's seed and its own wall time. The replay
         // command only when something did not pass.
         try out.print(
-            "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
-            .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
+            "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}{s}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
+            .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, chance, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
         );
-        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched != null) patched_note else "" });
+        if (c.bad() + c.chance != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched != null) patched_note else "" });
         if (exit_failures != 0) try out.print("  {d} test processes exited non-zero after exit\n", .{exit_failures});
         if (stray_pipes != 0) try out.print("  closed {d} pipe ends inherited from a racing spawn of the build runner (spawn.zig)\n", .{stray_pipes});
     } else try out.print(
-        "test_launcher: {s}{s}: {s}PASS {d}  SKIP {d}  FAIL {d}  ORDER-DEPENDENT {d}  FLAKY {d}  NOT-RUN {d}  LAUNCHER-ERROR {d}  (seed 0x{x}, batch {d}, {d} jobs)\n" ++
+        "test_launcher: {s}{s}: {s}PASS {d}  SKIP {d}  FAIL {d}  ORDER-DEPENDENT {d}  FLAKY {d}  NOT-RUN {d}  LAUNCHER-ERROR {d}{s}  (seed 0x{x}, batch {d}, {d} jobs)\n" ++
             "  wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB, {d} exited non-zero after exit\n",
         .{
-            name,                variants, note.written(),                 c.pass, c.skip,        c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, seed, args.batch, jobs,
+            name,                variants, note.written(),                 c.pass, c.skip,        c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, chance, seed, args.batch, jobs,
             fmtSeconds(wall_ns), cpu_s,    run.processes.load(.monotonic), rss_mb, exit_failures,
         },
     );

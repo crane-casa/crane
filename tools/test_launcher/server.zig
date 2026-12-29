@@ -131,9 +131,11 @@ pub fn statusOf(v: sched.Verdict) TestResults.Status {
 
 /// What the build runner hears for a verdict: `statusOf`, except that in
 /// report-only mode a failure is reported (printed, written) and answered
-/// `pass`.
+/// `pass`, as one by chance is in every mode.
 pub fn answerOf(v: sched.Verdict, report_only: bool) TestResults.Status {
     const status = statusOf(v);
+    // Printed for its issue, and no failure of this run.
+    if (v == .chance) return .pass;
     return if (report_only and status == .fail) .pass else status;
 }
 

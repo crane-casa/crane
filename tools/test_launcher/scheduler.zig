@@ -25,6 +25,15 @@
 //! None of the three counts as a pass (Crane's one-flake-then-bug rule;
 //! Gecko's retries, which absorb flakes, are the cautionary case).
 //!
+//! Asked for (`Options.chance_runs`, in front of a landing; GitHub #2179), a FLAKY
+//! test runs alone many times more. It is CHANCE when it passes every time: still a
+//! bug, printed and counted for its issue, but the run does not fail for it. A second
+//! run of the whole suite found none of the fourteen such tests again that had failed
+//! a landing in December 2026. Never where it ended its process, left memory behind,
+//! or failed once in the runs alone: such a fault is not the machine's, however
+//! seldom it comes. Whichever worker is free takes such a run, so they are several
+//! at once, on a machine as busy as the one that it failed on.
+//!
 //! A test the launcher could not run - its process could not be started:
 //! no slot, no spawn - is none of those: its verdict is LAUNCHER-ERROR,
 //! with the cause, and it is not re-run. The failure is the launcher's, so
@@ -259,6 +268,8 @@ pub const Run = struct {
     options: Options,
     records: []TestRecord,
     next_batch: std.atomic.Value(u32) = .init(0),
+    /// The FLAKY tests that run alone again (`Options.chance_runs`). Under `lock`.
+    chances: std.ArrayList(Chance) = .empty,
     done_batches: std.atomic.Value(u32) = .init(0),
     /// Child processes started (each `start`).
     processes: std.atomic.Value(u32) = .init(0),
@@ -282,6 +293,7 @@ pub const Run = struct {
             r.gpa.free(rec.cause);
         }
         r.gpa.free(r.records);
+        r.chances.deinit(r.gpa);
     }
 
     /// The batches this run covers.
@@ -381,8 +393,19 @@ pub const Run = struct {
         };
         const total = r.batchCount();
         while (true) {
+            // A test that waits for its verdict goes before a new batch.
+            if (r.takeChance()) |t| {
+                r.runChance(w, t);
+                continue;
+            }
+            if (r.next_batch.load(.monotonic) >= total) {
+                // Another worker's batch may have such a test yet.
+                if (r.options.chance_runs == 0 or r.done_batches.load(.acquire) >= total) return;
+                try r.io.sleep(.fromMilliseconds(20), .awake);
+                continue;
+            }
             const k = r.next_batch.fetchAdd(1, .monotonic);
-            if (k >= total) return;
+            if (k >= total) continue;
             const batch = if (r.options.only_batch) |b| b else if (r.options.claim_order) |order| order[k] else k;
             const tests = r.plan.batchTests(batch);
             r.runSequence(w, tests, Sink{ .run = r });
@@ -396,9 +419,11 @@ pub const Run = struct {
                 if (rec.first.ok() or rec.first == .launcher_error) {
                     rec.verdict = classify(rec.first, &.{}, null);
                 } else r.classifyOne(w, t);
+                // Whoever has its last run alone says its verdict.
+                if (r.mayBeChance(rec) and r.askAgain(t)) continue;
                 r.report(t);
             }
-            const done = r.done_batches.fetchAdd(1, .monotonic) + 1;
+            const done = r.done_batches.fetchAdd(1, .release) + 1;
             if (r.options.on_progress) |cb| {
                 r.lock.lockUncancelable(r.io);
                 defer r.lock.unlock(r.io);
@@ -407,23 +432,79 @@ pub const Run = struct {
         }
     }
 
+    const Chance = struct { t: u32, started: u32 = 0, ended: u32 = 0 };
+
+    /// Whether the machine may have made it fail: it failed or timed out once, and passed ever since.
+    fn mayBeChance(r: *const Run, rec: *const TestRecord) bool {
+        if (r.options.chance_runs == 0 or rec.verdict != .flaky) return false;
+        if (rec.first != .fail and rec.first != .timeout) return false;
+        for (rec.aloneRuns()) |s| if (!s.ok()) return false;
+        return true;
+    }
+
+    /// False when there is no room to remember it: it stays FLAKY.
+    fn askAgain(r: *Run, t: u32) bool {
+        r.lock.lockUncancelable(r.io);
+        defer r.lock.unlock(r.io);
+        r.chances.append(r.gpa, .{ .t = t }) catch return false;
+        return true;
+    }
+
+    /// A test of which one more run alone is wanted.
+    fn takeChance(r: *Run) ?u32 {
+        if (r.options.chance_runs == 0) return null;
+        r.lock.lockUncancelable(r.io);
+        defer r.lock.unlock(r.io);
+        for (r.chances.items) |*c| if (c.started < r.options.chance_runs) {
+            c.started += 1;
+            return c.t;
+        };
+        return null;
+    }
+
+    fn runChance(r: *Run, w: u32, t: u32) void {
+        var got: ?Status = null;
+        r.runSequence(w, &.{t}, Collect{ .run = r, .target = t, .out = &got });
+        {
+            r.lock.lockUncancelable(r.io);
+            defer r.lock.unlock(r.io);
+            const c = for (r.chances.items) |*c| {
+                if (c.t == t) break c;
+            } else unreachable;
+            const rec = &r.records[t];
+            c.ended += 1;
+            rec.chance_runs += 1;
+            if (got != null and got.?.ok()) rec.chance_ok += 1 else {
+                // It is no chance: nobody need ask for the runs that are left.
+                const never_started = r.options.chance_runs - c.started;
+                c.started = r.options.chance_runs;
+                c.ended += never_started;
+            }
+            if (c.ended < r.options.chance_runs) return;
+            if (rec.chance_ok == r.options.chance_runs) rec.verdict = .chance;
+        }
+        r.report(t);
+    }
+
+    /// Takes the status of one test out of a sequence.
+    const Collect = struct {
+        run: *Run,
+        target: u32,
+        out: *?Status,
+        fn take(s: @This(), test_index: u32, res: RunResult, _: u32) void {
+            if (test_index == s.target) s.out.* = res.status;
+            // Keep the launcher's first failure: it is the verdict's cause.
+            const target = &s.run.records[test_index];
+            if (test_index == s.target and res.status == .launcher_error and target.cause.len == 0) {
+                target.cause = res.output;
+            } else s.run.gpa.free(res.output);
+        }
+    };
+
     /// Re-runs one failed test alone, then (if it always passes alone) its
     /// batch's prefix, and records the verdict.
     fn classifyOne(r: *Run, w: u32, t: u32) void {
         const rec = &r.records[t];
-        const Collect = struct {
-            run: *Run,
-            target: u32,
-            out: *?Status,
-            fn take(s: @This(), test_index: u32, res: RunResult, _: u32) void {
-                if (test_index == s.target) s.out.* = res.status;
-                // Keep the launcher's first failure: it is the verdict's cause.
-                const target = &s.run.records[test_index];
-                if (test_index == s.target and res.status == .launcher_error and target.cause.len == 0) {
-                    target.cause = res.output;
-                } else s.run.gpa.free(res.output);
-            }
-        };
         const runs = @min(r.options.alone_runs, max_alone_runs);
         for (0..runs) |_| {
             var got: ?Status = null;

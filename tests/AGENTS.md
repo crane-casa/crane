@@ -35,7 +35,11 @@ and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and
 seed), **FLAKY** (the runs disagree). None of the three is a pass; each prints
-as `error: '<test>' failed:` with the verdict. A test whose process the
+as `error: '<test>' failed:` with the verdict. In front of a landing
+(`-Dlaunch-chance-runs=20`) a FLAKY test that did not crash or leak, and passed
+alone and after the tests before it, runs alone twenty times more; when all pass
+it is **CHANCE**: printed, counted, a bug with an issue the same day, and no
+failure of that run. A test whose process the
 launcher itself could not start (no slot, no spawn) is **LAUNCHER-ERROR**, never
 charged to the test: it is not re-run, the suite's step fails, and each cause
 prints once as `error: 'test <suite>' failed: LAUNCHER-ERROR, N tests not run
