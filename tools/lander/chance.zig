@@ -207,6 +207,22 @@ test "a test that failed by chance: the text of its issue at once, and the secon
     try testing.expectEqual(null, try held(l, arena, third, &.{try noteOf(arena, name, "/runs/3/tests.log")}));
 }
 
+test "a web test that failed by chance has its issue too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: land.Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try record(&d.lander, arena, try d.at("main"), &.{.{ .kind = .chance, .check = "web", .log = "/runs/1/web.log", .failure = .{ .kind = .web, .step = "web", .names = &.{"fetch/api/abort/general.any.js"}, .lines = &.{"fetch/api/abort/general.any.js OK 244 -> OK 242"} } }});
+    const told = (try d.lander.journal(arena))[0].text;
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, told[std.mem.find(u8, told, d.settings.state).?..], arena, .unlimited);
+    try testing.expect(std.mem.startsWith(u8, text, "A web test loses subtests now and then: general.any.js\n\n"));
+    for ([_][]const u8{ "`fetch/api/abort/general.any.js`", "OK 244 -> OK 242", "**Done when**", "--repeat=100" }) |words| try testing.expect(std.mem.find(u8, text, words) != null);
+    try testing.expect(std.mem.find(u8, text, "zig build test-launch") == null);
+}
+
 test "what was repaired since the last time is a new matter, and a known test has a line for its issue" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
