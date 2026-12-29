@@ -220,6 +220,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--type=page")) {
         for (args[2..]) |arg| {
             if (std.mem.eql(u8, arg, "--ends-on-purpose")) endAsTheSystemSays();
+            if (std.mem.eql(u8, arg, "--has-another-thread")) has_another_thread = true;
             // (The arguments live as long as the process.)
             if (std.mem.startsWith(u8, arg, page_look.argument)) looked_into_by = arg[page_look.argument.len..];
         }
@@ -259,6 +260,15 @@ pub var pages_have_processes = false;
 /// In a page's process: the name of the socket where the test waits that may look into it (page_look.zig).
 var looked_into_by: ?[]const u8 = null;
 
+/// In a page's process: it has a thread more than a page's has, for as long as it is there, so one that waits to be copied gives no copy.
+var has_another_thread = false;
+
+fn standForGood() void {
+    while (true) _ = pause();
+}
+
+extern "c" fn pause() c_int;
+
 /// A test's browser started this very program as a page's process (GitHub #691,
 /// devtools.renderer_process): it runs no test, and ends with the browser.
 fn bePageProcess(environ: std.process.Environ) noreturn {
@@ -269,6 +279,7 @@ fn bePageProcess(environ: std.process.Environ) noreturn {
         // hasdecl: the devtools module of a build without CDP has none of it.
         if (comptime @hasDecl(root[1], "renderer_process")) {
             startEngineOnce(environ);
+            if (has_another_thread) (std.Thread.spawn(.{}, standForGood, .{}) catch |err| panic("a page's process could not start another thread: {t}", .{err})).detach();
             const bridge = root[1].host_bridge;
             const Look = struct {
                 fn started(host: *bridge.BrowserHost, _: ?root[1].renderer_process.LogSink) void {

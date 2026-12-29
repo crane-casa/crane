@@ -79,6 +79,9 @@ pub const MemoryHoldOff = struct {
     /// The level of the release that runs (platform.MemoryRelease, as its
     /// integer): written by the claim, read by the release's thread.
     level: std.atomic.Value(u8) = .init(0),
+    /// No release has a thread of its own: who asks for one makes it, there and
+    /// then (memory_release.holdThreads).
+    is_held: std.atomic.Value(bool) = .init(false),
 
     pub const open: i64 = std.math.minInt(i64);
     /// An idle loop's release runs.
@@ -480,6 +483,11 @@ test "a test start waits for a process start under way, holding nothing it needs
             start.installForTest(install);
         }
     };
+    // (As at first, where the test runs more than once in this process.)
+    Order.start = .{};
+    Order.started_finishing.store(false, .monotonic);
+    Order.test_start_ran.store(false, .monotonic);
+    Order.ran_after_finish = false;
     try std.testing.expect(Order.start.begin());
     const thread = try std.Thread.spawn(.{}, Order.testStart, .{});
     // The test start is blocked on the start's lock: it has not run.

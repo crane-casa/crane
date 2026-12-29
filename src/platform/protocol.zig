@@ -6946,9 +6946,13 @@ pub inline fn inheritedPageChannel() Error!InheritedPageChannel {
 
 /// A process as the one behind `copier` is now, with `channel` (BORROWED for the call) for its end of
 /// a channel of its own, and as if `startPageProcess` had started it: what that one has made is there,
-/// in memory that the two share until one of them writes to it. Its id. After an error, one that it does
-/// not answer soon among them, `copier` gives none any more. It waits for the answer: any thread that
-/// may, one at a time for each `copier`.
+/// in memory that the two share until one of them writes to it. Its id. It waits for the answer: any
+/// thread that may, one at a time for each `copier`.
+///
+/// After an error `copier` gives none any more. `error.Io`: nobody has said whether there is a copy, for that one
+/// went, or answered too late, and a copy that is there has the other end of `channel`. After any other
+/// there is none, and `channel` is as it was: `error.Busy` from one with a thread that it does not know of
+/// (`copyThisProcess`), `error.NotFound` where that one had gone before it was asked.
 pub inline fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
     comptime gate(.page_process_copies, "copyPageProcess");
     return impl.copyPageProcess(copier, channel);
