@@ -514,6 +514,8 @@ pub const WorkerRelay = struct {
     channel: *runtime.TaskSink,
     attached_changed: ?inspection.AttachedChanged,
     closes: ?inspection.Closes = null,
+    /// (inspection.Opening.service_worker.)
+    service_worker: u64 = 0,
     /// The worker's DevTools override record: its sessions' Network and
     /// Emulation commands write it (domains/worker_network.zig). The
     /// worker's thread only.
@@ -587,13 +589,14 @@ pub const WorkerRelay = struct {
             .channel = channel,
             .attached_changed = opening.attached_changed,
             .closes = opening.closes,
+            .service_worker = opening.service_worker,
             .overrides = opening.overrides,
         };
         return self;
     }
 
     /// The record of a worker of `remote`'s process, which it calls `id` there.
-    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, elsewhere: ?inspection.PageElsewhere, parent: u64, script_url: []const u8, target_id: ids.Token) Allocator.Error!*WorkerRelay {
+    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, elsewhere: ?inspection.PageElsewhere, parent: u64, script_url: []const u8, target_id: ids.Token, service_worker: u64) Allocator.Error!*WorkerRelay {
         const allocator = door.allocator;
         const url = try allocator.dupe(u8, script_url);
         errdefer allocator.free(url);
@@ -615,6 +618,7 @@ pub const WorkerRelay = struct {
             .link = null,
             .channel = channel,
             .attached_changed = null,
+            .service_worker = service_worker,
             .overrides = null,
             .target_id = target_id,
         };
@@ -678,7 +682,11 @@ pub const WorkerRelay = struct {
     /// (result-chrome-1.txt; Server.handleWorkerEvent).
     pub fn closeWorker(self: *WorkerRelay) void {
         self.closed_by_devtools.store(true, .release);
-        if (self.remote) |remote| return remote.tell(.{ .close_worker = self.id }) catch {};
+        if (self.remote) |remote| {
+            // Ahead of that process, which hears of it later: what comes for the worker from here on is the next one's.
+            if (self.service_worker != 0) remote.serviceWorkerCloses(self.service_worker);
+            return remote.tell(.{ .close_worker = self.id }) catch {};
+        }
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
         // (Its thread lets go of the link before it ends: it is there.)

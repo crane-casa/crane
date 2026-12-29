@@ -80,6 +80,18 @@ typedef enum {
  * freed; callable before crane_process_init. */
 const char *crane_version(void);
 
+/* Whether this library gives its pages processes of their own. False: every
+ * page of every Browser is in the process that calls it, on every system, and
+ * the library starts no other. A page that ends its process, by a fault of
+ * Crane's or of its engine's, ends the whole program then, and all that the
+ * other pages hold goes with it. What a host does with the answer: it keeps
+ * what must not be lost outside of a page (`profile_dir`), it tells its user
+ * what a page that fails takes along, or it has the pages that it trusts
+ * least in the crane program instead, which can give each a process
+ * (docs/embedding.md, "Every page is in your process"). Callable before
+ * crane_process_init, from any thread. */
+bool crane_has_page_processes(void);
+
 /* ---- The process ------------------------------------------------------ */
 
 typedef struct {
@@ -381,6 +393,22 @@ crane_status crane_tab_evaluate_with_options(crane_browser_t *browser, crane_tab
                                              size_t len, const crane_evaluate_options_t *options,
                                              crane_evaluate_result_t *out);
 void         crane_evaluate_result_free(crane_evaluate_result_t *result);
+/* Stop the script that the tab runs now, and never another tab's (HTML "abort
+ * a running script"; CDP Runtime.terminateExecution). For a host whose call
+ * on the Browser does not come back, or whose user says that a page hangs: a
+ * script that does not come to its end holds its Browser's thread, and every
+ * other call waits for that thread. The page stays usable: the script is over
+ * where it stood, as after an error that nobody catches, what it had done is
+ * done, and the page's next event, timer or evaluation runs as always.
+ *
+ * It waits for nobody, so it cannot say whether there was a script to stop:
+ * CRANE_OK too where the tab runs none, and where the tab is gone, and then it
+ * does nothing, now or later. CRANE_ERR_INVALID_ARGUMENT: no browser, or tab
+ * 0. Where the tab still does not answer, ask again: a loop in a promise's
+ * reaction is stopped a second after the first time, and the reactions that
+ * wait behind it go with it. A tab that does not answer after that has lost
+ * its Browser's thread (docs/embedding.md). Any thread. */
+crane_status crane_tab_stop_script(crane_browser_t *browser, crane_tab_id tab);
 /* prompt_unload: the page's beforeunload runs, and a prompt it asks for is
  * answered (answers_dialogs: by the embedder) before the call returns;
  * answered "stay", the tab stays open: CRANE_ERR_CLOSE_CANCELED. The page has

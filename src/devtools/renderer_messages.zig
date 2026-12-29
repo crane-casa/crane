@@ -247,6 +247,9 @@ pub const ToPage = union(enum) {
     privacy_control: bool,
     /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
     clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
+    /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any
+    /// more, what they put off until their end is done (Browser.leave), and the process ends itself (RemoteRenderer.leave).
+    leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
 
@@ -328,7 +331,8 @@ pub const ToBrowser = union(enum) {
     log: struct { tab: TabId, text: []const u8 },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
-    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8 },
+    /// `service_worker`: the number that the browser's process has given a service worker; 0 of the others.
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8, service_worker: u64 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
     worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
     worker_destroyed: u64,

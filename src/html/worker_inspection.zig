@@ -152,6 +152,8 @@ pub const Opening = struct {
     /// A service worker's: called on the devtools thread as Target.closeTarget is
     /// about to end it, while its thread is there; null otherwise.
     closes: ?Closes = null,
+    /// A service worker's number with the manager of its registration; 0 otherwise.
+    service_worker: u64 = 0,
     /// The worker's DevTools override record (set by the worker host as it
     /// opens the relay).
     overrides: ?Overrides = null,

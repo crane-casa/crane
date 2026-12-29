@@ -702,10 +702,20 @@ const TransactionTask = struct {
         self.commitNow();
     }
 
-    /// Whether it is to be committed, and nobody is before it. One that only
-    /// read has nothing to keep.
+    /// Whether it is to be committed. One that only read has nothing to keep.
+    fn commits(self: *const TransactionTask) bool {
+        return self.backend.state == .committing and self.backend.mode != .readonly and !self.backend.commitBegun();
+    }
+
+    /// Whether it is to be committed, and nobody is before it.
     fn commitsNext(self: *TransactionTask) bool {
-        return self.backend.state == .committing and self.backend.mode != .readonly and !self.backend.commitBegun() and self.backend.canStart();
+        return self.commits() and self.backend.canStart();
+    }
+
+    /// `commitNow` as its page goes, or runs no task for now: whether nobody is
+    /// before it is asked once more, for no word of that is heard any more.
+    fn commitLast(self: *TransactionTask) void {
+        if (self.commits() and self.backend.canStartLast()) self.commitNow();
     }
 
     fn commitNow(self: *TransactionTask) void {
@@ -754,7 +764,7 @@ const TransactionTask = struct {
     /// there: what it committed is kept, and anything else aborted.
     fn pageEnded(context: *anyopaque) void {
         const self: *TransactionTask = @ptrCast(@alignCast(context));
-        if (!self.cancelled and !self.finished) self.commitNow();
+        if (!self.cancelled and !self.finished) self.commitLast();
         self.cancel();
     }
 
@@ -774,7 +784,7 @@ const TransactionTask = struct {
     /// suspended worker's hears of nothing, so the worker waits for the
     /// storage sequence here, on its own thread.
     fn endWhileKept(self: *TransactionTask) void {
-        self.commitNow();
+        self.commitLast();
         self.backend.pageIsKept();
         if (!self.backend.commitBegun() or self.realm.isWindow() and self.backend.commitWriting()) return;
         self.backend.finishBegunCommit() catch {};
