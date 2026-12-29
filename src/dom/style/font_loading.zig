@@ -3043,14 +3043,16 @@ const UsedFonts = struct {
                 } else false;
                 if (!covers) continue;
                 const face = described.faceAt(place) orelse continue;
-                if (face.isOut()) continue;
                 switch (face.status) {
-                    .failure => unreachable,
+                    .failure => continue,
                     .loaded => if (whose == .line or face.font == null or face.font.?.has(letter)) return else continue,
-                    .loading, .unloaded => if (face.isNewToTexts()) {
-                        if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
-                        try face.neededByText();
-                        for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                    .loading, .unloaded => {
+                        if (face.isOut()) continue;
+                        if (face.isNewToTexts()) {
+                            if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+                            try face.neededByText();
+                            for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                        }
                     },
                 }
                 if (whose == .line or chosen.all_asked) return;
