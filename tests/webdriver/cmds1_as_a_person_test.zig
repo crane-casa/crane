@@ -15,7 +15,7 @@ const pages = [_]Page{
         "<script>events = []; for (const t of ['pointermove', 'mousemove', 'dblclick', 'click', 'wheel']) addEventListener(t, e => events.push([t, e.clientX, e.clientY]))</script>", "" },
     .{ "/long", "<!doctype html><title>long</title><style>body { margin: 0 } #part { margin-top: calc(100vh - 5px); height: 200px } #low { margin-top: 100vh; height: 20px }</style>" ++
         "<div id=part></div><div id=low></div><script>clicks = 0; addEventListener('click', () => clicks++)</script>", "" },
-    .{ "/links", "<!doctype html><title>links</title><a id=a href=#>&nbsp;link text&nbsp;</a><a id=b href=#> \u{3000}other </a>", "" },
+    .{ "/links", "<!doctype html><title>links</title><a id=a href=#>&nbsp;link text&nbsp;</a><a id=b href=#> &#x3000;other </a>", "" },
 };
 
 /// One source of `kind`, a pointer's with its `type`, with the actions `actions` (JSON).
@@ -61,7 +61,9 @@ test "a date is typed as it is written, and a file field that has its files has 
     try testing.expectEqualStrings("null", try types(&client, "file", path));
     try client.expectRun("\"file\"", "return document.activeElement.id");
     // What a script gives back of them has their names.
-    try client.expectRun("[{\"name\":\"build.zig\"}]", "return file.files");
+    const files = try std.json.parseFromSliceLeaky(std.json.Value, client.arena.allocator(), try client.run("return file.files"), .{});
+    try testing.expectEqual(@as(usize, 1), files.array.items.len);
+    try testing.expectEqualStrings("build.zig", files.array.items[0].object.get("name").?.string);
 }
 
 test "a pen and a finger move by an offset from where they are, and nothing goes to a place outside of the page" {
