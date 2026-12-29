@@ -84,6 +84,8 @@ pub const Outcome = struct {
     /// The layout has nothing to read again, but where it stands may be another place.
     layout_same: bool = false,
     is_moved: bool = false,
+    /// Its `zoom` is another one.
+    is_zoomed: bool = false,
     /// What inherits from it reads the same in both. Of a style whose own values no child takes (`Cached.child_explicit_inheritance`).
     same_below: bool = false,
     /// ... but a custom property is another one: that is the full way's to carry down.

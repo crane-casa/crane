@@ -551,7 +551,26 @@ fn containerSized(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, 
     pass.last = null;
     // ("Container queries use CSS pixels": the element's own.)
     const zoom = @import("zoom.zig").used(container.node);
-    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width / zoom, .height = height / zoom } else null) catch noteOutOfMemory(self);
+    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width / zoom, .height = height / zoom } else null, zoom) catch noteOutOfMemory(self);
+}
+
+/// The size containers of `document` whose zoom is another one than they were counted with: as large on the page as they were, or told of already, and of other px of
+/// their own. Whether there was one.
+noinline fn countZoomedAgain(self: *Source, document: *Instance) bool {
+    const records = style_engine.takeZoomedContainers(document) orelse return false;
+    var is_one = false;
+    // (What is said of one changes its record, and none comes or goes. But the list of them may be in another place then.)
+    for (0..records.count()) |at| {
+        const id = records.keys()[at];
+        const record = records.values()[at];
+        const container = self.resolveRead(.{ .id = id }) orelse continue;
+        const zoom = @import("zoom.zig").used(container.node);
+        if (zoom == record.zoom) continue;
+        is_one = true;
+        const by = record.zoom / zoom;
+        style_engine.layoutSaid(document, container.node, id, .{ .width = record.size.width * by, .height = record.size.height * by }, zoom) catch noteOutOfMemory(self);
+    }
+    return is_one;
 }
 
 /// Protocol 6.9 LayoutSource.passEnds: what the renderer has left to read when
@@ -560,12 +579,13 @@ fn passEnds(context: ?*anyopaque, document: LayoutNode) callconv(.c) platform.La
     const self = sourceOf(context);
     const of = (self.resolveId(document) orelse return .nothing).node;
     const pass = self.openPass() orelse return .nothing;
+    const is_counted_again = countZoomedAgain(self, of);
     const rest = style_engine.layoutEnds(of);
     if (rest == .whole) pass.containers = true;
     if (pass.last) |last| last.held.release();
     pass.last = null;
     // The texts of counters are the last thing that is settled, once every style is there.
-    if (rest == .nothing and settleTexts(self, of, true)) return .reported;
+    if (rest == .nothing and (is_counted_again or settleTexts(self, of, true))) return .reported;
     return rest;
 }
 
@@ -1638,6 +1658,7 @@ fn zoomOf(resolved: Resolved, style_values: *const ComputedStyle) f64 {
 
 /// The `zoom` of `root` is another one, and so are the lengths of all that is in it in the flat tree, whose styles are as they were.
 pub fn zoomMoved(document_base: *NodeBase, root: *NodeBase) void {
+    if (document_base.registeredInstance()) |document| style_engine.containersZoomed(document);
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
