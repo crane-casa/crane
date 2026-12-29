@@ -2378,8 +2378,7 @@ pub const Grid = struct {
             .placed = by_baseline,
             .tracks = tracks,
         };
-        // (What a subgrid has told is what it said last.)
-        if (flex.wasMeasured(self.ctx.tree, item.box, &question) and (tracks == 0 or record.measured.isOf(&question))) return false;
+        if (self.hasSaid(item, &question)) return false;
         if (self.step == .down_again or self.constraint != .none) record.measured_before = true;
         record.offered = .{ .width = width, .definite = height != null, .tracks = tracks };
         if (height) |high| if (self.fills(item, 1, true)) {
@@ -2392,6 +2391,14 @@ pub const Grid = struct {
         self.measuring = self.ctx.measuring;
         self.ctx.measuring = !by_baseline;
         return true;
+    }
+
+    /// Whether `item` answered what `question` asks. What a subgrid told the tracks around it is what it said last (`Inside.told`), and no answer from before that is kept with it.
+    fn hasSaid(self: *const Grid, item: *const Item, question: *const box_tree.Item.Measure) bool {
+        const tree = self.ctx.tree;
+        if (question.tracks == 0 and !(self.has_subgrids and subgrid.isOn(tree, item.box, 1))) return flex.wasMeasured(tree, item.box, question);
+        const record = tree.itemOf(item.box).?;
+        return record.measure_holds and record.measured.isOf(question);
     }
 
     fn isByBaseline(item: *const Item) bool {
@@ -2605,7 +2612,7 @@ pub const Grid = struct {
             .placed = false,
             .tracks = record.offered.tracks,
         };
-        if (flex.wasMeasured(self.ctx.tree, item.box, &question) and (question.tracks == 0 or record.measured.isOf(&question))) return false;
+        if (self.hasSaid(item, &question)) return false;
         record.measured_before = true;
         self.current = item;
         self.asked_for = .height;
