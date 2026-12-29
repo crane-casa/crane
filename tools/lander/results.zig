@@ -112,6 +112,44 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
     return out;
 }
 
+/// The tests of a log that the launcher asked again and again after they had failed once
+/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
+pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
+    var out: std.ArrayList(Failure) = .empty;
+    var step: []const u8 = "";
+    var said: std.ArrayList([]const u8) = .empty;
+    var name: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const next = chanceTest(line);
+        const ends = next != null or std.mem.startsWith(u8, line, "test_launcher: ") or std.mem.startsWith(u8, line, "+- ") or std.mem.startsWith(u8, line, "failed command:");
+        if (ends) {
+            if (name) |n| try out.append(arena, .{ .kind = .@"test", .step = step, .names = try arena.dupe([]const u8, &.{n}), .lines = try said.toOwnedSlice(arena) });
+            name = next;
+        }
+        if (std.mem.startsWith(u8, line, "+- ")) step = line["+- ".len..];
+        // What a test prints is not its verdict: no more than somebody reads.
+        if (name != null and said.items.len < 30) try said.append(arena, line);
+    }
+    return out.items;
+}
+
+/// "CHANCE x_test.test.name (first run: fail, ..." -> "x_test.test.name".
+fn chanceTest(line: []const u8) ?[]const u8 {
+    const rest = std.mem.cutPrefix(u8, line, "CHANCE ") orelse return null;
+    return rest[0 .. std.mem.findLast(u8, rest, " (first run: ") orelse return null];
+}
+
+/// The seed with which a test failed, where its launcher says it.
+pub fn seedOf(failure: Failure) ?[]const u8 {
+    for (failure.lines) |line| {
+        const at = (std.mem.find(u8, line, ", seed 0x") orelse continue) + ", seed ".len;
+        return line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len];
+    }
+    return null;
+}
+
 /// Whether a test ended its process or left memory behind. Such a fault is never one of
 /// the machine's, however seldom it comes.
 pub fn isNeverChance(failure: Failure) bool {
@@ -553,6 +591,13 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try testing.expectEqual(90 * 60, c.ended.? - c.began);
     try testing.expectEqual(1, c.at_once.?);
     try testing.expectEqual(null, courseOf("crane-pool: x's home is CLOSED for a timed window\n"));
+    const by_chance = try chances(arena, "+- test tests-dom stderr\nCHANCE a_test.test.one (first run: timeout, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\nx\ny\nCHANCE b_test.test.two (first run: fail, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\ntest_launcher: tests-dom: seed 0xab, batch 10: PASS 3 CHANCE 2; wall 1 s\nBuild Summary: 9/9\n");
+    try testing.expectEqual(2, by_chance.len);
+    try testing.expectEqualStrings("test tests-dom stderr", by_chance[1].step);
+    try expectNames(&.{"a_test.test.one"}, by_chance[0].names);
+    try testing.expectEqual(3, by_chance[0].lines.len);
+    try testing.expectEqualStrings("0xab", seedOf(by_chance[0]).?);
+    try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
 }
