@@ -14,6 +14,7 @@ const interfaces = @import("interfaces");
 const fetch = @import("fetch");
 const hooks = @import("hooks.zig");
 const document_activity = @import("../document_activity.zig");
+const window_documents = @import("../window_documents.zig");
 const Rule = @import("rules.zig").Rule;
 const invariant = @import("invariant");
 const NodeBase = @import("../node_base.zig").NodeBase;
@@ -244,6 +245,41 @@ pub const Face = struct {
         };
         if (self.load) |load| load.cancel();
         if (self.ownerLive()) self.loaded.abandon(self.owner);
+    }
+
+    /// Where it stands on its timeline (CSS Fonts 4 3.2), as `font-display` says it (4.9). `swap` has a block period of "100ms or less", which is none here.
+    fn period(self: *const Face) FontPeriod {
+        const waited: Waited = if (self.load) |load| load.waited else .never;
+        const display = std.meta.stringToEnum(enum { auto, block, swap, fallback, optional }, self.getDescriptor("font-display")) orelse .auto;
+        return switch (display) {
+            .auto, .block => if (waited.isUnder(.long)) .block else .swap,
+            .swap => .swap,
+            .fallback => if (waited.isUnder(.short)) .block else if (waited.isUnder(.over)) .swap else .failure,
+            .optional => if (waited.isUnder(.short)) .block else .failure,
+        };
+    }
+
+    /// No text has it, now and later: its file could not be had, or its failure period is there and the file is not ("it's marked as a failed load, causing normal
+    /// font fallback", CSS Fonts 4 3.2). A script is told the second when the file has come, as in Firefox: until then another `font-display` may still wait for it.
+    fn isOut(self: *const Face) bool {
+        return self.status == .failure or self.status == .loading and self.period() == .failure;
+    }
+
+    /// Whether a text that needs it says something new: nobody asked for the file, or only a script did, and no period has begun.
+    fn isNewToTexts(self: *const Face) bool {
+        if (self.binary) return false;
+        return switch (self.status) {
+            .unloaded => true,
+            .loading => if (self.load) |load| load.waited == .never else false,
+            .loaded, .failure => false,
+        };
+    }
+
+    /// A text needs it: "the user agent first attempts to use" it (CSS Fonts 4 3.2), and its periods begin. (A script's `load()` is no use: a page that loads its
+    /// font and shows its texts in it only then has it whenever it comes, in Chrome 160; Firefox 162 and Safari 27.3 count from the `load()`.)
+    fn neededByText(self: *Face) !void {
+        try self.start();
+        if (self.status == .loading and self.isNewToTexts()) self.load.?.beginPeriods();
     }
 
     /// No set has more of it than its place: it had no font yet when it was discarded. One that has its font keeps it for as long as a set has the face, in whatever
@@ -737,6 +773,31 @@ pub const ResourceCache = struct {
     }
 };
 
+/// The periods of a face whose file is not there yet (CSS Fonts 4 3.2): "render with an invisible fallback font face", "render with a fallback font face", and not
+/// at all.
+pub const FontPeriod = enum { block, swap, failure };
+
+/// How long the texts have waited for a face, by the page's own clock, whose timers a script's stand beside: each moment at which some `font-display` has another
+/// period. Nothing here asks whether anybody looks: a page has the same lines for a script as in a picture.
+const Waited = enum(u8) {
+    /// No text has needed the face.
+    never,
+    at_first,
+    /// "An extremely small block period (100ms or less is recommended in most cases)" is over.
+    short,
+    /// "A short block period (3s is recommended in most cases)" is.
+    long,
+    /// The swap period of 3 s that `fallback` has behind the smallest is.
+    over,
+
+    fn isUnder(self: Waited, other: Waited) bool {
+        return @backingInt(self) < @backingInt(other);
+    }
+
+    /// Those that come with time, and how many ms after the first text needed the face.
+    const later = [_]struct { Waited, u64 }{ .{ .short, 100 }, .{ .long, 3_000 }, .{ .over, 3_100 } };
+};
+
 /// A shared resource and each queued task own this context independently of the face's
 /// registry block. WebKit FontFace::fontStateChanged chooses SyntaxError
 /// for buffer data and NetworkError for exhausted URL sources; its pending
@@ -763,6 +824,10 @@ const FaceLoad = struct {
     queued: bool = false,
     action: Action = .next_source,
     abort_marked: bool = false,
+    /// The font download timer of CSS Fonts 4 3.2: how far it is, and what still comes of it, whose timers hold this load (window_documents.startTimeoutSteps). Each has its own, all from the same
+    /// moment: a page that is busy for four seconds has waited as long as one that is not.
+    waited: Waited = .never,
+    timers: [Waited.later.len]?usize = @splat(null),
     /// Whether this load delays its document's load event (start to
     /// finishPending: beginLoadEventDelay, endLoadEventDelay).
     delaying_load_event: bool = false,
@@ -822,6 +887,7 @@ const FaceLoad = struct {
     }
     fn finishPending(self: *FaceLoad) void {
         self.endLoadEventDelay();
+        self.endPeriods();
         if (self.kept) {
             self.kept = false;
             if (self.ownerLive()) engine.releasePlatformObject(self.owner);
@@ -832,6 +898,54 @@ const FaceLoad = struct {
         self.abort_marked = false;
         if (self.resource) |resource| resource.removeClient(self);
         self.finishPending();
+    }
+    /// CSS Fonts 4 3.2: "the font face's font download timer is started". (A worker has no lines that could move: nobody waits there, and its canvases have the font from when it comes.)
+    fn beginPeriods(self: *FaceLoad) void {
+        self.waited = .at_first;
+        inline for (Waited.later, 0..) |step, i| switch (window_documents.startTimeoutSteps(self.realm, step[1], &Timed(i).steps, self)) {
+            .started => |key| {
+                self.timers[i] = key;
+                self.retain();
+            },
+            .never, .elsewhere => {},
+        };
+    }
+    fn endPeriods(self: *FaceLoad) void {
+        for (&self.timers) |*timer| if (timer.*) |key| {
+            timer.* = null;
+            // (Where it cannot be taken back, `Timed.dropped` has let go.)
+            if (window_documents.cancelTimeoutSteps(key)) self.release();
+        };
+    }
+    /// The timer of `Waited.later[i]`.
+    fn Timed(comptime i: usize) type {
+        return struct {
+            const steps: window_documents.TimeoutSteps = .{ .completed = completed, .cleared = dropped, .dropped = dropped };
+            fn completed(data: *anyopaque) void {
+                const self: *FaceLoad = @ptrCast(@alignCast(data));
+                defer self.release();
+                self.timers[i] = null;
+                self.haveWaited(Waited.later[i][0]);
+            }
+            fn dropped(data: *anyopaque) void {
+                const self: *FaceLoad = @ptrCast(@alignCast(data));
+                self.timers[i] = null;
+                self.release();
+            }
+        };
+    }
+    fn haveWaited(self: *FaceLoad, waited: Waited) void {
+        if (!self.current()) return;
+        const face = hooks.fontFaceOf(self.owner) orelse return;
+        // A file that is there by now is in time, though its task is still to run.
+        if (face.status != .loading or self.font != null) return;
+        const was_out = face.isOut();
+        self.waited = waited;
+        if (face.isOut() == was_out) return;
+        const hold = engine.holdTeardowns(self.realm);
+        defer hold.release();
+        for (face.memberships.items) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.faceIsOut(face);
+        face.fontsMoved(null);
     }
     fn destroy(self: *FaceLoad) void {
         self.cancel();
@@ -884,7 +998,10 @@ const FaceLoad = struct {
             .next_source => self.tryNext(),
             .success, .failure => {
                 defer self.finishPending();
-                if (self.action == .failure) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.font) catch {};
+                // It has come, and no text is to have it any more.
+                const is_out = face.isOut();
+                if (is_out) self.takeFont(null);
+                if (self.action == .failure or is_out) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.font) catch {};
             },
         }
     }
@@ -2374,12 +2491,12 @@ pub const Described = struct {
     /// `Set.faces_version` when they were read.
     version: u64,
     /// The faces that have a family and ranges, in the set's order, and beside each whose it is, borrowed as a member's is, and
-    /// whether its source could not be had.
+    /// whether no text has it (`Face.isOut`).
     faces: []const FamilyFace = &.{},
     links: []const InstanceLink = &.{},
     failed: []bool = &.{},
     families: []const Family = &.{},
-    /// No face is left that nobody asked for: none ever is again, for as long as this stands.
+    /// No face is left that is new to the texts: none ever is again, for as long as this stands.
     all_asked: bool = false,
     /// One of them is of another realm than the set's, which may end before the set and says nothing to it then (`stands`).
     of_other_realms: bool = false,
@@ -2417,7 +2534,7 @@ pub const Described = struct {
             faces.appendAssumeCapacity(.{ .family = family.name, .ranges = ranges, .matching = try matchingDescriptors(set.allocator, &face.descriptors.block) });
             links.appendAssumeCapacity(member.face);
             if (member.face.realm != set.realm) self.of_other_realms = true;
-            failed.appendAssumeCapacity(face.status == .failure);
+            failed.appendAssumeCapacity(face.isOut());
         }
         self.faces = faces.items;
         self.links = links.items;
@@ -2480,14 +2597,14 @@ pub const Described = struct {
         return if (face.isGone()) null else face;
     }
 
-    /// Whether the face at `place` was never asked for, and can be.
+    /// Whether no text has asked for the face at `place`, and one can.
     fn isUnasked(self: *const Described, place: usize) bool {
         if (self.failed[place]) return false;
         const face = self.faceAt(place) orelse return false;
-        return face.status == .unloaded and !face.binary;
+        return face.isNewToTexts();
     }
 
-    /// Whether some face is left that nobody asked for. One that was is never again one that was not.
+    /// Whether some face is left that no text asked for. One that was is never again one that was not.
     fn hasUnasked(self: *Described) bool {
         if (self.all_asked) return false;
         for (0..self.faces.len) |place| if (self.isUnasked(place)) return true;
@@ -2521,7 +2638,7 @@ pub const Described = struct {
         return self.room[1][0..count];
     }
 
-    /// The source of the face `instance` could not be had.
+    /// No text has the face `instance` from here on.
     fn noteFailed(self: *Described, instance: *runtime.Instance) void {
         for (self.links, self.failed) |link, *failed| if (link.instance == instance) {
             failed.* = true;
@@ -2717,7 +2834,7 @@ const UsedFonts = struct {
             while (i > 0) {
                 i -= 1;
                 const face = described.faceAt(places[i]) orelse continue;
-                if (face.status == .failure) continue;
+                if (face.isOut()) continue;
                 var has: u128 = 0;
                 for (described.faces[places[i]].ranges) |range| if (range.first < 0x80) {
                     const from = @as(u128, std.math.maxInt(u128)) << @intCast(range.first);
@@ -2929,11 +3046,13 @@ const UsedFonts = struct {
                 switch (face.status) {
                     .failure => continue,
                     .loaded => if (whose == .line or face.font == null or face.font.?.has(letter)) return else continue,
-                    .loading => {},
-                    .unloaded => if (!face.binary) {
-                        if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
-                        try face.start();
-                        for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                    .loading, .unloaded => {
+                        if (face.isOut()) continue;
+                        if (face.isNewToTexts()) {
+                            if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+                            try face.neededByText();
+                            for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                        }
                     },
                 }
                 if (whose == .line or chosen.all_asked) return;
@@ -3562,8 +3681,8 @@ pub const Set = struct {
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
         self.forgetDescribed();
         if (face.status == .loading) self.faceStatusChanged(face);
-        // (One that was asked for, or that a script had the bytes of, no text asks for.)
-        if (face.status == .unloaded and !face.binary) self.othersMayBeNeeded(face);
+        // (One that was asked for by a text, or that a script had the bytes of, no text asks for.)
+        if (face.isNewToTexts()) self.othersMayBeNeeded(face);
         self.facesChanged();
         self.fontsMoved(face, face.getDescriptor("font-family"), 1);
     }
@@ -3755,10 +3874,7 @@ pub const Set = struct {
     }
     fn faceStatusChanged(self: *Set, face: *Face) void {
         const index = self.indexOf(face.owner) orelse return;
-        if (face.status == .failure) {
-            // Whoever has it in hand gives it back to nobody.
-            if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
-        }
+        if (face.status == .failure) self.noteOut(face);
         const had_loading = self.anyLoading();
         self.members.items[index].state = switch (face.status) {
             .unloaded => .idle,
@@ -3783,6 +3899,18 @@ pub const Set = struct {
         }
         if (!self.anyLoading()) self.facesChanged();
     }
+    fn noteOut(self: *Set, face: *const Face) void {
+        // Whoever has it in hand gives it back to nobody.
+        if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
+    }
+
+    /// The failure period of `face` has begun: the texts have another face of its family, or the next family, which may have been asked for by nobody.
+    fn faceIsOut(self: *Set, face: *const Face) void {
+        self.noteOut(face);
+        self.othersMayBeNeeded(face);
+        self.environmentChanged();
+    }
+
     /// The document may have become busy with its fonts again: its style sheets,
     /// its styles. A worker's set has no document. The next frame says when it is
     /// not (`environmentReady`), and looks at no text for it (`othersMayBeNeeded`).
@@ -3793,7 +3921,7 @@ pub const Set = struct {
         const resources = self.resourcesOf(document) orelse return;
         resources.set_waits = true;
         resources.pending = true;
-        @import("../window_documents.zig").requestRendering(document);
+        window_documents.requestRendering(document);
     }
 
     /// Some text may need a face that nobody has asked for: the set has others than it had, or one of them could not be had. (One that has loaded is asked for
