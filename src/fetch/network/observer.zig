@@ -188,6 +188,11 @@ pub const Observer = struct {
     /// `interception` with Decision.auth.
     intercept_auth: ?*const fn (context: *anyopaque, request: *const InternalRequest, challenge: *const AuthChallenge, interception: Interception) bool = null,
 
+    /// Whether `intercept_auth` would answer for `request`, one with no
+    /// traversable for user prompts: a worker's, whose 401 is handed on
+    /// without a prompt where nobody would.
+    answers_prompts: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
     /// A held request's fetch ended before the observer answered (its client
     /// went): the `Interception` it holds for `request_id` is dead.
     interception_dropped: ?*const fn (context: *anyopaque, request_id: u64) void = null,

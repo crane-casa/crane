@@ -993,10 +993,21 @@ pub const FetchJob = struct {
     /// the job's allocator.
     pub fn promptFor(self: *FetchJob, head: *const NetworkResponse) Allocator.Error!?OwnedChallenge {
         if (self.network_request_is_preflight) return null;
+        self.askWhoAnswersPrompts();
         const found = (try http_fetch.wouldPrompt(self.allocator, self.params, self.networkOrCacheOptions(), head.status, head.headers)) orelse return null;
         errdefer self.allocator.free(found.realm);
         const origin = try origins.serializedOriginOf(self.allocator, self.request.currentUrl());
         return .{ .source = if (found.source == .proxy) .proxy else .server, .origin = origin, .realm = found.realm };
+    }
+
+    /// Whether the observer gives passwords for a request that asks no user (InternalRequest.observer_answers_prompts).
+    /// As it goes, for a driver that hears the answer whole, and again as the challenge arrives.
+    fn askWhoAnswersPrompts(self: *FetchJob) void {
+        if (self.request.traversable_for_user_prompts == .traversable) return;
+        const watched = self.watchedRequest() orelse return;
+        const o = self.observer() orelse return;
+        const answers = o.answers_prompts orelse return;
+        self.request.observer_answers_prompts = answers(o.context, watched);
     }
 
     /// The answer to the prompt `promptFor` foresaw, given now: the prompt
@@ -1024,6 +1035,7 @@ pub const FetchJob = struct {
     /// The waiting request brings its server's certificate and its answer's head as it comes,
     /// where somebody hears of them.
     fn askForDetails(self: *FetchJob) void {
+        self.askWhoAnswersPrompts();
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;

@@ -57,6 +57,9 @@ const not_modified = "HTTP/1.1 304 Not Modified\r\n" ++ unchanged ++ "Connection
 /// How long that answer's head is.
 pub const not_modified_head = not_modified.len;
 
+/// The header lines of a page that the site gives to "user" with the password "right" alone, and to anybody else as a 401 without a body.
+pub const for_the_user = "WWW-Authenticate: Basic realm=\"the site\"\r\n";
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');
@@ -195,6 +198,10 @@ pub const Site = struct {
             }
             if (std.mem.eql(u8, page[2], unchanged) and header(head, "If-None-Match") != null) {
                 try out.writeAll(not_modified);
+                return out.flush();
+            }
+            if (std.mem.eql(u8, page[2], for_the_user) and !std.mem.eql(u8, header(head, "Authorization") orelse "", "Basic dXNlcjpyaWdodA==")) {
+                try out.writeAll("HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n" ++ for_the_user ++ "Connection: close\r\n\r\n");
                 return out.flush();
             }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
