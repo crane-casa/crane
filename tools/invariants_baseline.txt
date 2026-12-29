@@ -60,7 +60,7 @@ src/platform/kit/curl/websocket_deflate.zig std.debug.assert 2
 src/platform/kit/curl/websocket_frames.zig std.debug.assert 1
 src/platform/kit/curl/websocket_h2.zig std.debug.assert 2
 src/platform/kit/curl/websocket_handshake.zig unreachable 1
-src/webidl/impls/XMLHttpRequest.zig unreachable 2
+src/webidl/impls/XMLHttpRequest.zig unreachable 1
 src/websocket/connection.zig std.debug.assert 1
 src/xhr/algorithms/fetch_integration.zig std.debug.assert 1
 src/xhr/algorithms/response.zig unreachable 1

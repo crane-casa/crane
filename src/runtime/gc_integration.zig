@@ -261,16 +261,24 @@ pub const StackRoot = struct {
 
 pub const DeferredTeardown = struct {
     allocator: std.mem.Allocator,
-    head: ?*Item = null,
-    tail: ?*Item = null,
+    /// The items queued, without the one that a slice has in hand and those of `left`.
+    items: Row = .{},
+    /// THE PAGES THAT WERE LEFT (GitHub #2121): the trees of realms that the collector took and that have ended (`Steps.left`),
+    /// in a row of their own. No script reaches them and nobody waits for them, so the event loop frees them while it has
+    /// nothing else to do, a small slice at a time (`runLeft`), and beside a page that always has something to do in step with
+    /// what the pages make (`leftDue`). They count for no bound of the queue: what a page of 84,000 nodes leaves is no garbage
+    /// that the next page's script made, and would else be freed inside its first calls into the DOM.
+    left: Row = .{},
+    /// The slab that the agent's pages make their objects in (`Request.beside`), whose generations say how many they made; and
+    /// where it stood when `leftDue` last looked. BORROWED: it outlives the queue's items.
+    left_beside: ?*const SlabAllocator = null,
+    left_since: u64 = 0,
     /// Finished items, linked by `next`, which the next dead trees take
     /// (`push`), and how many: `keep`.
     kept: ?*Item = null,
     kept_count: usize = 0,
-    /// Items queued (not counting the one a slice has in hand).
-    count: usize = 0,
     /// The nodes the queued items stood for when queued, less those freed
-    /// since: what the memory bound reads.
+    /// since: what the memory bound reads. (None of `left`.)
     pending: usize = 0,
     /// The bytes of the queued items that are small trees (`isSmall`).
     small_waiting: usize = 0,
@@ -426,6 +434,13 @@ pub const DeferredTeardown = struct {
     /// grows the queue into `high_water`, where it would be freed inside
     /// script again.
     pub const loop_low_water: usize = high_water / 4;
+    /// Nodes of a page that was left (`left`) that an idle event loop frees between two looks at whether somebody waits: what the
+    /// answer of a server or a client's command waits for at the most, 10 to 30 microseconds.
+    pub const left_slice: usize = 256;
+    /// ... that go in a turn of a loop where somebody waits, at the least, so that no page keeps one for ever that has always
+    /// something to do; and for each object that the pages make.
+    pub const left_least: usize = 32;
+    pub const left_pace: u64 = 2;
 
     pub const Books = struct {
         /// Garbage trees queued, and the bytes of the Browser's DOM memory
@@ -745,6 +760,9 @@ pub const DeferredTeardown = struct {
         /// What the object's tree holds of a Browser's DOM memory, decided
         /// dead by this push (`Dying`); null: nothing of it is counted there.
         dying: ?Dying = null,
+        /// Of a page that was left (`Steps.left`): the slab that the agent's other pages make their objects in, which paces its end
+        /// (`leftDue`). Null: `left_least` a turn is what is due.
+        beside: ?*const SlabAllocator = null,
         /// The lowest slab generation in the object's tree
         /// (dom.tree_teardown.Measure.min_generation): the tree was made
         /// after any callback that began at a lower generation, and may be
@@ -809,6 +827,37 @@ pub const DeferredTeardown = struct {
         min_generation: u64 = 0,
     };
 
+    /// Items one behind the other, the one that goes first at the head.
+    pub const Row = struct {
+        head: ?*Item = null,
+        tail: ?*Item = null,
+        count: usize = 0,
+
+        fn append(self: *Row, item: *Item) void {
+            item.prev = self.tail;
+            item.next = null;
+            if (self.tail) |tail| tail.next = item else self.head = item;
+            self.tail = item;
+            self.count += 1;
+        }
+
+        fn prepend(self: *Row, item: *Item) void {
+            item.prev = null;
+            item.next = self.head;
+            if (self.head) |head| head.prev = item else self.tail = item;
+            self.head = item;
+            self.count += 1;
+        }
+
+        fn remove(self: *Row, item: *Item) void {
+            if (item.prev) |prev| prev.next = item.next else self.head = item.next;
+            if (item.next) |next| next.prev = item.prev else self.tail = item.prev;
+            item.prev = null;
+            item.next = null;
+            self.count -= 1;
+        }
+    };
+
     /// How a slice of one item went.
     pub const Progress = struct {
         /// Nodes freed (or found already gone).
@@ -828,6 +877,8 @@ pub const DeferredTeardown = struct {
         /// (`small_tree`): its nodes' frees cost what a plain node's does. Any other
         /// waits for its slices, as a large one.
         at_return: bool = true,
+        /// Its items are of a page that was left (`DeferredTeardown.left`).
+        left: bool = false,
     };
 
     pub fn init(allocator: std.mem.Allocator) DeferredTeardown {
@@ -841,16 +892,26 @@ pub const DeferredTeardown = struct {
         if (prediction_checks) self.predicted_roots.deinit(self.allocator);
         // Whatever a release build still holds goes without its teardown:
         // its instances go with the runtime's pools.
-        while (self.popFront()) |item| self.allocator.destroy(item);
+        while (self.popFront(&self.items) orelse self.popFront(&self.left)) |item| self.allocator.destroy(item);
         self.freeKept();
     }
 
     pub fn isEmpty(self: *const DeferredTeardown) bool {
-        return self.head == null;
+        return self.items.head == null and self.left.head == null;
+    }
+
+    /// Whether something waits that is not of a page that was left (`left`).
+    pub fn ownWaits(self: *const DeferredTeardown) bool {
+        return self.items.head != null;
+    }
+
+    /// Whether something of a page that was left waits (`left`).
+    pub fn leftWaits(self: *const DeferredTeardown) bool {
+        return self.left.head != null;
     }
 
     pub fn len(self: *const DeferredTeardown) usize {
-        return self.count;
+        return self.items.count + self.left.count;
     }
 
     pub fn pendingNodes(self: *const DeferredTeardown) usize {
@@ -871,6 +932,22 @@ pub const DeferredTeardown = struct {
             .weight = std.math.cast(u32, request.weight) orelse std.math.maxInt(u32),
             .min_generation = request.min_generation,
         };
+        if (request.steps.left) {
+            // What the pages make is counted from the first on that waits.
+            if (self.left.head == null or self.left_beside == null) if (request.beside) |slab| {
+                self.left_beside = slab;
+                self.left_since = slab.generationNow();
+            };
+            if (request.dying) |of| {
+                if (self.memory == null) self.memory = of.memory;
+                if (self.memory == of.memory) item.dying = of.memory.decideDead(of.bytes);
+            }
+            item.weight = 0;
+            self.left.append(item);
+            self.queued_total += 1;
+            self.lookAgain();
+            return true;
+        }
         if (request.dying) |dying| {
             if (self.memory == null) self.memory = dying.memory;
             if (self.memory == dying.memory) item.dying = dying.memory.decideDead(dying.bytes);
@@ -973,7 +1050,10 @@ pub const DeferredTeardown = struct {
             if (self.owed.relief) self.runFreshTrees();
             // After the frees: the figure the engine is told is what they
             // left.
-            if (self.owed.report) self.runReportInCallback();
+            if (self.owed.report) {
+                self.paceLeft();
+                self.runReportInCallback();
+            }
         }
     }
 
@@ -1236,7 +1316,10 @@ pub const DeferredTeardown = struct {
             if (self.overBound()) self.owed.relief = true;
         }
         // After the frees: the figure the engine is told is what they left.
-        if (owed.report) if (self.report_steps) |steps| steps.run(steps.data);
+        if (owed.report) {
+            self.paceLeft();
+            if (self.report_steps) |steps| steps.run(steps.data);
+        }
     }
 
     /// The safe point for the finalizers of the wrappers the engine's
@@ -1467,7 +1550,7 @@ pub const DeferredTeardown = struct {
         while (spent < budget) {
             // Looking again from the tail each time: a teardown may unlink or
             // free any item, so no pointer is kept across one.
-            var at = self.tail;
+            var at = self.items.tail;
             var looked: usize = 0;
             const item = while (at) |item| : (at = item.prev) {
                 if ((size == .any or isSmall(item)) and (may == .any or self.isFresh(item))) break item;
@@ -1496,7 +1579,7 @@ pub const DeferredTeardown = struct {
         defer self.slicing = was_slicing;
         var freed: usize = 0;
         while (freed < budget) {
-            const item = self.popFront() orelse break;
+            const item = self.popFront(&self.items) orelse break;
             const progress = self.runSteps(item, budget - freed);
             self.account(item, progress.freed);
             // An item that freed nothing and is not done would hold the
@@ -1506,6 +1589,66 @@ pub const DeferredTeardown = struct {
         }
         if (self.owed.relief and !self.overBound() and !self.smallTreesWait()) self.owed.relief = false;
         return freed;
+    }
+
+    /// A slice of the pages that were left, the oldest page first: at most `budget` nodes. How many went; 0 where none waits.
+    ///
+    /// Any safe point may run it, inside a callback too: such a tree was decided dead with nothing but the event loop on the
+    /// stack, and its realm had gone, so no frame that began since has a node of it in its hand.
+    pub fn runLeft(self: *DeferredTeardown, budget: usize) usize {
+        if (self.slicing) return 0;
+        self.slicing = true;
+        defer self.slicing = false;
+        var freed: usize = 0;
+        while (freed < budget) {
+            const item = self.popFront(&self.left) orelse break;
+            const before = if (self.memory) |memory| memory.live else 0;
+            const progress = self.runSteps(item, budget - freed);
+            self.freed_total += progress.freed;
+            freed += @max(progress.freed, 1);
+            if (progress.done) self.finish(item) else self.left.prepend(item);
+            if (self.memory) |memory| memory.leftWent(before);
+        }
+        return freed;
+    }
+
+    /// All that is left of the pages that were left, now: somebody asked for a collection, and may ask next what is there still.
+    pub fn drainLeft(self: *DeferredTeardown) void {
+        while (self.left.head != null) if (self.runLeft(std.math.maxInt(usize)) == 0) return;
+    }
+
+    /// One call is about to make about `nodes` nodes, a whole page of them perhaps: as many of the pages that were left go before it.
+    /// Behind the call it would be too late, for the two would have been there together. Inside a DOM algorithm too, as `runLeft` may.
+    pub fn makeRoom(self: *DeferredTeardown, nodes: usize) void {
+        if (self.left.head != null) _ = self.runLeft(@max(nodes, self.leftDue(.a_return)));
+    }
+
+    /// What is due of the pages that were left where the script of another one goes on, which has made so much that the engine is told:
+    /// a page that is made in one task is not held beside the one before it.
+    fn paceLeft(self: *DeferredTeardown) void {
+        if (self.left.head == null) return;
+        _ = self.runLeft(self.leftDue(.a_return));
+        self.lookAgain();
+    }
+
+    /// While something of a page that was left waits, `paceLeft` comes again when the pages have made a report step more, though it be of nodes that
+    /// the engine is not told of yet (ExternalMemory.made).
+    fn lookAgain(self: *DeferredTeardown) void {
+        const memory = self.memory orelse return;
+        memory.looks_at = if (self.left.head != null) @min(memory.made +| ExternalMemory.report_step, ExternalMemory.untold_most) else ExternalMemory.untold_most;
+    }
+
+    /// How many nodes of the pages that were left are due, whoever waits: `left_pace` for each object that the pages made since
+    /// the last look, and `left_least` at the least where an event loop looks (`at_turn`). So the page that was left and the one
+    /// that a tab makes are together never much more than the larger of the two, however fast a client goes from one to the next.
+    pub fn leftDue(self: *DeferredTeardown, at: enum { a_turn, a_return }) usize {
+        if (self.left.head == null) return 0;
+        const due: u64 = if (self.left_beside) |slab| made: {
+            const now = slab.generationNow();
+            defer self.left_since = now;
+            break :made (now -| self.left_since) *| left_pace;
+        } else 0;
+        return @max(std.math.cast(usize, due) orelse std.math.maxInt(usize), if (at == .a_turn) left_least else 0);
     }
 
     /// `owner`'s end - its realm's: every item of it, in full, now. Items a
@@ -1526,12 +1669,14 @@ pub const DeferredTeardown = struct {
     /// `owner` ends without teardowns (its objects go with the pools): forget
     /// its items.
     pub fn dropOwner(self: *DeferredTeardown, owner: *const anyopaque) void {
-        var at = self.head;
-        while (at) |item| {
-            at = item.next;
-            if (item.owner != @as(?*const anyopaque, owner)) continue;
-            self.unlink(item);
-            self.finish(item);
+        for ([_]?*Item{ self.items.head, self.left.head }) |head| {
+            var at = head;
+            while (at) |item| {
+                at = item.next;
+                if (item.owner != @as(?*const anyopaque, owner)) continue;
+                self.unlink(item);
+                self.finish(item);
+            }
         }
     }
 
@@ -1562,13 +1707,15 @@ pub const DeferredTeardown = struct {
             // Take the matching items out first: a teardown may end another
             // realm, whose drain must not meet the items in hand.
             var taken: ?*Item = null;
-            var at = self.head;
-            while (at) |item| {
-                at = item.next;
-                if (!all and item.owner != owner) continue;
-                self.unlink(item);
-                item.next = taken;
-                taken = item;
+            for ([_]?*Item{ self.left.head, self.items.head }) |head| {
+                var at = head;
+                while (at) |item| {
+                    at = item.next;
+                    if (!all and item.owner != owner) continue;
+                    self.unlink(item);
+                    item.next = taken;
+                    taken = item;
+                }
             }
             if (taken == null) return;
             // `taken` is in reverse; run in queue order.
@@ -1675,46 +1822,37 @@ pub const DeferredTeardown = struct {
     /// queue, for a path that is an anomaly (a holder the counts did not
     /// see).
     pub fn withdraw(self: *DeferredTeardown, instance: *const Instance, generation: u64, steps: *const Steps) bool {
-        var at = self.head;
-        while (at) |item| : (at = item.next) {
-            if (item.instance != instance or item.generation != generation or item.steps.run != steps.run) continue;
-            self.unlink(item);
-            self.finish(item);
-            return true;
+        for ([_]?*Item{ self.items.head, self.left.head }) |head| {
+            var at = head;
+            while (at) |item| : (at = item.next) {
+                if (item.instance != instance or item.generation != generation or item.steps.run != steps.run) continue;
+                self.unlink(item);
+                self.finish(item);
+                return true;
+            }
         }
         return false;
     }
 
     fn pushBack(self: *DeferredTeardown, item: *Item) void {
-        item.prev = self.tail;
-        item.next = null;
-        if (self.tail) |tail| tail.next = item else self.head = item;
-        self.tail = item;
-        self.count += 1;
+        self.items.append(item);
         if (isSmall(item)) self.small_waiting += item.dying;
     }
 
     fn pushFront(self: *DeferredTeardown, item: *Item) void {
-        item.prev = null;
-        item.next = self.head;
-        if (self.head) |head| head.prev = item else self.tail = item;
-        self.head = item;
-        self.count += 1;
+        self.items.prepend(item);
         if (isSmall(item)) self.small_waiting += item.dying;
     }
 
-    fn popFront(self: *DeferredTeardown) ?*Item {
-        const item = self.head orelse return null;
+    fn popFront(self: *DeferredTeardown, row: *Row) ?*Item {
+        const item = row.head orelse return null;
         self.unlink(item);
         return item;
     }
 
     fn unlink(self: *DeferredTeardown, item: *Item) void {
-        if (item.prev) |prev| prev.next = item.next else self.head = item.next;
-        if (item.next) |next| next.prev = item.prev else self.tail = item.prev;
-        item.prev = null;
-        item.next = null;
-        self.count -= 1;
+        if (item.steps.left) return self.left.remove(item);
+        self.items.remove(item);
         // An item's bytes change in a slice alone, which has it in hand.
         if (isSmall(item)) self.small_waiting -= item.dying;
     }
@@ -1772,6 +1910,9 @@ pub const ExternalMemory = struct {
     /// counted as they are made and freed by full collections alone: Chrome
     /// 160 runs one of those for four young ones in that loop.)
     made: usize = 0,
+    /// How much `made` may be until it is looked at: `untold_most`, past which the engine is told as ever, or less while a page that was left waits on
+    /// the agent's queue, which goes in step with what is made whether that is told or not (DeferredTeardown.paceLeft; GitHub #2121).
+    looks_at: usize = untold_most,
     /// Of what is counted and not yet freed, the bytes of the trees decided
     /// dead: queued on the agent's deferred teardown queue, where each
     /// waits for its slices (DeferredTeardown.Dying). They leave `live` at
@@ -1875,6 +2016,7 @@ pub const ExternalMemory = struct {
     pub fn release(self: *ExternalMemory) void {
         _ = self.settlePredictions();
         self.made = 0;
+        self.looks_at = untold_most;
         if (debug_checks) self.thread = null;
         self.queue = null;
         self.due = false;
@@ -1905,8 +2047,11 @@ pub const ExternalMemory = struct {
         self.checkThread();
         self.live += bytes;
         self.made += bytes;
+        if (self.made <= self.looks_at) return;
         // What the engine is told moves by what is more than waits alone.
-        if (self.made > untold_most) self.checkRise();
+        if (self.looks_at == untold_most) return self.checkRise();
+        self.looks_at = untold_most;
+        if (self.queue) |queue| queue.oweReport();
     }
 
     /// A node of `bytes`, counted by `add`, got a wrapper and is in no tree:
@@ -1929,6 +2074,7 @@ pub const ExternalMemory = struct {
     pub fn collected(self: *ExternalMemory) void {
         self.checkThread();
         self.made = 0;
+        if (self.looks_at != untold_most) self.looks_at = report_step;
         self.countsFromHere();
         self.checkRise();
     }
@@ -1936,6 +2082,12 @@ pub const ExternalMemory = struct {
     /// What the page makes from here on is what the next collection may find dead (`grown`).
     pub fn countsFromHere(self: *ExternalMemory) void {
         self.after_collection = self.live;
+    }
+
+    /// A slice of a page that was left has gone (DeferredTeardown.runLeft), before which `live` was `before`. A collection had found the page
+    /// dead: what that one left moves with it, and what the pages have made since is what it was (GitHub #2121).
+    pub fn leftWent(self: *ExternalMemory, before: usize) void {
+        self.after_collection = self.after_collection +| self.live -| before;
     }
 
     /// How much more the page's nodes hold than the last collection left, a young one or a full one: what the next one may find dead,

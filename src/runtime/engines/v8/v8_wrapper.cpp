@@ -3921,7 +3921,7 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             if (flags && *flags) V8::SetFlagsFromString(flags);
             // Per-isolate seeds (engine.AgentOptions.random_seed), before V8
             // makes its first random number generator; an isolate without
-            // one gets V8's own entropy, as before (craneEntropySource).
+            // one gets the platform's randomness (craneEntropySource).
             V8::SetEntropySource(craneEntropySource);
             // ICU's data is linked into V8's archive (icu_use_data_file =
             // false), so there is no icudtl.dat to find: V8 answers true at
@@ -6573,6 +6573,12 @@ struct IsolateData {
     /// much the heap holds - and, over the build's threshold, a critical
     /// memory-pressure notice. Written and read on the isolate's thread.
     bool navigation_collection_owed = false;
+    /// The full collection that runs, or ran last, was to take all that can be
+    /// had (kGCCallbackFlagCollectAllAvailableGarbage): a client asked with
+    /// HeapProfiler.collectGarbage, a script with gc(), a host that is short of
+    /// memory. V8's own ones never are (v8_Isolate_CollectsAll). On the
+    /// isolate's thread.
+    bool collects_all = false;
     /// The agent's C++ heap (newAgentCppHeap) until V8 takes it: handed to
     /// V8 as CreateParams::cpp_heap and attached from Isolate::Initialize on,
     /// after which V8 OWNS it ("V8 takes ownership of the CppHeap passed this
@@ -7685,8 +7691,9 @@ static void roundIsOver(IsolateData* record) {
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
 /// the prologue starts a pause, the matching epilogue records it.
-static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags flags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
+    if (IsolateData* record = isolateData(isolate)) record->collects_all = flags & kGCCallbackFlagCollectAllAvailableGarbage;
     settleYoungObjects(isolate);
     noteCollectionBegins(isolate, true);
     roundBegins(isolate, true);
@@ -12430,14 +12437,16 @@ double CranePlatform::CurrentClockTimeMillisecondsHighResolution() {
 /// Per isolate, never per process: --random-seed would give every context of
 /// every isolate one sequence (V8's own mjsunit.status skips d8-os in the
 /// isolates variant for exactly that). Every other generator - no isolate
-/// current, or one made without a seed - gets false, and V8 falls back to
-/// its own entropy (arc4random_buf, /dev/urandom) exactly as with no
-/// callback at all.
+/// current, or one made without a seed - gets the platform's randomness
+/// (entropy.zig, which says what V8 does without an answer).
+extern "C" void crane_Entropy_fill(unsigned char* bytes, size_t length);
 static bool craneEntropySource(unsigned char* buffer, size_t length) {
     IsolateData* record = isolateData(Isolate::TryGetCurrent());
-    if (!record) return false;
-    record->seeds_asked++;
-    if (!record->seeded) return false;
+    if (record) record->seeds_asked++;
+    if (!record || !record->seeded) {
+        crane_Entropy_fill(buffer, length);
+        return true;
+    }
     for (size_t i = 0; i < length; i++) {
         buffer[i] = static_cast<unsigned char>(record->random_seed >> (8 * (i % 8)));
     }
@@ -14639,6 +14648,20 @@ extern "C" bool v8_Isolate_TakeNavigationCollectionOwed(Isolate* isolate) {
     if (!record || !record->navigation_collection_owed) return false;
     record->navigation_collection_owed = false;
     return true;
+}
+
+/// Whether the full collection that runs, or the last one that did, was asked
+/// for all that it can take (IsolateData::collects_all). A field of the
+/// isolate's own record and no V8 call: a first pass may ask.
+extern "C" bool v8_Isolate_CollectsAll(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && record->collects_all;
+}
+
+/// `v8_Isolate_CollectsAll`, once for each such collection.
+extern "C" bool v8_Isolate_TakeCollectsAll(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && std::exchange(record->collects_all, false);
 }
 
 /// `isolate`'s context disposals so far, by what V8 was told
@@ -35808,7 +35831,7 @@ struct CraneInspectorHooks {
 /// BSD-3 - reproduced, not copied).
 class CraneInspector final : public v8_inspector::V8InspectorClient {
 public:
-    CraneInspector(Isolate* isolate, int64_t names) : isolate_(isolate), unique_id_(names) {
+    CraneInspector(Isolate* isolate, void (*random)(uint8_t* bytes, size_t length)) : isolate_(isolate), random_(random) {
         inspector_ = v8_inspector::V8Inspector::create(isolate, this);
     }
 
@@ -35929,12 +35952,16 @@ public:
         CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
     }
 
-    /// The inspector's ids (each context's unique id, the isolate's, which
-    /// every object's begins with) from a counter of the agent's own, which
-    /// begins where nobody else's does (v8_Inspector_New): by default it draws
-    /// them from the isolate's random number generator, which a seeded agent's
-    /// Math.random is seeded from (engine.capabilities.seeded_random).
-    int64_t generateUniqueId() override { return ++unique_id_; }
+    /// What names this isolate, one of its contexts, and with the first each remote
+    /// object: no other isolate's, of this process or another (GitHub #2184). Drawn at
+    /// random, as Chrome's are (ThreadDebuggerCommonImpl::generateUniqueId), but never
+    /// from the isolate's own generator, as V8 does by default: a seeded agent's
+    /// Math.random is seeded from that (engine.capabilities.seeded_random).
+    int64_t generateUniqueId() override {
+        int64_t id;
+        random_(reinterpret_cast<uint8_t*>(&id), sizeof(id));
+        return id;
+    }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
     /// isolate's clock: engine.capabilities.host_clock), for console message
@@ -36062,7 +36089,7 @@ private:
     Isolate* isolate_;
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
-    int64_t unique_id_;
+    void (*random_)(uint8_t* bytes, size_t length);
     /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
     bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
@@ -36380,11 +36407,11 @@ private:
 
 extern "C" {
 
-/// The agent's inspector for `isolate` (entered), whose ids count up from
-/// `names`: null when V8 could not make one.
-CraneInspector* v8_Inspector_New(Isolate* isolate, int64_t names) {
+/// The agent's inspector for `isolate` (entered): null when V8 could not make
+/// one.
+CraneInspector* v8_Inspector_New(Isolate* isolate, void (*random)(uint8_t* bytes, size_t length)) {
     if (!isolate) return nullptr;
-    auto* inspector = new CraneInspector(isolate, names);
+    auto* inspector = new CraneInspector(isolate, random);
     if (!inspector->ok()) {
         delete inspector;
         return nullptr;

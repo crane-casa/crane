@@ -19,10 +19,10 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
-const cookiestore = @import("cookiestore");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
 const frames = @import("../frames.zig");
+const storage_keys = @import("../storage_keys.zig");
 const S = protocol.DOMStorage;
 const events = dom.storage_events;
 
@@ -100,19 +100,10 @@ fn find(session: *PageSession, id: *const S.StorageId) !*runtime.Instance {
         if (bc.is_closed or bc.orphaned or bc.getTop().id != session.tab) continue;
         const window = frames.windowOf(bc) orelse continue;
         const key = (try dom.global_settings.storageKeyOf(window)) orelse continue;
-        const is_it = if (id.storageKey) |wanted| std.mem.eql(u8, wanted, try serialize(session.arena.?, key)) else if (id.securityOrigin) |wanted| std.mem.eql(u8, wanted, key.origin) else false;
+        const is_it = if (id.storageKey) |wanted| std.mem.eql(u8, wanted, try storage_keys.write(session.arena.?, key)) else if (id.securityOrigin) |wanted| std.mem.eql(u8, wanted, key.origin) else false;
         if (is_it) return window;
     };
     return session.fail("Frame not found for the given storage id");
-}
-
-/// `key` in the protocol's form, Blink's StorageKey::Serialize (third_party/blink/common/
-/// storage_key/storage_key.cc): the origin and a slash; then "^0" and the site of the tab's
-/// page where that is another one, or "^31" where only a frame between the two is.
-fn serialize(arena: Allocator, key: events.StorageKey) Allocator.Error![]const u8 {
-    if (!key.has_cross_site_ancestor) return std.fmt.allocPrint(arena, "{s}/", .{key.origin});
-    if (cookiestore.sameSite(arena, key.origin, key.top_level_site) catch false) return std.fmt.allocPrint(arena, "{s}/^31", .{key.origin});
-    return std.fmt.allocPrint(arena, "{s}/^0{s}", .{ key.origin, key.top_level_site });
 }
 
 fn inRealmOf(session: *PageSession, window: *runtime.Instance, call: anytype, steps: *const fn (?*anyopaque) void) !void {
@@ -185,7 +176,7 @@ fn heard(context: *anyopaque, change: *const events.Heard) void {
     defer arena_state.deinit();
     const id: S.StorageId = .{
         .securityOrigin = change.storage_key.origin,
-        .storageKey = serialize(arena_state.allocator(), change.storage_key) catch return,
+        .storageKey = storage_keys.write(arena_state.allocator(), change.storage_key) catch return,
         .isLocalStorage = change.kind == .local,
     };
     const key = change.key orelse return session.emit(S.domStorageItemsCleared, .{ .storageId = id });

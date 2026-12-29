@@ -1107,6 +1107,11 @@ pub fn legacyEventType(event_type: []const u8) ?[]const u8 {
         // (EventTarget.cpp) have it, and DOM 2.7 names it among the types whose
         // listeners are passive by default. docs/deviations.md.
         .{ "wheel", "mousewheel" },
+        // DEPARTURE: the same for the two events of the Fullscreen API, under
+        // the name that Chrome and Safari had before its standard. One listener
+        // of both names hears one of them (GitHub #2173). docs/deviations.md.
+        .{ "fullscreenchange", "webkitfullscreenchange" },
+        .{ "fullscreenerror", "webkitfullscreenerror" },
     };
     for (table) |row| {
         if (std.mem.eql(u8, event_type, row[0])) return row[1];
@@ -1114,12 +1119,14 @@ pub fn legacyEventType(event_type: []const u8) ?[]const u8 {
     return null;
 }
 
-test "invoke step 9.2 maps the four unprefixed types and wheel, exactly, and nothing else" {
+test "invoke step 9.2 maps the four unprefixed types, wheel and full screen, exactly, and nothing else" {
     try std.testing.expectEqualStrings("webkitAnimationEnd", legacyEventType("animationend").?);
     try std.testing.expectEqualStrings("webkitAnimationIteration", legacyEventType("animationiteration").?);
     try std.testing.expectEqualStrings("webkitAnimationStart", legacyEventType("animationstart").?);
     try std.testing.expectEqualStrings("webkitTransitionEnd", legacyEventType("transitionend").?);
     try std.testing.expectEqualStrings("mousewheel", legacyEventType("wheel").?);
+    try std.testing.expectEqualStrings("webkitfullscreenchange", legacyEventType("fullscreenchange").?);
+    try std.testing.expectEqualStrings("webkitfullscreenerror", legacyEventType("fullscreenerror").?);
     try std.testing.expect(legacyEventType("AnimationEnd") == null);
     try std.testing.expect(legacyEventType("webkitAnimationEnd") == null);
     try std.testing.expect(legacyEventType("transitionrun") == null);

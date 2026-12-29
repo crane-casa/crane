@@ -94,6 +94,10 @@ pub const Context = struct {
     /// reference, closed when the context is retired.
     door: *worker_relay.WorkerDoor,
     disposed: bool = false,
+    /// The first renderer's: the context's pages are being told of their end,
+    /// and it is disposed of behind them (Server.sayFarewell). No client finds
+    /// it any more.
+    leaves: bool = false,
     /// This renderer's Browser crashed (GH #418): its thread ended it, and
     /// its page targets stay listed as crashed (`Target.crashed`) until
     /// closed. No new tab is placed on it (Server.placeTab).
@@ -174,6 +178,8 @@ pub const Target = struct {
     /// The simple dialog open in the tab, while its Browser thread waits in
     /// it (a page target's).
     dialog: ?host_bridge.DialogAnswer = null,
+    /// Told to close, as what it belongs to ends (Server.sayFarewell).
+    leaves: bool = false,
     attached_sessions: u32 = 0,
     /// A worker target's relay: the target's reference, let go when it is
     /// freed. Null for every other target.
