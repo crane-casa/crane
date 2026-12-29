@@ -60,6 +60,11 @@ pub const Overrides = struct {
 /// The id of a worker's target, which is its script's request's as well.
 pub const TargetId = [32]u8;
 
+/// The page of another process that made a shared worker of this one (GitHub
+/// #691): its tab, and the half of its frames' DevTools ids that only its own
+/// process has. The browser says it (shared_workers_away.zig).
+pub const PageElsewhere = struct { tab: u64, frame_token: u64 };
+
 /// A dedicated or a shared worker's script, as the thread that makes the
 /// worker asks for it: before the worker has a thread of its own, so what the
 /// owner's sessions hear of the request comes before anything that the
@@ -74,6 +79,8 @@ pub const Asked = struct {
     parent: u64,
     /// The owner Window's Browser's network: where its DevTools is found.
     network: ?*const fetch.network.NetworkContext,
+    /// The owner is a Window of another process, whose sessions are there.
+    elsewhere: ?PageElsewhere = null,
     url: []const u8,
     /// Its request; null for a data: or a blob: URL, whose text comes with
     /// the start.
@@ -109,6 +116,8 @@ pub const Opening = struct {
     /// hears of a script that never came. Null for a nested and a service
     /// worker. The Browser's memory, which only a task of its own loop reads.
     network: ?*fetch.network.NetworkContext = null,
+    /// As `Asked.elsewhere`, for a shared worker.
+    elsewhere: ?PageElsewhere = null,
     /// The URL the worker was made with: its script request's URL. BORROWED
     /// for the call.
     script_url: []const u8,
@@ -140,6 +149,9 @@ pub const Opening = struct {
     report_sink: ?*runtime.TaskSink = null,
     /// A service worker's sessions-attached callback (above); null otherwise.
     attached_changed: ?AttachedChanged = null,
+    /// A service worker's: called on the devtools thread as Target.closeTarget is
+    /// about to end it, while its thread is there; null otherwise.
+    closes: ?Closes = null,
     /// The worker's DevTools override record (set by the worker host as it
     /// opens the relay).
     overrides: ?Overrides = null,
@@ -149,6 +161,12 @@ pub const Opening = struct {
     /// and clears it before the worker ends. BORROWED: the agent's, which
     /// outlives the relay's end.
     fetches: ?*AgentFetches = null,
+};
+
+/// (`Opening.closes`.)
+pub const Closes = struct {
+    context: *anyopaque,
+    call: *const fn (context: *anyopaque) void,
 };
 
 /// DevTools' side of one Browser's workers.

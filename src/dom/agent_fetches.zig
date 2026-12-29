@@ -14,6 +14,8 @@ const engine = @import("engine");
 const fetch = @import("fetch");
 const AgentHost = @import("html_core").agent_host.AgentHost;
 const Hook = @import("hook.zig").Hook;
+const browser_state = @import("browser_state.zig");
+const storage_checkpoint = @import("storage_checkpoint.zig");
 
 pub const AgentFetches = fetch.algorithms.AgentFetches;
 
@@ -22,6 +24,10 @@ pub const AgentFetches = fetch.algorithms.AgentFetches;
 /// fetch the caller fails as a network error.
 pub fn of(realm: runtime.Context) ?*AgentFetches {
     const host: *AgentHost = @import("agent_hosts.zig").of(realm) orelse return null;
+    // Where the network is in another process, an answer that has the site's storage cleared
+    // (Clear Site Data 4.2.5) may do so before this task is over: what the page has written by
+    // now is there to be cleared.
+    if (browser_state.networkOf(realm)) |network| if (network.channel != null) storage_checkpoint.flushBeforeTelling(realm);
     // The agent's engine is the parser of Fetch's opaque-response-safelist
     // check (fetch.algorithms.orb, its step 15; engine.parseTextAsScript and
     // engine.scriptStream*), which fetch cannot import: given the first time
@@ -30,6 +36,11 @@ pub fn of(realm: runtime.Context) ?*AgentFetches {
     // does.
     if (host.fetches.script_parser == null) if (parse_steps.get()) |steps| if (agentOf(realm)) |agent| {
         host.fetches.script_parser = .{ .context = agent, .steps = steps };
+    };
+    // Every end of a document or a realm of the Browser moves this (activity_epoch), a worker's among
+    // them: the agent asks its fetches for their clients then, and not in every turn.
+    if (host.fetches.owners == null) if (realm.browser_scope) |scope| {
+        host.fetches.owners = &scope.activity_epoch;
     };
     return &host.fetches;
 }

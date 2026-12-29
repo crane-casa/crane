@@ -1,0 +1,36 @@
+// Crane supplementary IDL - not in webref.
+// The names that the Fullscreen API had before its standard, as Chrome and Safari
+// still have them beside the standard's. Firefox has none of them, and no
+// specification has. Pages ask for them: 26 of 54 saved pages name one, and a
+// video player that misspells the standard's name finds only these (GitHub #2173,
+// golden rule 2).
+//
+// - Blink, third_party/blink/renderer/core/fullscreen/document_fullscreen.idl and
+//   element_fullscreen.idl: all of these. Chrome 160 on Linux was asked for them.
+// - WebKit, Source/WebCore/dom/Document+Fullscreen.idl and Element+Fullscreen.idl:
+//   all of these; the two that ask for full screen take no options, and
+//   webkitFullScreenKeyboardInputAllowed, which Chrome has not, is left out here.
+//
+// Each does what the standard's name does. Nothing is returned: these are from
+// before there were promises, and who is refused hears of it by the event.
+
+partial interface Element {
+  undefined webkitRequestFullscreen(optional FullscreenOptions options = {});
+  undefined webkitRequestFullScreen(optional FullscreenOptions options = {});
+
+  attribute EventHandler onwebkitfullscreenchange;
+  attribute EventHandler onwebkitfullscreenerror;
+};
+
+partial interface Document {
+  readonly attribute boolean webkitFullscreenEnabled;
+  readonly attribute Element? webkitFullscreenElement;
+  undefined webkitExitFullscreen();
+
+  readonly attribute boolean webkitIsFullScreen;
+  readonly attribute Element? webkitCurrentFullScreenElement;
+  undefined webkitCancelFullScreen();
+
+  attribute EventHandler onwebkitfullscreenchange;
+  attribute EventHandler onwebkitfullscreenerror;
+};

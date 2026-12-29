@@ -165,11 +165,11 @@ test "sri a client that disappears while awaiting its body releases it without h
         .gone = Client.gone,
     });
     const deadline = clock.monotonicMillis() + 3000;
-    while (fetches.live.items.len > 0 and fetches.live.items[0].source == null and clock.monotonicMillis() < deadline) {
+    while (fetches.live.len > 0 and fetches.oldest().?.source == null and clock.monotonicMillis() < deadline) {
         _ = fetches.pump();
         clock.sleep(std.time.ns_per_ms);
     }
-    const received_head = fetches.live.items.len > 0 and fetches.live.items[0].source != null;
+    const received_head = fetches.live.len > 0 and fetches.oldest().?.source != null;
     const early_handoffs = client.dones;
     client.living = false;
     _ = fetches.sweep();

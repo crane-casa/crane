@@ -53,16 +53,23 @@ pub const PendingAbortRequest = struct {
 pub const Stream = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.writer });
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.writer, js.slot.source });
 
     allocator: std.mem.Allocator,
     /// The WritableStream these are the slots of.
     instance: *runtime.Instance,
+    /// The TransformStream this is the [[writable]] of, for one that was made with it: this is a part of that.
+    side_of: ?*runtime.Instance = null,
     state: StreamState = .writable,
     /// [[storedError]] (`storedError`), as a ReadableStream's.
     stored_error: js.Kept = .{},
     writer: ?*runtime.Instance = null,
+    /// The writer that a pipe took for itself (`acquireWriterFor`), a part of the stream: [[writer]], or released.
+    own_writer: ?*runtime.Instance = null,
+    parts: js.PartBytes = .{},
+    /// A part of the stream (js.give) until script is given it.
     controller: ?*runtime.Instance = null,
+    controller_given: bool = false,
     /// The write and close requests' promises are handed out (Writable-
     /// StreamAddWriteRequest, WritableStreamClose) and only settled here:
     /// while one is pending its capability holds it, and nothing else does
@@ -73,7 +80,7 @@ pub const Stream = struct {
     pending_abort_request: ?PendingAbortRequest = null,
     /// [[pendingAbortRequest]]'s [[reason]], while the request waits and that is not undefined.
     pending_abort_reason: js.Kept = .{},
-    write_requests: streams_queue.Fifo(Request) = .empty,
+    write_requests: streams_queue.FifoWithRoom(Request) = .empty,
     backpressure: bool = false,
     /// HTML [[Detached]] (a transferable object's): set once the stream is
     /// transferred (StructuredSerializeWithTransfer step 5.6); its transfer
@@ -88,26 +95,64 @@ pub const Stream = struct {
         if (self.pending_abort_request) |r| r.promise.deinit();
         for (self.write_requests.items()) |request| request.drop();
         self.write_requests.deinit(self.allocator);
+        if (self.ownController()) |controller| js.endPart(controller);
+        if (self.own_writer) |writer| js.endPart(writer);
+    }
+
+    /// [[controller]], while it is a part of the stream.
+    fn ownController(self: *const Stream) ?*runtime.Instance {
+        return if (self.controller_given) null else self.controller;
+    }
+
+    /// As a ReadableStream's.
+    fn partsChanged(self: *Stream) void {
+        self.parts = .{};
+        if (self.ownController()) |controller| self.parts.add(controller);
+        if (self.own_writer) |writer| self.parts.add(writer);
+        engine.instanceStorageChanged(self.instance);
     }
 
     /// runtime.VTable.ends_plainly: no request of it waits. (An edge is its wrapper's, and goes with that.)
     pub fn endsPlainly(state: anytype) bool {
-        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "stored_error", "writer", "controller", "in_flight_write_request", "close_request", "in_flight_close_request", "pending_abort_request", "pending_abort_reason", "write_requests", "backpressure", "detached" });
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "side_of", "state", "stored_error", "writer", "own_writer", "parts", "controller", "controller_given", "in_flight_write_request", "close_request", "in_flight_close_request", "pending_abort_request", "pending_abort_reason", "write_requests", "backpressure", "detached" });
         const self: *const Stream = &state._embedded;
+        return self.isPlain();
+    }
+
+    pub fn isPlain(self: *const Stream) bool {
+        if (self.ownController()) |controller| if (!controllerSlots(controller).isPlain()) return false;
+        if (self.own_writer) |writer| if (!writerOf(writer).?.isPlain()) return false;
         return !self.stored_error.isSet() and !self.pending_abort_reason.isSet() and self.in_flight_write_request == null and self.close_request == null and self.in_flight_close_request == null and self.pending_abort_request == null and self.write_requests.len() == 0;
     }
 
-    /// The room of its queue.
+    /// The room of its queue, and its parts.
     pub fn letGo(state: anytype) void {
         const self: *Stream = &state._embedded;
+        self.letPartsGo();
+    }
+
+    /// VTable.root_of.
+    pub fn rootOf(instance: *runtime.Instance) *runtime.Instance {
+        const self = streamOf(instance) orelse return instance;
+        return runtime.lifetime.rootOf(self.side_of orelse return instance);
+    }
+
+    pub fn letPartsGo(self: *Stream) void {
+        // None is left to `deinit`.
+        defer self.own_writer = null;
+        defer self.controller = null;
         self.write_requests.deinit(self.allocator);
+        if (self.own_writer) |writer| js.letPartGo(writer);
+        const controller = self.ownController() orelse return;
+        controllerSlots(controller).queue.deinit(self.allocator);
+        js.letPartGo(controller);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
     /// promises of the stream's requests - [[writeRequests]],
     /// [[inFlightWriteRequest]], [[closeRequest]], [[inFlightCloseRequest]],
-    /// [[pendingAbortRequest]]'s with its reason -, and [[storedError]],
-    /// traced from the stream, never roots
+    /// [[pendingAbortRequest]]'s with its reason -, [[storedError]], and what
+    /// its parts keep, traced from the stream, never roots
     /// (Blink: WritableStream::Trace visits each, PendingAbortRequest::Trace
     /// its resolver_; lane leak2). A request settles in its slot and leaves
     /// it after, so no settle finds its promise collected.
@@ -120,6 +165,8 @@ pub const Stream = struct {
         if (self.pending_abort_request) |*request| request.promise.traceCapability(tracer);
         self.pending_abort_reason.trace(tracer);
         self.stored_error.trace(tracer);
+        if (self.ownController()) |controller| Controller.traceHeldNodes(controller, tracer);
+        if (self.own_writer) |writer| Writer.traceHeldNodes(writer, tracer);
     }
 };
 
@@ -182,12 +229,15 @@ pub const Request = union(enum) {
 pub const Writer = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.pipe_reader });
+    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
 
     allocator: std.mem.Allocator,
     /// The writer these are the slots of.
     instance: *runtime.Instance,
     stream: ?*runtime.Instance = null,
+    /// The stream this is a part of, [[stream]] or no more, for a writer that a
+    /// pipe took for itself; null for script's.
+    part_of: ?*runtime.Instance = null,
     closed_promise: js.LazyPromise,
     ready_promise: js.LazyPromise,
     released: js.LazyPromise.Released = .{ .of = .writer },
@@ -202,9 +252,19 @@ pub const Writer = struct {
 
     /// runtime.VTable.ends_plainly: nobody waits for it, and script never had a promise of it.
     pub fn endsPlainly(state: anytype) bool {
-        comptime runtime.endKnowsFields(Writer, &.{ "allocator", "instance", "stream", "closed_promise", "ready_promise", "released", "pipe" });
+        comptime runtime.endKnowsFields(Writer, &.{ "allocator", "instance", "stream", "part_of", "closed_promise", "ready_promise", "released", "pipe" });
         const self: *const Writer = &state._embedded;
+        return self.isPlain();
+    }
+
+    fn isPlain(self: *const Writer) bool {
         return self.pipe == null and self.released.made == null and self.closed_promise.holdsNothing() and self.ready_promise.holdsNothing();
+    }
+
+    /// VTable.root_of.
+    pub fn rootOf(instance: *runtime.Instance) *runtime.Instance {
+        const self = writerOf(instance) orelse return instance;
+        return runtime.lifetime.rootOf(self.part_of orelse return instance);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
@@ -307,13 +367,13 @@ pub const QueueEntry = union(enum) {
 pub const Controller = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.source, js.slot.abort_controller });
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.abort_controller });
 
     allocator: std.mem.Allocator,
-    /// The controller these are the slots of: the owner of its traced
-    /// algorithms and edges.
+    /// The controller these are the slots of.
     instance: *runtime.Instance,
-    /// Kept by a traced edge (js.slot.stream), as the stream keeps this.
+    /// Whose part this is; once script has this, an edge (js.slot.stream) keeps
+    /// it.
     stream: *runtime.Instance,
     /// Null once ClearAlgorithms has run.
     sink: ?Sink,
@@ -321,7 +381,7 @@ pub const Controller = struct {
     script: UnderlyingSink = .{},
     size_algorithm: SizeAlgorithm = .one,
     strategy_hwm: f64,
-    queue: streams_queue.Fifo(QueueEntry) = .empty,
+    queue: streams_queue.FifoWithRoom(QueueEntry) = .empty,
     queue_total_size: f64 = 0,
     started: bool = false,
     /// [[abortController]], kept by a traced edge (js.slot.abort_controller);
@@ -341,6 +401,10 @@ pub const Controller = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime runtime.endKnowsFields(Controller, &.{ "allocator", "instance", "stream", "sink", "script", "size_algorithm", "strategy_hwm", "queue", "queue_total_size", "started", "abort_controller" });
         const self: *const Controller = &state._embedded;
+        return self.isPlain();
+    }
+
+    fn isPlain(self: *const Controller) bool {
         return self.sink == null and self.size_algorithm.size == .absent and self.queue.len() == 0;
     }
 
@@ -349,8 +413,14 @@ pub const Controller = struct {
         self.queue.deinit(self.allocator);
     }
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the chunks in
-    /// [[queue]], traced from the controller's wrapper's anchor (Blink:
+    /// VTable.root_of.
+    pub fn rootOf(instance: *runtime.Instance) *runtime.Instance {
+        const self = controllerOf(instance) orelse return instance;
+        return runtime.lifetime.rootOf(self.stream);
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf), and for its stream
+    /// while it is a part of that: the chunks in [[queue]] (Blink:
     /// WritableStreamDefaultController::Trace visits queue_,
     /// QueueWithSizes::ValueSizePair::Trace its value_ - chromium
     /// third_party/blink/renderer/core/streams/queue_with_sizes.cc). A
@@ -454,7 +524,7 @@ pub const UnderlyingSink = struct {
         const start_fn = self.values.get(realm, .start) orelse return .{ .normal = try realm.undefinedValue() };
         // Step 6: invoke start with « controller », exception behavior
         // "rethrow", callback this value underlyingSink.
-        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.values.get(realm, .this), .{ .controller = controller }));
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.values.get(realm, .this), .{ .controller = try giveController(controller) }));
     }
 
     fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
@@ -462,7 +532,7 @@ pub const UnderlyingSink = struct {
         // Step 3: an algorithm that returns a promise resolved with undefined.
         const write_fn = self.values.get(realm, .write) orelse return .resolved;
         // Step 7: invoke write with « chunk, controller ».
-        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkWriteCallback, write_fn, self.values.get(realm, .this), .{ .chunk = chunk.value, .controller = controller });
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkWriteCallback, write_fn, self.values.get(realm, .this), .{ .chunk = chunk.value, .controller = try giveController(controller) });
     }
 
     fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
@@ -605,6 +675,20 @@ pub fn acquireWriter(stream_instance: *runtime.Instance) !*runtime.Instance {
     return writer;
 }
 
+/// `acquireWriter` for a pipe, which keeps the writer to itself: a part of the stream (js.give), which script never has. One before it, which has
+/// been released - the stream was not locked -, goes here.
+pub fn acquireWriterFor(stream_instance: *runtime.Instance) !*runtime.Instance {
+    const stream = streamSlots(stream_instance);
+    if (isLocked(stream)) return error.TypeError;
+    const writer = try newWriter(stream_instance.ctx);
+    if (stream.own_writer) |spent| js.endPart(spent);
+    writerOf(writer).?.part_of = stream_instance;
+    stream.own_writer = writer;
+    stream.partsChanged();
+    linkWriter(writer, stream_instance);
+    return writer;
+}
+
 pub fn newWriter(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.WritableStreamDefaultWriter.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
@@ -615,13 +699,18 @@ pub fn newWriter(ctx: runtime.Context) !*runtime.Instance {
 
 /// SetUpWritableStreamDefaultWriter(writer, stream)
 pub fn setUpWriter(writer_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
+    // Step 1: If ! IsWritableStreamLocked(stream) is true, throw a TypeError.
+    if (isLocked(streamSlots(stream_instance))) return error.TypeError;
+    // Each keeps the other.
+    try js.traceBoth(stream_instance, js.slot.writer, writer_instance, js.slot.stream);
+    linkWriter(writer_instance, stream_instance);
+}
+
+/// SetUpWritableStreamDefaultWriter's steps 2-8.
+fn linkWriter(writer_instance: *runtime.Instance, stream_instance: *runtime.Instance) void {
     const writer = writerOf(writer_instance).?;
     const stream = streamSlots(stream_instance);
-    // Step 1: If ! IsWritableStreamLocked(stream) is true, throw a TypeError.
-    if (isLocked(stream)) return error.TypeError;
-    // Steps 2-3: Set writer.[[stream]] to stream and stream.[[writer]] to
-    // writer - each keeping the other.
-    try js.traceBoth(stream_instance, js.slot.writer, writer_instance, js.slot.stream);
+    // Steps 2-3: Set writer.[[stream]] to stream and stream.[[writer]] to writer.
     writer.stream = stream_instance;
     stream.writer = writer_instance;
     // Step 4: Let state be stream.[[state]].
@@ -1069,7 +1158,7 @@ pub fn writerRelease(writer_instance: *runtime.Instance) void {
     // Step 8: Set writer.[[stream]] to undefined - and neither keeps the
     // other any more.
     writer.stream = null;
-    js.forgetBoth(stream_instance, js.slot.writer, writer_instance, js.slot.stream);
+    if (writer.part_of == null) js.forgetBoth(stream_instance, js.slot.writer, writer_instance, js.slot.stream);
 }
 
 /// WritableStreamDefaultWriterWrite(writer, chunk), for a pipe, which asks the
@@ -1135,6 +1224,18 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, s
     return instance;
 }
 
+/// The controller `instance`, for script: given it (js.give) if it was not yet. BORROWED.
+fn giveController(instance: *runtime.Instance) js.Error!*runtime.Instance {
+    const stream_instance = controllerSlots(instance).stream;
+    const stream = streamSlots(stream_instance);
+    if (!stream.controller_given) {
+        try js.give(stream_instance, js.slot.controller, instance, js.slot.stream);
+        stream.controller_given = true;
+        if (stream.parts.bytes != 0) stream.partsChanged();
+    }
+    return instance;
+}
+
 /// SetUpWritableStreamDefaultController(stream, controller, startAlgorithm,
 /// writeAlgorithm, closeAlgorithm, abortAlgorithm, highWaterMark,
 /// sizeAlgorithm). The algorithms and strategy are already in the
@@ -1143,21 +1244,15 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, s
 pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance, maker: js.Maker) js.Error!void {
     const stream = streamSlots(stream_instance);
     const controller = controllerSlots(controller_instance);
-    // Steps 3-4: link stream and controller - each keeps the other. The
-    // controller's wrapper, made here, is what start() receives.
+    // Steps 3-4: link stream and controller - a part of the stream from here,
+    // which frees it with itself, however the setup ends.
     stream.controller = controller_instance;
-    js.traceBoth(stream_instance, js.slot.controller, controller_instance, js.slot.stream) catch |err| {
-        stream.controller = null;
-        return err;
-    };
-    // Unwrapped until here, so nothing could collect them; from here the
-    // setup holds the controller (and through its edge the stream), or the
-    // constructor's call does, and the start step holds it from the setup's
-    // end until start's promise settles - a microtask at the soonest, so the
-    // new stream's maker has it by then. Taken on the wrapper's own entry: a
-    // keep before the wrapper existed would need an insert, which can fail.
-    const setup_hold = try maker.hold(controller_instance);
-    defer if (setup_hold) |hold| hold.give();
+    if (maker != .constructor) stream.parts.add(controller_instance);
+    // The setup holds the stream, or the constructor's call does; the start
+    // step holds it from the setup's end until start's promise settles - a
+    // microtask at the soonest, so the new stream's maker has it by then.
+    const setup_hold = try maker.hold(stream_instance);
+    defer if (setup_hold) |hold| hold.release();
     try controller.size_algorithm.keepTraced(controller_instance);
     // Step 5: Perform ! ResetQueue(controller).
     resetQueue(controller);
@@ -1179,6 +1274,7 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
         if (start_result) |result| result.deinit() else |_| {}
         return err;
     };
+    if (maker == .constructor and !stream.controller_given) stream.partsChanged();
     const start_value = switch (try start_result) {
         .normal => |v| v,
         .thrown => |e| {
@@ -1509,7 +1605,13 @@ pub fn abortController(controller: *Controller) ?*runtime.Instance {
 /// is kept by edges only - Blink's AbortSignal traces reason_ and its
 /// controller signal_. Out of memory, the abort goes on with the reason
 /// held as before.
+///
+/// Nothing is made, or signaled, of a controller that script has not been
+/// given: its signal can be seen through it alone, and a stream that is
+/// aborted gives it to nobody any more - its sink's write() is not called
+/// again, and close() and abort() get none (GitHub #2051).
 fn signalAbort(realm: Realm, controller: *Controller, reason: Value) void {
+    if (!streamSlots(controller.stream).controller_given) return;
     const ac = abortController(controller) orelse return;
     _ = interfaces.AbortController.get_signal(ac) catch {};
     // Borrowed: the signal takes its own handle to the reason.
@@ -1524,14 +1626,16 @@ fn signalAbort(realm: Realm, controller: *Controller, reason: Value) void {
 
 /// CreateWritableStream(startAlgorithm, writeAlgorithm, closeAlgorithm,
 /// abortAlgorithm, highWaterMark, sizeAlgorithm). The stream is wrapped
-/// before it is returned, so the wrapper cache owns it like one script made.
+/// before it is returned, so the wrapper cache owns it like one script made -
+/// but for one that is a side of `side_of`, a TransformStream, which is a part
+/// of that (js.give).
 ///
 /// `sink` is this call's, failure included: the controller owns it once it
 /// exists (ClearAlgorithms or its teardown releases it), and it is released
 /// here if it never does. What is not wrapped when a step fails - a wrap that
 /// failed (template_registry.wrapInstanceAsV8Object) - is freed here, since
 /// nothing else will; what is wrapped is the wrapper cache's.
-pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm: f64, size: SizeAlgorithm) !*runtime.Instance {
+pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm: f64, size: SizeAlgorithm, side_of: ?*runtime.Instance) !*runtime.Instance {
     var owns_algorithms = true;
     errdefer if (owns_algorithms) {
         sink.vtable.deinit(sink.ctx, ctx.allocator);
@@ -1540,13 +1644,12 @@ pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm:
     const stream_instance = try newStream(ctx);
     const stream_generation = runtime.SlabAllocator.generationOf(stream_instance);
     errdefer stream_instance.releaseIfUnwrapped(stream_generation);
+    streamSlots(stream_instance).side_of = side_of;
     // Steps 4-5: a new controller, set up with the given algorithms (which
     // wraps the stream; its start step holds it for its maker).
     const controller_instance = try newController(ctx, stream_instance, sink, hwm, size);
     owns_algorithms = false;
-    const controller_generation = runtime.SlabAllocator.generationOf(controller_instance);
-    errdefer controller_instance.releaseIfUnwrapped(controller_generation);
-    try setUpController(realm, stream_instance, controller_instance, .algorithm);
+    try setUpController(realm, stream_instance, controller_instance, if (side_of == null) .algorithm else .whole);
     return stream_instance;
 }
 

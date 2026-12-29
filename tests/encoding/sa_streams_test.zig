@@ -78,3 +78,37 @@ test "stream decoder retains UTF-16 and legacy states across chunks" {
     var legacy = streams.Decoder.init(testing.allocator, &encoding.encoding.WINDOWS_1252, false, false);
     try expectPart(&legacy, &.{ 0x80, 0x41 }, true, "€A");
 }
+
+test "text that is there as it stands is the text that a decoder makes, whatever the chunks" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed);
+    const random = prng.random();
+    const parts = [_][]const u8{ "plain text that is longer than sixteen bytes", "a", "é", "漢字", "😀", "\u{FEFF}", "\xff", "\xe2\x82", "\xf0\x9f", "" };
+    var whole: usize = 0;
+    for (0..2000) |_| {
+        const fatal = random.boolean();
+        const ignore_bom = random.boolean();
+        var one = streams.Decoder.init(testing.allocator, encoding.UTF_8, fatal, ignore_bom);
+        var other = streams.Decoder.init(testing.allocator, encoding.UTF_8, fatal, ignore_bom);
+        const chunks = random.intRangeAtMost(usize, 1, 5);
+        for (1..chunks + 1) |k| {
+            var input: std.ArrayList(u8) = .empty;
+            defer input.deinit(testing.allocator);
+            for (0..random.uintLessThan(usize, 4)) |_| try input.appendSlice(testing.allocator, parts[random.uintLessThan(usize, parts.len)]);
+            const final = k == chunks;
+            const wanted = other.push(input.items, final);
+            defer if (wanted) |text| testing.allocator.free(text) else |_| {};
+            if (one.pushWhole(input.items, final)) |text| {
+                whole += 1;
+                try testing.expectEqualStrings(try wanted, text);
+            } else {
+                const made = one.push(input.items, final);
+                defer if (made) |text| testing.allocator.free(text) else |_| {};
+                if (wanted) |text| try testing.expectEqualStrings(text, try made) else |err| try testing.expectError(err, made);
+            }
+            try testing.expectEqual(other.finished, one.finished);
+            try testing.expectEqual(other.bom_seen, one.bom_seen);
+        }
+    }
+    // Most of them are.
+    try testing.expect(whole > 1000);
+}

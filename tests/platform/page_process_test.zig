@@ -4,6 +4,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const fixture = @import("page_process_fixture").program;
 
@@ -148,6 +149,17 @@ test "a page's process has its program's name in the system's lists, and that it
     try testing.expectEqualStrings("page_proce-page\n" ++ fixture, try readAll(process.channel, &buffer));
 }
 
+test "a page's process has the browser's surroundings, and on macOS one pool of blocks for all processors" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const process = try start("surroundings");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var buffer: [16 * 1024]u8 = undefined;
+    var said = std.mem.splitScalar(u8, try readAll(process.channel, &buffer), '\n');
+    try testing.expectEqualStrings(if (std.c.getenv("PATH")) |path| std.mem.span(path) else "none", said.first());
+    try testing.expectEqualStrings(if (builtin.os.tag.isDarwin()) "1" else "none", said.next().?);
+}
+
 test "a browser that was updated while it runs starts its pages from the program that it is" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
@@ -176,6 +188,63 @@ test "a program that is not there is an error, and starts nothing" {
     try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));
 }
 
+const Copy = struct {
+    id: i64,
+    channel: platform.PageChannel,
+
+    fn of(copier: platform.PageChannel) !Copy {
+        const ends = try platform.newPageChannelPair();
+        defer platform.pageChannelClose(ends[1]);
+        errdefer platform.pageChannelClose(ends[0]);
+        return .{ .id = try platform.copyPageProcess(copier, ends[1]), .channel = ends[0] };
+    }
+};
+
+fn startCopied(what: []const u8) !platform.PageProcess {
+    return platform.startPageProcess(&.{ .program = .from(fixture), .arguments = .from(&.{platform.Str.from(what)}), .is_copied = true });
+}
+
+test "a process that is copied gives one as it is by then, with a channel of its own, whose end the browser hears" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return testing.expectError(error.NotSupported, startCopied("copied"));
+    const process = try startCopied("copied");
+    defer platform.pageChannelClose(process.channel);
+    defer platform.pageChannelClose(process.copier);
+    var copies: [3]Copy = undefined;
+    for (&copies, 0..) |*copy, before| {
+        copy.* = try .of(process.copier);
+        var buffer: [16]u8 = undefined;
+        try testing.expectEqual(1, try platform.pageChannelRead(copy.channel, buffer[0..1]));
+        try testing.expectEqual(@as(u8, @intCast('0' + before)), buffer[0]);
+        for (copies[0..before]) |other| try testing.expect(other.id != copy.id);
+    }
+    // One is killed. The others go on, and end when nobody speaks to them any more: exit statuses of their own.
+    platform.killPageProcess(copies[1].id);
+    for (copies, 0..) |copy, i| {
+        defer platform.pageChannelClose(copy.channel);
+        var buffer: [16]u8 = undefined;
+        if (i != 1) {
+            try say(copy.channel, "still here");
+            try testing.expectEqualStrings("still here", buffer[0..try platform.pageChannelRead(copy.channel, &buffer)]);
+            platform.pageChannelShutdown(copy.channel);
+        }
+        try testing.expectEqual(platform.PageProcessEnd{ .how = if (i == 1) .signaled else .exited, .code = if (i == 1) 9 else 7 }, platform.waitPageProcess(copy.id));
+    }
+    // The one that is copied ends when nobody asks any more, and gives none then.
+    platform.pageChannelShutdown(process.copier);
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 5 }, platform.waitPageProcess(process.id));
+    try testing.expectError(error.Io, Copy.of(process.copier));
+}
+
+test "a process with a thread that it does not know of is not copied" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const process = try startCopied("busy");
+    defer platform.pageChannelClose(process.channel);
+    defer platform.pageChannelClose(process.copier);
+    try testing.expectError(error.OutOfMemory, Copy.of(process.copier));
+    try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 6 }, platform.waitPageProcess(process.id));
+}
+
 test "a write that does not wait takes what there is room for" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const ends = try platform.newPageChannelPair();
@@ -195,4 +264,46 @@ test "a write that does not wait takes what there is room for" {
     while (heard < taken) heard += try platform.pageChannelRead(ends[1], much);
     try testing.expectEqual(taken, heard);
     try testing.expect(try platform.pageChannelWrite(ends[0], .from("room again"), .empty, false) == 10);
+}
+
+test "who waits for room to write hears that his own end is over, though the other one was over before it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const ends = try platform.newPageChannelPair();
+    defer platform.pageChannelClose(ends[0]);
+    const much: [64 * 1024]u8 = @splat('x');
+    while (try platform.pageChannelWrite(ends[0], .from(&much), .empty, false) != 0) {}
+    const Writer = struct {
+        end: platform.PageChannel,
+        heard: ?platform.Error = null,
+        is_over: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This()) void {
+            _ = platform.pageChannelWrite(self.end, .from("one more"), .empty, true) catch |err| {
+                self.heard = err;
+            };
+            self.is_over.store(true, .release);
+        }
+    };
+    var writer: Writer = .{ .end = ends[0] };
+    const thread = try std.Thread.spawn(.{}, Writer.run, .{&writer});
+    platform.pageChannelShutdown(ends[1]);
+    platform.pageChannelShutdown(ends[0]);
+    const waiting: give_up.Deadline = .default();
+    const in_time = while (!writer.is_over.load(.acquire)) {
+        if (!waiting.on("the write to end")) break false;
+    } else true;
+    // (That one's closing ends it in any case.)
+    platform.pageChannelClose(ends[1]);
+    thread.join();
+    try testing.expect(in_time);
+    // (Its type is said: Zig 0.17.1 finds an error and an optional one unequal, "expected error.Io, found error.Io".)
+    try testing.expectEqual(@as(?platform.Error, error.Io), writer.heard);
+}
+
+test "there is room for a page's process: memory, and the processes that the system allows" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const room = platform.pageProcessRoom();
+    try testing.expect(room.memory > 256 << 20);
+    try testing.expect(room.memory <= @as(u64, @intFromFloat(platform.deviceMemoryGiB() * (1 << 30))));
+    try testing.expect(room.processes >= 16);
 }

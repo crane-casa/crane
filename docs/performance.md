@@ -504,6 +504,7 @@ touched: both its sides run the harness of one tree.
 | `parser.dom-parser` | the same document through `DOMParser` | |
 | `parser.document-write` | the same document in 400 `document.write` calls into a document a script opened | |
 | `json.parse`, `json.stringify` | a 1 MB document of 5,000 records | |
+| `json.stringify-cut`, `json.stringify-parsed` | 5,000 records of 250 kinds, ten names each: with texts that a script cut out of a longer one, which V8 writes in its general way, and the same records out of `JSON.parse`, which it writes in its quick one (workloads/json-records.html). `json.stringify` has one kind of records and jumps by 5 percent when two of its ten names come to one place in V8's table of names, whatever a change was about (GitHub #2058); it goes when /performance/ has had a round with these two | |
 | `fetch.data-url-text` | `fetch('data:...')` and `text()` | fetch-text |
 | `fetch.response-text` | `new Response('x').text()` | response-text |
 | `fetch.loopback-small` | 1 KB from the benchmark server on loopback | |
@@ -550,7 +551,9 @@ touched: both its sides run the harness of one tree.
 | `workers.start-stop` | 8 dedicated workers one after another, each started, sent one message, answered and terminated: an engine instance's whole life, the worker doing nothing (from round 9) | |
 | `workers.start-work-stop` | the same, each worker allocating 4,000 arrays of 1,024 numbers and keeping every second one until it answers: its heap grows and is given back at its end | |
 | `workers.four-at-once` | four allocating workers alive together, then terminated, twice. The three rows exist from round 9 (rounds 0 to 8 have no value for them); an engine that has `Worker` but never runs one - no message, no error within 5 s of the page's first worker - reads `unsupported` (Lightpanda's nightly of 2026-11-05 as the suite launches it: its log says "resource skipped ... resource=worker") | |
+| `load.kept` | a page of 1,500 rows whose script looks at each, loaded 30 times in one tab: the only page that the server does not send with `no-store` (the suite's `kept`; GitHub #2147), so a browser keeps the last ones for going back. It shows what they cost, in memory and in the work of letting the oldest go with each page that comes. **A larger footprint here is a larger cache before it is a leak**: `memory.page-growth`, whose pages no browser keeps, says what a page leaves behind. How many pages each browser still has when its reader goes back from the last one: Crane has 8, for all its tabs together; Chrome 160 has 6, for each tab; Firefox 162 has 3, those next to the page that a tab shows, and at most 8 in all; Safari has 2 (December 28, 2026: the first three counted on x86-64 Linux with this server's headers, Safari's number read in Source/WebKit/Shared/CacheModel.cpp of WebKit's main) | |
 | `load.news`, `load.docs`, `load.app` | a real-world-shaped page loaded 10 times in one tab: from the document's time origin to its load event, or to when its script says it is ready (the app's data rendered) | |
+| `load.after-rows` | a small page that asks the server 24 times and makes a list of the answers, loaded in a tab that comes from a page of 12,000 rows: ten such pages one after the other, each of which makes the rows once it has been timed (GitHub #2121). What the browser does with the page that was left is in it | |
 | `memory.idle-page` | one small page, left alone 3 s: the footprint | |
 | `startup.idle-page` | from launching the engine to that page's load event: start-up, reported apart so no other row includes it | |
 | `memory.page-growth` | 30 documents in one tab, each with 2,000 elements and listeners: the footprint the chain levels off at (each run's median over the second half of its steps), with that half's slope per page beside it - what each further page still keeps. Until lane perf2 batch 7 it was the slope over all 30 steps, which reads a footprint that levels off later as more growth (a tip below its base at every step read 1.175 of it); every round is read the new way from its journals' series | |
@@ -1376,7 +1379,9 @@ count of how often each block of Crane runs, and the counts of a function are fo
 when it was counted. A change to it takes them away, so with a profile on both sides a pair would charge
 the change for what the next recording gives back. `perf_bench window` refuses a side that has a profile,
 and the frozen stores (`costbase.sh`, `freeze-console.sh`) are built without one. The published rounds and
-the daily report time what ships, which has it.
+the daily report time what ships, which has it. A crane without the profile never stands beside one that has
+it: it takes about a tenth more instructions everywhere, and from outside the two look alike (`crane.counted`
+beside the program says which one it is).
 
 The pair is two passes of `perf_bench run`, and one command reads them:
 
@@ -2190,7 +2195,11 @@ reading, so **a Linux row is compared only with a Linux row of the same host, an
 figure stays macOS's**:
 
 - memory: the footprint is `RssAnon + VmSwap` of `/proc/<pid>/status` - the process's own
-  anonymous memory, resident or swapped out, the nearest Linux has to `phys_footprint`.
+  anonymous memory, resident or swapped out, the nearest Linux has to `phys_footprint`. Several
+  processes of one browser can have pages in common that are nobody's file - a page's process is a
+  copy of one that waits, as Chrome's is of its zygote - and there the memory pass (`--collected`)
+  reads each one's share, `Pss_Anon + SwapPss` of `/proc/<pid>/smaps_rollup`, so that a page counts
+  once. (The kernel walks the whole process for it: the pass that measures time does without.)
   `resident_end` is `VmRSS`, which also counts the executable's and the libraries' file pages
   (the tables lanes mem2, idle1 and ev2 wrote before this read `VmRSS`: they are higher by those
   pages);
@@ -2973,6 +2982,17 @@ Each measurement is a file of its own, `<round>.jsonl` in linux-1's store beside
 part and the part that ends once the page is drawn, and every test. Crane lays a page out and does not paint it, so the
 script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
 and left out.
+
+**JetStream 3 and MotionMark's Images** (the user, December 27, 2026, 4:47 PM ET; GitHub #1174, #2015). Behind Speedometer,
+in the same way: the unchanged copies of WebKit's JetStream (commit 06785cf861ac, branch `JetStream3.0`) and MotionMark 1.3.2
+(commit 0e740d50f232), a new browser with a new profile for each run, three runs of each browser by turns, Crane every day and
+the others when a figure of theirs no longer stands. JetStream's figure is its own score, the average of the three. Of
+MotionMark's eight tests only Images runs, in every browser alike. Canvas Arcs, Canvas Lines and Paths draw on a canvas that nobody
+reads, and Crane keeps such a canvas as a list of its calls and paints it when somebody does: their score would be of writing lists.
+The four others show what a page without pictures of its frames cannot (GitHub #717). So there is a score of each test that runs and
+none of the whole. The stores are `jetstream/` and `motionmark/` with `linux` and `macos` in them,
+one line for each browser (`tools/perf_bench/suites.zig`), and `perf_bench report --jetstream=<store> --motionmark=<store>` puts
+a section for each behind Speedometer's, JetStream's with a row for each of its 77 programs.
 
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,

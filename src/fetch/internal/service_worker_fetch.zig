@@ -132,6 +132,31 @@ pub const Call = struct {
     upload: ?Upload = null,
     /// The fetching agent's loop, while the call is pending (`watch`).
     waker: ?*Waker = null,
+    /// The service worker side is in another process, or the fetching side is
+    /// (service_worker/away_fetch.zig, GitHub #691): each says there what the
+    /// other end here would have seen. Set before the call is handed on.
+    asked_elsewhere: ?GivenUp = null,
+    asker_elsewhere: ?Asker = null,
+    /// The network races the worker (`race`), and the fetching side has not
+    /// heard so.
+    race_begins: bool = false,
+
+    /// Who hears that the fetching side has given up on the call: exactly one of
+    /// the two runs, once, on whatever thread that is, or the last holder's.
+    pub const GivenUp = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) void,
+        drop: *const fn (context: *anyopaque) void,
+    };
+
+    /// Who takes the answer, on the thread that gives it, or none, on the last
+    /// holder's: exactly one of the two runs, once.
+    pub const Asker = struct {
+        context: *anyopaque,
+        /// `value` is the caller's no more.
+        answered: *const fn (context: *anyopaque, value: Answer) void,
+        drop: *const fn (context: *anyopaque) void,
+    };
 
     pub const State = enum { pending, answered, taken, abandoned, lost };
 
@@ -199,6 +224,12 @@ pub const Call = struct {
             freeAnswer(value);
             return;
         }
+        if (self.asker_elsewhere) |asker| {
+            self.asker_elsewhere = null;
+            self.state = .taken;
+            unlock(&self.mutex);
+            return asker.answered(asker.context, value);
+        }
         self.slot = value;
         self.state = .answered;
         if (self.waker) |waker| waker.wake();
@@ -206,6 +237,26 @@ pub const Call = struct {
         unlock(&self.mutex);
         _ = self.wake.fetchAdd(1, .release);
         futexIo().futexWake(u32, &self.wake.raw, 1);
+    }
+
+    /// The service worker side's: Handle Fetch 13.3.4 found a
+    /// "race-network-and-fetch-handler" source, after the call was handed to
+    /// fetch as any other (`Route.Start.race` says so at once).
+    pub fn race(self: *Call) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (self.state != .pending) return;
+        self.race_begins = true;
+        if (self.waker) |waker| waker.wake();
+    }
+
+    /// The fetching side's: whether the network races the worker from now on;
+    /// once.
+    pub fn beginsRace(self: *Call) bool {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        defer self.race_begins = false;
+        return self.race_begins;
     }
 
     /// Whether fetch gave up on the call: the service worker side may stop.
@@ -281,8 +332,11 @@ pub const Call = struct {
         self.slot = null;
         self.waker = null;
         self.state = .abandoned;
+        const elsewhere = self.asked_elsewhere;
+        self.asked_elsewhere = null;
         unlock(&self.mutex);
         if (waiting) |value| freeAnswer(value);
+        if (elsewhere) |gone| gone.run(gone.context);
     }
 
     /// The fetching side no longer wants the answer, but the fetch event is
@@ -312,6 +366,8 @@ pub const Call = struct {
     pub fn release(self: *Call) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.slot) |value| freeAnswer(value);
+        if (self.asked_elsewhere) |gone| gone.drop(gone.context);
+        if (self.asker_elsewhere) |asker| asker.drop(asker.context);
         self.allocator.destroy(self);
     }
 };
@@ -433,6 +489,18 @@ pub const BodyRelay = struct {
     body_waker: ?*Waker = null,
     /// The writer's loop, while it writes (`watchReader`).
     reader_waker: ?*Waker = null,
+    /// The reader is in another process, and this has the body said to it
+    /// (`readBy`).
+    reader_elsewhere: ?Reader = null,
+
+    /// Hears of what is written and of the end, on the writer's thread, behind
+    /// each: `take` has it.
+    pub const Reader = struct {
+        context: *anyopaque,
+        written: *const fn (context: *anyopaque) void,
+        /// The relay goes, and with it whoever could call `written`.
+        drop: *const fn (context: *anyopaque) void,
+    };
 
     pub const End = enum { open, closed, errored };
 
@@ -447,6 +515,9 @@ pub const BodyRelay = struct {
         context: *anyopaque,
         run: *const fn (context: *anyopaque) void,
         drop: *const fn (context: *anyopaque) void,
+        /// The reader has taken so many bytes, on its thread, while it is there:
+        /// for a writer that waits for that (one in another process).
+        taken: ?*const fn (context: *anyopaque, bytes: usize) void = null,
     };
 
     pub fn create(allocator: Allocator) Allocator.Error!*BodyRelay {
@@ -473,8 +544,10 @@ pub const BodyRelay = struct {
         // The reader takes all there is: what is written before it has, it
         // was woken for already.
         if (first or !kept) if (self.body_waker) |waker| waker.wake();
+        const elsewhere = self.reader_elsewhere;
         unlock(&self.mutex);
         self.bump();
+        if (elsewhere) |reader| reader.written(reader.context);
         return kept;
     }
 
@@ -527,8 +600,10 @@ pub const BodyRelay = struct {
         lock(&self.mutex);
         if (self.end == .open) self.end = end;
         if (self.body_waker) |waker| waker.wake();
+        const elsewhere = self.reader_elsewhere;
         unlock(&self.mutex);
         self.bump();
+        if (elsewhere) |reader| reader.written(reader.context);
     }
 
     fn bump(self: *BodyRelay) void {
@@ -554,6 +629,34 @@ pub const BodyRelay = struct {
         self.body_waker = null;
     }
 
+    /// `reader` hears of the body from here on; what is there already it takes
+    /// itself. (Its reference to this is what it reads by: it cancels, or lets
+    /// go.)
+    pub fn readBy(self: *BodyRelay, reader: Reader) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.reader_elsewhere = reader;
+    }
+
+    /// All that was written since the last `take`, OWNED (this's `allocator`'s),
+    /// and whether more may come.
+    pub fn take(self: *BodyRelay) struct { std.ArrayListUnmanaged(u8), End } {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        defer self.pending = .empty;
+        return .{ self.pending, self.end };
+    }
+
+    /// The writer hears that `bytes` were read.
+    fn sayTaken(self: *BodyRelay, bytes: usize) void {
+        if (bytes == 0) return;
+        lock(&self.mutex);
+        const hook = self.reader_gone;
+        unlock(&self.mutex);
+        const writer = hook orelse return;
+        if (writer.taken) |taken| taken(writer.context, bytes);
+    }
+
     /// Hand what was written since the last drain to `source`, and its end
     /// once it has ended. `.open` while more may come.
     pub fn drainInto(self: *BodyRelay, source: *PipeSource) End {
@@ -565,6 +668,7 @@ pub const BodyRelay = struct {
         unlock(&self.mutex);
         defer taken.deinit(self.allocator);
         self.drained += taken.items.len;
+        self.sayTaken(taken.items.len);
         if (taken.items.len > 0) source.push(taken.items);
         switch (end) {
             .open => {},
@@ -593,6 +697,7 @@ pub const BodyRelay = struct {
             const end = self.end;
             unlock(&self.mutex);
             defer taken.deinit(self.allocator);
+            self.sayTaken(taken.items.len);
             try bytes.appendSlice(allocator, taken.items);
             switch (end) {
                 .closed => return bytes.toOwnedSlice(allocator),
@@ -625,6 +730,7 @@ pub const BodyRelay = struct {
     pub fn release(self: *BodyRelay) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.reader_gone) |h| h.drop(h.context);
+        if (self.reader_elsewhere) |reader| reader.drop(reader.context);
         self.pending.deinit(self.allocator);
         self.allocator.destroy(self);
     }

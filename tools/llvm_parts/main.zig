@@ -229,17 +229,10 @@ pub fn main(init: std.process.Init) !void {
         if (!try savedMeanwhile(io, &.{ directoryOf(argv.items, "--global-cache-dir"), stay_in }, inputs, since, again)) break;
     }
     const padded = if (stayed) |answer| answer.text else readPadded(arena, io, whole) catch |first| again: {
-        // The compiler has the result of this in its cache, from a run that ended
-        // before its parts were written, and then it writes no file.
+        // The compiler has the result of this in its cache, from a run that ended before its parts
+        // were written or from a command that said something else, and then it writes no file.
         if (first != error.FileNotFound) return first;
-        const cache = try std.fs.path.join(arena, &.{ out, "cache" });
-        defer Io.Dir.cwd().deleteTree(io, cache) catch {};
-        // What the compiler wrote into that cache for itself is no input.
-        var others: std.ArrayList([]const u8) = .empty;
-        for (try analyse(arena, io, try withOwnCache(arena, io, argv.items, cache), whole)) |path| {
-            if (!std.mem.startsWith(u8, path, cache)) try others.append(arena, path);
-        }
-        inputs = others.items;
+        inputs = try analyse(arena, io, try asAnother(arena, io, argv.items, whole), whole);
         break :again readPadded(arena, io, whole) catch |err| fail("the compiler wrote no {s}: {t}", .{ whole, err });
     };
     const text = padded[0 .. padded.len - bitstream.padding];
@@ -658,18 +651,14 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, by_build: []const []const u8,
     return .{ .inputs = inputs, .text = try readPadded(arena, io, place.whole), .base = place.base };
 }
 
-/// The same command with a cache of its own, empty but for what the compiler keeps of
-/// each source file by its content.
-fn withOwnCache(arena: Allocator, io: Io, argv: []const []const u8, own: []const u8) ![]const []const u8 {
-    const kept = directoryOf(argv, "--cache-dir") orelse fail("the compiler was given no --cache-dir", .{});
-    try Io.Dir.cwd().createDirPath(io, own);
-    const files = try Io.Dir.cwd().realPathFileAlloc(io, try std.fs.path.join(arena, &.{ kept, "z" }), arena);
-    try Io.Dir.cwd().symLink(io, files, try std.fs.path.join(arena, &.{ own, "z" }), .{});
-    const out = try arena.dupe([]const u8, argv);
-    for (out[0 .. out.len - 1], out[1..]) |a, *value| if (std.mem.eql(u8, a, "--cache-dir")) {
-        value.* = own;
-    };
-    return out;
+/// `argv` of a program that the compiler does not have in its cache, though its file for LLVM is the
+/// same byte for byte: where a program looks for its libraries is a part of what the compiler knows
+/// it by (Compilation.zig `addNonIncrementalStuffToCacheManifest`), and nothing but a link reads
+/// that, of which this has none. A cache of its own does not do: the paths in the debug information
+/// begin where the cache is.
+fn asAnother(arena: Allocator, io: Io, argv: []const []const u8, whole: []const u8) ![]const []const u8 {
+    const now = Io.Clock.real.now(io);
+    return std.mem.concat(arena, []const u8, &.{ argv, &.{ "-rpath", try std.fmt.allocPrint(arena, "{s} at {d}", .{ whole, now.nanoseconds }) } });
 }
 
 /// The paths of the compiler's message: each begins with a byte that says which

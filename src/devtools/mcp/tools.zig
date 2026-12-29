@@ -705,7 +705,8 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             if (ctx.plain) return errorResult(arena, message);
             response.error_message = message;
         },
-        error.OutOfMemory => return error.OutOfMemory,
+        // (A tool writes into memory: what could not be written had no room.)
+        error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
         error.Cancelled => return error.Cancelled,
         else => response.error_message = try std.fmt.allocPrint(arena, "{t}", .{err}),
     };
@@ -726,7 +727,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             response.third_party_json = section.json;
         } else |err| switch (err) {
             error.ToolFailed => response.error_message = ctx.failure orelse "Error",
-            error.OutOfMemory => return error.OutOfMemory,
+            error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
             else => response.error_message = try std.fmt.allocPrint(arena, "{t}", .{err}),
         }
     };

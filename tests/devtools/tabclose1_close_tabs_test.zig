@@ -175,6 +175,8 @@ test "the last tab of a context closed: its renderer ends, and the page's heap w
     var h: Harness = .{};
     try h.start();
     defer h.stop();
+    // (The heaps of this process.)
+    _ = try h.browserHost();
     const site = try site_mod.Site.start(h.gpa.allocator());
     defer site.stop();
     const baseline = try liveAgents();
@@ -205,6 +207,8 @@ test "three cycles of three contexts' tabs opened and closed: the closed pages s
     var h: Harness = .{};
     try h.start();
     defer h.stop();
+    // (The heaps of this process.)
+    _ = try h.browserHost();
     const site = try site_mod.Site.start(h.gpa.allocator());
     defer site.stop();
     // Before any context exists: each cycle ends here again.

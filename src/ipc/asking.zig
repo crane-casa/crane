@@ -242,7 +242,7 @@ pub fn Asker(comptime service: Service, comptime Question: type, comptime Note: 
             {
                 var none: std.heap.ArenaAllocator = .init(self.allocator);
                 defer none.deinit();
-                switch (try tagOf(Heard, message.bytes)) {
+                switch (try wire.tagOf(Heard, message.bytes)) {
                     .answer => {},
                     .piece => return self.takePiece(try wire.decode(message.bytes, none.allocator(), Heard)),
                     .news => {
@@ -441,7 +441,7 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
             {
                 var none: std.heap.ArenaAllocator = .init(self.allocator);
                 defer none.deinit();
-                switch (try tagOf(Heard, message.bytes)) {
+                switch (try wire.tagOf(Heard, message.bytes)) {
                     .ask, .note => {},
                     .piece => return self.takePiece(try wire.decode(message.bytes, none.allocator(), Heard)),
                     .taken => {
@@ -494,14 +494,6 @@ pub fn Answerer(comptime service: Service, comptime Question: type, comptime Not
             self.dropAnswers();
         }
     };
-}
-
-/// Which field of the union `T` a message has: the first two bytes of it.
-fn tagOf(comptime T: type, bytes: []const u8) error{Malformed}!std.meta.Tag(T) {
-    if (bytes.len < 2) return error.Malformed;
-    const place = std.mem.readInt(u16, bytes[0..2], .little);
-    inline for (@typeInfo(T).@"union".field_names, 0..) |name, i| if (place == i) return @field(std.meta.Tag(T), name);
-    return error.Malformed;
 }
 
 // ============================================================================
@@ -614,6 +606,7 @@ const Kept = struct {
 };
 
 test "a question is answered, however long the two are, and the answers come in the order given" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -646,6 +639,7 @@ test "a question is answered, however long the two are, and the answers come in 
 }
 
 test "the browser says what nobody asked for" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -654,6 +648,7 @@ test "the browser says what nobody asked for" {
 }
 
 test "whoever waits as the browser goes hears that nobody answers, and so does he who asks after it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -669,6 +664,7 @@ test "whoever waits as the browser goes hears that nobody answers, and so does h
 }
 
 test "a process that asks what nobody asks is over, and what it had asked is let go" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -684,6 +680,7 @@ test "a process that asks what nobody asks is over, and what it had asked is let
 }
 
 test "asking and answering leave nothing behind wherever memory runs out" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(allocator: Allocator) !void {
             var numbers = [_]u32{ 1, 2, 3 };

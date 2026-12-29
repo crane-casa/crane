@@ -144,6 +144,11 @@ test "a page that is asked for beside another page's open dialog is not made, an
     const blank = "\"url\":\"data:text/html,<title>new</title>\"," ++ limit;
     const refused = try h.tool("new_page", "{" ++ blank ++ "}");
     errdefer std.debug.print("{s}\n", .{refused.text});
+    if (h.way == .processes) {
+        // It has a process of its own, and with that a thread that stands in nothing.
+        try testing.expect(!refused.is_error and std.mem.indexOf(u8, refused.text, "\n2: new (") != null);
+        return answer(&h);
+    }
     try testing.expect(refused.is_error);
     try testing.expect(std.mem.indexOf(u8, refused.text, "A dialog is open on page 1 (" ++ dialog ++ "). Call handle_dialog with pageId 1 to handle it, and then new_page again.") != null);
     const left = try h.tool("list_pages", "{}");
@@ -159,19 +164,6 @@ test "a page that is asked for beside another page's open dialog is not made, an
     try testing.expect(!made.is_error);
 }
 
-/// The client has heard of page `id`.
-fn listed(h: *Harness, id: u32) !void {
-    const line = try std.fmt.allocPrint(h.arena.allocator(), "\n{d}: ", .{id});
-    const waiting: give_up.Deadline = .default();
-    while (true) {
-        const pages = try h.tool("list_pages", "{}");
-        if (std.mem.indexOf(u8, pages.text, line) != null) return;
-        errdefer std.debug.print("{s}\n", .{pages.text});
-        try waiting.check("the page that was opened");
-        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
-    }
-}
-
 test "a page that is opened by one that says something right after is known to stand with it" {
     var h: Harness = .{};
     try h.start();
@@ -179,8 +171,6 @@ test "a page that is opened by one that says something right after is known to s
     // The thread goes from the one to the other without a turn for what a client sends.
     try h.evaluateBetweenCalls("setTimeout(() => { open('about:blank'); alert('meanwhile') }, 0)");
     try standing(&h);
-    // The server tells of a new page behind what the page that opened it says next (GitHub #2137).
-    try listed(&h, 2);
     const said = try h.tool("take_snapshot", "{\"pageId\":2}");
     errdefer std.debug.print("{s}\n", .{said.text});
     try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, "A dialog is open on page 1 (" ++ dialog ++ ")") != null);

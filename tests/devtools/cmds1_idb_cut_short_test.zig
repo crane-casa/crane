@@ -240,7 +240,7 @@ test "a browser that ends while a page is in the middle of an IndexedDB event le
             defer fx.stop();
             try hangIn(page, case.code, case.name);
             // As a daemon does that is told to stop.
-            if (end == .pages_ended) fx.host.endPages();
+            if (end == .pages_ended) (try fx.browserHost()).endPages();
             break :origin try std.fmt.allocPrint(arena, "{s}/page", .{fx.origin});
         };
         profile.expectNext(origin, try std.fmt.allocPrint(arena, "count({f})", .{std.json.fmt(case.name, .{})}), case.left) catch |err| {

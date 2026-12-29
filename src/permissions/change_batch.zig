@@ -16,6 +16,11 @@ pub const ChangeBatch = struct {
         return self;
     }
 
+    pub fn retain(self: *ChangeBatch) *ChangeBatch {
+        _ = self.refs.fetchAdd(1, .monotonic);
+        return self;
+    }
+
     /// Before handing a task to TaskSink.post, which owns it even on drop.
     pub fn startTask(self: *ChangeBatch) void {
         _ = self.refs.fetchAdd(1, .monotonic);

@@ -68,6 +68,8 @@ pub const PageSession = struct {
     /// with the tab - a script it would start cannot hold the close back
     /// (GH #130).
     closing: std.atomic.Value(bool) = .init(false),
+    /// Its client has sent Page.disable, which may wait behind the page's dialog: it hears of no dialog from then on (`hearsDialogs`).
+    disables_page: std.atomic.Value(bool) = .init(false),
     /// Its tab is being closed and unloads its documents (the navigation
     /// observer's `unloading`): it hears what their listeners do, and not what
     /// ends with them, which is what a navigation looks like to a client
@@ -301,6 +303,12 @@ pub const PageSession = struct {
         for (self.held.items) |raw| self.allocator.free(raw);
         self.held.clearAndFree(self.allocator);
         self.batch = 0;
+    }
+
+    /// The Browser's thread: whether its client is there to answer a dialog of the tab. It may have gone, or switched its Page domain off,
+    /// while the page stood in that dialog, and what takes its end into account waits behind it (GitHub #1845).
+    pub fn hearsDialogs(self: *const PageSession) bool {
+        return self.attached and self.states.Page.enabled and !self.disables_page.load(.acquire) and !self.link.ended.load(.acquire);
     }
 
     /// Browser thread: one message from the client. Parsed into an arena

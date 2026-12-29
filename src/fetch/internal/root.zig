@@ -172,6 +172,7 @@ test {
     _ = guards;
     _ = body;
     _ = body_pipe;
+    _ = @import("walked_list.zig");
     _ = fetch_timing;
     _ = request;
     _ = request_client;

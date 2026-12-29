@@ -115,6 +115,7 @@ const Page = struct {
 };
 
 test "two pages' processes have one Cache Storage: what one puts there the other finds, however large it is" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home: Home = undefined;
     try home.start();
     defer home.stop();
@@ -152,6 +153,7 @@ test "two pages' processes have one Cache Storage: what one puts there the other
 }
 
 test "a cache that is deleted is there for the page that has it, and goes once that has let it go" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home: Home = undefined;
     try home.start();
     defer home.stop();
@@ -190,6 +192,7 @@ test "a cache that is deleted is there for the page that has it, and goes once t
 }
 
 test "a page's process that asks for a cache which it was not given, or for a key that is none, is ended, and the others go on" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var home: Home = undefined;
     try home.start();
     defer home.stop();

@@ -3029,6 +3029,9 @@ pub const SharedAsk = struct {
     creation_time_ns: ?i64,
     /// urlRecord's blob URL entry. BORROWED.
     blob_entry: ?*workers.FetchedScript,
+    /// Of an owner in another process: what it has said of itself as a service
+    /// worker client (`ownerFacts`). BORROWED.
+    owner_facts: ?[]const u8 = null,
 
     /// The outside settings.
     const Outside = union(enum) {
@@ -3126,6 +3129,12 @@ pub const SharedAsk = struct {
         return self.run(manager, key);
     }
 
+    /// What the process of the worker reads of its owner here as a service worker
+    /// client: its request's, and what a blob: script inherits. The arena's.
+    pub fn ownerFacts(self: *const SharedAsk) ?[]const u8 {
+        return @import("dom").service_worker_clients.ownerFacts(self.realm() orelse return null, .shared_worker, self.url, self.arena);
+    }
+
     fn realm(self: *const SharedAsk) ?runtime.Context {
         return if (self.outside == .here) self.outside.here.realm else null;
     }
@@ -3152,7 +3161,10 @@ pub const SharedAsk = struct {
         // client of (lane conc1 B6a-2, [ruling conc1-51]; the interim of
         // [ruling conc1-46] reserved none).
         const service_worker_clients = @import("dom").service_worker_clients;
-        var reserved_client = if (self.realm()) |its| service_worker_clients.reserve(its, .shared_worker, self.url) else null;
+        var reserved_client = switch (self.outside) {
+            .here => |here| service_worker_clients.reserve(here.realm, .shared_worker, self.url),
+            .elsewhere => if (self.owner_facts) |facts| service_worker_clients.reserveFor(manager.home.?.scope, .shared_worker, facts) else null,
+        };
         defer service_worker_clients.release(reserved_client);
         // The outside settings' Browser's network and cookies: the script
         // response's cookies belong to the creator's jar, before the new
@@ -3340,6 +3352,7 @@ fn startSharedWorker(
     // (Those of `giveTab`, as the outside settings have them.)
     const outside = start.outside.?;
     link.tab = outside.traversable orelse 0;
+    link.tab_token = outside.frame_token;
     link.region = .{ .time_zone = if (outside.time_zone) |name| .of(name) else null, .locale = if (outside.locale) |name| .of(name) else null };
     link.tab_off_line.store(outside.is_off_line, .release);
     if (registry) |r| try r.register(link);
@@ -5045,6 +5058,8 @@ const ThreadHost = struct {
         /// `devtools_frame`, which a dedicated worker it starts would take.
         /// 0 for other workers.
         shared_creator_frame: u64 = 0,
+        /// The creator is a page of another process (worker_inspection.Opening).
+        page_elsewhere: ?worker_inspection.PageElsewhere = null,
         /// The MIME type of a `source` that came with the start
         /// (WorkerStart.source_type). OWNED.
         source_type: []u8,
@@ -5153,6 +5168,7 @@ const ThreadHost = struct {
                 .user_agent_override = user_agent_override,
                 .devtools = devtools,
                 .shared_creator_frame = if (outside) |its| its.frame else 0,
+                .page_elsewhere = if (outside) |its| its.pageElsewhere() else null,
             },
         };
         return self;
@@ -5164,8 +5180,19 @@ const ThreadHost = struct {
     /// worker's thread: what its own sessions hear of the script comes after
     /// it then, however busy the owner's thread is (GitHub #1233).
     fn tellOfScript(self: *ThreadHost, start: *const WorkerStart) void {
-        // (The sessions of a page in another process hear nothing of it.)
-        const owner_realm = start.owner_realm orelse return;
+        const owner_realm = start.owner_realm orelse {
+            const page = self.start.page_elsewhere orelse return;
+            self.start.target = worker_inspection.Slot.askedFor(self.start.browser_scope, .{
+                .tab = page.tab,
+                .frame = self.start.shared_creator_frame,
+                .parent = 0,
+                .network = null,
+                .elsewhere = page,
+                .url = self.start.script_url,
+                .request = start.request,
+            });
+            return;
+        };
         const owner = ownerDevtools(owner_realm);
         if (owner.parent == 0) self.start.owner_network = @import("dom").browser_state.networkOf(owner_realm);
         self.start.target = worker_inspection.Slot.askedFor(self.start.browser_scope, .{
@@ -5285,6 +5312,7 @@ const ThreadHost = struct {
             .report_sink = if (worker_host.shared != null) self.start.owner_worker.sink else null,
             .target = self.start.target,
             .network = self.start.owner_network,
+            .elsewhere = self.start.page_elsewhere,
         });
         if (!runs) return false;
 
@@ -5436,7 +5464,7 @@ const ThreadHost = struct {
             // A turn that moved the fetch - a transfer that ended, a step
             // of its job that follows - goes straight to the next one.
             if (progressed) continue;
-            if (fetches.scheduler.jobs.items.len > 0) {
+            if (fetches.scheduler.inFlight() > 0) {
                 fetches.scheduler.waitForSockets(fetch_slice_ms);
             } else {
                 // Nothing on the sockets - a service worker's answer is
@@ -5668,6 +5696,9 @@ pub const ServiceHooks = struct {
     /// (CDP worker targets, GH #87): the manager's timeouts do not end it
     /// meanwhile (Chromium's ServiceWorkerVersion::SetDevToolsAttached).
     devtools_attached: ?*const fn (manager: *anyopaque, worker_id: u64, attached: bool) void = null,
+    /// A DevTools client ends the worker (Target.closeTarget): before its thread
+    /// hears so. The devtools thread's.
+    devtools_closes: ?*const fn (manager: *anyopaque, worker_id: u64) void = null,
 };
 
 /// The service worker scope of the realm `ctx`, when it is a service
@@ -5933,6 +5964,7 @@ const ServiceThreadHost = struct {
             .parent = 0,
             .link = thread.link,
             .attached_changed = if (self.start.service.hooks.devtools_attached != null) .{ .context = self, .call = devtoolsAttached } else null,
+            .closes = if (self.start.service.hooks.devtools_closes != null) .{ .context = self, .call = devtoolsCloses } else null,
         });
         // 8.1-8.7: the realm, its global a new ServiceWorkerGlobalScope, its
         // URL, type and policy container the service worker's.
@@ -5965,6 +5997,13 @@ const ServiceThreadHost = struct {
         const self: *ServiceThreadHost = @ptrCast(@alignCast(context));
         const service = self.start.service;
         if (service.hooks.devtools_attached) |hook| hook(service.manager, service.worker_id, attached);
+    }
+
+    /// A DevTools client ends the worker. The devtools thread, while this one runs.
+    fn devtoolsCloses(context: *anyopaque) void {
+        const self: *ServiceThreadHost = @ptrCast(@alignCast(context));
+        const service = self.start.service;
+        if (service.hooks.devtools_closes) |hook| hook(service.manager, service.worker_id);
     }
 
     /// The realm's end, with the agent alive and the loop's tasks dropped.

@@ -370,6 +370,58 @@ fn readCgroupFile(comptime directory: []const u8, path: []const u8, comptime nam
     return readStart(whole.ptr, buffer);
 }
 
+/// The path of this process's cgroup (`cgroupPath`), a slice of `entries`: one entry is at most a number, 40
+/// bytes of list and 4096 of path, and a cgroup v1 machine has about a dozen entries with short paths.
+fn ownCgroup(entries: *[16 * 1024]u8) ?[]const u8 {
+    const all = readStart("/proc/self/cgroup", entries) orelse return null;
+    // A text that fills the buffer may end inside an entry: keep the
+    // whole lines.
+    return cgroupPath(if (all.len < entries.len) all else all[0..(std.mem.findScalarLast(u8, all, '\n') orelse 0)]);
+}
+
+/// What the container that a process is in allows it, each null where it says nothing.
+pub const Allowed = struct {
+    /// Bytes.
+    memory: ?u64 = null,
+    /// Threads, as Linux counts processes.
+    tasks: ?u64 = null,
+
+    fn atMost(value: *?u64, other: ?u64) void {
+        const limit = other orelse return;
+        value.* = @min(value.* orelse limit, limit);
+    }
+};
+
+/// What the cgroup `path` allows, and each above it: a limit holds for all that is below. `root`: where they are,
+/// a controller's own tree in it with cgroup v1.
+pub fn containerAllows(root: []const u8, path: []const u8) Allowed {
+    var allowed: Allowed = .{};
+    var at = path;
+    while (true) {
+        const files = [_]struct { controller: []const u8, name: []const u8, is_memory: bool }{
+            .{ .controller = "", .name = "memory.max", .is_memory = true },
+            .{ .controller = "", .name = "memory.high", .is_memory = true },
+            .{ .controller = "", .name = "pids.max", .is_memory = false },
+            .{ .controller = "/memory", .name = "memory.limit_in_bytes", .is_memory = true },
+            .{ .controller = "/pids", .name = "pids.max", .is_memory = false },
+        };
+        for (files) |file| {
+            var name: [cgroup_path_bytes + 256]u8 = undefined;
+            const whole = std.mem.printSentinel(&name, "{s}{s}{s}/{s}", .{ root, file.controller, at, file.name }, 0) catch continue;
+            var value: [cgroup_value_bytes]u8 = undefined;
+            Allowed.atMost(if (file.is_memory) &allowed.memory else &allowed.tasks, cgroupValue(readStart(whole.ptr, &value)));
+        }
+        at = std.fs.path.dirnamePosix(at) orelse return allowed;
+    }
+}
+
+/// What this process's container allows it, now.
+pub fn ownContainerAllows() Allowed {
+    if (comptime builtin.os.tag != .linux) return .{};
+    var entries: [16 * 1024]u8 = undefined;
+    return containerAllows("/sys/fs/cgroup", ownCgroup(&entries) orelse return .{});
+}
+
 /// The level this process is at now - its machine's /proc/meminfo and its
 /// own cgroup's memory files, read afresh - or null where there is no
 /// /proc/meminfo (any OS but Linux) or it does not say. What the linux
@@ -382,30 +434,23 @@ pub fn readLevel() ?platform.MemoryPressureLevel {
     if (comptime builtin.os.tag != .linux) return null;
     const machine = read() orelse return null;
     var files: CgroupFiles = .{};
-    // One entry is at most a number, 40 bytes of list and 4096 of path, and
-    // a cgroup v1 machine has about a dozen entries with short paths.
     var entries: [16 * 1024]u8 = undefined;
     var values: [8][cgroup_value_bytes]u8 = undefined;
-    if (readStart("/proc/self/cgroup", &entries)) |all| {
-        // A text that fills the buffer may end inside an entry: keep the
-        // whole lines.
-        const text = if (all.len < entries.len) all else all[0..(std.mem.findScalarLast(u8, all, '\n') orelse 0)];
-        if (cgroupPath(text)) |path| {
-            // cgroup v2's files: WebKit's controller name for them is "/".
-            const v2 = "/sys/fs/cgroup///";
-            // cgroup v1's, under the memory controller's mount.
-            const v1 = "/sys/fs/cgroup/memory/";
-            files = .{
-                .memory_memsw_max = readCgroupFile(v2, path, "memory.memsw.max", &values[0]),
-                .memory_max = readCgroupFile(v2, path, "memory.max", &values[1]),
-                .memory_high = readCgroupFile(v2, path, "memory.high", &values[2]),
-                .memory_current = readCgroupFile(v2, path, "memory.current", &values[3]),
-                .memory_memsw_limit_in_bytes = readCgroupFile(v1, path, "memory.memsw.limit_in_bytes", &values[4]),
-                .memory_limit_in_bytes = readCgroupFile(v1, path, "memory.limit_in_bytes", &values[5]),
-                .memory_memsw_usage_in_bytes = readCgroupFile(v1, path, "memory.memsw.usage_in_bytes", &values[6]),
-                .memory_usage_in_bytes = readCgroupFile(v1, path, "memory.usage_in_bytes", &values[7]),
-            };
-        }
+    if (ownCgroup(&entries)) |path| {
+        // cgroup v2's files: WebKit's controller name for them is "/".
+        const v2 = "/sys/fs/cgroup///";
+        // cgroup v1's, under the memory controller's mount.
+        const v1 = "/sys/fs/cgroup/memory/";
+        files = .{
+            .memory_memsw_max = readCgroupFile(v2, path, "memory.memsw.max", &values[0]),
+            .memory_max = readCgroupFile(v2, path, "memory.max", &values[1]),
+            .memory_high = readCgroupFile(v2, path, "memory.high", &values[2]),
+            .memory_current = readCgroupFile(v2, path, "memory.current", &values[3]),
+            .memory_memsw_limit_in_bytes = readCgroupFile(v1, path, "memory.memsw.limit_in_bytes", &values[4]),
+            .memory_limit_in_bytes = readCgroupFile(v1, path, "memory.limit_in_bytes", &values[5]),
+            .memory_memsw_usage_in_bytes = readCgroupFile(v1, path, "memory.memsw.usage_in_bytes", &values[6]),
+            .memory_usage_in_bytes = readCgroupFile(v1, path, "memory.usage_in_bytes", &values[7]),
+        };
     }
     return levelOfUsedPercent(usedPercentWithCgroup(machine, files));
 }

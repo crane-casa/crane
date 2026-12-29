@@ -93,6 +93,11 @@ pub const Source = struct {
     monotonic_now: ?*const fn (context: ?*anyopaque) callconv(.c) u64 = null,
     /// ns since the Unix epoch. Null: WallClock.
     wall_now: ?*const fn (context: ?*anyopaque) callconv(.c) i64 = null,
+    /// The estimated monotonic time of the Unix epoch that goes with the
+    /// process's clocks, where it is another process's: a page's process has
+    /// its browser's, which its pages and theirs are measured from. Null: this
+    /// process's own (time_origin.estimatedMonotonicTimeOfUnixEpoch).
+    unix_epoch: ?i64 = null,
 
     /// The process's clocks.
     pub const process: Source = .{};
