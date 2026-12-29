@@ -69,6 +69,7 @@ const frame_reads = @import("../frame_reads.zig");
 const container_sizes = @import("container_sizes.zig");
 const remembered_sizes = @import("remembered_sizes.zig");
 const scroll_snaps = @import("scroll_snaps.zig");
+const timeline_names = @import("timeline_names.zig");
 const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
 const view_transition_tree = @import("../view_transitions.zig");
@@ -945,6 +946,8 @@ pub const StyleEngine = struct {
         remembered: ?*remembered_sizes.RememberedSizes = null,
         /// Which of the document's elements snap when they are scrolled, and which they snap to, from the first declaration on that has one snap. Owned.
         snaps: ?*scroll_snaps.ScrollSnaps = null,
+        /// The timelines that the document's elements name, from the first style on that names one. Owned.
+        timeline_names: ?*timeline_names.TimelineNames = null,
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
@@ -1119,6 +1122,7 @@ pub const StyleEngine = struct {
             if (self.containers) |containers| containers.destroy(allocator);
             if (self.remembered) |sizes| sizes.destroy();
             if (self.snaps) |snaps| snaps.destroy();
+            if (self.timeline_names) |names| names.destroy();
             if (self.generated_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
@@ -2736,6 +2740,12 @@ pub const StyleEngine = struct {
     fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
         const rare = self.ensureRare() catch return;
         for (style.get(.animation_name).animation_list.items.items) |item| if (item == .name) rare.animation_names.note(self.allocator, item.name);
+    }
+
+    /// `style`, just resolved, may name a timeline, or its element named one. (Without memory for it nobody finds the name.)
+    fn noteTimelineNames(self: *StyleEngine, element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) void {
+        const rare = self.ensureRare() catch return;
+        timeline_names.note(&rare.timeline_names, self.allocator, element, pseudo, style) catch {};
     }
 
     /// `restyleChanged` for a build of all trees, `old` the previous build and
@@ -6767,6 +6777,11 @@ fn beginsNothing(style: *const ComputedStyle, had_event: bool) bool {
     return style.get(.animation_name) != .animation_list and (had_event or !animations.css_transitions.mayBegin(style));
 }
 
+/// Whether an element that comes from the one style to the other names a timeline, or did: which element does is written down as its style is made (`noteTimelineNames`).
+fn namesTimelines(before: *const ComputedStyle, now: *const ComputedStyle) bool {
+    return timeline_names.saysAny(before) or timeline_names.saysAny(now);
+}
+
 /// Whether an element is where its path and its parent's style do not say all that its own is made of: the root, one that is in a slot, in a
 /// shadow tree or has one, in the top layer, or in a document whose styles ask how large a container is.
 fn hasOwnPlace(prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance) bool {
@@ -6836,7 +6851,7 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
     const said = res.answers orelse return;
     if (said.unfit or !res.from_cache or res.own_blocks or res.starting or res.smil_entry != null or res.smil_computed) return;
     if (!isStill(state, cached) or cached.rendered != .yes or resolved.rendered != .yes or resolved.base != null or resolved.transitions_changed) return;
-    if (!isPlainAbove(above) or hasOwnPlace(prepared, node, element) or !beginsNothing(resolved.style, had_event)) return;
+    if (!isPlainAbove(above) or hasOwnPlace(prepared, node, element) or !beginsNothing(resolved.style, had_event) or namesTimelines(cached.style, resolved.style)) return;
     const rare = res.engine.rare orelse return;
     const table = &rare.restyles;
     Known.enter(reader, prepared, rare);
@@ -6857,7 +6872,7 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
 noinline fn keepPseudoOutcome(res: *const Resolution, name: []const u8, state: *const ElementStyle, own: *const element_style.Cached, cached: *const element_style.Cached, resolved: *const Resolved, reads: *const selector_matching.StateReads, had_event: bool, layout_same: bool, is_moved: bool) void {
     const part = restyle_memo.Key.Part.of(name) orelse return;
     if (reads.beyond_path or reads.@"volatile" or res.beyond_path or !res.from_cache or res.own_blocks or res.starting) return;
-    if (!isStill(state, cached) or own.@"volatile" or own.base != null or own.rendered != .yes or resolved.base != null or resolved.transitions_changed or !beginsNothing(resolved.style, had_event)) return;
+    if (!isStill(state, cached) or own.@"volatile" or own.base != null or own.rendered != .yes or resolved.base != null or resolved.transitions_changed or !beginsNothing(resolved.style, had_event) or namesTimelines(cached.style, resolved.style)) return;
     const rare = res.engine.rare orelse return;
     // (Its element's style was looked for there, or written down: they are of these rules. Of other inputs the table may be yet: then its element's style, which is
     // made of the inputs that hold, is another one than any that an element has once the ones before are back.)
@@ -7903,6 +7918,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
     if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
+    if (timeline_names.mayName(base) or (if (res.engine.rare) |rare| rare.timeline_names != null else false)) res.engine.noteTimelineNames(element, pseudo, base);
     var transitions_changed = false;
     const rendered: element_style.Rendered = blk: {
         if (change.parent_rendered == .no) break :blk .no;
@@ -11082,6 +11098,17 @@ pub fn keepScrollSnaps(document: *runtime.Instance) ?*scroll_snaps.ScrollSnaps {
     return scrollSnaps(document);
 }
 
+/// What the elements of `document` name timelines (timeline_names.zig); null where none does.
+pub fn timelineNames(document: *runtime.Instance) ?*timeline_names.TimelineNames {
+    const engine = hooks.engineOf(document) orelse return null;
+    return if (engine.rare) |rare| rare.timeline_names else null;
+}
+
+/// The styles of all of `document` are made what they are now, for who asks what a timeline's name is: any element may have it. In the document's realm.
+pub fn updateForNames(document: *runtime.Instance) void {
+    @import("engine").runInRealm(document.ctx, recalculateForAnimations, document) catch {};
+}
+
 /// What of `open` a rule of one of the sheets of `active` says.
 fn activeSays(active: *const Active, open: Says) Says {
     var found: Says = .{};
@@ -12344,7 +12371,8 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
             addViewTransitionPseudos(allocator, &names, node) catch {};
             for (names.items) |name| _ = resolvedStyle(root, name) catch {};
         }
-        if (!subtree) return;
+        // (What a name is that an animation of it has for its timeline, any element may say.)
+        if (!subtree and !animations.css_animations.waitsForName(root)) return;
     }
     const document = if (node.node_type == NodeBase.DOCUMENT_NODE) root else (interfaces.Node.get_ownerDocument(root) catch null) orelse return;
     if (!declaresAnimations(document)) return;
@@ -12363,6 +12391,7 @@ fn recalculateForAnimations(context: ?*anyopaque) void {
     const engine = hooks.engineOf(document) orelse return;
     _ = engine.ensureActive(document) catch {};
     recalculate(document, .forced_read);
+    animations.css_animations.settleNames(document);
 }
 
 /// CSS View Transitions 1 §7.1.1: `document`'s view transition state, made

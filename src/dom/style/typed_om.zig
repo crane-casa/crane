@@ -599,7 +599,7 @@ fn canReifyNumber(number: css.numeric_values.Number) bool {
     };
 }
 
-fn reifyNumber(ctx: runtime.Context, number: css.numeric_values.Number) !*runtime.Instance {
+pub fn reifyNumber(ctx: runtime.Context, number: css.numeric_values.Number) !*runtime.Instance {
     return switch (number) {
         .literal => |literal| unitObject(ctx, literal),
         .calculation => |expression| reifyExpression(ctx, expression),
@@ -732,7 +732,7 @@ fn reifyAssignments(out: *Reified, property: properties.Property, assignments: [
                     try reifyNumber(out.ctx, range.offset)
                 else
                     try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
-                .timeline => try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
+                .timeline, .insets => try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
             };
             try out.appendNew(object);
         }

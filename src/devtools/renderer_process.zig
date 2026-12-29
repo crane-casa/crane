@@ -339,9 +339,9 @@ const RendererProcess = struct {
             .attach_worker => |a| try self.attachWorker(a.line, a.session_id, a.worker, a.is_local),
             .worker_message => |m| {
                 const half = self.worker_sessions.get(m.line) orelse return;
-                if (!m.at_once) {
+                if (m.order != .at_once) {
                     // (Not taken: the worker is ending, and its detach follows.)
-                    _ = worker_session.MessageTask.post(half, m.raw);
+                    _ = worker_session.MessageTask.post(half, m.order, m.raw);
                     return;
                 }
                 const arena = arena_state.allocator();
@@ -369,6 +369,10 @@ const RendererProcess = struct {
                 defer relay.release();
                 relay.closeWorker();
             },
+            .end_worker_script => |worker| if (self.workerOf(worker)) |relay| {
+                defer relay.release();
+                relay.endScript();
+            },
             .worker_waiters => |waiters| self.door.?.setWaiters(waiters),
 
             .marker => |m| try Marker.post(self, host, m.tab, m.number),
@@ -380,8 +384,16 @@ const RendererProcess = struct {
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
             .clear_sessions => |k| try @import("domains/site_storage.zig").clearSessions(side, .initBorrowed(k.origin, k.top_level_site, k.has_cross_site_ancestor)),
+            // Not waited for here: all that a Browser does as it leaves asks over this channel. Behind it the
+            // channel is over, and the process ends as where its browser has gone.
+            .leave => if (self.own_process) host.leavesAnd(.{ .context = self.channel, .run = hangUp }) else self.channel.close(),
             .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
+    }
+
+    fn hangUp(context: *anyopaque) void {
+        const channel: *ipc.Channel = @ptrCast(@alignCast(context));
+        channel.close();
     }
 
     /// The link of a session here: what is sent on it goes to the browser's process, by
@@ -490,6 +502,7 @@ const RendererProcess = struct {
                     .parent = relay.parent,
                     .url = relay.script_url,
                     .target_id = relay.target_id.?.text,
+                    .service_worker = relay.service_worker,
                 } });
             },
             .started => |e| {

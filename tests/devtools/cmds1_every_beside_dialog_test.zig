@@ -48,7 +48,7 @@ test "a client asks beside a dialog for all that is the browser's" {
     _ = try page.ok("Emulation.setGeolocationOverride", .{ .latitude = 1, .longitude = 2, .accuracy = 3 });
     _ = try page.ok("WebAuthn.enable", .{});
     _ = try page.ok("WebAuthn.addVirtualAuthenticator", .{ .options = .{ .protocol = "ctap2", .transport = "usb" } });
-    for ([_][]const u8{ "Browser.getWindowForTarget", "Emulation.clearDeviceMetricsOverride", "Emulation.clearGeolocationOverride", "Fetch.enable", "Inspector.enable", "Inspector.disable", "Network.canEmulateNetworkConditions", "Network.clearBrowserCache", "Page.bringToFront", "Page.getNavigationHistory", "Page.resetNavigationHistory", "Page.stopLoading", "Page.stopScreencast", "Security.enable", "Security.disable", "WebAuthn.disable" }) |method| {
+    for ([_][]const u8{ "Browser.getWindowForTarget", "Emulation.clearDeviceMetricsOverride", "Emulation.clearGeolocationOverride", "Fetch.enable", "Inspector.enable", "Inspector.disable", "Network.canEmulateNetworkConditions", "Network.clearBrowserCache", "Page.bringToFront", "Page.getNavigationHistory", "Page.resetNavigationHistory", "Page.stopLoading", "Page.stopScreencast", "Security.enable", "Security.disable", "Storage.getStorageKey", "WebAuthn.disable" }) |method| {
         errdefer std.debug.print("{s}\n", .{method});
         _ = try page.ok(method, .{});
     }
@@ -57,10 +57,26 @@ test "a client asks beside a dialog for all that is the browser's" {
     _ = try page.ok("Page.setDownloadBehavior", .{ .behavior = "deny" });
     _ = try page.ok("Network.emulateNetworkConditionsByRule", .{ .offline = false, .emulateOfflineServiceWorker = false, .matchedNetworkConditions = &[_]bool{} });
     // What Crane does not have is refused there and then.
-    for ([_][]const u8{ "Autofill.enable", "Network.enableReportingApi", "Page.getAppManifest", "No.such" }) |method| try page.refused(method, .{}, -32601, try page.format("'{s}' wasn't found", .{method}));
+    for ([_][]const u8{ "Autofill.enable", "Input.imeSetComposition", "Input.setIgnoreInputEvents", "Network.enableReportingApi", "Page.getAppManifest", "No.such" }) |method| try page.refused(method, .{}, -32601, try page.format("'{s}' wasn't found", .{method}));
     try asking.end();
     try page.expect("a=1; c=3", "document.cookie");
     _ = try page.ok("Network.clearBrowserCookies", .{});
+}
+
+test "a client that comes while a page stands in a dialog is answered when the page goes on" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const asking: Asking = try .start(&fx);
+    // Its session begins with the page's next turn. What it asked of the browser was read before that, and nobody answered.
+    const other = try asking.page.another();
+    const asked = try other.tell("Network.getCookies", .{});
+    // The dialog's own loop has had it.
+    _ = try asking.page.ok("Network.getCookies", .{});
+    try asking.end();
+    const answer = fx.rec.at(try other.answerAt(asked));
+    errdefer std.debug.print("{f}\n", .{std.json.fmt(answer, .{})});
+    try testing.expectEqual(0, cdp.at(answer, "result.cookies").?.array.items.len);
 }
 
 test "a page in a dialog hears of no key and no click, and its client is answered" {

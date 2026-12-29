@@ -6,7 +6,7 @@ Moved verbatim from AGENTS.md (2026-11-03). The core keeps each rule as one line
 
 ```
 specs/idl/            334 webref .idl files, committed, pinned (specs/idl/WEBREF.md)
-specs/supplementary/  Crane's own definitions (7 files)
+specs/supplementary/  Crane's own definitions
         |
         v             src/webidl/codegen/
         |

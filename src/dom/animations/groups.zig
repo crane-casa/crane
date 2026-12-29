@@ -266,7 +266,9 @@ pub fn endTimeOf(effect: *Instance, its: *const model.Effect) f64 {
 }
 
 fn endTimeFrom(start: f64, its: *const model.Effect) f64 {
-    return @max(start + its.timing.delay + its.timing.activeDuration() + its.timing.end_delay, 0);
+    var room: timing_mod.Timing = undefined;
+    const timing = its.usedTiming(&room);
+    return @max(start + timing.delay + timing.activeDuration() + timing.end_delay, 0);
 }
 
 /// `children`: one object, which shows what the group has when it is asked.

@@ -211,8 +211,7 @@ pub const ToPage = union(enum) {
     /// A worker's session, as `attach` is a page's. The page's process has given the worker its
     /// number.
     attach_worker: struct { line: Line, session_id: []const u8, worker: u64, is_local: bool },
-    /// `at_once`: a request that the session held is decided, on the thread that reads.
-    worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
+    worker_message: struct { line: Line, order: WorkerOrder, raw: []const u8 },
     detach_worker: Line,
 
     /// What a session of the browser's own target holds of the requests of every page (Fetch.enable
@@ -225,6 +224,8 @@ pub const ToPage = union(enum) {
     release_worker: u64,
     /// A client ended it (Target.closeTarget).
     close_worker: u64,
+    /// A client ends the script that it runs now (Runtime.terminateExecution).
+    end_worker_script: u64,
     /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
     worker_waiters: WorkerDoor.Waiters,
 
@@ -247,8 +248,19 @@ pub const ToPage = union(enum) {
     privacy_control: bool,
     /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
     clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
+    /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any
+    /// more, what they put off until their end is done (Browser.leave), and the process ends itself (RemoteRenderer.leave).
+    leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
+
+    pub const WorkerOrder = enum(u8) {
+        in_order,
+        /// It does not wait for the worker's script (WorkerRelay.postBesideScripts).
+        beside_scripts,
+        /// A request that the session held is decided, on the thread that reads.
+        at_once,
+    };
 
     pub const Order = enum(u8) {
         /// Behind all that was said before it.
@@ -328,7 +340,8 @@ pub const ToBrowser = union(enum) {
     log: struct { tab: TabId, text: []const u8 },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
-    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8 },
+    /// `service_worker`: the number that the browser's process has given a service worker; 0 of the others.
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8, service_worker: u64 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
     worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
     worker_destroyed: u64,

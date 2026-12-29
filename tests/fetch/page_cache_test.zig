@@ -273,6 +273,58 @@ test "requests of one key wait for the response that the first of them brings, w
     try testing.expectEqual(0, heard[1].requests_sent);
 }
 
+test "requests that waited for one response are answered together, in one write" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
+    var server: HoldServer = undefined;
+    try server.start();
+    defer server.stop();
+    server.is_storable = true;
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    var scheduler: network.NetworkScheduler = .init(allocator);
+    defer scheduler.deinit();
+    var url_buf: [128]u8 = undefined;
+    const asked: network.NetworkRequest = .{
+        .url = try server.url(&url_buf, "/parts"),
+        .method = "GET",
+        .headers = &.{},
+        .body = null,
+        .cache = .{ .partition = "http://a.test", .mode = .default, .credentialed = true, .may_wait = true, .hold = false },
+    };
+    var heard: [50]Heard = @splat(.{});
+    defer for (&heard) |*one| one.deinit();
+    for (&heard) |*one| _ = try scheduler.startStreaming(allocator, &asked, &rig.route(), one.client());
+    const deadline = give_up.Deadline.default();
+    server.sendPart();
+    while (heard[0].status == 0) {
+        try deadline.check("the first one's head");
+        _ = scheduler.pump();
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+    // (The last of them has been heard of: the relay looks at the requests in their order.)
+    while (rig.relay.inFlight() != heard.len) {
+        try deadline.check("the others to wait");
+        clock.sleep(std.time.ns_per_ms / 2);
+    }
+    const said = rig.browser_end.sent.load(.acquire);
+    const writes = rig.browser_end.writes.load(.acquire);
+    server.sendPart();
+    server.sendPart();
+    for (&heard) |*one| {
+        while (!one.ended) {
+            try deadline.check("every end");
+            _ = scheduler.pump();
+            clock.sleep(std.time.ns_per_ms / 2);
+        }
+        try testing.expectEqual(null, one.err);
+        try testing.expectEqualStrings("first second", one.body.items);
+    }
+    try testing.expect(rig.browser_end.sent.load(.acquire) - said >= heard.len);
+    // The first one's body, in two parts at most, and all the others.
+    try testing.expect(rig.browser_end.writes.load(.acquire) - writes <= 4);
+}
+
 test "a page's process that goes while its requests wait and a stored body is on its way leaves nothing behind" {
     if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;

@@ -815,6 +815,100 @@ test "gif: a code table that refers to itself is corrupt, keeping the pixels bef
     try expectPartial(bytes, 8, 1, &.{ red, red, red, green, clear, clear, clear, clear }, .corrupt);
 }
 
+test "gif: a code that is not there, with nothing before it, is where the picture is damaged" {
+    if (platform.capabilities.image_decoding == .unsupported) return;
+    // The next free code, and the one after it, right after the clear code. Nothing says what it could stand for.
+    for ([_]u16{ 6, 7 }) |code| {
+        const data = try codes(&.{ .{ 4, 3 }, .{ code, 3 }, .{ 1, 3 }, .{ 2, 3 }, .{ 5, 3 } });
+        defer testing.allocator.free(data);
+        const bytes = try build(.{ .width = 3, .height = 1, .global = &rgbw, .frame = .{ .width = 3, .height = 1, .data = data } });
+        defer testing.allocator.free(bytes);
+        const image = try decode(bytes);
+        defer free(image);
+        try testing.expectEqual(platform.ImageDecodeStatus.corrupt, image.status);
+        try testing.expect(image.empty);
+        try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&[_][4]u8{ clear, clear, clear }), image.pixels.slice());
+    }
+    // And after a clear code in the middle, which takes away what was before it.
+    const data = try codes(&.{ .{ 4, 3 }, .{ 1, 3 }, .{ 2, 3 }, .{ 4, 3 }, .{ 6, 3 }, .{ 1, 3 }, .{ 5, 3 } });
+    defer testing.allocator.free(data);
+    const bytes = try build(.{ .width = 4, .height = 1, .global = &rgbw, .frame = .{ .width = 4, .height = 1, .data = data } });
+    defer testing.allocator.free(bytes);
+    try expectPartial(bytes, 4, 1, &.{ green, blue, clear, clear }, .corrupt);
+}
+
+test "gif: what is built on a code past the next free one has no string, what is not goes on" {
+    if (platform.capabilities.image_decoding == .unsupported) return;
+    // 0; 7, one past the next free code 6, taken as 6; 1; then 6, which is there: "0 0"; 2.
+    {
+        const data = try codes(&.{ .{ 4, 3 }, .{ 0, 3 }, .{ 7, 3 }, .{ 1, 3 }, .{ 6, 4 }, .{ 2, 4 }, .{ 5, 4 } });
+        defer testing.allocator.free(data);
+        const bytes = try build(.{ .width = 7, .height = 1, .global = &rgbw, .frame = .{ .width = 7, .height = 1, .data = data } });
+        defer testing.allocator.free(bytes);
+        try expectPixels(bytes, 7, 1, &.{ red, red, red, green, red, red, blue });
+    }
+    // 0 1 2 make 6 and 7; 12 is taken as 8: "2 2"; 1 makes 9, whose string would begin with that of 12, and 12 has none; then 9.
+    {
+        const data = try codes(&.{ .{ 4, 3 }, .{ 0, 3 }, .{ 1, 3 }, .{ 2, 3 }, .{ 12, 4 }, .{ 1, 4 }, .{ 9, 4 }, .{ 5, 4 } });
+        defer testing.allocator.free(data);
+        const bytes = try build(.{ .width = 9, .height = 1, .global = &rgbw, .frame = .{ .width = 9, .height = 1, .data = data } });
+        defer testing.allocator.free(bytes);
+        try expectPartial(bytes, 9, 1, &.{ red, green, blue, blue, blue, green, clear, clear, clear }, .corrupt);
+    }
+}
+
+test "gif: minimum code sizes 0 and 1, which the standard does not allow, widen as the others do" {
+    if (platform.capabilities.image_decoding == .unsupported) return;
+    // Size 1: clear 2, end 3, first free code 4, which two bits do not hold: every code after the first is three bits wide.
+    {
+        const data = try codes(&.{ .{ 2, 2 }, .{ 0, 2 }, .{ 1, 3 }, .{ 4, 3 }, .{ 4, 3 }, .{ 1, 3 }, .{ 3, 4 } });
+        defer testing.allocator.free(data);
+        const bytes = try build(.{ .width = 8, .height = 1, .global = &rgbw, .frame = .{ .width = 8, .height = 1, .min_code_size = 1, .data = data } });
+        defer testing.allocator.free(bytes);
+        try expectPixels(bytes, 8, 1, &.{ red, green, red, green, red, green, green, clear });
+    }
+    // Size 0: clear 1, end 2, first free code 3. One index there is, 0.
+    {
+        const data = try codes(&.{ .{ 1, 1 }, .{ 0, 1 }, .{ 0, 2 }, .{ 3, 3 }, .{ 2, 3 } });
+        defer testing.allocator.free(data);
+        const bytes = try build(.{ .width = 5, .height = 1, .global = &rgbw, .frame = .{ .width = 5, .height = 1, .min_code_size = 0, .data = data } });
+        defer testing.allocator.free(bytes);
+        try expectPixels(bytes, 5, 1, &.{ red, red, red, red, clear });
+    }
+}
+
+test "gif: strings over the ends of rows, of interlaced frames and of frames that hang over the screen" {
+    if (platform.capabilities.image_decoding == .unsupported) return;
+    const Place = struct { x: u16, y: u16, width: u16, height: u16 };
+    // On a screen of 11 by 23: whole, over its right side, over its lower side, over both, right of it, and below it.
+    const places = [_]Place{
+        .{ .x = 0, .y = 0, .width = 11, .height = 23 }, .{ .x = 6, .y = 2, .width = 9, .height = 20 },  .{ .x = 2, .y = 9, .width = 1, .height = 19 },
+        .{ .x = 9, .y = 5, .width = 7, .height = 23 },  .{ .x = 11, .y = 0, .width = 4, .height = 23 }, .{ .x = 0, .y = 23, .width = 11, .height = 4 },
+    };
+    const colors = [_][4]u8{ red, green, blue, white };
+    var indices: [11 * 23]u8 = undefined;
+    for (places) |place| for ([_]bool{ false, true }) |interlaced| for ([_]usize{ 1, 5, 40 }) |run| {
+        const count = @as(usize, place.width) * place.height;
+        noise(&indices, 3, @intCast(run));
+        for (0..count) |i| indices[i] = indices[i - i % run];
+        const bytes = try simple(.{ .width = 11, .height = 23, .frame = .{ .x = place.x, .y = place.y, .width = place.width, .height = place.height, .interlaced = interlaced, .data = "" } }, indices[0..count]);
+        defer testing.allocator.free(bytes);
+        var expected: [11 * 23][4]u8 = @splat(clear);
+        const passes: []const [2]usize = if (interlaced) &.{ .{ 0, 8 }, .{ 4, 8 }, .{ 2, 4 }, .{ 1, 2 } } else &.{.{ 0, 1 }};
+        var next: usize = 0;
+        for (passes) |pass| {
+            var row = pass[0];
+            while (row < place.height) : (row += pass[1]) for (0..place.width) |column| {
+                const x = place.x + column;
+                const y = place.y + row;
+                if (x < 11 and y < 23) expected[y * 11 + x] = colors[indices[next]];
+                next += 1;
+            };
+        }
+        try expectPixels(bytes, 11, 23, &expected);
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Truncation and damage
 // ---------------------------------------------------------------------------

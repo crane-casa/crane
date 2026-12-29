@@ -3018,12 +3018,17 @@ const Builder = struct {
         if (v == .animation_list) {
             // CSS Scoping 1 tree-scoped references: animation-name keeps the
             // tree scope of its winning declaration (as font-family's named
-            // families do, below), for the @keyframes lookup (lane anim1 C2).
+            // families do, below), for the @keyframes lookup (lane anim1 C2),
+            // and so do the names of timelines, on both sides.
             // List.compute stamps it on the list it makes and never writes
             // the declared list, which an unchanged list computes to (one
             // block can be matched from two trees: lane style1 b2).
-            const scope: TreeScopeRef = if (l == .animation_name) source.tree_scope else .{};
-            if (l == .animation_name) self.record("tree_scope");
+            const named = switch (l) {
+                .animation_name, .animation_timeline, .scroll_timeline_name, .view_timeline_name, .timeline_scope => true,
+                else => false,
+            };
+            const scope: TreeScopeRef = if (named) source.tree_scope else .{};
+            if (named) self.record("tree_scope");
             return .{ .animation_list = try v.animation_list.compute(self.ctx.allocator, self.computationContext(l, v, source), scope) };
         }
         if (v == .transform) return .{ .transform = try v.transform.compute(self.ctx.allocator, self.computationContext(l, v, source)) };

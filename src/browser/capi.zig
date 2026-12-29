@@ -372,6 +372,12 @@ pub export fn crane_process_init(options: ?*const ProcessOptions) callconv(.c) S
 /// embedder is done: nothing may be made after it.
 pub export fn crane_process_shutdown() callconv(.c) void {}
 
+/// Whether the library gives its pages processes of their own (GitHub #2149). It does not: a `CBrowser` has a BrowserHost, whose
+/// Browser is on a thread of the caller's process, whatever the platform could do (`page_processes`).
+pub export fn crane_has_page_processes() callconv(.c) bool {
+    return false;
+}
+
 // ============================================================================
 // Browsers
 // ============================================================================
@@ -622,6 +628,16 @@ fn evaluate(browser: ?*CBrowser, tab: u64, source: ?[*]const u8, len: usize, fla
     defer answer.deinit(allocator);
     result.exception = answer.kind == .exception;
     result.json = dupeZ(answer.json) catch return .out_of_memory;
+    return .ok;
+}
+
+/// Stop the script that a tab runs now, if it runs one (HTML 8.1.4.5 "abort a running script"; CDP Runtime.terminateExecution):
+/// `BrowserHost.abortTabScript`, which waits for nobody, and so knows nothing of the tab. A host in whose process the pages are
+/// can end one in no other way but with its whole Browser (GitHub #2149).
+pub export fn crane_tab_stop_script(browser: ?*CBrowser, tab: u64) callconv(.c) Status {
+    const self = browser orelse return .invalid_argument;
+    if (tab == 0) return .invalid_argument;
+    self.host.abortTabScript(tab);
     return .ok;
 }
 

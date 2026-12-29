@@ -2,7 +2,8 @@
  * The MCP server through crane.h, from C (GitHub #521):
  * crane_browser_start_mcp with no options and with each option,
  * crane_browser_stop_mcp, crane_mcp_info_free, and a real request to the
- * server with the bearer token the call returned.
+ * server with the bearer token the call returned. And that no page of the
+ * library's is in another process (GitHub #2149).
  *
  * Copyright (c) Crane contributors. MIT License.
  */
@@ -17,15 +18,21 @@ static const char list_pages[] =
     "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
     "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
 
+static const char new_page[] =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"new_page\","
+    "\"arguments\":{\"url\":\"data:text/html,<title>opened by a client</title>\"},"
+    "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+    "\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+
 /* POST /mcp to the server on `port`, with `token` (NULL: none). */
-static bool post_mcp(uint16_t port, const char *token, char *response, size_t len) {
+static bool post_mcp(uint16_t port, const char *token, const char *call, char *response, size_t len) {
     char request[2048];
     char authorization[160] = "";
     if (token != NULL) snprintf(authorization, sizeof authorization, "Authorization: Bearer %s\r\n", token);
     snprintf(request, sizeof request,
              "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n%sMCP-Protocol-Version: 2026-07-28\r\n"
              "Content-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-             (unsigned)port, authorization, strlen(list_pages), list_pages);
+             (unsigned)port, authorization, strlen(call), call);
     return crane_c_http(port, request, response, len);
 }
 
@@ -52,18 +59,18 @@ CRANE_C_CASE(mcp_start_request_stop) {
 
     /* A real request with the token lists the Browser's page. */
     static char response[65536];
-    CHECK(post_mcp(info.port, info.bearer_token, response, sizeof response));
+    CHECK(post_mcp(info.port, info.bearer_token, list_pages, response, sizeof response));
     CHECK_CONTAINS(response, "200 OK");
     CHECK_CONTAINS(response, "about:blank");
     /* Without it: refused. */
-    CHECK(post_mcp(info.port, NULL, response, sizeof response));
+    CHECK(post_mcp(info.port, NULL, list_pages, response, sizeof response));
     CHECK_CONTAINS(response, "401");
 
     /* Stopped, idempotently; the port no longer answers. */
     uint16_t port = info.port;
     CHECK_OK(crane_browser_stop_mcp(b));
     CHECK_OK(crane_browser_stop_mcp(b));
-    CHECK(!post_mcp(port, NULL, response, sizeof response));
+    CHECK(!post_mcp(port, NULL, list_pages, response, sizeof response));
     crane_mcp_info_free(&info);
     CHECK(info.bearer_token == NULL && info.cert_fingerprint == NULL && info.port == 0);
     crane_mcp_info_free(&info);
@@ -122,5 +129,45 @@ CRANE_C_CASE(mcp_options) {
     crane_mcp_info_free(&info);
     CHECK(info.cert_fingerprint == NULL);
     /* Not stopped here: crane_browser_destroy stops it. */
+    return 0;
+}
+
+/* All that has a process of its own in `crane --process-per-tab`: pages of two
+ * sites, one that a client of the MCP server opens, and a shared worker. The
+ * library has them in the process that calls it, whatever the system could
+ * give: that process has no child, neither one that lives nor one that has
+ * ended. And it can ask, to tell its user what a page that fails takes with
+ * it. */
+CRANE_C_CASE(mcp_and_tabs_start_no_process) {
+    crane_browser_options_t options = crane_c_options();
+    crane_browser_t *b = NULL;
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    crane_c_server *server = crane_c_serve(t);
+    CHECK(server != NULL);
+    char url[128];
+    crane_tab_id tab = 0;
+    CHECK_OK(crane_c_open(b, crane_c_server_url(server, "/page", url, sizeof url), &tab));
+    char json[512];
+    CHECK_OK(crane_c_eval(b, tab,
+                          "new Promise((done) => {"
+                          " const worker = new SharedWorker(URL.createObjectURL(new Blob(['onconnect = (e) => e.ports[0].postMessage(42)'])));"
+                          " worker.port.onmessage = (e) => done(e.data); })",
+                          CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK_STR(json, "{\"type\":\"number\",\"value\":42}");
+    CHECK_OK(crane_c_open(b, "data:text/html,<title>another site</title>", &tab));
+    CHECK_EVAL(b, tab, "document.title", "{\"type\":\"string\",\"value\":\"another site\"}");
+
+    crane_mcp_info_t info;
+    memset(&info, 0, sizeof info);
+    CHECK_OK(crane_browser_start_mcp(b, NULL, &info));
+    static char response[65536];
+    CHECK(post_mcp(info.port, info.bearer_token, new_page, response, sizeof response));
+    CHECK_CONTAINS(response, "200 OK");
+    CHECK_CONTAINS(response, "opened by a client");
+    crane_mcp_info_free(&info);
+
+    CHECK(!crane_has_page_processes());
+    char which[512];
+    CHECK_MSG(!crane_c_has_child(which, sizeof which), "a process beside this one: %s", which);
     return 0;
 }

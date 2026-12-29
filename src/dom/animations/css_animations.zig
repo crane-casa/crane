@@ -54,6 +54,10 @@ const options_mod = @import("options.zig");
 const element_style = @import("../style/element_style.zig");
 const style_rules = @import("../style/rules.zig");
 const instance_bridge = @import("../instance_bridge.zig");
+const ranges = @import("ranges.zig");
+const scroll_timelines = @import("../scroll_timelines.zig");
+const style_engine = @import("../style/engine.zig");
+const timeline_names = @import("../style/timeline_names.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = css.style_values.Value;
@@ -84,6 +88,10 @@ pub const Overrides = packed struct {
     /// The effect was set to null or another effect: only animation-name,
     /// animation-play-state and animation-timeline are reflected.
     effect: bool = false,
+    /// The timeline, rangeStart and rangeEnd attributes were set.
+    timeline: bool = false,
+    range_start: bool = false,
+    range_end: bool = false,
 };
 
 /// A CSS animation's own state (CSS Animations 2 6.1). OWNED by its
@@ -110,6 +118,16 @@ pub const CssAnimation = struct {
     default_composite: keyframes_mod.CompositeOrAuto = .replace,
     /// The animation-play-state it last resolved to (4.5 "newly paused").
     paused: bool = false,
+    /// The name that animation-timeline has for its timeline, OWNED, and the tree
+    /// of the sheet that says it: `settleNames` looks who has it.
+    timeline_name: ?timeline_names.Name = null,
+    /// A style gave it another name, or another play state behind that ("pausing
+    /// should happen after the timeline was modified", w3c/csswg-drafts#5653), and
+    /// nobody has looked yet.
+    waits_for_name: bool = false,
+    wants_paused: bool = false,
+    /// It was made, and is to be played or paused with its first timeline.
+    is_new: bool = false,
     overrides: Overrides = .{},
     /// It lost its owning element: it takes a new place in the global
     /// animation list the first time it leaves idle (CSS Animations 2 2.2;
@@ -118,8 +136,20 @@ pub const CssAnimation = struct {
 
     pub fn destroy(self: *CssAnimation, allocator: Allocator) void {
         if (self.pseudo) |p| allocator.free(p);
+        if (self.timeline_name) |name| allocator.free(name.text);
         allocator.free(self.default_easing);
         allocator.destroy(self);
+    }
+
+    /// The name of its timeline is `name`, null for one that has no name. Whether that is another one.
+    fn setTimelineName(self: *CssAnimation, allocator: Allocator, name: ?timeline_names.Name) Allocator.Error!bool {
+        if (self.timeline_name) |had| {
+            if (name) |new| if (had.tree == new.tree and std.mem.eql(u8, had.text, new.text)) return false;
+        } else if (name == null) return false;
+        const owned: ?timeline_names.Name = if (name) |new| .{ .text = try allocator.dupe(u8, new.text), .tree = new.tree } else null;
+        if (self.timeline_name) |had| allocator.free(had.text);
+        self.timeline_name = owned;
+        return true;
     }
 };
 
@@ -234,9 +264,12 @@ const Lists = struct {
         };
     }
 
-    /// CSS Animations 2 4.1: `auto` is 0s for a time-driven animation.
-    fn duration(self: Lists, index: usize) f64 {
-        return @max(ms(self.item(.animation_duration, index)) orelse 0, 0);
+    /// CSS Animations 2 4.1. Null is `auto`, 0s for a time-driven animation, and
+    /// all of its part of a timeline that the scrolling drives.
+    fn duration(self: Lists, index: usize) ?f64 {
+        const it = self.item(.animation_duration, index);
+        if (it) |given| if (given == .keyword) return null;
+        return @max(ms(it) orelse 0, 0);
     }
 
     fn delay(self: Lists, index: usize) f64 {
@@ -285,13 +318,20 @@ const Lists = struct {
         };
     }
 
-    /// animation-timeline (CSS Animations 2 4.11): `auto` is the default
-    /// document timeline; `none` no timeline. A named, scroll() or view()
-    /// timeline is scroll-driven, which Crane does not run (geometry): no
-    /// timeline, stated.
-    fn usesDocumentTimeline(self: Lists, index: usize) bool {
-        const it = self.item(.animation_timeline, index) orelse return true;
-        return it == .keyword and it.keyword == .auto;
+    /// animation-timeline (CSS Animations 2 4.11).
+    fn timeline(self: Lists, index: usize) WantedTimeline {
+        const it = self.item(.animation_timeline, index) orelse return .document;
+        return switch (it) {
+            .keyword => |k| if (k == .none) .none else .document,
+            .timeline => |function| .{ .function = function },
+            .name => |text| .{ .name = .{ .text = text, .tree = self.style.get(.animation_timeline).animation_list.tree_scope.serial } },
+            else => .document,
+        };
+    }
+
+    /// animation-range-start and animation-range-end. OWNED.
+    fn range(self: Lists, comptime l: Longhand, index: usize) model.RangeEnd {
+        return ranges.fromStyle(self.item(l, index));
     }
 
     /// The animation-timing-function item, serialized (OWNED).
@@ -304,6 +344,77 @@ const Lists = struct {
         return out.toOwnedSlice(allocator);
     }
 };
+
+/// `auto` is the default document timeline, `none` no timeline.
+const WantedTimeline = union(enum) { document, none, function: css.animation_values.Timeline, name: timeline_names.Name };
+
+/// The timeline that scroll() or view() is for an animation of `element`, or of its `pseudo`: its own ("each use creates a new one", Scroll-driven Animations 1 2.2 and 3.3).
+fn makeTimeline(element: *runtime.Instance, pseudo: ?[]const u8, function: css.animation_values.Timeline) !*runtime.Instance {
+    const of = model.Link.to(element);
+    const inside = pseudo != null;
+    const nearest: scroll_timelines.Source = .{ .nearest = .{ .of = of, .inside = inside } };
+    return scroll_timelines.create(element, .{
+        .source = switch (function.kind) {
+            .view => nearest,
+            .scroll => switch (function.scroller) {
+                .nearest => nearest,
+                .self => .{ .given = of },
+                .root => .{ .page = model.Link.to((try interfaces.Node.get_ownerDocument(element)) orelse return error.InvalidStateError) },
+            },
+        },
+        .axis = function.axis,
+        .view = if (function.kind == .view) .{ .subject = of, .pseudo = if (pseudo) |name| std.meta.stringToEnum(@FieldType(scroll_timelines.View, "pseudo"), name) orelse .none else .none, .insets = function.insets } else null,
+        .function = function,
+    });
+}
+
+/// The timelines of the animations that a style of `document` gives a name for theirs (Scroll-driven Animations 1 4.2), now that every element of it has the style that it has: any of
+/// them may have the name. The play state goes with the timeline.
+pub fn settleNames(document: *runtime.Instance) void {
+    const registry = registry_mod.of(document.ctx) orelse return;
+    if (!registry.has_names) return;
+    const names = style_engine.timelineNames(document);
+    const settled_before = registry.namesSettled(document);
+    const now = registry_mod.NamesMoment.of(document, names);
+    var i: usize = 0;
+    while (i < registry.animations.items.len) : (i += 1) {
+        const animation = hooks.animationOf(registry.animations.items[i].get() orelse continue) orelse continue;
+        const state = stateOf(animation) orelse continue;
+        const name = state.timeline_name orelse continue;
+        if (!state.waits_for_name and settled_before != null and settled_before.?.eql(now)) continue;
+        const element = owningElement(animation) orelse continue;
+        if ((interfaces.Node.get_ownerDocument(element) catch null) != document) continue;
+        settleName(animation, state, element, names, name) catch continue;
+    }
+    registry.settleNamesAt(document, .of(document, names));
+}
+
+fn settleName(animation: *model.Animation, state: *CssAnimation, element: *runtime.Instance, names: ?*timeline_names.TimelineNames, name: timeline_names.Name) !void {
+    const current: ?*runtime.Instance = if (animation.timeline) |link| link.get() else null;
+    if (!state.overrides.timeline) {
+        if (try timeline_names.find(names, element, state.pseudo, name)) |found| {
+            if (found != current) animation.setTimeline(found);
+        } else if (if (animation.timelineModel()) |timeline| timeline.progress == null or !timeline.progress.?.of_nobody else true) {
+            animation.setTimeline(try scroll_timelines.create(element, .{ .source = .{ .given = null }, .axis = .block, .of_nobody = true }));
+        }
+    }
+    if (!state.waits_for_name) return;
+    state.waits_for_name = false;
+    const plays = state.is_new or state.paused != state.wants_paused;
+    state.is_new = false;
+    state.paused = state.wants_paused;
+    if (plays and !state.overrides.play_state) playOrPause(animation, state.paused);
+}
+
+/// Whether an animation of `element` has a name for its timeline.
+pub fn waitsForName(element: *runtime.Instance) bool {
+    const set = setOf(element) orelse return false;
+    for (set.list.items) |link| {
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        if (stateOf(animation)) |state| if (state.timeline_name != null) return true;
+    }
+    return false;
+}
 
 // ============================================================================
 // The style change event
@@ -519,7 +630,7 @@ const Run = struct {
             const t = &e.timing;
             if (!state.overrides.duration) {
                 const d = self.lists.duration(index);
-                if (t.duration == null or t.duration.? != d) {
+                if (t.duration != d) {
                     t.duration = d;
                     timing_changed = true;
                 }
@@ -580,23 +691,29 @@ const Run = struct {
                     state.default_composite = composite;
                     state.rule = @intFromPtr(w.rule);
                     state.built_generation = self.event.generation;
+                    _ = animation.attach();
                     changed = true;
                 }
             }
         }
-        // CSS Animations 2 4.11: the timeline.
+        // CSS Animations 2 4.11: the timeline, and what of it.
         const document = (interfaces.Node.get_ownerDocument(self.element) catch null) orelse return changed;
-        const wanted_timeline: ?*runtime.Instance = if (self.lists.usesDocumentTimeline(index)) (registry_mod.defaultTimeline(document) catch null) else null;
-        const current_timeline: ?*runtime.Instance = if (animation.timeline) |link| link.get() else null;
-        if (current_timeline != wanted_timeline) {
-            animation.setTimeline(wanted_timeline);
+        const paused = self.lists.paused(index);
+        if (try self.takeRanges(animation, state, index)) changed = true;
+        if (!state.overrides.timeline) if (try self.wantedTimeline(document, animation, state, index)) |wanted_timeline| {
+            animation.setTimeline(wanted_timeline.instance);
             changed = true;
+        };
+        if (state.timeline_name != null and !state.overrides.timeline) {
+            if (paused != state.paused) self.waitForName(document, state);
+            state.wants_paused = paused;
+            if (changed) animation.settle();
+            return changed;
         }
         // 4.5: "If at any time ... the resolved value of animation-play-state
         // corresponding to an animation is newly running, ... play an
         // animation ... with the auto-rewind flag set to false"; "newly
         // paused, ... pause an animation" - unless script overrode it.
-        const paused = self.lists.paused(index);
         if (paused != state.paused) {
             state.paused = paused;
             if (!state.overrides.play_state) {
@@ -608,6 +725,46 @@ const Run = struct {
         return changed;
     }
 
+    /// The attachment range that the style says, but where script did. Whether it is another.
+    fn takeRanges(self: *Run, animation: *model.Animation, state: *const CssAnimation, index: usize) Allocator.Error!bool {
+        var changed = false;
+        inline for (.{ .animation_range_start, .animation_range_end }, .{ state.overrides.range_start, state.overrides.range_end }, 0..) |l, overridden, i| if (!overridden) {
+            const end = self.lists.range(l, index);
+            if (end.eql(animation.range[i])) {
+                end.release();
+            } else {
+                animation.setRange(i, end);
+                changed = true;
+            }
+        };
+        return changed;
+    }
+
+    const Given = struct { instance: ?*runtime.Instance };
+
+    /// Another timeline than `animation` has, that the style asks for; null where it has the one. One that has a name is looked for when every style is known (`settleNames`).
+    fn wantedTimeline(self: *Run, document: *runtime.Instance, animation: *model.Animation, state: *CssAnimation, index: usize) Allocator.Error!?Given {
+        const current: ?*runtime.Instance = if (animation.timeline) |link| link.get() else null;
+        const wanted = self.lists.timeline(index);
+        if (try state.setTimelineName(self.allocator, if (wanted == .name) wanted.name else null)) if (wanted == .name) self.waitForName(document, state);
+        const given: ?*runtime.Instance = switch (wanted) {
+            .name => return null,
+            .none => null,
+            .document => registry_mod.defaultTimeline(document) catch null,
+            .function => |function| made: {
+                if (animation.timelineModel()) |timeline| if (timeline.progress) |progress| if (progress.function) |has| if (has.eql(function)) return null;
+                break :made makeTimeline(self.element, self.pseudo, function) catch null;
+            },
+        };
+        return if (given == current) null else .{ .instance = given };
+    }
+
+    fn waitForName(self: *Run, document: *runtime.Instance, state: *CssAnimation) void {
+        state.waits_for_name = true;
+        if (registry_mod.of(self.element.ctx)) |registry| registry.has_names = true;
+        registry_mod.requestFrameFor(document);
+    }
+
     /// Make, associate and play (or pause) a CSSAnimation for `w`.
     fn make(self: *Run, w: Wanted) Allocator.Error!?*model.Animation {
         const allocator = self.allocator;
@@ -615,7 +772,12 @@ const Run = struct {
         const realm = element.ctx;
         const index = w.index;
         const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-        const timeline: ?*runtime.Instance = if (self.lists.usesDocumentTimeline(index)) (registry_mod.defaultTimeline(document) catch return null) else null;
+        const wanted_timeline = self.lists.timeline(index);
+        const timeline: ?*runtime.Instance = switch (wanted_timeline) {
+            .document => registry_mod.defaultTimeline(document) catch return null,
+            .function => |function| makeTimeline(element, self.pseudo, function) catch return null,
+            .none, .name => null,
+        };
         const easing_text = try self.lists.easingText(allocator, index);
         var easing_owned = true;
         defer if (easing_owned) allocator.free(easing_text);
@@ -685,6 +847,14 @@ const Run = struct {
         // From here nothing fails: the css_events state owns it.
         animation.css.?.css_animation = state;
         set.list.appendAssumeCapacity(model.Link.to(instance));
+        _ = try self.takeRanges(animation, state, index);
+        if (wanted_timeline == .name) {
+            _ = try state.setTimelineName(allocator, wanted_timeline.name);
+            state.is_new = true;
+            state.wants_paused = state.paused;
+            self.waitForName(document, state);
+            return animation;
+        }
         // 4.5, "including when the animation is first generated".
         playOrPause(animation, state.paused);
         return animation;
@@ -768,7 +938,9 @@ pub fn settled(animation: *model.Animation) void {
 /// declared animation-timing-function and a last declared
 /// animation-composition (3.2 step 2.2).
 const Group = struct {
+    /// NaN, which is at neither end, with a `range`.
     offset: f64,
+    range: ?keyframes_mod.RangePlace = null,
     /// The timing function's text, OWNED.
     easing: []u8,
     composite: keyframes_mod.CompositeOrAuto,
@@ -941,19 +1113,26 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
         declared.clearRetainingCapacity();
         try eachDeclared(allocator, &keyframe.block, &declared, &texts);
         for (keyframe.selectors.items) |selector| {
-            // A <timeline-range-name> offset places a keyframe on a
-            // scroll-driven timeline's range: none in a time-driven
-            // animation (stated, with scroll-driven timelines).
-            if (selector.range != null) continue;
-            const offset = selector.percentage / 100;
+            // A <timeline-range-name> offset places a keyframe in a range of
+            // the timeline: it takes no part in an animation on one that has
+            // none (`List.place`).
+            const range: ?keyframes_mod.RangePlace = if (selector.range) |name| .{ .name = name, .percentage = selector.percentage } else null;
+            const offset = if (range == null) selector.percentage / 100 else std.math.nan(f64);
             // 2.2: the group of the same offset, timing function and
             // composite, in the order of its earliest block.
-            const group = for (groups.items) |*g| {
-                if (g.offset == offset and g.composite == timing.composite and std.mem.eql(u8, g.easing, easing)) break g;
+            const group = for (groups.items, 0..) |*g, i| {
+                const same_place = if (range) |place| (if (g.range) |its| place.eql(its) else false) else g.offset == offset;
+                if (!same_place or g.composite != timing.composite or !std.mem.eql(u8, g.easing, easing)) continue;
+                if (range == null) break g;
+                // (One in a named range is where its last block is, which counts where another place is the same time: the three browsers, and WPT scroll-animations/css/
+                // merge-timeline-offset-keyframes.html.)
+                const again = groups.orderedRemove(i);
+                groups.appendAssumeCapacity(again);
+                break &groups.items[groups.items.len - 1];
             } else blk: {
                 const owned = try allocator.dupe(u8, easing);
                 errdefer allocator.free(owned);
-                try groups.append(allocator, .{ .offset = offset, .easing = owned, .composite = timing.composite });
+                try groups.append(allocator, .{ .offset = offset, .range = range, .easing = owned, .composite = timing.composite });
                 break :blk &groups.items[groups.items.len - 1];
             };
             // 2.3.1 / 2.3.3.
@@ -966,7 +1145,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
         }
     };
 
-    var list: keyframes_mod.List = .{};
+    var list: keyframes_mod.List = .{ .of_style = true };
     errdefer list.deinit(allocator);
     // An animation whose keyframes set no animatable property has none at
     // all: Chrome, Firefox and Safari return no keyframes for `from {} to
@@ -986,7 +1165,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
 
     try list.frames.ensureTotalCapacity(allocator, groups.items.len + 2);
     for (groups.items) |*g| {
-        var frame: keyframes_mod.Keyframe = .{ .offset = g.offset, .computed_offset = g.offset, .composite = g.composite };
+        var frame: keyframes_mod.Keyframe = .{ .offset = if (g.range == null) g.offset else null, .computed_offset = g.offset, .range = g.range, .composite = g.composite };
         frame.easing = try parseEasing(allocator, g.easing, default_easing);
         // The values move to the keyframe.
         frame.properties = g.properties;
@@ -1007,8 +1186,11 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
     // keyframe with its own timing function before the generated one
     // (KeyframeEffect-getKeyframes.tentative "implicit values and a
     // non-default timing function"), where the text says to prepend it.
+    // Those at a place in a named range are behind all others, as they stand
+    // (Chrome 160 and Firefox 162).
     sorting.stable(keyframes_mod.Keyframe, list.frames.items, {}, struct {
         fn lessThan(_: void, a: keyframes_mod.Keyframe, b: keyframes_mod.Keyframe) bool {
+            if (a.range != null or b.range != null) return a.range == null and b.range != null;
             return a.computed_offset < b.computed_offset;
         }
     }.lessThan);
@@ -1087,7 +1269,16 @@ pub fn keyframesForScript(effect: *const model.Effect) Allocator.Error!?keyframe
     const base_hold = if (target) |t| @import("../style/root.zig").engine.baseStyle(t, bare) catch null else null;
     defer if (base_hold) |held| held.release();
     const base = if (base_hold) |held| held.style else null;
-    for (list.frames.items) |*frame| {
+    var at: usize = 0;
+    while (at < list.frames.items.len) {
+        const frame = &list.frames.items[at];
+        at += 1;
+        const had_any = frame.properties.items.len != 0;
+        defer if (had_any and frame.properties.items.len == 0) {
+            at -= 1;
+            var gone = list.frames.orderedRemove(at);
+            gone.deinit(allocator);
+        };
         frame.changed();
         var i: usize = 0;
         while (i < frame.properties.items.len) {
@@ -1098,7 +1289,7 @@ pub fn keyframesForScript(effect: *const model.Effect) Allocator.Error!?keyframe
             }
             var text: std.ArrayList(u8) = .empty;
             defer text.deinit(allocator);
-            if (base) |style| try serializeComputed(allocator, style, p.name, &text);
+            if (base) |style| if (isGenerated(&list, frame.computed_offset, p.name)) try serializeComputed(allocator, style, p.name, &text);
             if (text.items.len == 0) {
                 const removed = frame.properties.orderedRemove(i);
                 allocator.free(removed.name);
@@ -1112,6 +1303,26 @@ pub fn keyframesForScript(effect: *const model.Effect) Allocator.Error!?keyframe
         }
     }
     return list;
+}
+
+/// "The automatic from (0%) and to (100%) keyframes are only generated for properties that don't have keyframes at or earlier than 0% or at or after 100% (respectively)" (Scroll-driven
+/// Animations 1, "Named Timeline Range Keyframe Selectors"), and for none whose keyframes are all at places that the timeline has not. `end`: 0 or 1.
+fn isGenerated(list: *const keyframes_mod.List, end: f64, name: []const u8) bool {
+    var reached = false;
+    for (list.frames.items) |*frame| {
+        const says = for (frame.properties.items) |p| {
+            if (!isImplicit(p) and std.mem.eql(u8, p.name, name)) break true;
+        } else false;
+        if (!says) continue;
+        const range = frame.range orelse {
+            reached = true;
+            continue;
+        };
+        if (std.math.isNan(range.known)) continue;
+        reached = true;
+        if (if (end == 0) range.known <= 0 else range.known >= 1) return false;
+    }
+    return reached;
 }
 
 fn serializeComputed(allocator: Allocator, style: *const ComputedStyle, name: []const u8, out: *std.ArrayList(u8)) Allocator.Error!void {
@@ -1166,6 +1377,18 @@ pub fn playStateMaybeOverridden(animation: *model.Animation, before: model.PlayS
     if ((before == .paused) != (after == .paused)) playStateOverridden(animation);
 }
 
+/// The timeline setter succeeded.
+pub fn timelineOverridden(animation: *model.Animation) void {
+    const state = stateOf(animation) orelse return;
+    state.overrides.timeline = true;
+}
+
+/// The rangeStart or the rangeEnd setter did (`index` 0 and 1).
+pub fn rangeOverridden(animation: *model.Animation, index: u1) void {
+    const state = stateOf(animation) orelse return;
+    if (index == 0) state.overrides.range_start = true else state.overrides.range_end = true;
+}
+
 /// The effect setter succeeded: another effect than the one style made.
 pub fn effectReplaced(animation: *model.Animation) void {
     const state = stateOf(animation) orelse return;
@@ -1182,10 +1405,11 @@ pub fn flushPendingStyle(animation: *model.Animation) void {
     const state = animation.css orelse return;
     const link = state.owning_element orelse return;
     const element = link.get() orelse return;
-    const style_engine = @import("../style/root.zig").engine;
     const bare: ?[]const u8 = if (state.pseudo.len != 0) std.mem.trimStart(u8, state.pseudo, ":") else null;
     style_engine.resolveStyle(element, bare) catch {};
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    // (Who has the name of its timeline, any element's style may say.)
+    if (stateOf(animation)) |own| if (own.timeline_name != null) style_engine.updateForNames(document);
     registry_mod.sweep(document);
 }
 

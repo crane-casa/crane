@@ -153,7 +153,7 @@ pub fn main(init: std.process.Init) !u8 {
         try w.print("lander: {s}\n", .{why});
         return 2;
     };
-    var local: jobs.Local = .{ .io = io, .runs = settings.runs, .program = settings.job };
+    var local: jobs.Local = .{ .io = io, .runs = settings.runs, .program = settings.job, .end_program = settings.end_job };
     if (std.mem.eql(u8, command, "prove") and words.len == 1)
         return prove.prove(&.{ .arena = arena, .io = io, .git = git, .jobs = local.jobs(), .settings = &settings, .out = w }, o.prove, null);
 

@@ -35,6 +35,8 @@
 //! reused while the event lives.
 
 const std = @import("std");
+const ScriptAbort = @import("browser").BrowserHost.TabScriptAbort;
+const BesideScripts = @import("browser").BesideScripts;
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
@@ -510,10 +512,26 @@ pub const WorkerRelay = struct {
     /// (Server.handleWorkerEvent's `destroyed`), as Chrome's browser side
     /// does.
     closed_by_devtools: std.atomic.Value(bool) = .init(false),
-    /// The worker's inspector channel. A reference (the relay made it).
+    /// The worker's inspector channel. A reference (the relay made it). It has a turn for each of `messages`.
     channel: *runtime.TaskSink,
+    /// What DevTools has posted for the worker, in order: its thread takes one at each turn, or in the loop of the debugger's pause, where
+    /// nothing else of the worker runs (Blink's WorkerThreadDebugger::runMessageLoopOnPause; GitHub #1234).
+    messages: runtime.BrowserPause,
+    /// The debugger's pause is over (InspectorClient.quitMessageLoopOnPause). The worker's thread only.
+    resumes: bool = false,
+    /// Somebody has ended the worker, and its thread with it: a pause of it is over.
+    terminated: std.atomic.Value(bool) = .init(false),
+    /// Stops the worker's script for a client, and nothing after it (`endScript`; GitHub #2210).
+    script_abort: ScriptAbort = .{ .of_pages = false },
+    /// `script_abort.publish`: how many messages have run as tasks of the worker's. A request to end a script is over with the channel's turn
+    /// behind it (`ScriptAbort.settleTask`); a message may have the turn of one that went beside a script, and be before that.
+    tasks: u64 = 0,
+    /// What goes beside the worker's script. Set as its realm is there, with its link.
+    beside: ?BesideScripts = null,
     attached_changed: ?inspection.AttachedChanged,
     closes: ?inspection.Closes = null,
+    /// (inspection.Opening.service_worker.)
+    service_worker: u64 = 0,
     /// The worker's DevTools override record: its sessions' Network and
     /// Emulation commands write it (domains/worker_network.zig). The
     /// worker's thread only.
@@ -585,15 +603,18 @@ pub const WorkerRelay = struct {
             .report_sink = if (opening.report_sink) |sink| sink.retain() else null,
             .owner_network = opening.network,
             .channel = channel,
+            .messages = .init(allocator),
             .attached_changed = opening.attached_changed,
             .closes = opening.closes,
+            .service_worker = opening.service_worker,
             .overrides = opening.overrides,
         };
+        self.messages.agent_killed = &self.terminated;
         return self;
     }
 
     /// The record of a worker of `remote`'s process, which it calls `id` there.
-    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, elsewhere: ?inspection.PageElsewhere, parent: u64, script_url: []const u8, target_id: ids.Token) Allocator.Error!*WorkerRelay {
+    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, elsewhere: ?inspection.PageElsewhere, parent: u64, script_url: []const u8, target_id: ids.Token, service_worker: u64) Allocator.Error!*WorkerRelay {
         const allocator = door.allocator;
         const url = try allocator.dupe(u8, script_url);
         errdefer allocator.free(url);
@@ -614,10 +635,13 @@ pub const WorkerRelay = struct {
             .script_url = url,
             .link = null,
             .channel = channel,
+            .messages = .init(allocator),
             .attached_changed = null,
+            .service_worker = service_worker,
             .overrides = null,
             .target_id = target_id,
         };
+        self.messages.close();
         return self;
     }
 
@@ -636,6 +660,7 @@ pub const WorkerRelay = struct {
         self.net.deinit(self.allocator);
         self.holds.deinit(self.allocator);
         self.channel.release();
+        self.messages.deinit();
         if (self.link) |link| {
             // A relay that never reached `ending`: its listener goes with it.
             link.setTerminateListener(null);
@@ -650,17 +675,74 @@ pub const WorkerRelay = struct {
         if (remote) |r| r.release();
     }
 
-    /// Any thread: post `task` to the worker's inspector channel, then a
-    /// wake to its inbox, in that order (WorkerEventLoop.waitForDebugger
-    /// relies on it). The channel takes the task whatever happens: a closed
-    /// one - the worker is ending - runs its `drop` here. Whether it was
-    /// taken.
+    /// Any thread: post `task` for the worker, its turn to the worker's
+    /// inspector channel, then a wake to its inbox, in that order
+    /// (WorkerEventLoop.waitForDebugger relies on it). The task is taken
+    /// whatever happens: where the worker is ending its `drop` runs here, or
+    /// as the worker closes. Whether the worker still takes any.
     pub fn postToWorker(self: *WorkerRelay, task: runtime.CrossThreadTask) bool {
-        if (!self.channel.post(task)) return false;
+        return self.messages.postMessage(task) and self.turn(false);
+    }
+
+    /// `postToWorker` for one that goes beside the worker's script, where
+    /// that runs on and on (held_commands.goesBesideScripts).
+    pub fn postBesideScripts(self: *WorkerRelay, task: runtime.CrossThreadTask, ready: runtime.BrowserPause.Ready) bool {
+        return self.messages.postMessageBesideDialogs(task, ready) and self.turn(true);
+    }
+
+    fn turn(self: *WorkerRelay, beside: bool) bool {
+        if (!self.channel.post(.{ .run = runNextMessage, .drop = noop, .data = self, .source = .internal })) return false;
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
-        if (self.link) |link| link.wake();
+        const link = self.link orelse return true;
+        link.wake();
+        if (beside) if (self.beside) |*its| its.posted();
         return true;
+    }
+
+    /// The worker's thread (its channel's task): the relay is alive, as in
+    /// `runRelease`. Nothing where a pause has run it already.
+    fn runNextMessage(data: ?*anyopaque) void {
+        const self: *WorkerRelay = @ptrCast(@alignCast(data.?));
+        const message = self.messages.takeMessage() orelse return;
+        self.tasks += 1;
+        message.run(message.data);
+    }
+
+    /// Any thread (Runtime.terminateExecution on a worker's session): the
+    /// script that the worker runs now ends, and nothing after it.
+    pub fn endScript(self: *WorkerRelay) void {
+        if (self.remote) |remote| return remote.tell(.{ .end_worker_script = self.id }) catch {};
+        std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.link_lock);
+        const link = self.link orelse return;
+        self.script_abort.requestTab(ScriptAbort.any_tab, null, self.channel);
+        link.wake();
+    }
+
+    /// The worker's thread: the debugger has paused its script
+    /// (InspectorClient.runMessageLoopOnPause). Its messages alone run, until
+    /// one of them lets the script go on, or the worker ends.
+    pub fn standAtBreakpoint(self: *WorkerRelay) void {
+        self.resumes = false;
+        self.messages.pauseUntil(.{ .context = self, .met = goesOn }, .debugger);
+    }
+
+    fn goesOn(context: *anyopaque) bool {
+        return of(context).resumes;
+    }
+
+    /// (InspectorClient.quitMessageLoopOnPause.)
+    pub fn leaveBreakpoint(self: *WorkerRelay) void {
+        self.resumes = true;
+        self.messages.notify();
+    }
+
+    /// The terminating thread (WorkerLink's terminate listener): the worker
+    /// does not stand at a breakpoint any longer.
+    pub fn noteTerminated(self: *WorkerRelay) void {
+        self.terminated.store(true, .release);
+        self.messages.notify();
     }
 
     /// The origin of the worker's script URL - a service worker's scope's
@@ -678,7 +760,11 @@ pub const WorkerRelay = struct {
     /// (result-chrome-1.txt; Server.handleWorkerEvent).
     pub fn closeWorker(self: *WorkerRelay) void {
         self.closed_by_devtools.store(true, .release);
-        if (self.remote) |remote| return remote.tell(.{ .close_worker = self.id }) catch {};
+        if (self.remote) |remote| {
+            // Ahead of that process, which hears of it later: what comes for the worker from here on is the next one's.
+            if (self.service_worker != 0) remote.serviceWorkerCloses(self.service_worker);
+            return remote.tell(.{ .close_worker = self.id }) catch {};
+        }
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
         // (Its thread lets go of the link before it ends: it is there.)
@@ -760,7 +846,17 @@ pub const WorkerRelay = struct {
 
     /// The worker's thread: its realm is there, for its sessions' scripts.
     fn relayRealmMade(ptr: *anyopaque, realm: runtime.Context, name: []const u8, url: []const u8) void {
-        worker_runtime.realmMade(of(ptr), realm, name, url);
+        const self = of(ptr);
+        if (realm.agent) |agent| {
+            self.script_abort.publish(agent, .real, &self.tasks);
+            std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
+            defer std.Io.Threaded.mutexUnlock(&self.link_lock);
+            if (self.link) |link| {
+                self.beside = .{ .abort = &self.script_abort, .blocking = &link.blocking };
+                self.beside.?.begin(&self.messages);
+            }
+        }
+        worker_runtime.realmMade(self, realm, name, url);
     }
 
     /// The worker's thread: its script is about to run. Held when
@@ -842,6 +938,8 @@ pub const WorkerRelay = struct {
         // thread's, to every session it reported attached, once it hears
         // `destroyed` below: the answers written here come first.
         self.channel.close();
+        self.messages.close();
+        self.script_abort.retire();
         @import("worker_session.zig").detachAllOn(self);
         worker_runtime.workerEnded(self);
         _ = self.postEvent(.{ .destroyed = self.retain() });
@@ -850,6 +948,8 @@ pub const WorkerRelay = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         const link = self.link;
         self.link = null;
+        if (self.beside) |*beside| beside.end();
+        self.beside = null;
         std.Io.Threaded.mutexUnlock(&self.link_lock);
         if (link) |l| {
             // Once this returns no terminate is calling the listener, and

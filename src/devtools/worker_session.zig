@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const runtime = @import("runtime");
 const json_rpc = @import("json_rpc.zig");
 const dispatch_mod = @import("dispatch.zig");
 const ids = @import("ids.zig");
@@ -176,6 +177,7 @@ pub fn detachAllOn(relay: *WorkerRelay) void {
 /// method is Chrome's "'<method>' wasn't found" (dispatch.zig).
 pub const Handlers = struct {
     pub const Runtime = worker_runtime;
+    pub const Debugger = worker_runtime.Debugger;
     pub const Network = worker_network;
     pub const Emulation = worker_network.Emulation;
     // No Fetch: a shared or service worker's is the devtools thread's
@@ -223,15 +225,24 @@ pub const MessageTask = struct {
 
     /// Whether it was posted (false: the worker is ending - its detach
     /// follows, unanswered as Chrome drops what a closing agent was sent).
-    pub fn post(session: *WorkerSession, raw: []const u8) bool {
-        if (session.relay.remote) |remote| return remote.workerMessage(session, false, raw);
+    /// `order`: `in_order`, or `beside_scripts` for one that does not wait for
+    /// the worker's script (held_commands.goesBesideScripts).
+    pub fn post(session: *WorkerSession, order: @import("renderer_messages.zig").ToPage.WorkerOrder, raw: []const u8) bool {
+        if (session.relay.remote) |remote| return remote.workerMessage(session, order, raw);
         const task = session.allocator.create(MessageTask) catch return false;
         const copy = session.allocator.dupe(u8, raw) catch {
             session.allocator.destroy(task);
             return false;
         };
         task.* = .{ .session = session.retain(), .raw = copy };
-        return session.relay.postToWorker(.{ .run = run, .drop = drop, .data = task, .source = .internal });
+        const its: runtime.CrossThreadTask = .{ .run = run, .drop = drop, .data = task, .source = .internal };
+        return if (order == .beside_scripts) session.relay.postBesideScripts(its, isAttached) else session.relay.postToWorker(its);
+    }
+
+    /// The worker's thread: whether the session's attach was before it.
+    fn isAttached(data: ?*anyopaque) bool {
+        const task: *const MessageTask = @ptrCast(@alignCast(data.?));
+        return task.session.attached;
     }
 
     fn run(data: ?*anyopaque) void {

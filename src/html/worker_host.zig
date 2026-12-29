@@ -5976,6 +5976,7 @@ const ServiceThreadHost = struct {
             .link = thread.link,
             .attached_changed = if (self.start.service.hooks.devtools_attached != null) .{ .context = self, .call = devtoolsAttached } else null,
             .closes = if (self.start.service.hooks.devtools_closes != null) .{ .context = self, .call = devtoolsCloses } else null,
+            .service_worker = self.start.service.worker_id,
         });
         // 8.1-8.7: the realm, its global a new ServiceWorkerGlobalScope, its
         // URL, type and policy container the service worker's.

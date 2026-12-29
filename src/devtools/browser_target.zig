@@ -245,7 +245,7 @@ pub const WindowTask = struct {
         // answered BrowserGone after the drop's answer).
         // What only reads the window is answered beside a page's open dialog.
         _ = switch (reply) {
-            .get_for_target, .get_bounds => host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop),
+            .get_for_target, .get_bounds => host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always),
             .set, .set_contents => host_bridge.postSessionMessage(side.host, task, run, drop),
         };
     }

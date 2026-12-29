@@ -109,8 +109,9 @@ fn repaired(l: *Lander, arena: Allocator, before: Seen, commit: []const u8) !boo
     return false;
 }
 
-/// "a.wait_test.test.a slot waits" -> "wait_test".
+/// "a.wait_test.test.a slot waits" -> "wait_test", and "css/a.b.html" -> "a.b.html".
 fn stem(name: []const u8) []const u8 {
+    if (std.mem.findScalar(u8, name, '/') != null and std.mem.find(u8, name, ".test.") == null) return std.fs.path.basename(name);
     const path = name[0 .. std.mem.find(u8, name, ".test.") orelse name.len];
     return path[if (std.mem.findScalarLast(u8, path, '.')) |i| i + 1 else 0..];
 }
@@ -122,6 +123,13 @@ fn issueText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) !
     const title = if (std.mem.find(u8, name, ".test.")) |i| name[i + ".test.".len ..] else name;
     var out: Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
+    if (n.failure.kind == .web) {
+        const base = std.fs.path.basename(name);
+        try w.print("A web test loses subtests now and then: {s}\n\n`{s}` lost something in a run of all web tests, and had it again when it ran alone, three times.\n\n```\n", .{ base[0..@min(32, base.len)], name });
+        for (n.failure.lines) |line| try w.print("{s}\n", .{line});
+        try w.print("```\n\nSeen {s}.\n\n**Why:** not known yet.\n\n**Done when**\n- the cause is known, and is repaired where it is: in Crane, or in the test where that is Crane's own\n- the file passes `wpt_runner --repeat=100` on a busy machine\n", .{try seenAt(l, arena, commit, n)});
+        return out.written();
+    }
     try w.print("A test of {s} fails now and then\n\n", .{stem(name)[0..@min(40, stem(name).len)]});
     try w.print("The test `{s}` of `{s}` failed once in a run of everything, and passed every time that it was asked again alone.\n\n```\n", .{ title, stem(name) });
     for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
@@ -205,6 +213,22 @@ test "a test that failed by chance: the text of its issue at once, and the secon
     const third = try d.at("main");
     try record(l, arena, third, &.{try noteOf(arena, name, "/runs/3/tests.log")});
     try testing.expectEqual(null, try held(l, arena, third, &.{try noteOf(arena, name, "/runs/3/tests.log")}));
+}
+
+test "a web test that failed by chance has its issue too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: land.Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try record(&d.lander, arena, try d.at("main"), &.{.{ .kind = .chance, .check = "web", .log = "/runs/1/web.log", .failure = .{ .kind = .web, .step = "web", .names = &.{"fetch/api/abort/general.any.js"}, .lines = &.{"fetch/api/abort/general.any.js OK 244 -> OK 242"} } }});
+    const told = (try d.lander.journal(arena))[0].text;
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, told[std.mem.find(u8, told, d.settings.state).?..], arena, .unlimited);
+    try testing.expect(std.mem.startsWith(u8, text, "A web test loses subtests now and then: general.any.js\n\n"));
+    for ([_][]const u8{ "`fetch/api/abort/general.any.js`", "OK 244 -> OK 242", "**Done when**", "--repeat=100" }) |words| try testing.expect(std.mem.find(u8, text, words) != null);
+    try testing.expect(std.mem.find(u8, text, "zig build test-launch") == null);
 }
 
 test "what was repaired since the last time is a new matter, and a known test has a line for its issue" {
