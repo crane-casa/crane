@@ -1603,8 +1603,8 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// one took more than it says. The figures are the most that was seen of each kind on
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
 /// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
-/// none: the second optimization of a release for macOS, which makes the machine code as well
-/// (kit_build.zig `optimizeAtLink`). It takes 18 to 33 GB, as the counted profile fits, and
+/// none: the second optimization of a release where it makes the machine code as well
+/// (kit_build.zig `linkTimeParts`). It takes 18 to 33 GB, as the counted profile fits, and
 /// runs when the others are over.
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
@@ -11123,8 +11123,8 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // 15,170 MB with debug information and 8,860 without, on x86-64 Linux in December 2026, and a
-        // fifth more.
+        // 15,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 2026, and a fifth more.
         .memory = if (program.strip == true) 10_600_000_000 else 18_200_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);
