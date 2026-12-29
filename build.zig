@@ -5053,6 +5053,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
+                    options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
                     // A small program through the whole way of a counted profile. It takes no memory to speak of.
                     var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
                     const counted = countedFixture(b, &small, counted_profile_tool, target);
