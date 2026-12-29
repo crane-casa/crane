@@ -1444,6 +1444,7 @@ fn updateTheRendering(frames: *Frames) void {
         if (dispatchState(frames, &token) == null) break;
         if (!document.current()) continue;
         update_the_rendering.styleAndLayout(document.document, frame);
+        showWhole(document.document);
     }
     // Pointer Events 4, 3.1.4: a pointer that stands still has something else
     // under it, for the pages scrolled or were laid out anew.
@@ -1499,6 +1500,16 @@ fn updateTheRendering(frames: *Frames) void {
         if (dispatchState(frames, &token) == null) break;
         if (document.current()) dom_mod.top_layer.processTopLayerRemovals(document.document, frame);
     }
+}
+
+/// `document` is laid out. On a phone that its tab emulates it is shown as small as makes its contents fit, where its viewport tag says no scale.
+fn showWhole(document: *runtime.Instance) void {
+    const context = dom_mod.browser_state.browsingContextOf((interfaces.Document.get_defaultView(document) catch null) orelse return) orelse return;
+    const viewport_tag = html_mod.window.viewport_tag;
+    const phone = viewport_tag.goesByContents(context) orelse return;
+    const scroller = (interfaces.Document.get_scrollingElement(document) catch null) orelse return;
+    const contents = interfaces.Element.get_scrollWidth(scroller) catch return;
+    if (viewport_tag.contentsMoved(phone, @floatFromInt(contents))) update_the_rendering.requestFrame(document);
 }
 
 /// One owner-installed step, for each document still current, in order.
