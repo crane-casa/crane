@@ -238,6 +238,8 @@ pub const InternalState = struct {
     dirty_checkedness: bool = false,
     /// The indeterminate IDL attribute's state.
     indeterminate: bool = false,
+    /// Its type was password once: what it holds is one, though a page's "show" button has made it a text field since. No history keeps it.
+    was_password: bool = false,
     /// What the legacy-pre-activation behaviour saved for the
     /// legacy-canceled-activation behaviour (`Rest.saved_checked_radio` too).
     saved_checkedness: bool = false,
@@ -683,7 +685,7 @@ pub fn installHooks() void {
         .legacy_pre_activation = &legacyPreActivation,
         .legacy_canceled_activation = &legacyCanceledActivation,
     });
-    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .parts_caret = &partsCaret, .stepped_value = &steppedValue, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
+    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .own = &ownHeld, .parts_caret = &partsCaret, .stepped_value = &steppedValue, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
     // An input removed from its tree while script held no wrapper of it is
     // an orphan nothing deinits: the states no deinit reached free their
     // value, editor text and custom validity at their Browser's end
@@ -729,6 +731,7 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     target.checkedness = source.checkedness;
     target.dirty_checkedness = source.dirty_checkedness;
     target.indeterminate = source.indeterminate;
+    target.was_password = source.was_password;
     return true;
 }
 
@@ -871,6 +874,10 @@ fn sanitizeOwn(instance: *runtime.Instance, now: InputType) void {
 
 /// § 4.10.5 "When an input element's type attribute changes state".
 fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputType) void {
+    // Crane's own note (`InternalState.was_password`), also of an empty one: it may be typed after it was made visible.
+    if (previous == .password) if (getInternal(instance)) |made| {
+        made.was_password = true;
+    };
     const internal = madeState(instance) orelse {
         // An untouched input has no value, edit, files, checkedness or selection for the steps to change. What is left: the
         // image a button of that state shows, and step 2's note that the value was taken from the attribute.
@@ -1321,6 +1328,19 @@ fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
         internal.user_validity = value;
         dom.style.dynamicStateChanged(instance);
     }
+}
+
+/// dom.form_controls: the dirty value flag, or for what is checked the dirty checkedness flag; and who set it.
+fn ownHeld(instance: *runtime.Instance) dom.form_controls.Own {
+    const internal = madeState(instance) orelse return .{};
+    return .{
+        .is_set = switch (typeOf(instance)) {
+            .checkbox, .radio => internal.dirty_checkedness,
+            else => internal.value != null,
+        },
+        .by_user = internal.user_validity or internal.restNow().editor_text != null,
+        .is_secret = internal.was_password or typeOf(instance) == .password,
+    };
 }
 
 /// dom.form_controls: "The reset algorithm for input elements is to set the

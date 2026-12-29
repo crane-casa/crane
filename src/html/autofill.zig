@@ -175,6 +175,19 @@ pub fn idlValue(instance: *runtime.Instance, mantle: Mantle) !runtime.DOMString 
     return runtime.DOMString.initOwned(try serializeAlloc(instance.ctx.allocator, expansion));
 }
 
+/// Whether the autofill field name of `control`, an input, select or textarea element, is "off" (HTML 4.10.18.7.2): by its own attribute, or by its form
+/// owner's where it has none that says something. "The user agent should not remember the control's data."
+pub fn isOff(control: *runtime.Instance) bool {
+    const dom = @import("dom");
+    // 1-10. What the attribute says; where it says nothing, "default".
+    if (dom.element_data.of(control)) |data| if (data.findValue(null, "autocomplete")) |value| if (parse(value, .expectation)) |expansion|
+        return eqIgnoreCase(expansion.tokens[expansion.len - 1], "off");
+    // 33. Let form be the element's form owner, if any, or null otherwise. 34. "off" where form's autocomplete attribute is in the Off state.
+    const form = @import("form_associated.zig").formOwner(control) orelse return false;
+    const data = dom.element_data.of(form) orelse return false;
+    return eqIgnoreCase(data.findValue(null, "autocomplete") orelse return false, "off");
+}
+
 pub fn serializeAlloc(allocator: std.mem.Allocator, expansion: Expansion) ![]u8 {
     var size: usize = expansion.len - 1;
     for (expansion.slice()) |token| size += token.len;
