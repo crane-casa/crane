@@ -7,12 +7,11 @@
 //! - a percentage resolves against the SVG viewport of the length's
 //!   associated element - the nearest svg ancestor's viewBox size when it
 //!   has a valid viewBox, else that svg element's width and height, each
-//!   resolved as a length itself (coords.html 8.9 "Units"): exact whenever
-//!   the sizes are given in absolute units. THE APPROXIMATION (GitHub #1710): an
-//!   outermost svg element sized by a percentage or auto is sized by CSS layout,
-//!   which is not asked here; it is taken as the initial containing block, the
-//!   viewport the document's media queries see (Blink reads the laid-out
-//!   box: SVGLengthContext::ViewportSize via the LayoutSVGRoot);
+//!   resolved as a length itself (coords.html 8.9 "Units"). An outermost svg
+//!   element's is its content box, as large as the page has laid it out, when a
+//!   script asks (`Context.by_script`; GitHub #1710). THE APPROXIMATION: for
+//!   anybody else, who may be the layout, one that is sized by a percentage or
+//!   auto is as large as the initial containing block;
 //! - em and rem read the computed font-size of the element and of the root
 //!   element (dom.style's computed style); ex, ch, cap and ic, which need
 //!   font metrics Crane's style system does not give, take CSS Values 4's
@@ -32,6 +31,8 @@ const values = @import("svg_values.zig");
 const element_data = @import("element_data.zig");
 const style_engine = @import("style/engine.zig");
 const style_hooks = @import("style/hooks.zig");
+const platform = @import("platform");
+const Longhand = @import("css").properties.Longhand;
 
 pub const Length = values.Length;
 pub const LengthUnit = values.LengthUnit;
@@ -44,6 +45,8 @@ pub const Direction = enum { horizontal, vertical, other };
 pub const Context = struct {
     element: ?*runtime.Instance = null,
     direction: Direction = .other,
+    /// A script asks: the page may be laid out for the answer.
+    by_script: bool = false,
 };
 
 /// The directionality of a length or length-list attribute named
@@ -111,30 +114,67 @@ fn initialContainingBlock(element: *runtime.Instance) ?[2]f64 {
 
 /// The width and height of the SVG viewport `svg` establishes for its
 /// content: its viewBox's size, else its own width and height.
-fn viewportSizeOf(svg: *runtime.Instance, depth: u8) ?[2]f64 {
+fn viewportSizeOf(svg: *runtime.Instance, by_script: bool, depth: u8) ?[2]f64 {
     if (attribute(svg, "viewBox")) |text| {
         if (values.parseViewBox(text)) |box| return .{ box.width, box.height };
     }
-    return boxSizeOf(svg, depth);
+    return boxSizeOf(svg, by_script, depth);
+}
+
+/// How large the content box of `svg`, an outermost svg element, is, in its own
+/// pixels; null where the page has no box of it.
+///
+/// Where its attributes say so many pixels and its style says the same, and
+/// nothing that holds it to another size, it is as large as that, and the page is
+/// not laid out for it.
+fn laidOutSizeOf(svg: *runtime.Instance) ?[2]f64 {
+    const said = saidSizeOf(svg);
+    if (said) |size| if (isAsSaid(svg, size)) return size;
+    const box = @import("html").layout_reads.contentBox(svg) orelse return said;
+    const zoom = @import("zoom.zig").used(svg);
+    return .{ box.content.width / zoom, box.content.height / zoom };
+}
+
+/// The `width` and the `height` of `svg` where both are so many pixels.
+fn saidSizeOf(svg: *runtime.Instance) ?[2]f64 {
+    var size: [2]f64 = undefined;
+    for ([_][]const u8{ "width", "height" }, &size) |name, *side| {
+        const parsed = values.parseLength(attribute(svg, name) orelse return null) orelse return null;
+        side.* = @as(f64, parsed.value) * (parsed.unit.absolutePixels() orelse return null);
+    }
+    return size;
+}
+
+fn isAsSaid(svg: *runtime.Instance, size: [2]f64) bool {
+    const held = (style_engine.computedStyle(svg, null) catch return false) orelse return false;
+    defer held.release();
+    const style = held.style;
+    for ([_]Longhand{ .width, .height }, size) |side, said| {
+        const own = style.get(side);
+        if (own != .length or @abs(own.length.value - said) > 0.01) return false;
+    }
+    // (Within its own limits, and without a border and paddings that its width may have in it.)
+    return style.keyword(.box_sizing) != .border_box and style.get(.max_width) == .keyword and style.get(.max_height) == .keyword and style.get(.min_width) == .keyword and style.get(.min_height) == .keyword;
 }
 
 /// `svg`'s own width and height: its width and height attributes ("100%"
 /// when absent: their initial value is auto, which is 100% for an svg
 /// element), a percentage resolved against the viewport `svg` is in.
-fn boxSizeOf(svg: *runtime.Instance, depth: u8) ?[2]f64 {
+fn boxSizeOf(svg: *runtime.Instance, by_script: bool, depth: u8) ?[2]f64 {
     if (depth > 32) return null;
+    if (by_script and platform.capabilities.layout != .unsupported and isOutermostSvg(svg)) return laidOutSizeOf(svg);
     var size: [2]f64 = undefined;
     for ([_][]const u8{ "width", "height" }, 0..) |name, i| {
         const parsed: Length = if (attribute(svg, name)) |text| values.parseLength(text) orelse .{ .value = 100, .unit = .percentage } else .{ .value = 100, .unit = .percentage };
         if (parsed.unit != .percentage) {
-            size[i] = pixels(parsed, .{ .element = svg, .direction = if (i == 0) .horizontal else .vertical }, depth + 1) orelse return null;
+            size[i] = pixels(parsed, .{ .element = svg, .direction = if (i == 0) .horizontal else .vertical, .by_script = by_script }, depth + 1) orelse return null;
             continue;
         }
         // A percentage: of the viewport the svg element itself is in - its
         // svg ancestor's, or for the outermost one the initial containing
         // block (THE APPROXIMATION, ruling svgtyped1-4).
         const outer: [2]f64 = if (viewportElement(svg)) |parent|
-            viewportSizeOf(parent, depth + 1) orelse return null
+            viewportSizeOf(parent, by_script, depth + 1) orelse return null
         else
             initialContainingBlock(svg) orelse return null;
         size[i] = outer[i] * parsed.value / 100;
@@ -145,8 +185,13 @@ fn boxSizeOf(svg: *runtime.Instance, depth: u8) ?[2]f64 {
 /// 4.5.2 value getter step 3: the basis a percentage resolves against.
 fn viewportBasis(ctx: Context, depth: u8) ?f64 {
     const element = ctx.element orelse return 100;
-    const svg = viewportElement(element) orelse return null;
-    const size = viewportSizeOf(svg, depth) orelse return null;
+    const size = if (viewportElement(element)) |svg|
+        viewportSizeOf(svg, ctx.by_script, depth) orelse return null
+    else if (ctx.by_script and isSvgElement(element, "svg"))
+        // (No SVG viewport is around it: in Chrome 160 and Firefox 162 it is its own, and so is the text's "the associated element's SVG viewport".)
+        boxSizeOf(element, true, depth) orelse return null
+    else
+        return null;
     return switch (ctx.direction) {
         .horizontal => size[0],
         .vertical => size[1],
