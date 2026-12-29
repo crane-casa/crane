@@ -8063,7 +8063,9 @@ pub fn build(b: *std.Build) void {
     build_cost_run.setCwd(b.path("."));
     build_cost_run.addPassthruArgs();
     b.step("build-cost", "Run a build and say how much memory all of its processes held at once and what it took; fails at 12 GB (-- [--build=<name>] [--limit=<bytes>] [--history=<file>] [--against=<file>] -- zig build <step> -j2)").dependOn(&build_cost_run.step);
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null).step);
+    const build_cost_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null);
+    test_step.dependOn(&build_cost_tests.step);
+    b.step("build-cost-test", "Run tools/build_cost.zig's own tests").dependOn(&build_cost_tests.step);
 
     // ========================================================================
     // A Debug program through LLVM in parts

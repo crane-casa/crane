@@ -612,6 +612,32 @@ test "a build's processes: the memory of two grandchildren at one moment is one 
     try testing.expectEqual(most, watch.memory);
 }
 
+test "what the test launcher starts is not the build's: the limit is for the compiler, the linker and the C files (GitHub #2160)" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The same program under the launcher's name.
+    const launcher = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/test_launcher", .{&tmp.sub_path});
+    try Io.Dir.cwd().copyFile(fixture.path, Io.Dir.cwd(), launcher, testing.io, .{});
+    const each = 64 << 20;
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ fixture.path, "beside", std.fmt.comptimePrint("{d}", .{each}), launcher }, .stdin = .pipe, .stdout = .pipe });
+    var watch: Watch = .{ .arena = arena, .io = testing.io, .root = child.id.? };
+    var said: [1]u8 = undefined;
+    const got = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
+    const looked = watch.look();
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    try testing.expectEqual(@as(usize, 1), got);
+    try looked;
+    // One of three holds its memory for the build, and two for the tests.
+    try testing.expectEqual(@as(usize, 5), watch.processes.items.len);
+    try testing.expect(watch.memory >= each and watch.memory < 2 * each);
+}
+
 test "of a process its name is kept, and not its arguments" {
     if (!proc.supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
