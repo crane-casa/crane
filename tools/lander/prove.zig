@@ -25,9 +25,9 @@
 
 const std = @import("std");
 const change_times = @import("change_times");
-const written = @import("written");
-const cost_rows = @import("cost_rows");
+const cost_rows = @import("ab_dirs").cost_rows;
 const jobs_ = @import("jobs.zig");
+const reaches = @import("reaches.zig");
 const results = @import("results.zig");
 const settings_ = @import("settings.zig");
 const Io = std.Io;
@@ -46,41 +46,9 @@ pub const Options = struct {
 
 // What a change needs, from its files alone.
 
-const reaches = @embedFile("reaches.txt");
-
-/// The directories below tests/ that `path` asks for, by the first line of `table` that it matches.
-fn testsOf(arena: Allocator, table: []const u8, path: []const u8) ![]const []const u8 {
-    var lines = std.mem.tokenizeScalar(u8, table, '\n');
-    while (lines.next()) |line| {
-        if (line[0] == '#') continue;
-        const pattern, const names = std.mem.cutScalar(u8, line, '\t') orelse continue;
-        if (!cost_rows.globMatch(pattern, path)) continue;
-        if (std.mem.eql(u8, names, "-")) return &.{};
-        var out: std.ArrayList([]const u8) = .empty;
-        if (std.mem.eql(u8, names, "=")) {
-            var parts = std.mem.splitScalar(u8, path, '/');
-            _ = parts.next();
-            try out.append(arena, parts.next() orelse return &.{});
-            return out.items;
-        }
-        var each = std.mem.splitScalar(u8, names, ',');
-        while (each.next()) |name| try out.append(arena, name);
-        return out.items;
-    }
-    return &.{};
-}
-
-/// Text that no program reads.
-fn isDocument(path: []const u8) bool {
-    if (std.mem.startsWith(u8, path, "docs/")) return true;
-    if (!std.mem.endsWith(u8, path, ".md")) return false;
-    for ([_][]const u8{ "specs/", "src/", "tests/wpt" }) |dir| if (std.mem.startsWith(u8, path, dir)) return false;
-    return true;
-}
-
 /// Whether a change of `path` can be seen to fail first, by the lines of tools/merge_gate_red_paths.txt.
 fn needsRed(table: []const u8, path: []const u8) bool {
-    if (isDocument(path) or std.mem.endsWith(u8, path, "_test.zig")) return false;
+    if (reaches.isDocument(path) or std.mem.endsWith(u8, path, "_test.zig")) return false;
     var needs = false;
     var lines = std.mem.tokenizeScalar(u8, table, '\n');
     while (lines.next()) |line| {
@@ -91,13 +59,6 @@ fn needsRed(table: []const u8, path: []const u8) bool {
         } else if (cost_rows.globMatch(pattern[0], path)) needs = true;
     }
     return needs;
-}
-
-/// A file whose tests are repeated when it is new or changed. The launcher cannot repeat its own.
-fn mayHoldTests(path: []const u8) bool {
-    if (std.mem.startsWith(u8, path, "tests/wpt/") or std.mem.startsWith(u8, path, "tools/test_launcher/") or !std.mem.endsWith(u8, path, ".zig")) return false;
-    return std.mem.startsWith(u8, path, "tools/") or std.mem.startsWith(u8, path, "tests/wpt_runner/") or
-        (std.mem.startsWith(u8, path, "tests/") and std.mem.endsWith(u8, path, "_test.zig"));
 }
 
 pub const Change = struct {
@@ -122,7 +83,7 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     var out: std.ArrayList(Check) = .empty;
     var directories: std.ArrayList([]const u8) = .empty;
     for (change.also) |d| try addOnce(arena, &directories, d);
-    for (change.paths) |p| for (try testsOf(arena, reaches, p)) |d| try addOnce(arena, &directories, d);
+    for (change.paths) |p| for (try reaches.testsOf(arena, p)) |d| try addOnce(arena, &directories, d);
     for (directories.items) |d| try out.append(arena, .{
         .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
         .kind = .directory,
@@ -130,7 +91,7 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         .command = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -j4 --summary line", .{d}),
     });
     const only_documents = for (change.paths) |p| {
-        if (!isDocument(p)) break false;
+        if (!reaches.isDocument(p)) break false;
     } else true;
     try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents) "zig build lints -j4 --summary line" else "zig build crane-check lints -j4 --summary line" });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s} -j4 --summary line", .{try std.mem.join(arena, ",", change.tests)}) });
@@ -208,8 +169,7 @@ const Run = struct {
     }
 
     fn titles(self: *const Run, commit: []const u8, path: []const u8) ![]const []const u8 {
-        const text = (try self.git.run(self.arena, &.{ "show", try std.fmt.allocPrint(self.arena, "{s}:{s}", .{ commit, path }) })) orelse return &.{};
-        return (try written.titlesOf(self.arena, text)).keys();
+        return reaches.titlesOf(self.arena, self.git, commit, path);
     }
 
     fn lines(self: *const Run, argv: []const []const u8) ![]const []const u8 {
@@ -225,6 +185,8 @@ const Asked = struct {
     check: Check,
     ask: Ask,
     tries: u8 = 0,
+    /// Where it was tried.
+    places: std.ArrayList([]const u8) = .empty,
     exit: ?u8 = null,
     log: []const u8 = "",
 };
@@ -275,6 +237,7 @@ fn start(r: *const Run, a: *Asked) !void {
     // Another tree of its own: the first one may be on the machine that is closed.
     if (a.tries > 0) a.ask.place = try std.fmt.allocPrint(r.arena, "{s}{c}", .{ a.ask.place, 'a' + a.tries });
     a.tries += 1;
+    try a.places.append(r.arena, a.ask.place);
     try r.jobs.start(r.arena, a.ask);
 }
 
@@ -288,7 +251,8 @@ fn checkout(r: *const Run, name: []const u8, commit: []const u8) ![]const u8 {
     return path;
 }
 
-pub fn prove(r: *const Run, options: Options, now: i64) !u8 {
+/// `at`: when the change is handed in; null: the clock, once every job has ended.
+pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const arena = r.arena;
     const git = r.git;
     const root = (try git.run(arena, &.{ "rev-parse", "--show-toplevel" })) orelse return refuse(r, "this is no checkout", .{});
@@ -304,7 +268,7 @@ pub fn prove(r: *const Run, options: Options, now: i64) !u8 {
     var change: Change = .{ .paths = try r.lines(&.{ "diff", "--name-only", "--no-renames", base, tip }), .also = options.tests };
     var tests: std.ArrayList([]const u8) = .empty;
     var titles: std.ArrayList([]const u8) = .empty;
-    for (change.paths) |p| if (mayHoldTests(p)) {
+    for (change.paths) |p| if (reaches.mayHoldTests(p)) {
         const of = try r.titles(tip, p);
         if (of.len == 0) continue;
         try tests.append(arena, p);
@@ -323,7 +287,7 @@ pub fn prove(r: *const Run, options: Options, now: i64) !u8 {
         if (std.mem.eql(u8, red.?, tip) or !try git.isAncestor(arena, red.?, tip)) return refuse(r, "--red={s} is not a commit before this one", .{rev});
         var red_tests: std.ArrayList([]const u8) = .empty;
         for (try r.lines(&.{ "diff", "--name-only", "--no-renames", "--diff-filter=AMR", base, red.? })) |p| {
-            if (mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
+            if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
         if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, r.settings.main });
@@ -340,9 +304,10 @@ pub fn prove(r: *const Run, options: Options, now: i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
-    const here = try checkout(r, place, tip);
+    // For each commit its own: another command may be under way for the same tree.
+    const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
-    const there = if (red) |commit| try checkout(r, try std.fmt.allocPrint(arena, "{s}-red", .{place}), commit) else here;
+    const there = if (red) |commit| try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, commit[0..9] }), commit) else here;
     defer if (red != null) {
         _ = git.run(arena, &.{ "worktree", "remove", "--force", there }) catch {};
     };
@@ -352,7 +317,7 @@ pub fn prove(r: *const Run, options: Options, now: i64) !u8 {
             .name = c.name,
             .commit = if (at_red) red.? else tip,
             .checkout = if (at_red) there else here,
-            .place = try std.fmt.allocPrint(arena, "{s}-p{d}", .{ place, n }),
+            .place = try placeOf(arena, place, n),
             .command = c.command,
         } };
     }
@@ -412,9 +377,23 @@ pub fn prove(r: *const Run, options: Options, now: i64) !u8 {
         try r.say("lander: {s} {s}: {d} jobs passed; with --message=<file> it is handed in", .{ change_name, tip[0..9], asked.len });
         return 0;
     };
-    try handIn(r, change_name, branch, tip, file, options, asked, turned_names, now);
+    try handIn(r, change_name, branch, tip, file, options, asked, turned_names, at orelse Io.Clock.real.now(r.io).toSeconds());
+    if (r.settings.drop.len > 0) {
+        var places: std.ArrayList([]const u8) = .empty;
+        // An earlier call of the same change may have been the one that started them.
+        for (asked, 1..) |*a, n| {
+            try addOnce(arena, &places, try placeOf(arena, place, n));
+            for (a.places.items) |p| try addOnce(arena, &places, p);
+        }
+        // What passed is kept in the logs. A tree that is not taken away is no fault of the change's.
+        _ = std.process.run(arena, r.io, .{ .argv = try settings_.spread(arena, r.settings.drop, "{places}", places.items) }) catch {};
+    }
     try r.say("lander: {s} {s} is handed in: {d} jobs passed, {d} tests repeated{s}", .{ change_name, tip[0..9], asked.len, passed.len, if (red != null) try std.fmt.allocPrint(arena, ", {d} seen to fail at {s}", .{ turned_names.len, red.?[0..9] }) else "" });
     return 0;
+}
+
+fn placeOf(arena: Allocator, of: []const u8, n: usize) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}-p{d}", .{ of, n });
 }
 
 /// What whoever lands a change is told of it.
@@ -428,7 +407,18 @@ pub const Paper = struct {
     red: ?struct { commit: []const u8, log: []const u8, tests: []const []const u8 } = null,
     no_red: ?[]const u8 = null,
     logs: []const []const u8 = &.{},
+    /// It takes another change out of main again.
+    takes_out: bool = false,
 };
+
+/// The change's paper, and its branch, by which whoever lands it finds it.
+pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings, paper: Paper) !void {
+    try Io.Dir.cwd().createDirPath(io, settings.ready);
+    // The paper first: whoever sees the branch finds it.
+    const text = try std.json.Stringify.valueAlloc(arena, paper, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{s}.json", .{ settings.ready, paper.change }), .data = text });
+    if ((try git.run(arena, &.{ "update-ref", "-m", "lander: handed in", try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{paper.change}), paper.commit })) == null) return error.ReadyNotMoved;
+}
 
 fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, asked: []const Asked, tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
@@ -456,11 +446,7 @@ fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8
     if (green) |at| try times.append(arena, .{ .change = change, .commit = tip, .event = .green, .at = at, .from = "the last job" });
     try times.append(arena, .{ .change = change, .commit = tip, .event = .@"handed-in", .at = now });
 
-    try Io.Dir.cwd().createDirPath(r.io, r.settings.ready);
-    // The paper first: whoever sees the branch finds it.
-    const text = try std.json.Stringify.valueAlloc(arena, paper, .{ .whitespace = .indent_2, .emit_null_optional_fields = false });
-    try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{s}.json", .{ r.settings.ready, change }), .data = text });
-    if ((try r.git.run(arena, &.{ "update-ref", "-m", "lander: handed in", try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{change}), tip })) == null) return error.ReadyNotMoved;
+    try writePaper(arena, r.io, r.git, r.settings, paper);
     _ = try change_times.append(arena, r.io, r.settings.events, times.items);
 }
 
@@ -499,32 +485,9 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("check", try listOf(arena, text));
     try testing.expectEqualStrings("zig build lints -j4 --summary line", text[0].command);
     // What the build reads is more than a document.
-    try testing.expect(!isDocument("src/devtools/README.md"));
+    try testing.expect(!reaches.isDocument("src/devtools/README.md"));
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
-}
-
-test "every directory of tests that reaches.txt names is one that the build knows" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const text = try Io.Dir.cwd().readFileAlloc(testing.io, "build.zig", arena, .unlimited);
-    const from = std.mem.find(u8, text, "const valid_specs = [_]").?;
-    const known = text[from..std.mem.findPos(u8, text, from, "};").?];
-    for ([_][]const u8{ "src", "tests" }) |top| {
-        var dir = try Io.Dir.cwd().openDir(testing.io, top, .{ .iterate = true });
-        defer dir.close(testing.io);
-        var each = dir.iterate();
-        while (try each.next(testing.io)) |entry| if (entry.kind == .directory) {
-            for (try testsOf(arena, reaches, try std.fmt.allocPrint(arena, "{s}/{s}/x.zig", .{ top, entry.name }))) |d| {
-                // The engine's own directory is its build file's to name.
-                if (std.mem.eql(u8, d, "v8")) continue;
-                if (std.mem.find(u8, known, try std.fmt.allocPrint(arena, "\"{s}\"", .{d})) != null) continue;
-                std.debug.print("{s}/{s}: -Dspec={s} is not known to the build\n", .{ top, entry.name, d });
-                return error.UnknownDirectory;
-            }
-        };
-    }
 }
 
 test "code needs a failing test; documents, tests and data do not" {
@@ -574,6 +537,7 @@ const Lane = struct {
                 .checkouts = try std.fmt.allocPrint(arena, "{s}/../{s}-out/checkouts", .{ here, sub_path }),
                 .job = &.{},
                 .message_check = &.{ "test", "-s", "{file}" },
+                .drop = try arena.dupe([]const u8, &.{ "sh", "-c", try std.fmt.allocPrint(arena, "echo \"$@\" >> {s}/../{s}-out/dropped", .{ here, sub_path }), "sh", "{places}" }),
             },
             .text = .init(arena),
         };
@@ -676,7 +640,9 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
         try testing.expectEqualStrings("x", e.change);
         try testing.expectEqualStrings(lane.tip, e.commit);
     }
-    // The checkouts that it made are gone.
+    // The checkouts that it made are gone, and the jobs' trees on the other machines.
+    const dropped = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/dropped", .{std.fs.path.dirname(lane.settings.events).?}), arena, .unlimited);
+    try testing.expectEqual(4, std.mem.count(u8, dropped, "-p"));
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
 }
 

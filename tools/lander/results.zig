@@ -29,6 +29,10 @@ pub const Kind = enum {
     @"test",
     /// Another program of the build failed: a lint, a check, a linker.
     step,
+    /// A file of the web tests has lost something that it had (`lander: web <file>`).
+    web,
+    /// A row of the performance suite is over its bar (`lander: row <workload> <measure>`).
+    row,
     /// The job ended with a fault that no block of its log explains.
     unexplained,
 };
@@ -43,17 +47,63 @@ pub const Failure = struct {
     lines: []const []const u8,
 };
 
+/// A step with several failing tests as one failure for each, with what that test said.
+pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
+    if (failure.kind != .@"test" or failure.names.len < 2) return arena.dupe(Failure, &.{failure});
+    const out = try arena.alloc(Failure, failure.names.len);
+    for (failure.names, out) |*name, *one| {
+        var from: usize = failure.lines.len;
+        var to: usize = failure.lines.len;
+        for (failure.lines, 0..) |line, i| if (failingTest(line)) |n| {
+            if (std.mem.eql(u8, n, name.*)) {
+                from = @min(from, i);
+            } else if (i > from and to == failure.lines.len) to = i;
+        };
+        one.* = .{ .kind = .@"test", .step = failure.step, .names = name[0..1], .lines = failure.lines[from..to] };
+    }
+    return out;
+}
+
+/// Whether a test ended its process or left memory behind. Such a fault is never one of
+/// the machine's, however seldom it comes.
+pub fn isNeverChance(failure: Failure) bool {
+    for (failure.lines) |line| for ([_][]const u8{ "(first run: crash", "(first run: leak", "(first run: race" }) |word| {
+        if (std.mem.find(u8, line, word) != null) return true;
+    } else if (std.mem.find(u8, line, "  first failure: ") != null) {
+        for ([_][]const u8{ ": crash", ": leak", ": race" }) |end| if (std.mem.endsWith(u8, line, end)) return true;
+    };
+    return false;
+}
+
+/// How many tests ran and passed, in all programs of the log.
+pub fn passedCount(log: []const u8) usize {
+    var n: usize = 0;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| if (std.mem.startsWith(u8, line, "test_launcher: ")) {
+        const at = std.mem.find(u8, line, ": PASS ") orelse continue;
+        var words = std.mem.tokenizeScalar(u8, line[at + ": PASS ".len ..], ' ');
+        n += std.fmt.parseInt(usize, words.next() orelse continue, 10) catch continue;
+    };
+    return n;
+}
+
 /// A failing test says no more than this, and a step.
 const lines_of_a_test = 14;
 const lines_of_a_step = 24;
 
 pub fn failures(arena: Allocator, log: []const u8, exit: ?u8) ![]const Failure {
+    // What says that it passed has passed, whatever its programs wrote.
+    if (exit == 0) return &.{};
     var out: std.ArrayList(Failure) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     var block: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, log, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
+        if (programSaid(line)) |f| {
+            try out.append(arena, .{ .kind = f[0], .step = @tagName(f[0]), .names = try arena.dupe([]const u8, &.{f[1]}), .lines = try arena.dupe([]const u8, &.{line}) });
+            continue;
+        }
         const ends = std.mem.startsWith(u8, line, "failed command:") or std.mem.startsWith(u8, line, "Build Summary:");
         if (!ends) {
             if (!std.mem.startsWith(u8, line, "crane-remote:")) try block.append(arena, line);
@@ -66,8 +116,17 @@ pub fn failures(arena: Allocator, log: []const u8, exit: ?u8) ![]const Failure {
         }
         block.clearRetainingCapacity();
     }
-    if (out.items.len == 0 and exit != 0) try out.append(arena, try unexplained(arena, log));
+    if (out.items.len == 0) try out.append(arena, try unexplained(arena, log));
     return out.items;
+}
+
+/// What one of the integrator's programs found: "lander: web <file> ...", "lander: row <workload> <measure> ...".
+fn programSaid(line: []const u8) ?struct { Kind, []const u8 } {
+    const rest = std.mem.cutPrefix(u8, line, "lander: ") orelse return null;
+    const word, const behind = std.mem.cutScalar(u8, rest, ' ') orelse return null;
+    const kind: Kind = if (std.mem.eql(u8, word, "web")) .web else if (std.mem.eql(u8, word, "row")) .row else return null;
+    const name = behind[0 .. std.mem.findScalar(u8, behind, ' ') orelse behind.len];
+    return if (name.len > 0) .{ kind, name } else null;
 }
 
 /// A job that failed, and whose log has no block that says so: only a part of it was
@@ -106,10 +165,11 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
     } else return null;
     var leaf = branch;
     while (leaf + 1 < block.len and std.mem.startsWith(u8, std.mem.trimStart(u8, block[leaf + 1], " |"), "+- ")) leaf += 1;
-    const said = std.mem.trimStart(u8, block[leaf], " |+-");
-    const compiling = endsWithCount(said, " errors");
-    const failing = compiling or std.mem.endsWith(u8, said, " failure") or std.mem.find(u8, said, " fail") != null or
-        std.mem.find(u8, said, " crash") != null or std.mem.find(u8, said, " timeout") != null or std.mem.find(u8, said, " leak") != null;
+    const words = std.mem.trimStart(u8, block[leaf], " |+-");
+    const compiling = endsWithCount(words, " errors");
+    const failing = compiling or std.mem.endsWith(u8, words, " failure") or for ([_][]const u8{ " fail", " crash", " timeout", " leak" }) |what| {
+        if (hasCount(words, what)) break true;
+    } else false;
     if (!failing) return null;
 
     const before = block[0 .. branch - @min(branch, 1)];
@@ -122,7 +182,7 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
             if (fileOfError(line)) |file| try addOnce(arena, &names, file);
             if (kept.items.len < lines_of_a_step) try kept.append(arena, line);
         }
-        return .{ .kind = .compile, .step = said, .names = names.items, .lines = kept.items };
+        return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
     }
     var of_test: ?usize = null;
     for ([_][]const []const u8{ before, after }) |part| for (part) |line| {
@@ -137,18 +197,25 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
             of_test = n + 1;
         }
     };
-    if (names.items.len > 0) return .{ .kind = .@"test", .step = said, .names = names.items, .lines = kept.items };
+    if (names.items.len > 0) return .{ .kind = .@"test", .step = words, .names = names.items, .lines = kept.items };
     // A lint's words stand before its place in the build, behind those of other lints that found nothing.
     const from = before.len - @min(before.len, lines_of_a_step);
     for (before[from..]) |line| if (line.len > 0 and !isQuietLint(line)) try kept.append(arena, line);
     for (after) |line| if (line.len > 0 and kept.items.len < 2 * lines_of_a_step) try kept.append(arena, line);
-    return .{ .kind = .step, .step = said, .lines = kept.items };
+    return .{ .kind = .step, .step = words, .lines = kept.items };
 }
 
 /// "compile test debug native 3 errors".
 fn endsWithCount(said: []const u8, what: []const u8) bool {
     if (!std.mem.endsWith(u8, said, what)) return false;
     return said.len > what.len and std.ascii.isDigit(said[said.len - what.len - 1]);
+}
+
+/// "test tests-dom 3 pass, 1 crash (4 total)": a number stands before the word, and it may be a part of a name.
+fn hasCount(words: []const u8, what: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.findPos(u8, words, from, what)) |at| : (from = at + 1) if (at > 0 and std.ascii.isDigit(words[at - 1])) return true;
+    return false;
 }
 
 /// "error: '<name>' failed:" and "VERIFY FAIL <name>: batched 9/10 in one process, alone 5/5".
@@ -265,6 +332,28 @@ test "a failing test: its name, what it said, and nothing of the tests that pass
     try testing.expect(std.mem.endsWith(u8, found[0].lines[2], "waiting for a transfer"));
 }
 
+test "a step whose name has a word for a failure in it has not failed" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const log =
+        \\test
+        \\+- test crashtest-execution stderr
+        \\test_launcher: crashtest-execution: seed 0xed76, batch 10: PASS 28 SKIP 0 FAIL 0; wall 2.5 s
+        \\failed command: cd . && /c/o/3e8/test_launcher
+        \\
+        \\test
+        \\+- test tests-dom 3 pass, 1 crash (4 total)
+        \\error: 'a_test.test.b' failed:
+        \\failed command: x
+        \\
+    ;
+    const found = try failures(arena, log, 1);
+    try testing.expectEqual(1, found.len);
+    try testing.expectEqualStrings("test tests-dom 3 pass, 1 crash (4 total)", found[0].step);
+    try testing.expectEqual(0, (try failures(arena, log, 0)).len);
+}
+
 test "a repeated test: the one that failed, with its counts" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -287,6 +376,35 @@ test "a repeated test: the one that failed, with its counts" {
     try expectNames(&.{"wrap1_test.test.the pool gives its memory back"}, found[0].names);
     try expectNames(&.{ "VERIFY FAIL wrap1_test.test.the pool gives its memory back: batched 9/10 in one process, alone 5/5", "       first bad run: fail, 3 allocations left" }, found[0].lines);
     try expectNames(&.{ "wrap1_test.test.a cache", "wrap1_test.test.a pool: of records" }, try verified(arena, log));
+}
+
+test "several failing tests of one step, each with its own words, and which of them is never chance" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const log =
+        \\test
+        \\+- test tests-dom 3 pass, 1 fail, 1 crash (5 total)
+        \\test_launcher: tests-dom: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 2; wall 1 s
+        \\error: 'a_test.test.one' failed:
+        \\       FAIL a_test.test.one (first run: fail, batch 0 position 0, seed 0x1; alone: pass pass)
+        \\       expected 1
+        \\error: 'b_test.test.two' failed:
+        \\       FAIL b_test.test.two (first run: crash, batch 0 position 0, seed 0x1; alone: pass pass)
+        \\failed command: x
+        \\
+    ;
+    const found = try failures(arena, log, 1);
+    try testing.expectEqual(1, found.len);
+    const each = try apart(arena, found[0]);
+    try testing.expectEqual(2, each.len);
+    try expectNames(&.{"a_test.test.one"}, each[0].names);
+    try testing.expectEqual(3, each[0].lines.len);
+    try testing.expectEqual(2, each[1].lines.len);
+    try testing.expect(!isNeverChance(each[0]));
+    try testing.expect(isNeverChance(each[1]));
+    try testing.expect(isNeverChance(.{ .kind = .@"test", .step = "", .lines = &.{"  first failure: alone run 5: leak"} }));
+    try testing.expectEqual(3, passedCount(log));
 }
 
 test "a file that does not compile is one failure, however many programs have it" {
@@ -337,6 +455,18 @@ test "a lint that failed says what it found, without the others that found nothi
     try testing.expectEqualStrings("run exe lint_inline failure", found[0].step);
     try testing.expectEqual(3, found[0].lines.len);
     try testing.expect(std.mem.startsWith(u8, found[0].lines[0], "src/platform/kit/html_layout/block.zig: 7"));
+}
+
+test "what the integrator's own programs found, a line for each" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const found = try failures(arena_state.allocator(), "x\nlander: web fetch/api/a.any.js 244 passed, now 243\nlander: row url.parse instructions 1.041\nlander: weather\n", 1);
+    try testing.expectEqual(2, found.len);
+    try testing.expectEqual(.web, found[0].kind);
+    try expectNames(&.{"fetch/api/a.any.js"}, found[0].names);
+    try testing.expectEqual(.row, found[1].kind);
+    try expectNames(&.{"url.parse"}, found[1].names);
+    try expectNames(&.{"lander: row url.parse instructions 1.041"}, found[1].lines);
 }
 
 test "a job that ended without a word of its build shows its last lines, and a green one nothing" {

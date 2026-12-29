@@ -31,7 +31,7 @@
 //! Exit status: 0; 1 when a log does not say what it is given for; 2 for a usage error.
 
 const std = @import("std");
-const common = @import("window_common.zig");
+pub const common = @import("window_common.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -330,7 +330,7 @@ fn nameLanded(records: []const Record, commit: []const u8) ?[]const u8 {
 }
 
 /// "Merge lane/x 849ff474 (Fixes #1): ..." and "Merge branch 'lane/x'" -> "lane/x".
-fn mergedBranch(subject: []const u8) ?[]const u8 {
+pub fn mergedBranch(subject: []const u8) ?[]const u8 {
     var words = std.mem.tokenizeAny(u8, subject, " ':");
     if (!std.mem.eql(u8, words.next() orelse return null, "Merge")) return null;
     const first = words.next() orelse return null;
@@ -1094,6 +1094,7 @@ pub const Repository = struct {
 
     pub fn init(arena: Allocator, sub_path: []const u8) !Repository {
         const r: Repository = .{ .arena = arena, .git = .{ .io = testing.io, .dir = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{sub_path}) } };
+        try Io.Dir.cwd().createDirPath(testing.io, r.git.dir);
         try r.do(&.{ "init", "-q", "-b", "main" });
         for ([_][2][]const u8{ .{ "user.name", "x" }, .{ "user.email", "x@example.com" }, .{ "commit.gpgsign", "false" }, .{ "core.logAllRefUpdates", "true" }, .{ "core.hooksPath", "none" } }) |c| try r.do(&.{ "config", c[0], c[1] });
         _ = try r.commit("the first", 1700000000);
