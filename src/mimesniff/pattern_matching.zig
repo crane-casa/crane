@@ -911,7 +911,7 @@ pub fn matchFontTypePattern(input: []const u8) ?MimeType {
 pub const ARCHIVE_PATTERNS = [_]Pattern{
     // GZIP: 1F 8B 08
     .{
-        .pattern = &[_]u8{ 0x1F, 0x8B, 0x09 },
+        .pattern = &[_]u8{ 0x1F, 0x8B, 0x08 },
         .mask = &[_]u8{ 0xFF, 0xFF, 0xFF },
         .ignored = &[_]u8{},
         .mime_type = &mime_constants.APPLICATION_GZIP,
