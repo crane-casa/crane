@@ -173,3 +173,31 @@ globalThis.columnsTurned = () => {
   c.remove();
   return out.join('\n');
 };
+// Rows of columns, one below the other (`column-height`, `column-wrap`: CSS Multi-column Layout 2 4.2, 4.4), as a script changes what makes them.
+globalThis.columnsBelow = () => {
+  const out = [];
+  const c = document.createElement('div');
+  c.style.cssText = 'width: 200px; columns: 2 / 50px; column-gap: 0; font: 10px/20px monospace; position: relative';
+  c.innerHTML = '<p t=a style="margin: 0; height: 50px"></p><p t=b style="margin: 0; height: 50px"></p><p t=d style="margin: 0; height: 50px"></p>';
+  document.body.appendChild(c);
+  const d = c.lastChild;
+  const say = what => {
+    const from = c.getBoundingClientRect();
+    const at = document.elementFromPoint(from.left + 105, from.top + 65);
+    out.push(what + ': ' + c.offsetHeight + ' | ' + [...d.getClientRects()].map(r => [r.left - from.left, r.top - from.top, r.width, r.height].join(',')).join(' + ') + ' | ' + (c.contains(at) ? at.getAttribute('t') : 'none') + ' | ' + getComputedStyle(c).columnWrap);
+  };
+  say('as it comes');
+  c.style.columnWrap = 'nowrap'; say('nowrap');
+  c.style.columns = '2 / 50px'; say('columns again');
+  c.style.rowGap = '20px'; say('a gap of 20');
+  c.style.columnHeight = '30px'; say('columns of 30');
+  c.style.columnHeight = 'auto'; say('of no height');
+  c.style.height = '50px'; say('the box has one');
+  c.style.columnWrap = 'wrap'; say('wrap');
+  c.style.height = ''; c.style.columns = 'auto'; c.style.columnHeight = '60px'; say('a height alone');
+  out.push([CSS.supports('column-wrap: wrap'), CSS.supports('column-wrap', 'nowrap'), CSS.supports('column-wrap: 1'), 'columnWrap' in c.style].join(' '));
+  c.style.columns = '3 / 1em'; out.push([c.style.columns, c.style.columnWrap].join(' ; '));
+  c.style.columnWrap = 'nowrap'; out.push([c.style.columns, c.style.columnWrap].join(' ; '));
+  c.remove();
+  return out.join('\n');
+};

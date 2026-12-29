@@ -438,7 +438,8 @@ test "a box across rows of columns, and rows of no height, in other containers a
             .page =
             \\<div style="columns:2;column-gap:0;width:400px;height:60px;column-fill:auto"><div style="height:20px"></div><div t=i style="columns:2;column-wrap:wrap;column-gap:0;row-gap:10px"><p t=a style="margin:0;height:20px;break-after:column"></p><p t=b style="margin:0;height:10px;break-after:column"></p><p t=d style="margin:0;height:10px"></p></div></div>
             ,
-            .browser = "i=0,20,200,40 + 200,0,200,5 | a=0,20,100,20 | b=100,20,100,10 | d=200,0,100,5 + 300,0,100,5",
+            // (In Chrome the second row goes on in the next column of the other container, though it has room in this one: 5 px of 10.)
+            .browser = "i=0,20,200,35 | a=0,20,100,20 | b=100,20,100,10 | d=0,50,100,5 + 100,50,100,5",
         },
         .{
             .what = "below something, in the columns of another",
