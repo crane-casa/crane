@@ -8687,6 +8687,7 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     var transition_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .transitions);
     defer if (transition_block) |*b| b.deinit();
     if (animation_block == null and transition_block == null) return null;
+    @import("../work_counts.zig").add(.animated_styles);
     const restore = res.matched.items.len;
     defer res.matched.shrinkRetainingCapacity(restore);
     if (animation_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .animation } });
