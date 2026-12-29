@@ -1049,6 +1049,7 @@ pub const StopLoadingTask = struct {
             error.NoSuchTraversable => {},
             error.OutOfMemory => {},
         };
+        @import("domains/runtime.zig").arrived(side, tab);
     }
 
     fn make(side: *browser_side.BrowserSide, tab: host_bridge.TabId) ?*StopLoadingTask {

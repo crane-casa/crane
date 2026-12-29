@@ -2057,6 +2057,15 @@ pub const Browser = struct {
         return true;
     }
 
+    /// Whether the history's entry `entry` of traversable `id` (`navigationHistory`) is of another document than the one that it shows.
+    pub fn isOfAnotherDocument(self: *Browser, id: u64, entry: u64) bool {
+        const bc = self.openTraversable(id) orelse return false;
+        const history = bc.ensureHistoryEntries(&historyDocumentInfo) catch return false;
+        const its = history.entryAt(id, history.stepOfRecord(entry) orelse return false) orelse return false;
+        const shown = history.activeEntry(id) orelse return false;
+        return its.document_state != shown.document_state;
+    }
+
     /// One entry of `navigationHistory` (joint_history.NavigationEntry), its
     /// strings in the caller's allocator.
     pub const NavigationHistoryEntry = html_mod.navigation.joint_history.NavigationEntry;

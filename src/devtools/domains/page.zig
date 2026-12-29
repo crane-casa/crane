@@ -488,7 +488,12 @@ pub fn onBrowserMilestoneTold(side: *BrowserSide, milestone: *const frames.Miles
     const navigable = milestone.navigable_id;
     switch (milestone.event) {
         // A page that the back/forward cache shows again loads nothing.
-        .committed => |committed| if (committed.restored) side.loading.end(navigable),
+        .committed => |committed| {
+            if (committed.restored) side.loading.end(navigable);
+            @import("runtime.zig").arrived(side, navigable);
+        },
+        .aborted => @import("runtime.zig").arrived(side, navigable),
+        .ready_to_commit => |ready| if (ready.outcome == .no_document or ready.outcome == .download) @import("runtime.zig").arrived(side, navigable),
         // Its document's load may be over already: the interception is what
         // the navigable loads now.
         .same_document => |same| if (same.kind == .intercept) side.loading.navigables.put(side.allocator, navigable, {}) catch {},
@@ -764,13 +769,21 @@ pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P
             try s.pending.append(session.allocator, .{ .navigation_id = navigation_id, .navigable = navigable, .reply = reply });
             // That call asks the page whether it may be left: the navigation may have ended in it - its user stays, another has taken its
             // place, its frame has gone - when none of the waiting ones was it yet (GitHub #1864).
-            if (!browser.hasNavigation(navigation_id)) answerPending(session, navigation_id, .network_error, "net::ERR_ABORTED");
+            if (!browser.hasNavigation(navigation_id)) return answerPending(session, navigation_id, .network_error, "net::ERR_ABORTED");
+            if (navigable == session.tab) leaveBreakpoint(session);
         },
         .same_document => reply.ok(.{ .frameId = frame_id.slice() }),
         // Refused, or a javascript: address's (Chrome 160 answers those so whatever the script
         // does): a client must not take it for one that has gone through.
         .none => reply.ok(.{ .frameId = frame_id.slice(), .errorText = "net::ERR_ABORTED" }),
     }
+}
+
+/// The tab is on its way to another document, which its client has asked for. A script that stands at a breakpoint below this keeps nothing
+/// from coming: it goes on (GitHub #1266).
+fn leaveBreakpoint(session: *PageSession) void {
+    const browser = session.browser orelse return;
+    if (host_bridge.standsAtBreakpoint(browser, session.tab)) @import("runtime.zig").leaveBreakpoint(session.side.?, session.tab);
 }
 
 /// The navigatedWithinDocument events a Page.navigate held, after its answer.
@@ -902,6 +915,7 @@ pub fn reload(session: *PageSession, params: P.reload.Params) !P.reload.Result {
     if (s.script_on_next_load) |old| session.allocator.free(old);
     s.script_on_next_load = script;
     browser.reloadTraversableWith(session.tab, .{ .ignore_cache = params.ignoreCache orelse false }) catch return session.fail("Not attached to an active page");
+    leaveBreakpoint(session);
     return .{};
 }
 
@@ -952,7 +966,9 @@ pub fn navigateToHistoryEntry(session: *PageSession, params: P.navigateToHistory
         error.OutOfMemory => return err,
         else => return session.fail("Not attached to an active page"),
     };
-    return if (known) .{} else session.failWithCode(.invalid_params, "No entry with passed id");
+    if (!known) return session.failWithCode(.invalid_params, "No entry with passed id");
+    if (browser.isOfAnotherDocument(session.tab, entry)) leaveBreakpoint(session);
+    return .{};
 }
 
 /// Chrome's PageHandler::ResetNavigationHistory: every entry but the
