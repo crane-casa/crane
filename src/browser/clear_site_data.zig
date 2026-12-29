@@ -210,7 +210,7 @@ fn clearShared(scope: *runtime.BrowserScope, key: storage.StorageKey, of: std.En
     // TODO(Clear-Site-Data storage): the origin private file system, once
     // navigator.storage.getDirectory() is there.
     if (of.contains(.caches)) if (scope.existing(service_worker.cache.store.Storage)) |caches| {
-        if (scope.existing(@import("html").platform_state.PlatformState)) |state| if (state.browser) |browser| caches.clear(browser, serialized);
+        if (scope.existing(@import("html").platform_state.PlatformState)) |state| if (state.browser) |browser| caches.clear(browser, serialized, of.eql(.full));
     };
 }
 

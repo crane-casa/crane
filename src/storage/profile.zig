@@ -615,6 +615,33 @@ pub const Profile = struct {
         }
     }
 
+    /// The bytes of the names and the values that the store has of the area `key`. On the storage sequence, behind
+    /// the commits that were posted before; it looks at no area.
+    pub fn usage(self: *Profile, key: StorageKey) platform.StoreError!u64 {
+        const store = platform.openStore(self.browser, platform.Str.from(local_storage_store), .{ .create = false }) catch |err| switch (err) {
+            error.NotFound => return 0,
+            else => return err,
+        };
+        defer platform.closeStore(store);
+        const transaction = try platform.beginTransaction(store, .read);
+        defer platform.abortTransaction(transaction);
+        const name = (try key.keptName(self.allocator, transaction, "")) orelse return 0;
+        defer self.allocator.free(name);
+        const lower = try std.mem.concat(self.allocator, u8, &.{ name, &.{0x00} });
+        defer self.allocator.free(lower);
+        const upper = try std.mem.concat(self.allocator, u8, &.{ name, &.{0x01} });
+        defer self.allocator.free(upper);
+        const cursor = try platform.openCursor(transaction, .{ .lower = .from(lower), .has_lower = true, .upper = .from(upper), .has_upper = true, .upper_open = true }, .forward);
+        defer platform.closeCursor(cursor);
+        var total: u64 = 0;
+        while (try platform.cursorNext(cursor, self.allocator)) |record| {
+            defer self.allocator.free(record.key.slice());
+            defer self.allocator.free(record.value.slice());
+            total += record.key.slice().len - lower.len + record.value.slice().len;
+        }
+        return total;
+    }
+
     /// LocalStorageImpl::ShutDown and Flush: every area's pending batch,
     /// handed to the storage sequence now (ScheduleImmediateCommit).
     /// Browser.deinit's, before the sequence stops (profile_stores.flush:

@@ -30,6 +30,9 @@
 //!                                         its request's URL (`Place`; empty)
 //!   0x09 cache id (u64 BE)                seq (u64 BE): each 0x02 of the cache
 //!                                         before it has its 0x08
+//!   0x0A storage key                      the site's storage is to be kept for
+//!                                         good (Storage 4.5, a bucket's mode
+//!                                         "persistent"; empty)
 //!
 //! So an operation reads the entries whose request has the URL it asks for, and
 //! a body for a response that it hands out, however much the cache holds
@@ -676,20 +679,73 @@ pub const Storage = struct {
         }
     }
 
+    /// How many bytes the store has of the caches in the map of `storage_key` (Storage 6 "storage usage"): their names, and the
+    /// requests and responses as they are kept.
+    pub fn usage(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) Error!u64 {
+        self.lock();
+        defer self.unlock();
+        var txn = (try Txn.beginExisting(browser, .read, self.allocator)) orelse return 0;
+        defer txn.end();
+        const kept = (try self.keptName(&txn, storage_key)) orelse return 0;
+        const prefix = try namePrefix(self.allocator, kept);
+        defer self.allocator.free(prefix);
+        var total: u64 = 0;
+        var cursor = try txn.prefixCursor(prefix);
+        defer cursor.close();
+        while (try cursor.next(self.allocator)) |kv| {
+            defer kv.free(self.allocator);
+            if (kv.value.len < 8) return error.StoreFailed;
+            total += kv.key.len + kv.value.len;
+            const cache = std.mem.readInt(u64, kv.value[0..8], .big);
+            inline for (.{ Tag.entry, Tag.body, Tag.place, Tag.older_entry, Tag.older_place }) |tag| {
+                total += try txn.sizeOf(&keyOf(tag, .{cache}), &keyOf(tag, .{cache + 1}));
+            }
+        }
+        return total;
+    }
+
+    /// Whether the storage of `storage_key` is to be kept for good: its default bucket's mode is "persistent" (Storage 4.5).
+    pub fn isPersistent(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) Error!bool {
+        self.lock();
+        defer self.unlock();
+        var txn = (try Txn.beginExisting(browser, .read, self.allocator)) orelse return false;
+        defer txn.end();
+        const key = try persistentKey(self.allocator, storage_key);
+        defer self.allocator.free(key);
+        return txn.has(key);
+    }
+
+    /// It is, from now on.
+    pub fn makePersistent(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) Error!void {
+        self.lock();
+        defer self.unlock();
+        const key = try persistentKey(self.allocator, storage_key);
+        defer self.allocator.free(key);
+        var txn = try Txn.begin(browser, .write, self.allocator);
+        errdefer txn.abort();
+        try txn.put(key, "");
+        try txn.commit();
+    }
+
+    fn persistentKey(allocator: Allocator, storage_key: []const u8) Allocator.Error![]u8 {
+        return std.mem.concat(allocator, u8, &.{ &.{@backingInt(Tag.persistent)}, storage_key });
+    }
+
     /// Clear Site Data 4.2.5 step 6 for `storage_key`, serialized: each of its
     /// caches is deleted, as delete() deletes one - the Cache objects of a
     /// page that has it open go on with what they had. On the Browser's
     /// storage sequence where it has one, ahead of whatever a page asks for
-    /// next; else here. Any thread.
-    pub fn clear(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) void {
-        const sequence = self.sequence orelse return self.clearNow(browser, storage_key);
+    /// next; else here. Any thread. `with_mode`: all of the site's storage goes, and what
+    /// it puts there from now on is kept as anybody's.
+    pub fn clear(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8, with_mode: bool) void {
+        const sequence = self.sequence orelse return self.clearNow(browser, storage_key, with_mode);
         const allocator = self.allocator;
-        const job = allocator.create(ClearJob) catch return self.clearNow(browser, storage_key);
+        const job = allocator.create(ClearJob) catch return self.clearNow(browser, storage_key, with_mode);
         const key = allocator.dupe(u8, storage_key) catch {
             allocator.destroy(job);
-            return self.clearNow(browser, storage_key);
+            return self.clearNow(browser, storage_key, with_mode);
         };
-        job.* = .{ .storage = self, .browser = browser, .storage_key = key };
+        job.* = .{ .storage = self, .browser = browser, .storage_key = key, .with_mode = with_mode };
         sequence.post(&job.job);
     }
 
@@ -700,10 +756,11 @@ pub const Storage = struct {
         browser: *platform.BrowserPlatform,
         /// OWNED.
         storage_key: []u8,
+        with_mode: bool,
 
         fn run(job: *storage_mod.sequence.Job) void {
             const self: *ClearJob = @fieldParentPtr("job", job);
-            self.storage.clearNow(self.browser, self.storage_key);
+            self.storage.clearNow(self.browser, self.storage_key, self.with_mode);
             drop(job);
         }
 
@@ -715,24 +772,23 @@ pub const Storage = struct {
         }
     };
 
-    fn clearNow(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) void {
-        self.deleteCaches(browser, storage_key) catch |err| {
+    fn clearNow(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8, with_mode: bool) void {
+        self.deleteCaches(browser, storage_key, with_mode) catch |err| {
             log.err("a storage key's caches could not be cleared ({s})", .{@errorName(err)});
         };
     }
 
-    fn deleteCaches(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) Error!void {
+    fn deleteCaches(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8, with_mode: bool) Error!void {
         self.lock();
         defer self.unlock();
-        // Nothing was ever kept: no store is made for that.
-        const existing = platform.openStore(browser, platform.Str.from(store_name), .{ .create = false }) catch |err| switch (err) {
-            error.NotFound => return,
-            else => return storeError(err),
-        };
-        platform.closeStore(existing);
-        var txn = try Txn.begin(browser, .write, self.allocator);
+        var txn = (try Txn.beginExisting(browser, .write, self.allocator)) orelse return;
         errdefer txn.abort();
-        const kept = (try self.keptName(&txn, storage_key)) orelse return txn.end();
+        if (with_mode) {
+            const mode = try persistentKey(self.allocator, storage_key);
+            defer self.allocator.free(mode);
+            try txn.delete(mode);
+        }
+        const kept = (try self.keptName(&txn, storage_key)) orelse return txn.commit();
         const prefix = try namePrefix(self.allocator, kept);
         defer self.allocator.free(prefix);
         var found: std.ArrayListUnmanaged(FoundName) = .empty;
@@ -877,6 +933,7 @@ const Tag = enum(u8) {
     entry = 0x07,
     place = 0x08,
     known = 0x09,
+    persistent = 0x0A,
     /// Those that an older version writes and this one does not.
     older_entry = 0x02,
     older_place = 0x05,
@@ -1254,6 +1311,27 @@ const Txn = struct {
         errdefer platform.closeStore(store);
         const txn = platform.beginTransaction(store, mode) catch |err| return storeError(err);
         return .{ .store = store, .txn = txn, .allocator = allocator };
+    }
+
+    /// `begin` where something was kept once; null, and no store is made, where nothing was.
+    fn beginExisting(browser: *platform.BrowserPlatform, mode: platform.TransactionMode, allocator: Allocator) Error!?Txn {
+        const existing = platform.openStore(browser, platform.Str.from(store_name), .{ .create = false }) catch |err| switch (err) {
+            error.NotFound => return null,
+            else => return storeError(err),
+        };
+        platform.closeStore(existing);
+        return try begin(browser, mode, allocator);
+    }
+
+    /// The bytes of the keys from `lower` until `upper`, and of their values.
+    fn sizeOf(self: *Txn, lower: []const u8, upper: []const u8) Error!u64 {
+        return platform.storeSize(self.txn, .{
+            .lower = platform.Bytes.from(lower),
+            .upper = platform.Bytes.from(upper),
+            .has_lower = true,
+            .has_upper = true,
+            .upper_open = true,
+        }) catch |err| return storeError(err);
     }
 
     /// End the transaction - a read one, or one given up - and the store

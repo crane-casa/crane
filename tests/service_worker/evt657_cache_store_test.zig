@@ -86,7 +86,9 @@ const Fixture = struct {
     fn size(self: *Fixture) !u64 {
         const kept = try platform.openStore(self.browser, platform.Str.from("cache_storage"), .{});
         defer platform.closeStore(kept);
-        return platform.storeSize(kept);
+        const transaction = try platform.beginTransaction(kept, .read);
+        defer platform.abortTransaction(transaction);
+        return platform.storeSize(transaction, .all);
     }
 
     /// The keys that the store keeps, but for the one it counts its ids with.
