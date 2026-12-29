@@ -17,6 +17,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const clock = @import("main.zig").clock;
 
 /// The parts of the small program that is edited. Most have only functions of the standard
 /// library in them.
@@ -59,6 +60,7 @@ const main_text =
     \\    std.debug.print("{s} {d} {d}\n", .{ word, other.twice(u32, 21), other.least(&.{ 3, 1, 2 }) catch 0 });
     \\    std.debug.print("{s}\n", .{other.told(other.count())});
     \\    for (0..3) |n| std.debug.print("{t}\n", .{other.next(n) orelse continue});
+    \\    std.debug.print("{d}\n", .{other.visits()});
     \\}
     \\
 ;
@@ -104,6 +106,26 @@ const other_text =
     \\        else => null,
     \\    };
     \\}
+    \\noinline fn visit(comptime by: fn (u32) u32, of: []const u32) u32 {
+    \\    const Walk = struct {
+    \\        sum: u32 = 0,
+    \\        noinline fn each(self: *@This(), x: u32) void {
+    \\            self.sum +%= by(x);
+    \\        }
+    \\    };
+    \\    var walk: Walk = .{};
+    \\    for (of) |x| walk.each(x);
+    \\    return walk.sum;
+    \\}
+    \\fn double(x: u32) u32 {
+    \\    return 2 * x;
+    \\}
+    \\fn square(x: u32) u32 {
+    \\    return x * x;
+    \\}
+    \\pub fn visits() u32 {
+    \\    return visit(double, &.{ 1, 2, 3 }) + 100 * visit(square, &.{ 1, 2, 3 });
+    \\}
     \\
 ;
 
@@ -133,6 +155,7 @@ const edits = [_]Edit{
     .{ .said = "a function that may be copied into its callers", .other = changed(other_text, "pub noinline fn count", "pub fn count"), .changed = parts / 2 },
     .{ .said = "one that is called as C calls", .other = changed(other_text, "fn kindOf(n: usize) Kind {", "fn kindOf(n: usize) callconv(.c) Kind {"), .changed = parts / 2 },
     .{ .said = "another way through a switch", .other = changed(other_text, "0, 1, 2 => .low", "0, 1, 2, 5 => .low"), .changed = parts / 2 },
+    .{ .said = "a line more in a generic function with a structure in it, of which there are two", .other = changed(other_text, "    var walk: Walk = .{};", "    var walk: Walk = .{};\n    std.mem.doNotOptimizeAway(&walk);"), .changed = parts / 2 },
     .{ .said = "another name of an enumeration's", .other = changed(changed(other_text, "even, high", "even, tall"), "else => .high", "else => .tall"), .changed = parts / 2 },
     .{ .said = "a module that the build made anew", .options = "another place", .changed = parts / 2 },
     .{ .said = "and all as it was", .changed = parts / 2 },
@@ -152,6 +175,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         try write(arena, io, work, "main.zig", edit.main);
         try write(arena, io, work, "other.zig", edit.other);
         const options = try makeOptions(arena, io, work, edit.options);
+        try nextTick(arena, io, work);
         const stayed = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), .{ .stay_in = stay_in, .wrong = edit.wrong });
         const fresh = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), .{ .wrong = edit.wrong });
         for ([_]?Made{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |made, who| {
@@ -238,6 +262,15 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
     const beside = try std.mem.concat(arena, u8, &.{ path, ".new" });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
     try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
+}
+
+/// Waits until a file that is saved now has a later time than those that were saved before. Of a file
+/// with the time at which a compiler begins nobody knows whether it read the old text or the new one,
+/// so the next question begins from nothing (layouts.zig `learn`). An edit of a person's is never so
+/// close; the ones here were, in two of seven runs.
+fn nextTick(arena: Allocator, io: Io, work: []const u8) !void {
+    const saved = try clock(arena, io, work);
+    while (try clock(arena, io, work) <= saved) try io.sleep(.fromMilliseconds(1), .awake);
 }
 
 /// A module as the build makes one: its path says what is in it. It has a function, because the parts
