@@ -500,25 +500,46 @@ pub const Index = struct {
         return at == self.root;
     }
 
+    /// An entry that has a list, for one walk.
+    const Listed = struct { key: Key, entry: *Entry };
+    const most_listed = 16;
+
     /// Notes each element of `top`'s light subtree on the lists of what it
     /// has.
     fn noteSubtree(self: *Index, top: *NodeBase, came: bool) bool {
         if (top.node_type != NodeBase.ELEMENT_NODE) return true;
         const reader = element_data.NodeReader.of(self.scope) orelse return false;
         const table = attribute_values.classTable(self.scope);
-        var entries = self.entries.valueIterator();
-        // The subtrees' sizes are no longer what they were.
-        while (entries.next()) |entry| entry.below = null;
+        // The lists there are, found once for all the elements, where each went over the whole map for them (GitHub #2251). Nothing here
+        // moves an entry.
+        var listed: [most_listed]Listed = undefined;
+        var count: usize = 0;
+        var entries = self.entries.iterator();
+        while (entries.next()) |entry| {
+            // The subtrees' sizes are no longer what they were.
+            entry.value_ptr.below = null;
+            if (entry.value_ptr.list == null) continue;
+            if (count < most_listed) listed[count] = .{ .key = entry.key_ptr.*, .entry = entry.value_ptr };
+            count += 1;
+        }
         var node: ?*NodeBase = top;
         while (node) |current| : (node = following(current, top)) {
             if (current.node_type != NodeBase.ELEMENT_NODE) continue;
             if (!self.mayLook()) return false;
             if (came) self.elements +%= 1 else self.elements -%= 1;
             const data = reader.viewOf(current);
-            var it = self.entries.iterator();
-            while (it.next()) |entry| {
-                if (entry.value_ptr.list != null and (has(entry.key_ptr.*, data, table, self.folded) catch return false)) self.noteOn(entry.value_ptr, current, came);
-            }
+            // One with no attribute is on none of them.
+            if (data.data.attrs != null) if (count <= most_listed) {
+                for (listed[0..count]) |one| {
+                    // (`noteOn` may have let go of it.)
+                    if (one.entry.list != null and (has(one.key, data, table, self.folded) catch return false)) self.noteOn(one.entry, current, came);
+                }
+            } else {
+                var it = self.entries.iterator();
+                while (it.next()) |entry| {
+                    if (entry.value_ptr.list != null and (has(entry.key_ptr.*, data, table, self.folded) catch return false)) self.noteOn(entry.value_ptr, current, came);
+                }
+            };
             if (self.tags_made) for (self.tags.items) |*tag| {
                 const list = if (tag.list) |*made| made else continue;
                 if (sameBytes(self.nameOf(tag.*), data.localName()) and !self.note(list, current, came)) self.letTagGo(tag);

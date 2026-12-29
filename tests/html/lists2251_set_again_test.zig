@@ -1,0 +1,43 @@
+//! What a list costs that a page makes anew with innerHTML at each step (GitHub #2251): what comes is gone over once, whatever else the page has.
+const std = @import("std");
+const testing = std.testing;
+const dom = @import("dom");
+const platform = @import("platform");
+const helpers = @import("edges_node_holders_helpers.zig");
+
+/// How often the nodes that a change brought are gone over a second time, for those with post-connection steps.
+const changes = [_]struct { what: []const u8, change: []const u8, walks: u64 }{
+    .{ .what = "rows with controls", .change = "list.innerHTML = rows;", .walks = 0 },
+    .{ .what = "the next ones in their place, while script has these", .change = "for (const e of list.querySelectorAll('*')) e.nodeType; list.innerHTML = rows;", .walks = 0 },
+    .{ .what = "one that script made", .change = "const li = document.createElement('li'); li.append(document.createElement('p')); list.append(li);", .walks = 0 },
+    .{ .what = "a row that an option is in, which has such steps", .change = "list.innerHTML = '<li><select><option>a</select></li>';", .walks = 1 },
+    .{ .what = "a script, whose own say so", .change = "const s = document.createElement('script'); s.textContent = 'globalThis.ran = 1'; list.append(s); if (!ran) throw new Error('it did not run');", .walks = 1 },
+};
+
+fn listsCome() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    // A style sheet with a picture: each child that comes has the pictures of the page looked for again.
+    try page.run(
+        \\const sheet = document.createElement('style'); sheet.textContent = '.toggle { background: url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7) }'; document.head.append(sheet);
+        \\globalThis.list = document.body.appendChild(document.createElement('ul'));
+        \\globalThis.rows = '<li><div class="view"><input class="toggle" type="checkbox"><label>Buy milk</label><button class="destroy"></button></div><input class="edit" value="Buy milk"></li>'.repeat(20);
+        \\list.innerHTML = rows; list.offsetHeight;
+    );
+    try page.settle();
+    for (changes) |row| {
+        errdefer std.debug.print("{s}\n", .{row.what});
+        var counts: dom.work_counts.Counts = .{};
+        {
+            const counting = dom.work_counts.overrideForTest(&counts);
+            defer counting.restore();
+            try page.run(row.change);
+        }
+        try testing.expectEqual(row.walks, counts.post_connection_walks);
+    }
+}
+
+test "a list that comes to a page with pictures is not gone over again for post-connection steps that none of it has" {
+    try helpers.onFreshThread(listsCome);
+}
