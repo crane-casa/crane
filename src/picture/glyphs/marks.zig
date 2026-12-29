@@ -24,7 +24,17 @@ pub const On = enum {
 };
 
 /// Where a variable font stands, by which its points move.
-pub const Moved = struct { store: variations.Store, place: *const variations.Place };
+pub const Moved = struct {
+    store: variations.Store,
+    place: *const variations.Place,
+
+    /// By what `gdef` says; null where they do not.
+    pub fn of(gdef: []const u8, place: *const variations.Place) ?Moved {
+        if (place.isOwn() or (bytes.u32At(gdef, 0) catch return null) < 0x10003) return null;
+        const at = bytes.u32At(gdef, 14) catch return null;
+        return if (at == 0) null else .{ .store = variations.Store.of(gdef, at, place.count) catch return null, .place = place };
+    }
+};
 
 /// How far to the right and up of the origin of glyph `base` that of `mark` is, in the font's units. Null: the font says nothing of the two.
 pub fn placeOf(gpos: []const u8, base: u16, mark: u16, on: On, moved: ?*const Moved) ?[2]f32 {

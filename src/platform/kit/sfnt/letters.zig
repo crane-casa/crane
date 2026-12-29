@@ -17,7 +17,8 @@ const sfnt = @import("sfnt.zig");
 const tables = @import("tables.zig");
 const pairs = @import("pairs.zig");
 const ligatures = @import("ligatures.zig");
-const joining = @import("glyphs").joining;
+const glyphs = @import("glyphs");
+const joining = glyphs.joining;
 const substitutes = @import("substitutes.zig");
 const Variation = @import("variation.zig").Variation;
 
@@ -58,29 +59,29 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
     const variation: ?Variation = if (face.find(tag("fvar"))) |fvar| Variation.of(face, fvar) catch null else null;
     if (!isOff(features, tag("kern"))) self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0);
     self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units), features);
-    if (map.glyphOf(checked.num_glyphs, 0x628) != null or map.glyphOf(checked.num_glyphs, 0x712) != null or map.glyphOf(checked.num_glyphs, 0x7CC) != null) if (face.find(tag("GSUB"))) |gsub| {
-        var forms: joining.Forms = try .ofTable(allocator, gsub);
+    if (map.glyphOf(checked.num_glyphs, 0x628) != null or map.glyphOf(checked.num_glyphs, 0x712) != null or map.glyphOf(checked.num_glyphs, 0x7CC) != null) if (face.find(tag("GSUB")) != null or face.find(tag("morx")) != null) {
+        var forms: joining.Forms = try .ofTables(allocator, face.find(tag("GSUB")) orelse &.{}, face.find(tag("morx")) orelse &.{}, &whole);
         defer forms.deinit(allocator);
         const shapes = try arena.create(joining.Shapes);
         shapes.* = .of(&whole, &forms);
         self.shapes = shapes;
     };
+    const has_syllables = if (face.find(tag("GSUB"))) |gsub| try self.keepWords(face, gsub, &whole) else false;
     if (variation) |*found| {
         // Another instance is made when a style asks for it: what that takes stays.
-        var glyphs: Glyphs = .{ .allocator = allocator, .seen = try .initEmpty(allocator, checked.num_glyphs) };
-        defer glyphs.deinit();
+        var all: Glyphs = .{ .allocator = allocator, .seen = try .initEmpty(allocator, checked.num_glyphs) };
+        defer all.deinit();
         if (found.hvar.len == 0) {
-            try eachCharacter(&whole, &glyphs, Glyphs.takeOf);
-            if (self.shapes) |shapes| try shapes.each(&glyphs);
+            try eachCharacter(&whole, &all, Glyphs.takeOf);
+            if (self.shapes) |shapes| try shapes.each(&all);
+            // (Which ones the rules for syllables lead to nobody knows before there is one.)
+            if (has_syllables) for (1..checked.num_glyphs) |glyph| try all.take(@intCast(glyph));
         }
-        self.variation = try found.keep(arena, allocator, face, checked, glyphs.list.items);
+        self.variation = try found.keep(arena, allocator, face, checked, all.list.items);
         for (found.axes[0..found.count]) |axis| if (axis.tag == tag("opsz")) {
             self.letters.has_sizes = true;
         };
-        var kept = whole;
-        kept.hmtx = try arena.dupe(u8, whole.hmtx);
-        kept.map.data = try arena.dupe(u8, whole.map.data);
-        self.characters = kept;
+        if (!has_syllables) self.characters = try whole.kept(arena);
         return &self.letters;
     }
     _ = try self.make(whole, &.{});
@@ -98,6 +99,14 @@ const Characters = struct {
 
     pub fn glyphOf(self: *const Characters, character: u21) u16 {
         return self.map.glyphOf(self.num_glyphs, character) orelse 0;
+    }
+
+    /// Without the file.
+    fn kept(self: *const Characters, arena: Allocator) error{OutOfMemory}!Characters {
+        var out = self.*;
+        out.hmtx = try arena.dupe(u8, self.hmtx);
+        out.map.data = try arena.dupe(u8, self.map.data);
+        return out;
     }
 
     /// By glyph, in 1/2048 em, as the font itself is drawn.
@@ -163,14 +172,60 @@ const Letters = struct {
     /// Of a variable font: what an instance is made of.
     variation: ?Variation = null,
     characters: ?Characters = null,
+    /// The rules of a font that has letters of a script of India, whose words are measured when a text has them (glyphs/words.zig).
+    rules: ?glyphs.words.Tables = null,
     instances: std.ArrayList(Instance) = .empty,
 
-    const Instance = struct { at: [Variation.most_axes]i16, advances: *Advances };
+    const Instance = struct { at: [Variation.most_axes]i16, advances: *Advances, words: ?*InstanceWords };
 
     const functions: platform.FontLetters.Functions = .{ .at = at, .deinit = deinit };
 
+    /// A font whose rules are larger has its letters one behind the other. (Noto's largest, for Devanagari, has 180 KiB of them.)
+    const most_rules = 2 << 20;
+
+    /// Keeps what the words of the scripts of India are measured by, where `characters` has one of their letters and `gsub` a rule for it: whether it does.
+    fn keepWords(self: *Letters, face: sfnt.Face, gsub: []const u8, characters: *const Characters) error{OutOfMemory}!bool {
+        const has_some = for (0..glyphs.syllables.script_count) |i| {
+            if (characters.glyphOf(glyphs.syllables.letterOf(i)) != 0) break true;
+        } else false;
+        const none: []const u8 = &.{};
+        const gpos, const gdef = .{ face.find(tag("GPOS")) orelse none, face.find(tag("GDEF")) orelse none };
+        if (!has_some or gsub.len + gpos.len + gdef.len > most_rules) return false;
+        const arena = self.arena.allocator();
+        self.rules = .{ .gsub = try arena.dupe(u8, gsub), .gpos = try arena.dupe(u8, gpos), .gdef = try arena.dupe(u8, gdef) };
+        self.characters = try characters.kept(arena);
+        return true;
+    }
+
+    /// The words of one instance.
+    const InstanceWords = struct {
+        of: *const Letters,
+        characters: Characters,
+        scalars: []const f32,
+        place: glyphs.Place,
+        words: glyphs.words.Words,
+
+        pub fn glyphOf(self: *const InstanceWords, character: u21) u16 {
+            const glyph = self.characters.glyphOf(character);
+            return if (self.characters.instead) |instead| instead[glyph] else glyph;
+        }
+
+        pub fn advanceOf(self: *const InstanceWords, glyph: u16) i32 {
+            if (glyph >= self.characters.num_glyphs) return 0;
+            var steps: usize = 100_000;
+            return self.of.unitsOf(&self.characters, self.scalars, glyph, &steps);
+        }
+
+        /// Protocol `FontSyllables`.
+        fn widths(context: *anyopaque, characters: []const u21, each: []i32) usize {
+            const self: *InstanceWords = @ptrCast(@alignCast(context));
+            return self.words.widthsOf(self.of.allocator, @as(*const InstanceWords, self), self.of.units, characters, each);
+        }
+    };
+
     fn deinit(context: *anyopaque) void {
         const self: *Letters = @ptrCast(@alignCast(context));
+        for (self.instances.items) |*instance| if (instance.words) |own| own.words.deinit(self.allocator);
         self.arena.deinit();
         self.instances.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -252,8 +307,16 @@ const Letters = struct {
         const taker: Taker = .{ .of = self, .characters = &characters, .scalars = scalars, .steps = &steps, .pages = &pages };
         try eachCharacter(&characters, &taker, Taker.take);
         try pages.finish(arena, advances);
-        var instance: Instance = .{ .at = @splat(0), .advances = advances };
+        var instance: Instance = .{ .at = @splat(0), .advances = advances, .words = null };
         @memcpy(instance.at[0..place.len], place);
+        if (self.rules) |*rules| {
+            const words = try arena.create(InstanceWords);
+            words.* = .{ .of = self, .characters = self.characters.?, .scalars = try arena.dupe(f32, scalars), .place = .{ .count = if (self.variation) |*variation| variation.count else 0 }, .words = .{ .tables = rules.* } };
+            @memcpy(words.place.at[0..place.len], place);
+            words.words.tables.moved = .of(rules.gdef, &words.place);
+            instance.words = words;
+            advances.syllables = .{ .context = words, .widths = InstanceWords.widths };
+        }
         self.instances.appendAssumeCapacity(instance);
         return advances;
     }

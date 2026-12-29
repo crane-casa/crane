@@ -247,15 +247,6 @@ pub const emoji_joined = [_][]const u16{ &.{ 9, 2, 10 }, &.{ 8, 7 }, &.{ 5, 6 },
 
 /// A font of emoji: one letter for a man and a woman, a thumb with a skin tone, a flag, and a digit with a frame around it, by `ccmp`. `tables` have its colours.
 pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
-    const count: u16 = @intCast(1 + emoji_characters.len + emoji_joined.len);
-    var cmap: Bytes = .{ .arena = arena };
-    try cmap.int(u16, &.{ 0, 1, 3, 10 });
-    try cmap.int(u32, &.{12});
-    try cmap.int(u16, &.{ 12, 0 });
-    try cmap.int(u32, &.{ 16 + 12 * emoji_characters.len, 0, emoji_characters.len });
-    for (emoji_characters, 1..) |character, glyph| try cmap.int(u32, &.{ character, character, @intCast(glyph) });
-    var hmtx: Bytes = .{ .arena = arena };
-    for (0..count) |i| try hmtx.int(u16, &.{ @intCast(1024 + 8 * i), 0 });
     var gsub: Bytes = .{ .arena = arena };
     // The one script, with no language of its own; the one feature; the one lookup.
     try gsub.int(u16, &.{ 1, 0, 10, 30, 44 });
@@ -282,6 +273,22 @@ pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
         try gsub.int(u16, &.{ 1, 4, @intCast(1 + emoji_characters.len + i), @intCast(emoji_joined[i].len) });
         try gsub.int(u16, emoji_joined[i][1..]);
     }
+    var widths: [1 + emoji_characters.len + emoji_joined.len]u16 = undefined;
+    for (&widths, 0..) |*own, i| own.* = @intCast(1024 + 8 * i);
+    return lettersOf(arena, &emoji_characters, &widths, try std.mem.concat(arena, Table, &.{ &.{.{ "GSUB", gsub.all.items }}, tables }));
+}
+
+/// A font of 2048 to the em: letter `i + 1` is that of `characters[i]`, which go up, and `widths` say how wide each letter is, from letter 0 on.
+fn lettersOf(arena: Allocator, characters: []const u21, widths: []const u16, tables: []const Table) ![]const u8 {
+    var cmap: Bytes = .{ .arena = arena };
+    try cmap.int(u16, &.{ 0, 1, 3, 10 });
+    try cmap.int(u32, &.{12});
+    try cmap.int(u16, &.{ 12, 0 });
+    try cmap.int(u32, &.{ @intCast(16 + 12 * characters.len), 0, @intCast(characters.len) });
+    for (characters, 1..) |character, glyph| try cmap.int(u32, &.{ character, character, @intCast(glyph) });
+    var hmtx: Bytes = .{ .arena = arena };
+    for (widths) |own| try hmtx.int(u16, &.{ own, 0 });
+    const count: u16 = @intCast(widths.len);
     const base = list.samples.font.data;
     const face = @import("font.zig");
     const head = try arena.dupe(u8, try face.tableOf(base, 0, "head"));
@@ -290,7 +297,113 @@ pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
     std.mem.writeInt(u16, hhea[34..36], count, .big);
     const maxp = try arena.dupe(u8, try face.tableOf(base, 0, "maxp"));
     std.mem.writeInt(u16, maxp[4..6], count, .big);
-    return with(arena, try std.mem.concat(arena, Table, &.{ &.{ .{ "cmap", cmap.all.items }, .{ "hmtx", hmtx.all.items }, .{ "GSUB", gsub.all.items }, .{ "head", head }, .{ "hhea", hhea }, .{ "maxp", maxp } }, tables }));
+    return with(arena, try std.mem.concat(arena, Table, &.{ &.{ .{ "cmap", cmap.all.items }, .{ "hmtx", hmtx.all.items }, .{ "head", head }, .{ "hhea", hhea }, .{ "maxp", maxp } }, tables }));
+}
+
+/// The letters of `hindi`: a KA, a TA, an RA, a SSA, the sign of an I, that of an E, the halant and a circle of dots; and behind those a KA without its stem, the hook of an R and a KSSA.
+pub const Hindi = enum(u16) {
+    none,
+    ka,
+    ta,
+    ra,
+    ssa,
+    i,
+    e,
+    halant,
+    circle,
+    half_ka,
+    hook,
+    kssa,
+
+    pub const characters = [_]u21{ 0x915, 0x924, 0x930, 0x937, 0x93F, 0x947, 0x94D, 0x25CC };
+    /// Of 2048; no two sums of them are the same.
+    pub const widths = [_]u16{ 1, 2, 4, 8, 16, 32, 0, 0, 64, 128, 0, 256 };
+};
+
+/// A font for a little Hindi: KA and TA and SSA have a point for what stands over them, 100 to the right and 700 up and 10 more of each for the next letter, and the E and the hook the one that lies on it, 5 to
+/// the right and 7 up.
+pub fn hindi(arena: Allocator) ![]const u8 {
+    const Rule = struct { *const [4]u8, []const u16, Hindi };
+    const all = [_]Rule{
+        .{ "akhn", &.{ 1, 7, 4 }, .kssa },
+        .{ "half", &.{ 1, 7 }, .half_ka },
+        .{ "rphf", &.{ 3, 7 }, .hook },
+    };
+    var tags: [all.len]*const [4]u8 = undefined;
+    var lookups: [all.len][]const u8 = undefined;
+    for (all, &tags, &lookups) |rule, *tag, *lookup| {
+        var own: Bytes = .{ .arena = arena };
+        const count: u16 = @intCast(rule[1].len);
+        try own.int(u16, &.{ 4, 0, 1, 8, 1, 14 + 2 * count, 1, 8, 1, 4, @backingInt(rule[2]), count });
+        try own.int(u16, rule[1][1..]);
+        try own.int(u16, &.{ 1, 1, rule[1][0] });
+        tag.*, lookup.* = .{ rule[0], own.all.items };
+    }
+    var place: Bytes = .{ .arena = arena };
+    try place.int(u16, &.{ 4, 0, 1, 8 });
+    // The marks and the letters that have a point, one kind of points, and where those of the ones and of the others are.
+    try place.int(u16, &.{ 1, 12, 20, 1, 30, 46, 1, 2, 6, 10, 1, 3, 1, 2, 4 });
+    try place.int(u16, &.{ 2, 0, 10, 0, 10 });
+    try place.int(i16, &.{ 1, 5, 7 });
+    try place.int(u16, &.{ 3, 8, 14, 20 });
+    try place.int(i16, &.{ 1, 100, 700, 1, 110, 710, 1, 120, 720 });
+    var gdef: Bytes = .{ .arena = arena };
+    // What each is: a letter, or a mark.
+    try gdef.int(u16, &.{ 1, 0, 12, 0, 0, 0, 2, 4, 1, 5, 1, 6, 7, 3, 8, 9, 1, 10, 10, 3 });
+    return lettersOf(arena, &Hindi.characters, &Hindi.widths, &.{
+        .{ "GSUB", try rulesFor(arena, "dev2", &tags, &lookups) },
+        .{ "GPOS", try rulesFor(arena, "dev2", &.{"abvm"}, &.{place.all.items}) },
+        .{ "GDEF", gdef.all.items },
+    });
+}
+
+/// The letters of `thai`: a NO, a PO, an AA, a short vowel's mark, a tone, the ring that the sign of an AM begins with; and behind those the ring with the tone on it.
+pub const Thai = enum(u16) {
+    none,
+    no,
+    po,
+    aa,
+    short,
+    tone,
+    ring,
+    ring_and_tone,
+
+    pub const characters = [_]u21{ 0xE19, 0xE1B, 0xE32, 0xE47, 0xE48, 0xE4D };
+    /// Of 2048. (A mark is as wide as one that stands alone, as in many a font.)
+    pub const widths = [_]u16{ 1, 2, 4, 8, 16, 32, 64, 128 };
+};
+
+/// A font for a little Thai, whose ring takes the tone behind it on itself.
+pub fn thai(arena: Allocator) ![]const u8 {
+    var own: Bytes = .{ .arena = arena };
+    try own.int(u16, &.{ 4, 0, 1, 8, 1, 18, 1, 8, 1, 4, @backingInt(Thai.ring_and_tone), 2, @backingInt(Thai.tone), 1, 1, @backingInt(Thai.ring) });
+    var gdef: Bytes = .{ .arena = arena };
+    try gdef.int(u16, &.{ 1, 0, 12, 0, 0, 0, 2, 2, 1, 3, 1, 4, 7, 3 });
+    return lettersOf(arena, &Thai.characters, &Thai.widths, &.{ .{ "GSUB", try rulesFor(arena, "thai", &.{"ccmp"}, &.{own.all.items}) }, .{ "GDEF", gdef.all.items } });
+}
+
+/// `GSUB` or `GPOS` with one script, which has a feature of each name with one of `lookups`.
+fn rulesFor(arena: Allocator, script: *const [4]u8, tags: []const *const [4]u8, lookups: []const []const u8) ![]const u8 {
+    const count: u16 = @intCast(tags.len);
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{ 1, 0, 10, 28 + 2 * count, 30 + 14 * count, 1 });
+    try out.put(script);
+    try out.int(u16, &.{ 8, 4, 0, 0, 0xFFFF, count });
+    for (0..count) |i| try out.int(u16, &.{@intCast(i)});
+    try out.int(u16, &.{count});
+    for (tags, 0..) |tag, i| {
+        try out.put(tag);
+        try out.int(u16, &.{@intCast(2 + 6 * count + 6 * i)});
+    }
+    for (0..count) |i| try out.int(u16, &.{ 0, 1, @intCast(i) });
+    try out.int(u16, &.{count});
+    var at: u16 = 2 + 2 * count;
+    for (lookups) |lookup| {
+        try out.int(u16, &.{at});
+        at += @intCast(lookup.len);
+    }
+    for (lookups) |lookup| try out.put(lookup);
+    return out.all.items;
 }
 
 /// The least that says of itself that it is a PNG so large.
@@ -409,18 +522,66 @@ pub fn machine(arena: Allocator) ![]const u8 {
     try own.int(u32, &.{ 0, 0x80000000 });
     try own.int(u16, &.{ 0, 0, 0, 0, 0, 0, 1 });
     try own.int(u16, &.{ 0, 13 });
+    return machines(arena, &.{ .{ 4, plain.all.items }, .{ 2, own.all.items } });
+}
+
+/// `morx` of `parts`, each its coverage and flags and what is behind them.
+fn machines(arena: Allocator, parts: []const struct { u32, []const u8 }) ![]const u8 {
     var out: Bytes = .{ .arena = arena };
     try out.int(u16, &.{ 3, 0 });
     try out.int(u32, &.{1});
-    const parts = [_]struct { u32, []const u8 }{ .{ 4, plain.all.items }, .{ 2, own.all.items } };
     var length: u32 = 16;
     for (parts) |part| length += 12 + @as(u32, @intCast(part[1].len));
-    try out.int(u32, &.{ 1, length, 0, parts.len });
+    try out.int(u32, &.{ 1, length, 0, @intCast(parts.len) });
     for (parts) |part| {
         try out.int(u32, &.{ @intCast(12 + part[1].len), part[0], 1 });
         try out.put(part[1]);
     }
     return out.all.items;
+}
+
+/// The letters of `joinedLetters` for characters.
+pub const JoinedLetters = struct {
+    pub fn glyphOf(_: @This(), character: u21) u16 {
+        return switch (character) {
+            0x628 => 20,
+            0x644 => 30,
+            0x627 => 40,
+            else => 0,
+        };
+    }
+};
+
+/// `morx` of a font of Arabic. A beh, letter 20, is 21 where it is first, 22 in the middle and 23 where it is last; a lam, letter 30, is 31 to 33; an alef, letter 40, is 43 where something is joined to it, and
+/// with a lam before it they are 50, or 51 where something is joined to the lam. `coverage` says which way the machines go.
+pub fn joinedLetters(arena: Allocator, coverage: u32) ![]const u8 {
+    var shapes: Bytes = .{ .arena = arena };
+    const Lookup = []const u16;
+    const classes: Lookup = &.{ 6, 4, 3, 8, 1, 4, 20, 4, 30, 4, 40, 5, 0xFFFF, 0xFFFF };
+    const first: Lookup = &.{ 6, 4, 2, 8, 1, 0, 20, 21, 30, 31, 0xFFFF, 0xFFFF };
+    const last: Lookup = &.{ 6, 4, 3, 8, 1, 4, 20, 23, 30, 33, 40, 43, 0xFFFF, 0xFFFF };
+    const middle: Lookup = &.{ 6, 4, 2, 8, 1, 0, 23, 22, 33, 32, 0xFFFF, 0xFFFF };
+    // Classes 4 and 5: what joins both sides, and what joins what is before it alone. States 2 and 3: behind a letter of class 4 by itself, and behind one that is joined.
+    const states: Lookup = &.{ 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5 };
+    const none = 0xFFFF;
+    const entries: Lookup = &.{ 0, 0, none, none, 2, 0x8000, none, none, 3, 0x8000, 0, 1, 0, 0, 0, 1, 3, 0x8000, 2, 1, 0, 0, 2, 1 };
+    const at: u32 = @intCast(20 + 2 * (classes.len + states.len + entries.len));
+    try shapes.int(u32, &.{ 6, 20, @intCast(20 + 2 * classes.len), @intCast(20 + 2 * (classes.len + states.len)), at });
+    for ([_]Lookup{ classes, states, entries }) |part| try shapes.int(u16, part);
+    try shapes.int(u32, &.{ 12, @intCast(12 + 2 * first.len), @intCast(12 + 2 * (first.len + last.len)) });
+    for ([_]Lookup{ first, last, middle }) |part| try shapes.int(u16, part);
+    var both: Bytes = .{ .arena = arena };
+    const kinds: Lookup = &.{ 6, 4, 3, 8, 1, 4, 31, 4, 32, 4, 43, 5, 0xFFFF, 0xFFFF };
+    const start: u32 = @intCast(28 + 2 * kinds.len);
+    try both.int(u32, &.{ 6, 28, start, start + 36, start + 54, start + 62, start + 68 });
+    try both.int(u16, kinds);
+    try both.int(u16, &.{ 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 2 });
+    try both.int(u16, &.{ 0, 0, 0, 2, 0x8000, 0, 0, 0xA000, 0 });
+    // From the last one back: the alef's number is the first of them, and that of a lam the one behind it or the next.
+    try both.int(u32, &.{ @as(u30, @bitCast(@as(i30, -43))), 0x80000000 | @as(u32, @as(u30, @bitCast(@as(i30, -30)))) });
+    try both.int(u16, &.{ 0, 0, 1 });
+    try both.int(u16, &.{ 50, 51 });
+    return machines(arena, &.{ .{ coverage | 1, shapes.all.items }, .{ coverage | 2, both.all.items } });
 }
 
 /// `COLR` of version 1 and `CPAL`, for letters 8 to 11: 8 is letter 1 in a gradient from the left to the right of it, the first stop of colour 0 and the last one of colour 1, and on that letter 2 in colour 0,

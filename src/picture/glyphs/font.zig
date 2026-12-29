@@ -152,7 +152,7 @@ pub const Font = struct {
 
     /// The letters that `letters` are shown by in a font of Apple's (morx.zig), into the front of them: how many they are. All of them in another font.
     pub fn shownAs(self: *const Font, letters: []u16) usize {
-        return if (self.table("morx")) |table_| morx.applied(table_, letters) else |_| letters.len;
+        return if (self.table("morx")) |table_| morx.applied(table_, letters, false) else |_| letters.len;
     }
 
     /// Whether it is a variable font with this axis.
@@ -214,11 +214,7 @@ pub const Font = struct {
 
     /// Where the points move that marks stand on; null where they do not.
     pub fn movedMarks(self: *const Font) ?marks.Moved {
-        if (self.place.isOwn()) return null;
-        const gdef = self.table("GDEF") catch return null;
-        if ((bytes.u32At(gdef, 0) catch return null) < 0x10003) return null;
-        const at = bytes.u32At(gdef, 14) catch return null;
-        return if (at == 0) null else .{ .store = variations.Store.of(gdef, at, self.place.count) catch return null, .place = &self.place };
+        return .of(self.table("GDEF") catch return null, &self.place);
     }
 
     /// The bytes of a table, for who puts the font into another file.

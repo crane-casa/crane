@@ -1,5 +1,6 @@
 //! Letters that are joined to those beside them: Arabic's, Syriac's, N'Ko's and Mandaic's (Unicode 9.2, "Arabic Cursive Joining"). Each has up to four shapes, by whether it is joined to the letter before it and to
-//! the one behind it; a font has them as single substitutions (`GSUB` `isol`, `fina`, `init`, `medi`), and some two letters as one that none may do without (`rlig`: a lam and an alef).
+//! the one behind it; a font has them as single substitutions (`GSUB` `isol`, `fina`, `init`, `medi`), and some two letters as one that none may do without (`rlig`: a lam and an alef). The fonts of Arabic
+//! that macOS has are Apple's, and have state machines for all of it (morx.zig).
 //!
 //! The types are those of https://www.unicode.org/Public/18.0.0/ucd/ArabicShaping.txt (SHA256 8ccde4ebd070500a68e8bcb9d5514522fb0bebe57b9ebad3ff925b8e1e669f83), and `T` for each mark that it does
 //! not list ("those that are not explicitly listed and that are of General Category Mn, Me, or Cf have joining type T"), read with a script that is kept in no commit.
@@ -8,7 +9,9 @@
 
 const std = @import("std");
 const hot = @import("invariant").hot;
+const sorting = @import("sorting");
 const Font = @import("font.zig").Font;
+const morx = @import("morx.zig");
 const Ligatures = @import("ligatures.zig").Ligatures;
 const Ligature = @import("ligatures.zig").Ligature;
 const Substitutes = @import("substitutes.zig").Substitutes;
@@ -83,12 +86,75 @@ pub const Form = enum(u2) {
 pub const Forms = struct {
     each: [4]Substitutes = @splat(.{}),
     ligatures: Ligatures = .{},
+    /// Of a font that has them in Apple's way alone: its letters that have others, by their numbers, and the one for each lam and alef.
+    asked: []const Asked = &.{},
+    pairs: [2 * alefs.len]Pair = @splat(.{}),
+
+    const Asked = struct {
+        glyph: u16,
+        forms: [4]u16,
+
+        fn isBefore(_: void, a: Asked, b: Asked) bool {
+            return a.glyph < b.glyph;
+        }
+
+        fn compared(glyph: u16, own: Asked) std.math.Order {
+            return std.math.order(glyph, own.glyph);
+        }
+    };
+    const Pair = struct { first: u16 = 0, second: u16 = 0, one: u16 = 0 };
 
     pub fn of(allocator: Allocator, font: *const Font) Allocator.Error!Forms {
-        return ofTable(allocator, font.table("GSUB") catch return .{});
+        return ofTables(allocator, font.table("GSUB") catch &.{}, font.table("morx") catch &.{}, font);
     }
 
-    pub fn ofTable(allocator: Allocator, gsub: []const u8) Allocator.Error!Forms {
+    /// `reader.glyphOf(character)` is 0 for one that the font has not got.
+    pub fn ofTables(allocator: Allocator, gsub: []const u8, machines: []const u8, reader: anytype) Allocator.Error!Forms {
+        if (machines.len != 0 and !(Ligatures.hasScript(gsub, scriptOf(gsub)) catch false)) return ofMachines(allocator, machines, reader);
+        return ofTable(allocator, gsub);
+    }
+
+    /// Each letter is asked for beside a beh, before one, and between two: the machines of Arabic look no farther than that. (APPROXIMATION: those that they make one of beside a lam and an alef, a beh and
+    /// a noon at the end for one, stay two joined letters, as wide as they are measured.)
+    fn ofMachines(allocator: Allocator, machines: []const u8, reader: anytype) Allocator.Error!Forms {
+        const beh = reader.glyphOf(0x628);
+        if (beh == 0) return .{};
+        var all: std.ArrayList(Asked) = .empty;
+        errdefer all.deinit(allocator);
+        for (first..first + count) |i| {
+            const character: u21 = @intCast(i);
+            const to_after = joins(character, tatweel);
+            const to_before = joins(tatweel, character);
+            if (!to_after and !to_before) continue;
+            const glyph = reader.glyphOf(character);
+            if (glyph == 0) continue;
+            var own: Asked = .{ .glyph = glyph, .forms = @splat(glyph) };
+            for (&own.forms, [4]Form{ .isolated, .final, .initial, .medial }) |*shape, form| {
+                const is_behind = form == .final or form == .medial;
+                const is_before = form == .initial or form == .medial;
+                if ((is_behind and !to_before) or (is_before and !to_after)) continue;
+                var text = [3]u16{ beh, glyph, beh };
+                const letters = text[if (is_behind) 0 else 1..if (is_before) 3 else 2];
+                if (morx.applied(machines, letters, true) == letters.len) shape.* = letters[@intFromBool(is_behind)];
+            }
+            try all.append(allocator, own);
+        }
+        sorting.stable(Asked, all.items, {}, Asked.isBefore);
+        var self: Forms = .{};
+        const its_lam = reader.glyphOf(lam);
+        self.asked = try all.toOwnedSlice(allocator);
+        for (&self.pairs, 0..) |*pair, i| {
+            const alef = reader.glyphOf(alefs[i / 2]);
+            const is_behind = i % 2 == 1;
+            var text = [3]u16{ beh, its_lam, alef };
+            const letters = text[if (is_behind) 0 else 1..];
+            if (its_lam == 0 or alef == 0 or morx.applied(machines, letters, true) != letters.len - 1) continue;
+            pair.* = .{ .first = self.shaped(its_lam, if (is_behind) .medial else .initial), .second = self.shaped(alef, .final), .one = letters[@intFromBool(is_behind)] };
+        }
+        return self;
+    }
+
+    fn ofTable(allocator: Allocator, gsub: []const u8) Allocator.Error!Forms {
         var self: Forms = .{};
         errdefer self.deinit(allocator);
         const script = scriptOf(gsub);
@@ -114,16 +180,24 @@ pub const Forms = struct {
     pub fn deinit(self: *Forms, allocator: Allocator) void {
         for (&self.each) |*own| own.deinit(allocator);
         self.ligatures.deinit(allocator);
+        allocator.free(self.asked);
         self.* = undefined;
     }
 
     /// Letter `glyph` in this shape.
     pub fn shaped(self: *const Forms, glyph: u16, form: Form) u16 {
+        if (self.asked.len != 0) {
+            const place = std.sort.binarySearch(Asked, self.asked, glyph, Asked.compared) orelse return glyph;
+            return self.asked[place].forms[@backingInt(form)];
+        }
         return self.each[@backingInt(form)].instead(glyph);
     }
 
     /// The one letter for the first of `letters`, shaped, and those behind it.
     pub fn together(self: *const Forms, letters: []const u16) ?Ligature {
+        if (self.asked.len != 0 and letters.len >= 2) for (&self.pairs) |*pair| {
+            if (pair.one != 0 and pair.first == letters[0] and pair.second == letters[1]) return .{ .glyph = pair.one, .count = 2 };
+        };
         return self.ligatures.begins(letters);
     }
 };
@@ -286,4 +360,32 @@ test "which letters are joined" {
     for (rows) |row| for (row.types) |letter| try testing.expect(std.mem.indexOfScalar(u8, "RLDCTU.", letter) != null);
     try testing.expectEqual(.medial, Form.of(true, true));
     try testing.expectEqual(.initial, Form.of(false, true));
+}
+
+test "the letters of a font of Apple's are joined, which has no features for it but state machines" {
+    const testing = std.testing;
+    const made = @import("made_fonts.zig");
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const morx_table = try made.joinedLetters(state.allocator(), 0x40000000);
+    var forms: Forms = try .ofTables(testing.allocator, &.{}, morx_table, made.JoinedLetters{});
+    defer forms.deinit(testing.allocator);
+    for ([_][4]u16{ .{ 20, 23, 21, 22 }, .{ 30, 33, 31, 32 }, .{ 40, 43, 40, 40 }, .{ 7, 7, 7, 7 } }) |own| {
+        for (own, 0..) |wanted, form| try testing.expectEqual(wanted, forms.shaped(own[0], @fromBackingInt(@as(u2, @intCast(form)))));
+    }
+    try testing.expectEqualDeep(Ligature{ .glyph = 50, .count = 2 }, forms.together(&.{ 31, 43, 20 }).?);
+    try testing.expectEqualDeep(Ligature{ .glyph = 51, .count = 2 }, forms.together(&.{ 32, 43 }).?);
+    try testing.expectEqual(null, forms.together(&.{ 31, 33 }));
+    try testing.expectEqual(null, forms.together(&.{31}));
+    const shapes: Shapes = .of(made.JoinedLetters{}, &forms);
+    try testing.expectEqual([4]u16{ 20, 23, 21, 22 }, shapes.letters[0x28]);
+    try testing.expectEqual([2]u16{ 50, 51 }, shapes.lam_alef[3]);
+    // One that is damaged anywhere joins nothing, or something else, and that is all.
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    for (0..500) |_| {
+        const copy = try testing.allocator.dupe(u8, morx_table);
+        defer testing.allocator.free(copy);
+        var damaged: Forms = try .ofTables(testing.allocator, &.{}, @import("damage_test.zig").damage(copy, prng.random()), made.JoinedLetters{});
+        damaged.deinit(testing.allocator);
+    }
 }

@@ -8,6 +8,7 @@ const platform = @import("platform");
 const joining = @import("glyphs").joining;
 const justified = @import("justified.zig");
 const segment_breaks = @import("segment_breaks.zig");
+const syllabic = @import("syllabic.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
@@ -122,7 +123,7 @@ pub const Letters = struct {
         const shown = self.text.shownFor(from, len);
         const last = text_metrics.lastLetter(shown);
         const next_letter = self.letterAt(after);
-        var width = self.font.width(shown) + self.font.between(last, next_letter);
+        var width = (if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
         if (joining.isJoining(last)) {
             const face = self.font.face;
             var before = self.letterBefore(from) orelse self.beside[0];
@@ -147,6 +148,17 @@ pub const Letters = struct {
         }
         if (self.spread == 0 or shown.len == 0) return width;
         return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, next_letter)) width + self.spread else width;
+    }
+
+    /// The width of the letter at `from` where it is of a script of India: its syllable's in its word (syllabic.zig). Null for any other.
+    noinline fn widthInWord(self: *const Letters, from: usize, len: usize, next_letter: u21) ?f64 {
+        const own = self.text.own;
+        var at = from;
+        const first = text_metrics.decoded(own, &at);
+        if (!syllabic.isOne(first)) return null;
+        const units = syllabic.unitsIn(self.font.face, own, from, from + len) orelse return null;
+        const width = @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
+        return if (syllabic.isOne(next_letter)) width else width + self.font.between(text_metrics.lastLetter(own[from..][0..len]), next_letter);
     }
 
     /// The joiner or the non-joiner that a letter ends with, which are of the letter before them (UAX #29); 0 for one with neither.
@@ -252,7 +264,7 @@ pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
         highest = @max(highest, covered[3] * scale);
     }
     return .{
-        .width = read.width(font),
+        .width = if (read.has_syllables) font.width(text) else read.width(font),
         // (HTML 4.12.5.1.12 has no rounding of `fontBoundingBoxAscent`; Chrome 160, Firefox 162 and Safari 27.3 all have whole px, Firefox larger ones.)
         .ascent = font.wholeAscent(),
         .descent = font.wholeDescent(),

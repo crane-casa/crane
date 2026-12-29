@@ -48,41 +48,11 @@ fn shapes(font: *Font) ![]const u8 {
     return out.list.items;
 }
 
-/// Where a variable font says how much wider a glyph is.
-const Said = enum { nowhere, in_hvar, in_gvar };
-
-fn setWeights(font: *Font, said: Said) !void {
-    if (said == .nowhere) return;
-    var fvar = font.bytes();
-    for ([_]u16{ 1, 0, 16, 2, 1, 20, 0, 8 }) |number| try fvar.u16_(number);
-    try fvar.all("wght");
-    for ([_]u32{ 100, 400, 900 }) |weight| try fvar.u32_(weight << 16);
-    try fvar.u32_(0);
-    try font.set("fvar", fvar.list.items);
-    var out = font.bytes();
-    if (said == .in_hvar) {
-        for ([_]u32{ 0x00010000, 20, 0, 0, 0 }) |number| try out.u32_(number);
-        try out.u16_(1);
-        try out.u32_(12);
-        try out.u16_(1);
-        try out.u32_(12 + 4 + 6);
-        // One region: all of what is heavier than 400. A row of it for each glyph.
-        for ([_]u16{ 1, 1, 0, 0x4000, 0x4000, widths.len, 0, 1, 0 }) |number| try out.u16_(number);
-        for (widths) |own| try out.u8_(@intCast(own[1]));
-        return font.set("HVAR", out.list.items);
-    }
-    const data_at = 20 + 4 * (@as(u32, widths.len) + 1);
-    for ([_]u16{ 1, 0, 1, 0 }) |number| try out.u16_(number);
-    try out.u32_(data_at);
-    try out.u16_(widths.len);
-    try out.u16_(1);
-    try out.u32_(data_at);
-    const size = 18;
-    for (0..widths.len + 1) |glyph| try out.u32_(@intCast(size * glyph));
-    // Of each its second phantom point, which is the end of its line.
-    for (widths) |own| try out.all(&[size]u8{ 0, 1, 0, 10, 0, 8, 0xA0, 0, 0x40, 0, 1, 0x80, 0, 1, 0x40, 0, @intCast(own[1]), 0x80 });
-    try font.set("gvar", out.list.items);
-}
+const more: [widths.len]u8 = more: {
+    var out: [widths.len]u8 = undefined;
+    for (widths, &out) |own, *to| to.* = own[1];
+    break :more out;
+};
 
 /// In 1/2048 em, as the letters are told.
 fn units(glyph: usize, is_heavy: bool) i16 {
@@ -91,7 +61,7 @@ fn units(glyph: usize, is_heavy: bool) i16 {
 }
 
 test "letters that are joined are as wide as their shapes at each weight of a font whose file is gone" {
-    for (std.enums.values(Said)) |said| {
+    for (std.enums.values(files.Said)) |said| {
         errdefer std.debug.print("{t}\n", .{said});
         const glyphs: [widths.len][]const u8 = @splat(&.{});
         var font: Font = try .of(&glyphs);
@@ -105,7 +75,7 @@ test "letters that are joined are as wide as their shapes at each weight of a fo
         for (widths) |own| for ([_]u16{ own[0], 0 }) |number| try hmtx.u16_(number);
         try font.set("hmtx", hmtx.list.items);
         try font.set("GSUB", try shapes(&font));
-        try setWeights(&font, said);
+        try font.setWeights(said, &more);
 
         const file = try testing.allocator.dupe(u8, try font.sfnt());
         var face = platform.decodeFont(testing.allocator, .from(file), .{}, .{ .max_bytes = 1 << 20, .max_sfnt_bytes = 1 << 20 }) catch |err| {
