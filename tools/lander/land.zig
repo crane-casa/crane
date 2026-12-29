@@ -253,6 +253,8 @@ pub const Lander = struct {
     }
 
     fn joinAgain(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8) !Step {
+        // These trees will never be main, and what is asked about them has the machines.
+        for (state.round.members) |m| try self.jobs.end(arena, m.merge);
         var s = state;
         s.again += 1;
         s.stuck = null;

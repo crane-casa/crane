@@ -130,9 +130,15 @@ pub const Local = struct {
 
     fn busy(context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!bool {
         const self: *Local = @ptrCast(@alignCast(context));
+        return (try self.running(arena, commit)).len > 0;
+    }
+
+    /// The logs of the jobs of a commit that run still.
+    fn running(self: *Local, arena: Allocator, commit: []const u8) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
         const above = try std.fs.path.join(arena, &.{ self.runs, commit });
         var dir = Io.Dir.cwd().openDir(self.io, above, .{ .iterate = true }) catch |err| switch (err) {
-            error.FileNotFound => return false,
+            error.FileNotFound => return out.items,
             else => return err,
         };
         defer dir.close(self.io);
@@ -140,13 +146,18 @@ pub const Local = struct {
         while (try each.next(self.io)) |e| {
             if (!std.mem.endsWith(u8, e.name, ".log.pid")) continue;
             const path = try std.fs.path.join(arena, &.{ above, e.name[0 .. e.name.len - ".pid".len] });
-            if (try self.ended(arena, path) == null and try self.isRunning(arena, path)) return true;
+            if (try self.ended(arena, path) == null and try self.isRunning(arena, path)) try out.append(arena, path);
         }
-        return false;
+        return out.items;
     }
 
     fn end(context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!void {
-        _ = .{ context, arena, commit };
+        const self: *Local = @ptrCast(@alignCast(context));
+        if (self.end_program.len == 0) return;
+        for (try self.running(arena, commit)) |path| {
+            // Where it cannot be ended it runs to its own end, as it would have.
+            _ = std.process.run(arena, self.io, .{ .argv = try settings.fill(arena, self.end_program, &.{.{ "{log}", path }}) }) catch continue;
+        }
     }
 
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
