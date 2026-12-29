@@ -271,6 +271,8 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
 
 fn beginsHook(raw: ?*anyopaque, collection: u32, full: bool, live: usize) callconv(.c) void {
     const storage: *isolate_templates.IsolateTemplates = @ptrCast(@alignCast(raw.?));
+    // (Is one due for those that wait still? The agent's next engine-task step says so: protocol_agents.payNavigationCollection.)
+    if (full and storage.let_go.collected()) if (storage.external_isolate) |isolate| ffi.v8_Isolate_OweNavigationCollection(@ptrCast(isolate));
     const memory = storage.external_memory;
     const grown = storage.young_others.* + if (memory) |m| m.grown() else 0;
     storage.young_pace.begins(collection, full, if (memory) |m| m.live else 0, live, grown);
@@ -343,7 +345,10 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
             if (storage.external_memory) |memory| memory.countsFromHere();
         },
         // V8 marks beside the page from here, and ends that in tasks of its own.
-        .all => ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate),
+        .all => {
+            storage.let_go.asked();
+            ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate);
+        },
         .lists => {
             if (node_wrappers.registryOf(isolate)) |registry| registry.giveRoomBack();
             return false;

@@ -102,6 +102,17 @@ const Tab = struct {
         self.realm = next;
     }
 
+    /// The tab goes to another page, and the back/forward cache keeps this one: its realm.
+    fn keep(self: *Tab) !runtime.Context {
+        const kept = self.realm;
+        self.realm = try windowRealm(self.agent, .new_window_proxy);
+        return kept;
+    }
+
+    fn letGo(self: Tab) *v8.navigation_collection.LetGo {
+        return &v8.isolate_templates.getTemplateStorage(self.isolate()).?.let_go;
+    }
+
     /// A script that calls a binding and returns into script: the outermost
     /// binding exit, where the agent reports its figure. A member with a DOM
     /// algorithm: nodeType and the other direct members end none.
@@ -263,4 +274,86 @@ test "bst598: what a full collection found dead is counted once a page that was 
         try testing.expectEqual(one_was_left, tab.pace().mayAsk());
         memory.sub(memory.live);
     }
+}
+
+test "bst598: pages that the back/forward cache let go are due a collection once they are a part in thirty-two of the agent, and that is worth one" {
+    const navigation = v8.navigation_collection;
+    // MB that they hold, and all of the agent.
+    for ([_]struct { usize, usize, bool }{
+        .{ 5, 15, false },
+        .{ 1, 16, true },
+        .{ 1, 32, true },
+        .{ 1, 33, false },
+        .{ 3, 100, false },
+        .{ 4, 100, true },
+        .{ 21, 190, true },
+    }) |case| {
+        errdefer std.debug.print("{d} of {d} MB\n", .{ case[0], case[1] });
+        try testing.expectEqual(case[2], navigation.isDue(16 * megabyte, case[0] * megabyte, case[1] * megabyte));
+    }
+}
+
+test "bst598: a page that the back/forward cache lets go while a collection is under way waits for the next one" {
+    var pages: v8.navigation_collection.LetGo = .{};
+    try testing.expectEqual(0, pages.holds(10 * megabyte, 3));
+    pages.add(3 * megabyte);
+    pages.add(5 * megabyte);
+    // Two of five pages.
+    try testing.expectEqual(12 * megabyte, pages.holds(10 * megabyte, 3));
+    pages.asked();
+    try testing.expectEqual(0, pages.holds(10 * megabyte, 3));
+    pages.add(2 * megabyte);
+    // A host that is short of memory asks for one that is under way.
+    pages.asked();
+    try testing.expectEqual(0, pages.holds(10 * megabyte, 3));
+    try testing.expect(pages.collected());
+    try testing.expectEqual(2 * megabyte, pages.holds(0, 3));
+    // V8 has one of its own.
+    try testing.expect(!pages.collected());
+    try testing.expectEqual(0, pages.holds(10 * megabyte, 3));
+}
+
+test "bst598: a page that the back/forward cache lets go is collected in steps, and those that go meanwhile together" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var memory: ExternalMemory = .{};
+    var tab = try Tab.open(&queue, &memory);
+    defer tab.close();
+    var kept: [4]runtime.Context = undefined;
+    for (&kept) |*page| page.* = try tab.keep();
+    v8.ffi.v8_Isolate_RequestGarbageCollection(tab.isolate());
+    _ = protocol.runEngineTasks(tab.agent);
+    const sent = tab.collectionsSent();
+
+    // An agent that holds little has none: it waits.
+    v8.protocol_agents.setNavigationCollectionThreshold(tab.isolate(), 2 * tab.heapHeld());
+    protocol.destroyWindowRealm(kept[0], .global_detached);
+    v8.protocol_agents.payNavigationCollection(tab.agent);
+    try testing.expectEqual(sent, tab.collectionsSent());
+    try testing.expectEqual(1, tab.letGo().waiting.count);
+
+    v8.protocol_agents.setNavigationCollectionThreshold(tab.isolate(), tab.heapHeld() / 2);
+    const full = tab.fullCollections();
+    protocol.destroyWindowRealm(kept[1], .global_detached);
+    v8.protocol_agents.payNavigationCollection(tab.agent);
+    try testing.expectEqual(sent + 1, tab.collectionsSent());
+    // V8 marks beside the page, and has taken nothing yet. Those that go meanwhile ask for no other.
+    try testing.expectEqual(full, tab.fullCollections());
+    protocol.destroyWindowRealm(kept[2], .global_detached);
+    v8.protocol_agents.payNavigationCollection(tab.agent);
+    protocol.destroyWindowRealm(kept[3], .global_detached);
+    v8.protocol_agents.payNavigationCollection(tab.agent);
+    try testing.expectEqual(sent + 1, tab.collectionsSent());
+    const waiting: @import("give_up").Deadline = .default();
+    while (tab.fullCollections() == full) {
+        if (!waiting.on("the collection ends")) return error.NoCollection;
+        _ = protocol.runEngineTasks(tab.agent);
+    }
+    // They have the next, both.
+    while (tab.collectionsSent() == sent + 1) {
+        if (!waiting.on("the next collection")) return error.NoCollection;
+        _ = protocol.runEngineTasks(tab.agent);
+    }
+    try testing.expectEqual(0, tab.letGo().waiting.count);
+    try testing.expectEqual(sent + 2, tab.collectionsSent());
 }

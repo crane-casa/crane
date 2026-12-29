@@ -1596,6 +1596,14 @@ pub fn documentForeignHolds(document: *NodeBase) ?u32 {
     return counts.foreign_holds;
 }
 
+/// About how much of its Browser's DOM memory the nodes hold that have `document` for their node document, its tree and its detached ones, each as
+/// much as the Browser's nodes do on average.
+pub fn documentHolds(document: *runtime.Instance) usize {
+    const counts = countsOfDocumentNode(instance_bridge.getNodeBase(document) orelse return 0) orelse return 0;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    return scope.dom_memory.live / @max(1, instance_bridge.entryCount(scope)) * counts.referencing_nodes;
+}
+
 /// Whether `document`, a garbage Document whose teardown slice has come,
 /// must wait: detached trees of it are still to be freed (`foreign_roots`),
 /// whose teardown reads it. Then it is marked to be queued again when the

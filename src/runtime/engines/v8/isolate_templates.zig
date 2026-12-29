@@ -453,6 +453,9 @@ pub const IsolateTemplates = struct {
     /// collection: a word of its isolate's record, BORROWED for the isolate's
     /// life.
     young_others: *const usize = &@import("young_rounds.zig").none_counted,
+    /// The pages that the back/forward cache let go and that wait for a
+    /// collection (navigation_collection.zig).
+    let_go: @import("navigation_collection.zig").LetGo = .{},
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {

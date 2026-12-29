@@ -1035,7 +1035,7 @@ The V8 adapter's build file declares:
 | `-Djitless` | V8 without its JIT compilers: required on iOS (its default there), a large slowdown elsewhere. |
 | `-Dv8-extra-flags="<flags>"` | A measurement route: V8 flags appended to the set V8 starts with. |
 | `-Dv8-young-generation-mb=<n>` | The most memory each isolate's young generation takes at rest - the window agent's and every worker's. Below. |
-| `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap holds at least `n` MB. Below. |
+| `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap and the DOM hold at least `n` MB; and the pages that the back/forward cache lets go when they do. Below. |
 | `-Dv8-collect-young=<n>`, `-Dv8-collect-full=<n>` | A bug-finding build: a collection of the young generation, or a full one, at one in `n` of the places where the adapter asks V8 for memory, so that what does not live through a collection there ends the process on a page that runs it, and not once in millions (src/runtime/engines/v8/collects.h; [`wpt.md`](wpt.md)). Off by default, and then nothing of it is compiled. |
 | `-Dv8-wrapper-trace-check` | A diagnosis build: the node wrapper walk's oracle (src/runtime/engines/v8/node_wrappers.zig `checkWalk`). In every major collection's weak processing it walks, unpruned, the trees every kept node wrapper and every keep holds and logs a `wrapper-trace-check` error for a wrapper in such a tree that the collection dropped, for a kept wrapper whose node the walk did not reach, and for a walked tree whose wrapper was dropped; `engine.diagnosticCounters`' `wrapper_trace_check_failures` counts them. Off by default: a walk of every live tree per collection. |
 | `-Dv8-heap-growth-ceiling=<percent>` | To how many percent of what lived after a full collection a heap may grow until the next. Not given: 200, where V8 16.0 has 400. Below. |
@@ -1204,21 +1204,25 @@ The option is that step:
   Window. Never a frame's realm, never a page, tab or Browser that closed
   (nothing is reused), never a page the back/forward cache keeps (its realm
   does not end).
-- IF: V8's heap then holds at least `n` MB - the objects in its heap, live or
-  not yet collected, plus its ArrayBuffer backing stores (v8::HeapStatistics
-  `used_heap_size + external_memory`; the DOM memory Crane reports to V8 is
-  not in that figure). A page heavy in DOM and light in script reaches it
-  late: V8's own limit - 64 MB of heap plus the reported DOM memory - is the
-  backstop for those.
+- IF: V8's heap and the DOM then hold at least `n` MB - the objects in V8's
+  heap, live or not yet collected, plus its ArrayBuffer backing stores
+  (v8::HeapStatistics `used_heap_size + external_memory`), and the DOM memory
+  that Crane reports to V8.
 - WHAT: one critical memory-pressure notice, from the agent's next
   engine-task step - the event loop's own turn, not inside the realm's end,
   where Crane's finalizers and teardowns may not run. Once per navigation; a
   critical notice the host sends meanwhile pays it.
+- A PAGE THAT THE BACK/FORWARD CACHE LETS GO, whose realm ends then, has a
+  moderate notice (GitHub #2147): V8 marks beside the page that is there and
+  ends in one pause. The agent holds at least `n` MB, and a part in thirty-two
+  of it is such pages'; one that goes while V8 marks waits for the next. Each
+  had two full collections at once, which marked all the pages that the cache
+  still kept.
 
 | `-Dv8-navigation-collection-mb` | what it is |
 |---|---|
 | `0` | never: only the disposal notice, as Chrome on desktop |
-| `n` | when V8's heap holds at least `n` MB |
+| `n` | when V8's heap and the DOM hold at least `n` MB |
 | not given | THE DEFAULT (`default_mb` in src/runtime/engines/v8/navigation_collection.zig): 16 when the build's young generation is limited - the default build, configured for little memory - and never when it is V8's own (`-Dv8-young-generation-mb=0`, a desktop build) |
 
 Measured on the perf suite's four pages that navigate (the 8 MB-semispace
@@ -1233,9 +1237,13 @@ navigation against no collection):
 | every navigation | 23.6 | 39.3 | 28.3 | 24.6 | +7.6% to +20.6% |
 | main on V8 13.1 | 48.8 | 74.9 | 56.0 | 69.5 | |
 
-At 16 MB one notice is sent in about ten pages, 2.4 to 7 ms each.
+At 16 MB one notice is sent in about ten pages, 2.4 to 7 ms each. (Those
+pages say `no-store`, so no cache keeps one. What the pages cost that it lets
+go is measured in navigation_collection.zig.)
 tests/v8/page_realm_operations_test.zig pins when it is owed, when it is
-sent, that it is sent once, and what never owes it.
+sent, that it is sent once, and what never owes it;
+tests/v8/tmpl1_navigation_collection_test.zig and
+tests/html/bst598_let_go_pages_test.zig what is due for the pages let go.
 
 Why neither is an option of the protocol (the user, 2026-11-12): no other
 engine Crane runs on could honour it. JavaScriptCore's public API has no heap

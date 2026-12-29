@@ -1473,6 +1473,18 @@ fn endCollectedRealm(data: ?*anyopaque) void {
     endRealm(record.realm, .navigable_destroyed, if (record.asked_for) .freed else .queued);
 }
 
+/// About how much of the DOM's memory the documents of `state`'s page hold, its own and its frames'.
+fn documentsHold(state: *const WindowRealmState) usize {
+    var total: usize = 0;
+    if (state.window) |window| if (@import("interfaces").Window.get_document(window) catch null) |document| {
+        total = @import("dom").refcount.documentHolds(document);
+    };
+    for (state.children.items) |child| if (stateOf(child)) |frame| {
+        total += documentsHold(frame);
+    };
+    return total;
+}
+
 /// `realm`'s children become its parent's, in order - each ends with the
 /// parent from now on, or when the collector takes it. With no parent (a
 /// top-level realm), or out of memory, they stay and end with `realm`.
@@ -1581,6 +1593,14 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
 
     // A context the collector took has no function left to ask for.
     if (contextOf(realm)) |c| if (isLive(c)) keepOrigin(realm, c, false);
+
+    // A page that the back/forward cache lets go: its WindowProxy stayed its
+    // own, for the page behind it got another. What it holds is asked while
+    // its Windows have their documents.
+    const let_go: ?usize = if (stateOf(realm)) |s|
+        (if (s.top_level and s.detached == null and how == .global_detached and !s.window_proxy_handed_on) documentsHold(s) else null)
+    else
+        null;
 
     // Its frames' realms that are still alive end first, the same way: a
     // removed frame's frames are destroyed navigables too.
@@ -1693,12 +1713,14 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
     // entered. Then release the handle - a detached realm's weak arm with it.
     if (detached == null and isLive(context)) notifyContextDisposed(isolate, context, state);
     ffi.v8_Context_Dispose(context);
-    // A page that its tab has left and nothing brings back any more - the
-    // back/forward cache let it go, or never had it - is what a navigation left
-    // behind: the agent's next engine-task step collects it if it left much
+    // A page that its tab has left and nothing brings back any more is what a
+    // navigation left behind: the agent's next engine-task step collects it if
+    // it left much, and one that the back/forward cache let go with others
     // (navigation_collection.zig). A detached realm's was owed at its detach,
     // and who closes a page or ends its Browser asks for the memory itself.
-    if (state) |s| if (s.top_level and s.detached == null and how == .global_detached) protocol_agents.oweNavigationCollection(isolate);
+    if (let_go) |dom| {
+        protocol_agents.pageLetGo(isolate, dom);
+    } else if (state) |s| if (s.top_level and s.detached == null and how == .global_detached) protocol_agents.oweNavigationCollection(isolate);
     // 5. The Window's storage goes back to its Browser's slab: its teardown
     // ran (step 1, which marks it), every engine object that named it was
     // severed (above) and its realm's sweep is over - now, or, when this

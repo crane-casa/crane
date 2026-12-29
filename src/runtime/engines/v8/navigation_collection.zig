@@ -32,11 +32,8 @@
 //!     a new Window (its WindowProxy was handed on: the frame is reused).
 //!     Never for a frame's realm, a page that closed, a tab or a Browser
 //!     that ended - nothing is reused there - and never for a page the
-//!     back/forward cache keeps, whose realm does not end. Its realm ends when
-//!     the cache lets it go, some pages later, and that is when it is owed: a
-//!     tab that goes from page to page leaves each of them so. Until December
-//!     27, 2026 it was not owed, and a crawl of small pages had 120 of them in
-//!     the heap before V8's own limit was reached.
+//!     back/forward cache keeps, whose realm does not end. What becomes of
+//!     those when the cache lets them go is below.
 //!   - IF: V8's heap and the DOM then hold at least the threshold - Crane's
 //!     "the page being left used much memory". What is measured is what V8
 //!     counts toward its own limit: v8::HeapStatistics used_heap_size +
@@ -90,6 +87,40 @@
 //!   | main, V8 13.1  | 48.8       | 74.9        | 56.0       | 69.5        |               |
 //!
 //! At 16 MB one notice is sent in about ten pages, 2.4 to 7 ms each.
+//!
+//! THE PAGES THAT THE BACK/FORWARD CACHE LETS GO (GitHub #2147). The realm of a page that the cache keeps ends when the cache lets the page
+//! go, some pages later, and once the cache is full each page that a tab opens has another one go. Until December 27, 2026 nothing was owed
+//! for them, and a crawl of small pages had 120 of them in the heap before V8's own limit was reached. Then each had the notice above: two
+//! full collections at once, in the first turns of a page that was loading, and what they marked was all that the cache still kept.
+//!
+//! They have one collection now, which V8 marks beside the page that is there, on other threads and in steps, and ends in one pause: a
+//! moderate notice (protocol_agents.zig `notifyMemoryPressure`). It is asked for once they hold a part in thirty-two of what the agent
+//! holds, and that the threshold (`isDue`): nearly every page by itself, and small ones together. One that goes while V8 marks waits for the
+//! next (`LetGo`). What they hold is an estimate: of the DOM what the nodes of their documents have if each has as much as any other
+//! (dom.refcount.documentHolds), and of V8's heap an equal part for each page.
+//!
+//! Measured on arm64 Linux, a tab that goes from page to page without a pause, whose script looks at each row (seven nodes): the instructions
+//! of the whole browser for a page, in millions, and its most memory in MB.
+//!
+//!   | the collection                    | 1,000 rows | 4,000 rows |
+//!   |-----------------------------------|------------|------------|
+//!   | two at once, for each page        | 54.5, 82   | 306, 121   |
+//!   | in steps, for each page           | 37.4, 81   | 181, 120   |
+//!   | in steps, for 8 MB                | 39.8, 85   | 131, 127   |
+//!   | in steps, for 16 MB               | 32.0, 92   | 102, 139   |
+//!   | in steps, for 32 MB               | 29.2, 96   | 95, 153    |
+//!   | by V8's own limits                | 29.3, 96   | 79, 187    |
+//!   | no page is kept                   | 25.1, 83   | 77, 93     |
+//!
+//! To wait for more is cheaper still, and what waits is memory that the browser holds for nothing: the suite's row of such pages (load.kept,
+//! 32 MB on a Mac) held 22 % more with 8 MB, and 57 % with 16. A page with a process of its own needs none of this: its end frees it.
+//!
+//! None of the three browsers collects at once for each such page. WebKit counts a tenth of its heap as dropped with each document that goes,
+//! which hastens its next full collection (Source/WebCore/bindings/js/WindowProxy.cpp, collectGarbageAfterWindowProxyDestruction;
+//! Source/JavaScriptCore/heap/Heap.cpp, reportAbandonedObjectGraph). Gecko waits four seconds for others to come and collects their zones in
+//! idle time (dom/base/CCGCScheduler.cpp, PokeGC). Blink tells V8 that the context has gone, as above. (WebKit's and Gecko's main, read
+//! December 28, 2026.) The page that a tab leaves without the cache is another matter: it goes before the next one is made, when little else
+//! lives. In steps the page behind one of 16,000 rows took 15.5 ms, and 12.9 with the notice above.
 
 const std = @import("std");
 const adapter_options = @import("adapter_options");
@@ -107,6 +138,50 @@ pub const requested_mb: ?u32 = adapter_options.navigation_collection_mb;
 /// ArrayBuffer backing stores; null: no collection is sent after a
 /// navigation.
 pub const threshold: ?usize = thresholdFor(requested_mb, young_generation.limit != null);
+
+/// Whether pages that the back/forward cache let go, which hold `theirs` of `all` that the agent holds, are due a collection. `least` is the
+/// agent's threshold.
+pub fn isDue(least: usize, theirs: usize, all: usize) bool {
+    return all >= least and theirs >= all / 32;
+}
+
+/// The pages that the back/forward cache has let go and that wait for a collection (IsolateTemplates.let_go).
+pub const LetGo = struct {
+    waiting: Pages = .{},
+    /// Those that went since a collection in steps was asked for, which may not find them. Null while none is under way.
+    since: ?Pages = null,
+
+    pub const Pages = struct {
+        count: usize = 0,
+        /// Of the DOM's memory.
+        dom: usize = 0,
+    };
+
+    /// One more, whose documents hold `dom`.
+    pub fn add(self: *LetGo, dom: usize) void {
+        const pages = if (self.since) |*since| since else &self.waiting;
+        pages.count += 1;
+        pages.dom += dom;
+    }
+
+    /// What those hold that wait, in an agent with `pages` other ones and `heap` bytes of V8's heap and the buffers of all.
+    pub fn holds(self: *const LetGo, heap: usize, pages: usize) usize {
+        if (self.waiting.count == 0) return 0;
+        return self.waiting.dom + heap / (self.waiting.count + pages) * self.waiting.count;
+    }
+
+    /// A collection in steps has been asked for. It takes them all.
+    pub fn asked(self: *LetGo) void {
+        self.* = .{ .since = self.since orelse .{} };
+    }
+
+    /// A full collection is about to take what it has found dead. Whether pages wait from here on, which went while it marked. (Of a collection
+    /// of V8's own they are not known.)
+    pub fn collected(self: *LetGo) bool {
+        self.* = .{ .waiting = self.since orelse .{} };
+        return self.waiting.count != 0;
+    }
+};
 
 /// The threshold of a build given `requested` megabytes (null: not given; 0:
 /// never) whose young generation is limited or not.
