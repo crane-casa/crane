@@ -125,7 +125,7 @@ pub const Lander = struct {
                 // What does not move now is tried again, and told only once it has.
                 if (self.moves_main) try self.moveMain(arena, state.round.main, state.round.head()) else if ((try self.git.run(arena, &.{ "update-ref", own_line, state.round.head() })) == null) return error.LineNotMoved;
                 try self.noteDown(arena, state.round.head(), state.number, notes);
-                try self.tell(arena, .{ .at = self.now, .what = .round_green, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} changes, {d} minutes", .{ state.round.members.len, @divFloor(self.now - state.began, 60) }) });
+                try self.tell(arena, .{ .at = self.now, .what = .round_green, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} changes, {d} minutes{s}", .{ state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
                 return self.finish(arena, state);
             },
             .red => |red| {
@@ -151,7 +151,7 @@ pub const Lander = struct {
                     try results.write(&text.writer, &.{out.failure});
                     try self.sendBack(arena, state.number, c.change, c.commit, text.written());
                 }
-                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60) }) });
+                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
                 try round_.clean(&d);
                 if (left.items.len == 0) {
                     try self.remove(arena, "round.json");
@@ -160,6 +160,40 @@ pub const Lander = struct {
                 return self.joinAgain(arena, state, left.items, base);
             },
         }
+    }
+
+    /// Where the time of a round went, for each check in front: "; tests: 116 (waited 2, 90 on
+    /// linux-2 at -j1, it was ended; ...)", in minutes, the first number from the round's begin.
+    fn course(self: *Lander, arena: Allocator, state: *const State) ![]const u8 {
+        const One = struct {
+            minutes: i64,
+            text: []const u8,
+            fn longer(_: void, a: @This(), b: @This()) bool {
+                return a.minutes > b.minutes;
+            }
+        };
+        var all: std.ArrayList(One) = .empty;
+        for (self.checks) |c| if (c.stands == .front or !self.behind) {
+            var text: std.ArrayList(u8) = .empty;
+            var last: i64 = 0;
+            for (1..4) |try_| {
+                const ask: jobs_.Ask = .{ .name = if (try_ == 1) c.name else try std.fmt.allocPrint(arena, "{s}-{d}", .{ c.name, try_ }), .commit = state.round.head(), .checkout = "", .place = "", .command = "" };
+                const exit = switch (try self.jobs.state(arena, ask)) {
+                    .ended => |exit| exit,
+                    else => break,
+                };
+                const of = results.courseOf(try self.jobs.log(arena, ask)) orelse continue;
+                last = of.ended orelse continue;
+                try text.print(arena, "{s}waited {d}, {d} on {s}", .{ if (text.items.len > 0) "; " else "", (of.waited + 30) / 60, @divFloor(last - of.began, 60), of.host });
+                if (of.at_once) |n| try text.print(arena, " at -j{d}", .{n});
+                if (exit >= 124) try text.appendSlice(arena, ", it was ended");
+            }
+            if (text.items.len > 0) try all.append(arena, .{ .minutes = @divFloor(last - state.began, 60), .text = try std.fmt.allocPrint(arena, "; {s}: {d} ({s})", .{ c.name, @divFloor(last - state.began, 60), text.items }) });
+        };
+        std.mem.sort(One, all.items, {}, One.longer);
+        var out: std.ArrayList(u8) = .empty;
+        for (all.items) |one| try out.appendSlice(arena, one.text);
+        return out.items;
     }
 
     pub fn desk(self: *Lander, arena: Allocator) !round_.Desk {
@@ -271,6 +305,8 @@ pub const Lander = struct {
     fn waiting(self: *Lander, arena: Allocator) ![]const join.Candidate {
         const main = try self.standsOn(arena);
         var out: std.ArrayList(join.Candidate) = .empty;
+        // What each of them stands on that main does not have.
+        var bases: std.ArrayList(?[]const u8) = .empty;
         const urgent = (try self.fileText(arena, "urgent.txt")) orelse "";
         const back = try self.wentBack(arena);
         for (try join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads/ready/" })) |line| {
@@ -300,6 +336,7 @@ pub const Lander = struct {
                 try self.sendBack(arena, 0, change, commit, why);
                 continue;
             }
+            try bases.append(arena, if (paper.base) |b| if (try self.git.isAncestor(arena, b, main)) null else b else null);
             try out.append(arena, .{
                 .change = change,
                 .branch = paper.branch,
@@ -309,7 +346,15 @@ pub const Lander = struct {
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
-        return out.items;
+        // It waits for that, or lands behind the change that brings it.
+        var kept: std.ArrayList(join.Candidate) = .empty;
+        for (out.items, bases.items) |c, base| {
+            const brought = base == null or for (out.items) |other| {
+                if (!std.mem.eql(u8, other.commit, c.commit) and try self.git.isAncestor(arena, base.?, other.commit)) break true;
+            } else false;
+            if (brought) try kept.append(arena, c);
+        }
+        return kept.items;
     }
 
     /// What is wrong with the failing test that a change names: its log has to say that the
@@ -803,6 +848,56 @@ test "main that moves meanwhile is checked again as it would become; a lander th
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "began\nlanded two\n"));
     try testing.expectEqualStrings("", try d.at("ready/two"));
+}
+
+test "a change on a tree that main does not have waits for it, or for the change that brings it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("tree", "main", "src/t.zig", "1", 6);
+    try d.handIn("on-it", "lane/tree", "src/a.zig", "1", 7);
+    const path = try std.fmt.allocPrint(arena, "{s}/on-it.json", .{d.settings.ready});
+    var paper = try std.json.parseFromSliceLeaky(prove.Paper, arena, try Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .unlimited), .{});
+    paper.base = try d.at("lane/tree");
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = try std.json.Stringify.valueAlloc(arena, paper, .{}) });
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.work();
+    try testing.expectEqualStrings("", try d.told());
+    // The tree is handed in by itself: both land, it first.
+    try d.paper(d.world.candidates.items[0], "Merge lane/tree @TIP@ (Fixes #6): t\n\nFixes #6\n", 9);
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded tree\nlanded on-it\n", try d.told());
+}
+
+test "a round that ends says where the time of its checks went" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    const log = struct {
+        fn log(comptime host: []const u8, comptime from: []const u8, comptime to: []const u8, comptime j: []const u8, comptime exit: []const u8) []const u8 {
+            return "crane-remote: land-tests placed on " ++ host ++ " (build slot 1; waited 120s; est 35 min)\ncrane-remote: tree {commit} clean\ncrane-remote: host " ++ host ++ " os linux mirror land-tests job 1 at " ++ from ++ " ET 2026-12-28\ntest_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\ncrane-remote: memory: peak 9 MB, -j" ++ j ++ " from the zig shim's memory ledger\ncrane-remote: exit " ++ exit ++ " at " ++ to ++ " ET 2026-12-28\n";
+        }
+    }.log;
+    d.fake.ends = &.{ .{ .name = "tests", .exit = 124, .log = log("linux-2", "6:20 PM", "7:50 PM", "1", "124") }, .{ .name = "tests-2", .log = log("linux-1", "7:52 PM", "8:14 PM", "10", "0") } };
+    // 6:18 PM ET.
+    d.lander.now = 1_798_499_880;
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    try testing.expectEqual(.wait, try d.lander.step(arena));
+    d.lander.now += 120 * 60;
+    try d.work();
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .round_green) break e.text;
+    } else unreachable;
+    try testing.expectEqualStrings("1 changes, 120 minutes; tests: 116 (waited 2, 90 on linux-2 at -j1, it was ended; waited 2, 22 on linux-1 at -j10)", said);
 }
 
 test "a round begins when the integrator lets it, and why it does not is said once" {

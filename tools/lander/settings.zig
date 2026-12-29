@@ -21,8 +21,12 @@ pub const Settings = struct {
     /// The command that has a job done on another machine and ends with the job's
     /// status, its output on stdout. `{system}` (linux, linuxarm or macos), `{minutes}`
     /// (its limit), `{place}` (the name of the job's tree there; one job at a time has
-    /// it) and `{command}` are filled in.
+    /// it), `{held}` (1 where it has to run on that system, 0 where another one with room
+    /// will do) and `{command}` are filled in.
     job: []const []const u8,
+    /// Patterns of the branches that main may become next, as `git for-each-ref` reads them. A
+    /// change on such a tree is compared with it.
+    about_to_land: []const []const u8 = &.{},
     /// The command that takes trees away again that jobs had on other machines. `{places}`
     /// becomes a word for each.
     drop: []const []const u8 = &.{},
