@@ -9479,6 +9479,24 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_lists_module }), "tools-lint_lists", null).step);
 
     // ========================================================================
+    // LINT: what comes from another project has its notice
+    // ========================================================================
+    // THIRD_PARTY_NOTICES.md and the comments that name a source are held to each other by
+    // tools/lint_notices.zig (GitHub #2226).
+    const lint_notices_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_notices.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_notices = b.addRunArtifact(b.addExecutable(.{ .name = "lint_notices", .root_module = lint_notices_module }));
+    // It reads the source and the notices, which the build graph does not track.
+    lint_notices.has_side_effects = true;
+    lint_notices.setCwd(b.path("."));
+    b.step("lint-notices", "Fail where a file that names its source has no entry in THIRD_PARTY_NOTICES.md, or an entry lacks its file, licence or copyright line").dependOn(&lint_notices.step);
+    lints_step.dependOn(&lint_notices.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_notices_module }), "tools-lint_notices", null).step);
+
+    // ========================================================================
     // LINT: AGENTS.md is short
     // ========================================================================
     // Every agent has the whole of it in front of it at every call. tools/lint_agents_size.zig
