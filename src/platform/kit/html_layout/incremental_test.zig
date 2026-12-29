@@ -6188,6 +6188,10 @@ test "a fuzz round that once differed (version 32, with subgrids): the margin in
     try fuzzRoundWith(0xdd832244fa58a46, 32, .{ .subgrids = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 31): where the line of an item is that goes down a column was asked, and its width was held to be of its height from then on (GitHub #1431)" {
+    try fuzzRoundWith(0x255bdb7dce510a2c, 31, .{ .changes = 1 });
+}
+
 test "fuzz (version 32, with subgrids): their first row shares its line with the items beside it: every box is where the whole layout has it (GitHub #1486)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x34512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .subgrids = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
