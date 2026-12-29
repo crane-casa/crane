@@ -16,8 +16,9 @@ fn standing(comptime again: []const u8) []const u8 {
     return "<!doctype html><title>stands</title><script>onbeforeunload = () => { set" ++ again ++ "(() => { fetch('/stands'); for (;;); }) }</script>";
 }
 
-/// Longer than a script may take that is in a navigation's way.
-const works = "{ const end = performance.now() + 2500; while (performance.now() < end); }";
+/// Work for longer than a script may take that is in a navigation's way, a second and a quarter: two seconds and more on the fastest of
+/// the machines that run this, each round waiting for the sum of the one before.
+const works = "{ let sum = 0; for (let i = 0; i < 2e9; i++) sum += i; globalThis.sum = sum; }";
 
 const pages = [_]events.Page{
     .{ "/once", standing("Timeout"), "" },
