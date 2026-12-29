@@ -346,10 +346,49 @@ pub fn judge(d: *const Desk, round: *const Round) !Verdict {
 /// The verdict of these checks on what the round's members brought. A round may be a part
 /// of main's history as well: what it stands on is the commit that passed last.
 pub fn judgeBy(d: *const Desk, round: *const Round, checks: []const *const Check) !Verdict {
-    _ = d;
-    _ = round;
-    _ = checks;
-    return .{ .green = &.{} };
+    const arena = d.arena;
+    var j: Judging = .{ .d = d, .round = round, .maps = .{
+        .web = (try d.git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_ab_dirs.txt", .{round.main}) })) orelse "",
+        .rows = (try d.git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_cost_rows.txt", .{round.main}) })) orelse "",
+    } };
+    var paths: std.ArrayList([]const u8) = .empty;
+    const members = try arena.alloc(blame_.Member, round.members.len);
+    for (round.members, members) |m, *b| {
+        b.* = .{ .change = m.change, .paths = m.paths };
+        try paths.appendSlice(arena, m.paths);
+    }
+    const tests = try reaches.testFiles(arena, d.git, round.head(), paths.items);
+    var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
+    for (checks) |c| {
+        const command = (try checks_.commandOf(arena, c, d.settings.programs, .{ .paths = paths.items, .tests = tests, .commit = round.head(), .base = round.main })) orelse continue;
+        const done = (try j.result(c.name, round.head(), c, command)) orelse continue;
+        try ended.append(arena, .{ c, done });
+    }
+    if (j.stuck) |why| return .{ .stuck = why };
+    // Not before all of them have ended: each may name somebody, and none is asked twice for it.
+    if (j.running > 0) return .{ .wait = j.running };
+    var seen: std.array_hash_map.String(void) = .empty;
+    for (ended.items) |e| {
+        const c, const done = e;
+        var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
+        for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
+            // One test may fail in two checks.
+            if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
+            const of = switch (one.kind) {
+                .@"test" => blame_.suiteOf(one.step),
+                .web, .row => @tagName(one.kind),
+                // Each error of the compiler and each program is a matter of its own.
+                else => try std.fmt.allocPrint(arena, "{d}", .{groups.count()}),
+            };
+            const group = try groups.getOrPutValue(arena, of, .empty);
+            try group.value_ptr.append(arena, one);
+        };
+        for (groups.values()) |g| try j.consider(members, c, g.items, done.path);
+    }
+    if (j.running > 0) return .{ .wait = j.running };
+    if (j.stuck) |why| return .{ .stuck = why };
+    if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = j.notes.items } };
+    return .{ .green = j.notes.items };
 }
 
 const testing = std.testing;

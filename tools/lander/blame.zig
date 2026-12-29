@@ -34,11 +34,50 @@ pub const Blame = struct {
 pub const Maps = struct { web: []const u8 = "", rows: []const u8 = "" };
 
 pub fn blame(arena: Allocator, members: []const Member, failure: Failure, maps: Maps) !Blame {
-    _ = arena;
-    _ = members;
-    _ = failure;
-    _ = maps;
-    return .{ .suspects = &.{}, .by = .nothing };
+    switch (failure.kind) {
+        .@"test" => {
+            const suite = suiteOf(failure.step);
+            var owners: std.ArrayList(usize) = .empty;
+            for (failure.names) |name| {
+                const file = try testFile(arena, name);
+                for (members, 0..) |m, i| for (m.paths) |p| if (isAt(p, file, suite)) try addOnce(arena, &owners, i);
+            }
+            if (owners.items.len > 0) return .{ .suspects = owners.items, .by = .file };
+            return .{ .suspects = try reachedBy(arena, members, suite), .by = .area };
+        },
+        .compile, .step => {
+            // The file that is wrong, then the files that are named beside it: a declaration that somebody changed.
+            var owners: std.ArrayList(usize) = .empty;
+            for (failure.names) |file| for (members, 0..) |m, i| for (m.paths) |p| if (std.mem.eql(u8, p, file)) try addOnce(arena, &owners, i);
+            if (owners.items.len > 0) return .{ .suspects = owners.items, .by = .file };
+            for (failure.lines) |line| for (members, 0..) |m, i| for (m.paths) |p| if (std.mem.find(u8, line, p) != null) try addOnce(arena, &owners, i);
+            if (owners.items.len > 0) return .{ .suspects = owners.items, .by = .file };
+        },
+        .web, .row => {
+            var problem: cost_rows.Problem = .{};
+            var suspects: std.ArrayList(usize) = .empty;
+            const name = failure.names[0];
+            if (failure.kind == .web) {
+                const map = try ab_dirs.parseMap(arena, maps.web, &problem);
+                for (members, 0..) |m, i| {
+                    const plan = try ab_dirs.plan(arena, map, m.paths, null);
+                    const reached = plan.wide or for (plan.dirs) |d| {
+                        if (ab_dirs.under(name, d)) break true;
+                    } else for (m.paths) |p| {
+                        // Its own tests, or a test's file that it moved to another commit.
+                        if (std.mem.eql(u8, p, ab_dirs.gitlink)) break true;
+                    } else false;
+                    if (reached) try suspects.append(arena, i);
+                }
+            } else {
+                const map = try cost_rows.parseMap(arena, maps.rows, &problem);
+                for (members, 0..) |m, i| if (cost_rows.needsWorkload(try cost_rows.plan(arena, map, m.paths), name)) try suspects.append(arena, i);
+            }
+            if (suspects.items.len > 0) return .{ .suspects = suspects.items, .by = .area };
+        },
+        .unexplained => {},
+    }
+    return .{ .suspects = try everybody(arena, members), .by = .nothing };
 }
 
 /// Whoever changed more than words; all of them where nobody did.
@@ -118,10 +157,20 @@ pub const Search = union(enum) {
     found: usize,
 
     pub fn next(arena: Allocator, suspects: []const usize, context: *const anyopaque, fails: *const fn (context: *const anyopaque, member: usize) ?bool) !Search {
-        _ = arena;
-        _ = context;
-        _ = fails;
-        return .{ .found = suspects[suspects.len - 1] };
+        // The guilty one is in suspects[from..to].
+        var from: usize = 0;
+        var to: usize = suspects.len;
+        for (suspects[0 .. to - 1], 0..) |member, i| {
+            const f = fails(context, member) orelse continue;
+            if (f) {
+                to = @min(to, i + 1);
+            } else if (i < to) from = @max(from, i + 1);
+        }
+        if (to - from <= 1) return .{ .found = suspects[to - 1] };
+        var out: std.ArrayList(usize) = .empty;
+        const n = @min(tried_at_once, to - from - 1);
+        for (1..n + 1) |k| try out.append(arena, suspects[from + k * (to - from) / (n + 1) - 1]);
+        return .{ .try_ = out.items };
     }
 };
 

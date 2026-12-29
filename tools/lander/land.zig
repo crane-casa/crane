@@ -93,9 +93,67 @@ pub const Lander = struct {
 
     /// One step of its work, whatever comes next.
     pub fn step(self: *Lander, arena: Allocator) !Step {
-        _ = self;
-        _ = arena;
-        return .idle;
+        // Main is about to go back (behind.zig): what lands now would only have it begin again.
+        if (self.moves_main and (try self.fileText(arena, "wayback.json")) != null) return .idle;
+        const state = (try self.read(arena, State, "round.json")) orelse return self.begin(arena);
+        const base = try self.standsOn(arena);
+        if (!std.mem.eql(u8, base, state.round.main)) {
+            // It has landed, and the end of that was not written.
+            if (self.moves_main and std.mem.eql(u8, base, state.round.head())) return self.finish(arena, state);
+            // Main has moved by another way: what was checked is not what it would become.
+            return self.joinAgain(arena, state, state.candidates, base);
+        }
+        const d = try self.desk(arena);
+        switch (try round_.judge(&d, &state.round)) {
+            .wait => return .wait,
+            .stuck => |why| {
+                if (state.stuck == null or !std.mem.eql(u8, state.stuck.?, why)) {
+                    var s = state;
+                    s.stuck = why;
+                    try self.write(arena, "round.json", s);
+                    try self.tell(arena, .{ .at = self.now, .what = .stuck, .round = state.number, .text = why });
+                }
+                return .idle;
+            },
+            .green => |notes| {
+                // What does not move now is tried again, and told only once it has.
+                if (self.moves_main) try self.moveMain(arena, state.round.main, state.round.head()) else if ((try self.git.run(arena, &.{ "update-ref", own_line, state.round.head() })) == null) return error.LineNotMoved;
+                try self.noteDown(arena, state.round.head(), state.number, notes);
+                try self.tell(arena, .{ .at = self.now, .what = .round_green, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} changes, {d} minutes", .{ state.round.members.len, @divFloor(self.now - state.began, 60) }) });
+                return self.finish(arena, state);
+            },
+            .red => |red| {
+                try self.noteDown(arena, state.round.head(), state.number, red.notes);
+                var left: std.ArrayList(join.Candidate) = .empty;
+                for (state.candidates) |c| {
+                    const out = for (red.out) |o| {
+                        if (std.mem.eql(u8, state.round.members[o.member].change, c.change)) break o;
+                    } else {
+                        // Whoever stands on one that goes back is told so when the next round begins.
+                        const stands = for (red.out) |o| {
+                            if (try self.git.isAncestor(arena, state.round.members[o.member].commit, c.commit)) break true;
+                        } else false;
+                        if (!stands) try left.append(arena, c);
+                        continue;
+                    };
+                    var text: Io.Writer.Allocating = .init(arena);
+                    try text.writer.print("{s} failed, and {s}: {s}\n", .{ out.check, switch (out.why) {
+                        .its_file => "it changed that file",
+                        .its_area => "it alone reaches that",
+                        .its_merge => "it begins to fail with this change",
+                    }, out.log });
+                    try results.write(&text.writer, &.{out.failure});
+                    try self.sendBack(arena, state.number, c.change, c.commit, text.written());
+                }
+                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60) }) });
+                try round_.clean(&d);
+                if (left.items.len == 0) {
+                    try self.remove(arena, "round.json");
+                    return .again;
+                }
+                return self.joinAgain(arena, state, left.items, base);
+            },
+        }
     }
 
     pub fn desk(self: *Lander, arena: Allocator) !round_.Desk {

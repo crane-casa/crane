@@ -54,11 +54,22 @@ const of_macos = [_][]const u8{ "darwin", "macos", "apple", "crash_handler" };
 
 /// The command of a check, or null when it has nothing to do here.
 pub fn commandOf(arena: Allocator, c: *const Check, programs: []const settings.Program, about: About) !?[]const u8 {
-    _ = arena;
-    _ = c;
-    _ = programs;
-    _ = about;
-    return null;
+    const needed = switch (c.when) {
+        .always => true,
+        .tests => about.tests.len > 0,
+        .tests_of_macos => about.tests.len > 0 and for (about.paths) |p| {
+            if (for (of_macos) |word| {
+                if (std.mem.find(u8, p, word) != null) break true;
+            } else false) break true;
+        } else false,
+        .paths => |patterns| for (about.paths) |p| {
+            if (for (patterns) |pattern| {
+                if (cost_rows.globMatch(pattern, p)) break true;
+            } else false) break true;
+        } else false,
+    };
+    if (!needed) return null;
+    return try filled(arena, c.program, c.command, programs, about);
 }
 
 /// The command that asks again about one thing that a check found, or null when it has none.

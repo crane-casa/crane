@@ -53,22 +53,86 @@ pub const Joined = struct {
 /// The order in which they are taken: what takes a change out first, then the urgent,
 /// then who waits the longest. A change that stands on another one's commits comes behind it.
 pub fn order(arena: Allocator, git: Git, candidates: []const Candidate) ![]const Candidate {
-    _ = arena;
-    _ = git;
-    return candidates;
+    const sorted = try arena.dupe(Candidate, candidates);
+    std.mem.sort(Candidate, sorted, {}, struct {
+        fn before(_: void, a: Candidate, b: Candidate) bool {
+            if (a.rank != b.rank) return @backingInt(a.rank) < @backingInt(b.rank);
+            return a.handed_in < b.handed_in;
+        }
+    }.before);
+    var out: std.ArrayList(Candidate) = .empty;
+    const taken = try arena.alloc(bool, sorted.len);
+    @memset(taken, false);
+    for (sorted, 0..) |c, i| {
+        if (taken[i]) continue;
+        // The lowest first: each of them has those before it among its ancestors.
+        var below: std.ArrayList(usize) = .empty;
+        for (sorted, 0..) |other, k| {
+            if (k == i or taken[k] or std.mem.eql(u8, other.commit, c.commit)) continue;
+            if (try git.isAncestor(arena, other.commit, c.commit)) try below.append(arena, k);
+        }
+        while (below.items.len > 0) {
+            const lowest = for (below.items, 0..) |k, at| {
+                const stands = for (below.items) |other| {
+                    if (other != k and !std.mem.eql(u8, sorted[other].commit, sorted[k].commit) and try git.isAncestor(arena, sorted[other].commit, sorted[k].commit)) break true;
+                } else false;
+                if (!stands) break at;
+            } else unreachable;
+            const k = below.orderedRemove(lowest);
+            taken[k] = true;
+            try out.append(arena, sorted[k]);
+        }
+        taken[i] = true;
+        try out.append(arena, c);
+    }
+    return out.items;
 }
 
 /// Joins `candidates`, which `order` has put in order, on `main` in the checkout that `git`
 /// works in, `most` of them at the most. `tests`: the repository of the web tests, whose
 /// commit two changes may both have moved.
 pub fn join(arena: Allocator, git: Git, tests: ?Git, main: []const u8, candidates: []const Candidate, most: usize) !Joined {
-    _ = arena;
-    _ = git;
-    _ = tests;
-    _ = main;
-    _ = candidates;
-    _ = most;
-    return .{ .members = &.{}, .back = &.{}, .waiting = &.{} };
+    var members: std.ArrayList(Member) = .empty;
+    var back: std.ArrayList(Back) = .empty;
+    var waiting: std.ArrayList([]const u8) = .empty;
+    _ = git.run(arena, &.{ "merge", "--abort" }) catch {};
+    try must(try git.run(arena, &.{ "checkout", "-q", "--force", "--detach", main }));
+    for (candidates) |c| {
+        const stands_on_back = for (back.items) |b| {
+            if (b.why == .conflict and try git.isAncestor(arena, b.commit, c.commit)) break true;
+        } else false;
+        if (members.items.len == most or stands_on_back) {
+            try waiting.append(arena, c.change);
+            continue;
+        }
+        const before = (try git.commit(arena, "HEAD")).?;
+        if (try git.isAncestor(arena, c.commit, before)) {
+            try back.append(arena, .{ .change = c.change, .commit = c.commit, .why = .nothing_new });
+            continue;
+        }
+        // It fails where there is a conflict, and says so below. What somebody resolved by hand once is not taken over.
+        _ = try git.run(arena, &.{ "-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", "-q", c.commit });
+        var conflicts = try lines(arena, git, &.{ "diff", "--name-only", "--diff-filter=U" });
+        if (conflicts.len == 1 and std.mem.eql(u8, conflicts[0], web_tests)) if (tests) |t| {
+            if (try joinTests(arena, git, t)) conflicts = &.{};
+        };
+        conflicts = try joinLists(arena, git, before, c.commit, conflicts);
+        if (conflicts.len > 0) {
+            try must(try git.run(arena, &.{ "merge", "--abort" }));
+            try back.append(arena, .{ .change = c.change, .commit = c.commit, .why = .conflict, .files = conflicts });
+            continue;
+        }
+        if ((try git.commit(arena, "MERGE_HEAD")) == null) return error.NotMerged;
+        try must(try git.run(arena, &.{ "commit", "-q", "--no-verify", "-m", try withCommit(arena, c.message, c.branch, c.commit) }));
+        try members.append(arena, .{
+            .change = c.change,
+            .branch = c.branch,
+            .commit = c.commit,
+            .merge = (try git.commit(arena, "HEAD")).?,
+            .paths = try lines(arena, git, &.{ "diff", "--name-only", "--no-renames", before, "HEAD" }),
+        });
+    }
+    return .{ .members = members.items, .back = back.items, .waiting = waiting.items };
 }
 
 /// The lists that every change adds a line to (tools/lint_lists.zig), where both sides did:
@@ -136,10 +200,17 @@ fn joinTests(arena: Allocator, git: Git, tests: Git) !bool {
 /// The message with the branch and the whole commit in its first line, whatever stood there
 /// for them: "Merge lane/x 1234abc (Fixes #1): ...", "Merge lane/x @TIP@ (Fixes #1): ...".
 fn withCommit(arena: Allocator, message: []const u8, branch: []const u8, commit: []const u8) ![]const u8 {
-    _ = arena;
-    _ = branch;
-    _ = commit;
-    return message;
+    const first, const rest = std.mem.cutScalar(u8, message, '\n') orelse .{ message, "" };
+    var said = std.mem.trim(u8, first, " ");
+    if (std.mem.cutPrefix(u8, said, "Merge ")) |behind| {
+        const word = std.mem.findAny(u8, behind, " :") orelse behind.len;
+        said = std.mem.trimStart(u8, behind[word..], " ");
+        const second = said[0 .. std.mem.findAny(u8, said, " :") orelse said.len];
+        const is_commit = second.len >= 7 and std.mem.findNone(u8, second, "0123456789abcdef") == null;
+        if (is_commit or std.mem.eql(u8, second, "TIP") or (second.len > 2 and second[0] == '@' and second[second.len - 1] == '@')) said = std.mem.trimStart(u8, said[second.len..], " ");
+    } else if (said.len > 0) said = try std.mem.concat(arena, u8, &.{ ": ", said });
+    const gap = if (said.len == 0 or said[0] == ':') "" else " ";
+    return std.fmt.allocPrint(arena, "Merge {s} {s}{s}{s}\n{s}", .{ branch, commit, gap, said, rest });
 }
 
 pub fn lines(arena: Allocator, git: Git, argv: []const []const u8) ![]const []const u8 {

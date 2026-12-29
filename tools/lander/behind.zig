@@ -49,8 +49,24 @@ const Pass = struct {
 
 /// Looks once at every check behind main. Answers whether it moved main.
 pub fn step(l: *Lander, arena: Allocator) !bool {
-    _ = l;
-    _ = arena;
+    const main = (try l.git.commit(arena, l.settings.main)) orelse return error.NoMain;
+    const chain = try history(arena, l.git, main);
+    const known = (try l.read(arena, []const Pass, "passes.json")) orelse &[_]Pass{};
+    var passes: std.ArrayList(Pass) = .empty;
+    for (l.checks) |c| if (c.stands == .behind) {
+        try passes.append(arena, for (known) |p| {
+            if (std.mem.eql(u8, p.check, c.name)) break p;
+        } else .{ .check = c.name, .passed = try arena.dupe([]const u8, &.{main}) });
+    };
+    defer l.write(arena, "passes.json", passes.items) catch {};
+    if (try l.read(arena, Search, "search.json")) |s| try search(l, arena, s);
+    for (passes.items) |*p| {
+        const c = for (l.checks) |*c| {
+            if (std.mem.eql(u8, c.name, p.check)) break c;
+        } else unreachable;
+        if (try lookAt(l, arena, chain, passes.items, p, c)) return true;
+    }
+    if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, commit);
     return false;
 }
 
@@ -158,12 +174,19 @@ fn history(arena: Allocator, git: Git, main: []const u8) ![]const []const u8 {
 
 /// The commit that a check takes next, or null when it has passed the newest one that it may take.
 fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks: []const Check, is_soon: bool) ?[]const u8 {
-    _ = chain;
-    _ = passes;
-    _ = p;
-    _ = checks;
-    _ = is_soon;
-    return null;
+    const last = p.passed[p.passed.len - 1];
+    if (std.mem.eql(u8, chain[0], last)) return null;
+    if (is_soon) return chain[0];
+    for (chain) |commit| {
+        if (std.mem.eql(u8, commit, last)) break;
+        for (passes) |other| {
+            const other_is_soon = for (checks) |c| {
+                if (std.mem.eql(u8, c.name, other.check)) break c.stands == .behind and c.within <= soon;
+            } else false;
+            if (other_is_soon and !hasPassed(&other, commit)) break;
+        } else return commit;
+    }
+    return chain[0];
 }
 
 /// How far a check that measures goes at once: as far as the next landing whose work is speed
