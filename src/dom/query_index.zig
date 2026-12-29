@@ -337,6 +337,15 @@ pub const Candidates = struct {
         for (to, refs) |*slot, ref| slot.* = self.nodes[ref.position];
     }
 
+    /// Those from `from` on, up to but not `to`.
+    pub fn part(self: Candidates, from: usize, to: usize) Candidates {
+        return if (self.refs) |refs| .{ .nodes = self.nodes, .refs = refs[from..to] } else .{ .nodes = self.nodes[from..to] };
+    }
+
+    pub fn nodeAt(self: Candidates, index: usize) *NodeBase {
+        return if (self.refs) |refs| self.nodes[refs[index].position] else self.nodes[index];
+    }
+
     pub fn iterator(self: Candidates) Iterator {
         return .{ .nodes = self.nodes, .refs = if (self.refs) |refs| refs.ptr else null, .len = self.count() };
     }
