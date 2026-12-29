@@ -890,13 +890,11 @@ const TextInfo = struct {
     fn isAfterNonCollapsedCharacter(self: *const TextInfo, offset: u32) bool {
         return offset > 0 and self.isRendered(offset - 1);
     }
-    /// LayoutText::ContainsCaretOffset: before a rendered character, or
-    /// after one that is not a forced line break.
+    /// TODO(lane anew): whether a caret can stand at `offset` of this text.
     fn containsCaretOffset(self: *const TextInfo, offset: u32) bool {
-        if (offset > self.len()) return false;
-        if (self.isBeforeNonCollapsedCharacter(offset)) return true;
-        if (!self.isAfterNonCollapsedCharacter(offset)) return false;
-        return self.units[offset - 1] != '\n';
+        _ = self;
+        _ = offset;
+        @panic("TODO: written anew");
     }
     /// LayoutText::CaretMinOffset.
     fn caretMinOffset(self: *const TextInfo) u32 {
@@ -1114,35 +1112,14 @@ const InlineBuilder = struct {
         }
     }
 
-    /// Blink's Text::TextLayoutObjectIsNeeded: white-space-only text gets
-    /// no layout object unless white-space keeps its breaks, or it follows
-    /// inline content that does not end in white-space.
+    /// Whether the text `node` has a box: one of white space alone often has none (CSS Text 3, CSS Display 3).
+    /// TODO(lane anew): with the same question in dom/accessibility_tree.zig, asked of the layout where there is one.
     fn textLayoutObjectIsNeeded(self: *InlineBuilder, node: *Instance, units: []const u16, white_space: editing.WhiteSpace) !bool {
-        for (units) |unit| switch (unit) {
-            ' ', '\t', '\n', '\r', 0x0c => {},
-            else => return true,
-        };
-        if (white_space.preservesNewlines()) return true;
-        const previous = (try self.previousInFlow(node)) orelse {
-            // No previous sibling box: only inside an inline box.
-            var parent = parentOf(node);
-            while (parent) |p| : (parent = parentOf(p)) {
-                if (!isElement(p) or !(try self.factsOf(p)).display_contents) break;
-            }
-            const p = parent orelse return false;
-            return isElement(p) and (try self.factsOf(p)).box == .inline_flow;
-        };
-        if (isTextNode(previous)) {
-            const info = self.texts.get(previous) orelse return true;
-            if (info.units.len == 0) return true;
-            return switch (info.units[info.units.len - 1]) {
-                ' ', '\t', '\n', '\r', 0x0c => false,
-                else => true,
-            };
-        }
-        // LayoutObject::IsInline (Context.isInlineLevel), from the facts.
-        const box = (try self.factsOf(previous)).box;
-        return (box == .inline_flow or box == .atomic_inline) and !isHtml(previous, "br");
+        _ = self;
+        _ = node;
+        _ = units;
+        _ = white_space;
+        @panic("TODO: written anew");
     }
 
     /// The previous in-flow sibling box of `node` (Blink's AttachContext

@@ -175,15 +175,10 @@ fn resourceKind(inputs: Inputs) Kind {
     };
 }
 
-/// TypeToPriority (resource_fetcher.cc).
+/// TODO(lane anew): which priority each kind of request begins with.
 fn typeToPriority(kind: Kind) Level {
-    return switch (kind) {
-        .stylesheet, .font => .very_high,
-        .xsl, .raw, .script => .high,
-        .manifest => .medium,
-        .image, .media, .track => .low,
-        .link_prefetch => .very_low,
-    };
+    _ = kind;
+    @panic("TODO: written anew");
 }
 
 /// ShouldLoadIncremental (resource_request_utils.cc): what must be whole

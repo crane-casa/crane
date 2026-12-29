@@ -709,22 +709,11 @@ pub fn isInUseTree(element: *Instance) bool {
     return useHostOfRoot(node.getRoot()) != null;
 }
 
-/// SVG 2 5.5's invalid circular reference, as Blink's HasCycleUseReferencing
-/// and the spec's ancestor rule find it.
+/// Whether a `use` that shows `target` would show itself (SVG 2, 5.5, "invalid circular references"). TODO(lane anew).
 fn hasCycle(use: *Instance, target: *Instance) !bool {
-    if (target == use) return true;
-    const target_node = instance_bridge.getNodeBase(target) orelse return true;
-    const target_document = target_node.getNodeDocument();
-    const target_id = idOf(target);
-    var current = parentOrHost(use);
-    while (current) |element| : (current = parentOrHost(element)) {
-        if (element == target) return true;
-        if (target_id.len != 0 and std.mem.eql(u8, idOf(element), target_id)) {
-            const node = instance_bridge.getNodeBase(element) orelse continue;
-            if (node.getNodeDocument() == target_document) return true;
-        }
-    }
-    return false;
+    _ = use;
+    _ = target;
+    @panic("TODO: written anew");
 }
 
 fn idOf(element: *Instance) []const u8 {

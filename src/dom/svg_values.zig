@@ -691,22 +691,10 @@ pub const Transform = struct {
         return .{ m[geometry.index(1, 1)], m[geometry.index(1, 2)], m[geometry.index(2, 1)], m[geometry.index(2, 2)], m[geometry.index(4, 1)], m[geometry.index(4, 2)] };
     }
 
-    /// A rotate's center, solved from its matrix (cx = (e (1 - cos a) - f
-    /// sin a) / (1 - cos a) / 2, cy = (e sin a / (1 - cos a) + f) / 2; the
-    /// origin when cos a is 1), as Blink's DecomposeRotationCenter and
-    /// WebKit's appendRotate both read it back.
+    /// TODO(lane anew): the point that a rotation turns about, read back from its matrix.
     pub fn rotationCenter(self: Transform) [2]f32 {
-        const radians = std.math.degreesToRadians(@as(f64, self.angle));
-        const cos = @cos(radians);
-        const sin = @sin(radians);
-        if (cos == 1) return .{ 0, 0 };
-        const c = self.components();
-        const e = c[4];
-        const f = c[5];
-        return .{
-            clampToFloat((e * (1 - cos) - f * sin) / (1 - cos) / 2),
-            clampToFloat((e * sin / (1 - cos) + f) / 2),
-        };
+        _ = self;
+        @panic("TODO: written anew");
     }
 };
 
@@ -952,64 +940,12 @@ pub fn appendPoint(out: *std.ArrayList(u8), allocator: std.mem.Allocator, point:
     try appendPrecision6(out, allocator, point.y);
 }
 
-/// A transform function's text: its name, "(", its arguments separated by
-/// single spaces, ")" - the arguments Blink's SVGTransform::ValueAsString
-/// and WebKit's SVGTransformValue::valueAsString write (Gecko separates
-/// them with ", " and shortens translate and scale): translate's e and f,
-/// scale's a and d, rotate's angle and, when not the origin, its center,
-/// skewX's and skewY's angle, matrix's six numbers.
+/// TODO(lane anew): the text of one transform, as it is written in the attribute.
 pub fn appendTransform(out: *std.ArrayList(u8), allocator: std.mem.Allocator, transform: Transform) std.mem.Allocator.Error!void {
-    const c = transform.components();
-    var arguments: [6]f64 = undefined;
-    var count: usize = 0;
-    const name: []const u8 = switch (transform.type) {
-        .unknown => return,
-        .matrix => blk: {
-            arguments = c;
-            count = 6;
-            break :blk "matrix";
-        },
-        .translate => blk: {
-            arguments[0] = c[4];
-            arguments[1] = c[5];
-            count = 2;
-            break :blk "translate";
-        },
-        .scale => blk: {
-            arguments[0] = c[0];
-            arguments[1] = c[3];
-            count = 2;
-            break :blk "scale";
-        },
-        .rotate => blk: {
-            arguments[0] = transform.angle;
-            count = 1;
-            const center = transform.rotationCenter();
-            if (center[0] != 0 or center[1] != 0) {
-                arguments[1] = center[0];
-                arguments[2] = center[1];
-                count = 3;
-            }
-            break :blk "rotate";
-        },
-        .skew_x => blk: {
-            arguments[0] = transform.angle;
-            count = 1;
-            break :blk "skewX";
-        },
-        .skew_y => blk: {
-            arguments[0] = transform.angle;
-            count = 1;
-            break :blk "skewY";
-        },
-    };
-    try out.appendSlice(allocator, name);
-    try out.append(allocator, '(');
-    for (arguments[0..count], 0..) |value, i| {
-        if (i > 0) try out.append(allocator, ' ');
-        try appendPrecision6(out, allocator, value);
-    }
-    try out.append(allocator, ')');
+    _ = out;
+    _ = allocator;
+    _ = transform;
+    @panic("TODO: written anew");
 }
 
 /// A string list's attribute text: its items joined by ", " when

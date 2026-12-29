@@ -902,52 +902,20 @@ const Line = struct {
         self.styles.deinit(allocator);
     }
 
-    /// Record the nodes' white-space before they move into `destination`
-    /// (Gecko: HTMLEditor::AutoMoveOneLineHandler::Prepare, then
-    /// MoveNodeOrChildrenWithTransaction reads the source's computed
-    /// white-space before moving it).
+    /// Before the nodes move into `destination`: what of their white-space has to be kept. TODO(lane anew).
     fn recordWhiteSpace(self: *Line, edit: *Edit, destination: *Instance) !void {
-        self.styles.clearRetainingCapacity();
-        if (self.nodes.items.len == 0) return;
-        self.preserve = try considerPreservingWhiteSpace(self.nodes.items[0], destination);
-        for (self.nodes.items) |node| {
-            try self.styles.append(edit.allocator, if (self.preserve) try common.whiteSpaceStylesAround(node) else null);
-        }
+        _ = self;
+        _ = edit;
+        _ = destination;
+        @panic("TODO: written anew");
     }
 
-    /// After the move: a node whose white-space differs from its new
-    /// parent's keeps its own (Gecko, MoveNodeOrChildrenWithTransaction):
-    /// an HTML element gets `white-space` in its style attribute; anything
-    /// else - a Text node - is wrapped in a new <span style="white-space: v">,
-    /// one per node, where the parent may hold a span and the span the node.
-    /// Gecko's output is the first accepted entry of every
-    /// editing/other/join-different-white-space-style-*.html expectation;
-    /// Chrome 155, Firefox 158 and Safari 27 pass those files in full
-    /// (wpt.fyi df642c4142).
+    /// After the move: a node whose white-space differs from its new parent's looks as it did.
+    /// TODO(lane anew): editing/other/join-different-white-space-style-*.html and join-pre-and-other-block.html say how.
     fn preserveWhiteSpace(self: *Line, edit: *Edit) !void {
-        if (!self.preserve) return;
-        for (self.nodes.items, self.styles.items) |node, recorded| {
-            const source = recorded orelse continue;
-            if (try isBr(node)) continue;
-            const value = source.shorthandValue() orelse continue;
-            const new_parent = (try common.parent(node)) orelse continue;
-            if (!common.isElement(new_parent)) continue;
-            const destination = common.whiteSpaceStylesOf(new_parent) orelse continue;
-            if (destination.collapse == .preserve_spaces or destination.eql(source)) continue;
-            if (common.isElement(node)) {
-                if (try common.setInlineStyleProperty(node, "white-space", value)) {
-                    edit.modified = true;
-                    continue;
-                }
-            }
-            if (!try common.isAllowedChild(.{ .name = "span" }, new_parent)) continue;
-            const span = try edit.createElement("span");
-            if (!try common.isAllowedChild(.{ .node = node }, span)) continue;
-            var buffer: [64]u8 = undefined;
-            try common.setAttribute(span, "style", try std.fmt.bufPrint(&buffer, "white-space: {s}", .{value}));
-            try edit.insertBefore(new_parent, span, node);
-            try edit.movePreservingRanges(node, span, 0);
-        }
+        _ = self;
+        _ = edit;
+        @panic("TODO: written anew");
     }
 };
 

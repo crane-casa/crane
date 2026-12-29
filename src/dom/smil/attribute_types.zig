@@ -240,90 +240,10 @@ fn entryOf(element: []const u8, local_name: []const u8) ?Entry {
     return null;
 }
 
-/// The type <animate> animates CSS property `name` in (SVG Animations 2 2.6
-/// "attributeName ... a CSS property"), or null when it does not animate it.
-///
-/// Golden rule 2 (ruling smil2-2, 2026-12-02): Chrome and Safari animate the
-/// properties of one fixed table - colors, numbers, lengths, a length list,
-/// every other presentation property listed as a discrete string - and no
-/// property outside it (Blink svg_animate_element.cc
-/// AnimatedPropertyTypeForCSSAttribute; WebKit Source/WebCore/svg/properties/
-/// SVGPropertyAnimatorFactory.h, attributeAnimatorCreator; both read
-/// 2026-12-02). SVG 2's geometry properties keep their SVG DOM types
-/// (lengths; d a path: Blink SVGElement::PropertyFromAttribute). Firefox,
-/// the minority, interpolates every property Servo can (SMILCSSValueType).
-/// No newer specification is involved; the majority's table is Crane's.
+/// The type in which <animate> animates the CSS property `name` (SVG Animations 2, 2.6, "attributeName ... a CSS property"),
+/// or null for one that it does not animate.
+/// TODO(lane anew): written anew from SVG 2's presentation attributes and each property's grammar.
 pub fn ofCssProperty(name: []const u8) ?Type {
-    return css_table.get(name);
+    _ = name;
+    @panic("TODO: written anew");
 }
-
-const css_table = std.StaticStringMap(Type).initComptime(.{
-    .{ "color", .color },
-    .{ "fill", .color },
-    .{ "flood-color", .color },
-    .{ "lighting-color", .color },
-    .{ "stop-color", .color },
-    .{ "stroke", .color },
-    .{ "fill-opacity", .number },
-    .{ "flood-opacity", .number },
-    .{ "opacity", .number },
-    .{ "stop-opacity", .number },
-    .{ "stroke-miterlimit", .number },
-    .{ "stroke-opacity", .number },
-    .{ "font-size", .length },
-    .{ "letter-spacing", .length },
-    .{ "stroke-dashoffset", .length },
-    .{ "stroke-width", .length },
-    .{ "word-spacing", .length },
-    .{ "stroke-dasharray", .length_list },
-    .{ "alignment-baseline", .string },
-    .{ "baseline-shift", .string },
-    .{ "buffered-rendering", .string },
-    .{ "clip-path", .string },
-    .{ "clip-rule", .string },
-    .{ "color-interpolation", .string },
-    .{ "color-interpolation-filters", .string },
-    .{ "color-rendering", .string },
-    .{ "cursor", .string },
-    .{ "display", .string },
-    .{ "dominant-baseline", .string },
-    .{ "fill-rule", .string },
-    .{ "filter", .string },
-    .{ "font-family", .string },
-    .{ "font-stretch", .string },
-    .{ "font-style", .string },
-    .{ "font-variant", .string },
-    .{ "font-weight", .string },
-    .{ "image-rendering", .string },
-    .{ "marker-end", .string },
-    .{ "marker-mid", .string },
-    .{ "marker-start", .string },
-    .{ "mask", .string },
-    .{ "mask-type", .string },
-    .{ "overflow", .string },
-    .{ "paint-order", .string },
-    .{ "pointer-events", .string },
-    .{ "shape-rendering", .string },
-    .{ "stroke-linecap", .string },
-    .{ "stroke-linejoin", .string },
-    .{ "text-anchor", .string },
-    .{ "text-decoration", .string },
-    .{ "text-rendering", .string },
-    .{ "vector-effect", .string },
-    .{ "visibility", .string },
-    // SVG 2 geometry properties: their attributes' SVG DOM types.
-    .{ "x", .length },
-    .{ "y", .length },
-    .{ "width", .length },
-    .{ "height", .length },
-    .{ "cx", .length },
-    .{ "cy", .length },
-    .{ "r", .length },
-    .{ "rx", .length },
-    .{ "ry", .length },
-    .{ "d", .path },
-    // The transform presentation attributes: <animateTransform> only.
-    .{ "transform", .transform_list },
-    .{ "gradientTransform", .transform_list },
-    .{ "patternTransform", .transform_list },
-});

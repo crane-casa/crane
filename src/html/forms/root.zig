@@ -56,17 +56,13 @@ pub fn sanitizeColor(allocator: std.mem.Allocator, value: []const u8) ![]u8 {
     return result;
 }
 
-/// HTML 4.10.5.3.8: test the remainder, not the rounded quotient. Number
-/// and Range use the real-number tolerance and precision cutoff used by
-/// Blink StepRange::StepMismatch and WebKit StepRange::stepMismatch.
-/// Parse the original strings as f128 before calling: promoting an f64
-/// quotient cannot recover the fraction it already lost (17 / 3e-15).
+/// HTML 4.10.5.3.8, "suffering from a step mismatch", for Number and Range: whether `value` is off its steps by more than
+/// the rounding of a decimal text into a double explains. TODO(lane anew).
 pub fn numericStepMismatch(value: f128, base: f128, step: f128) bool {
-    const distance = @abs(value - base);
-    if (distance > step * 9007199254740992.0) return false;
-    const remainder = @mod(distance, step);
-    const tolerance = step / 16777216.0;
-    return remainder > tolerance and step - remainder > tolerance;
+    _ = value;
+    _ = base;
+    _ = step;
+    @panic("TODO: written anew");
 }
 
 /// DOM "string replace all", steps 1–3, inside the caller's reaction scope.

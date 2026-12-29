@@ -1204,18 +1204,11 @@ pub const WhiteSpaceStyles = struct {
         return a.collapse == b.collapse and a.nowrap == b.nowrap;
     }
 
-    /// The value of the `white-space` shorthand that sets exactly this pair,
-    /// as Gecko's HTMLEditor::MoveNodeOrChildrenWithTransaction writes it
-    /// (its GetWhiteSpaceStyleValue); null where Gecko writes none
-    /// (preserve-spaces) or the shorthand has no form (discard).
+    /// The value of the `white-space` shorthand that sets exactly this pair (CSS Text 4), or null when there is none.
+    /// TODO(lane anew).
     pub fn shorthandValue(self: WhiteSpaceStyles) ?[]const u8 {
-        return switch (self.collapse) {
-            .collapse => if (self.nowrap) "nowrap" else "normal",
-            .preserve => if (self.nowrap) "pre" else "pre-wrap",
-            .preserve_breaks => if (self.nowrap) "nowrap preserve-breaks" else "pre-line",
-            .break_spaces => if (self.nowrap) "nowrap break-spaces" else "break-spaces",
-            .preserve_spaces, .discard => null,
-        };
+        _ = self;
+        @panic("TODO: written anew");
     }
 };
 

@@ -615,56 +615,12 @@ comptime {
 // The shared whitespace
 // ============================================================================
 
-/// Gecko's shared shape (dom/base/CharacterDataBuffer.cpp at 7d1680b9a0d4,
-/// TEXTFRAG_MAX_NEWLINES and TEXTFRAG_WHITE_AFTER_NEWLINE): an optional
-/// space, up to 7 newlines, then up to 50 spaces or up to 50 tabs. It holds
-/// Blink's NewlineThenWhitespaceStringsTable (a newline, then up to 30
-/// spaces: platform/wtf/text/wtf_string.h, kTableSize 32, at 3ad43ecbc857).
-pub const shared_max_newlines = 7;
-pub const shared_max_white = 50;
-/// The longest shared data: 58 bytes.
-pub const shared_max_bytes = 1 + shared_max_newlines + shared_max_white;
+/// The longest shared data. TODO(lane anew): which shapes of white space are shared, and how long they may be, by our own count of pages.
+pub const shared_max_bytes = 58;
 
-/// Gecko's sSpaceSharedString and sTabSharedString as ONE `const` blob, made
-/// at compile time: row [w][n] is a space, `n` newlines, then the white
-/// character `w` (0 a space, 1 a tab) to the row's end - Gecko's row is
-/// `1 + n + 50` long; the extra whites past 50 are never handed out. In
-/// read-only memory: never written, never freed, the same for every Browser
-/// on every thread, so it is no global state (AGENTS.md "Global state").
-const shared_rows: [2][shared_max_newlines + 1][shared_max_bytes]u8 = blk: {
-    @setEvalBranchQuota(10_000);
-    var rows: [2][shared_max_newlines + 1][shared_max_bytes]u8 = undefined;
-    for (&rows, [_]u8{ ' ', '\t' }) |*kind, white| {
-        for (kind, 0..) |*row, n| {
-            row[0] = ' ';
-            for (row[1..][0..n]) |*c| c.* = '\n';
-            for (row[1 + n ..]) |*c| c.* = white;
-        }
-    }
-    break :blk rows;
-};
-
-/// Where `data` is in the shared blob, when it is over `inline_capacity`
-/// bytes and has Gecko's shared shape; null otherwise. The steps of Gecko's
-/// CharacterDataBuffer::SetTo, "Check if we can use a shared string", over
-/// WTF-8 bytes (every character of the shape is ASCII, one byte each).
+/// Where `data` is in memory that is written once, at compile time, and shared by every document: null when it is no
+/// white space that is kept so, or is short enough to be in the node. TODO(lane anew).
 fn sharedWhitespace(data: []const u8) ?[*]const u8 {
-    if (data.len <= Data.inline_capacity or data.len > shared_max_bytes) return null;
-    // "if (firstChar == ' ') ++ucp;"
-    const lead = data[0] == ' ';
-    var i: usize = @intFromBool(lead);
-    // "while (ucp < uend && *ucp == '\n') ++ucp;"
-    const newline_start = i;
-    while (i < data.len and data[i] == '\n') i += 1;
-    const newline_count = i - newline_start;
-    // "char16_t space = ucp < uend && *ucp == '\t' ? '\t' : ' ';"
-    const white: u8 = if (i < data.len and data[i] == '\t') '\t' else ' ';
-    const white_start = i;
-    while (i < data.len and data[i] == white) i += 1;
-    // "if (ucp == uend && endNewLine - start <= TEXTFRAG_MAX_NEWLINES &&
-    //  ucp - endNewLine <= TEXTFRAG_WHITE_AFTER_NEWLINE)"
-    if (i != data.len or newline_count > shared_max_newlines or i - white_start > shared_max_white) return null;
-    const row: [*]const u8 = &shared_rows[@intFromBool(white == '\t')][newline_count];
-    // "If we didn't find a space in the beginning, skip it now."
-    return if (lead) row else row + 1;
+    _ = data;
+    @panic("TODO: written anew");
 }

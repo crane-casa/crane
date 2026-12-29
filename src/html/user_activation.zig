@@ -298,26 +298,12 @@ pub fn sandboxBlocksNavigation(source_document: ?*Instance, target: *const Brows
     });
 }
 
-/// Gecko's ComputeIsFramebustingAllowed for `context` under `top`: it is
-/// top, it is same origin-domain with top (WebKit's canAccessAncestor; Gecko
-/// asks same origin - see topNavigationBlocked), or it is sandboxed with
-/// allow-top-navigation and its parent is allowed.
+/// Whether `context`, a frame, may navigate `top` without its user having touched it (HTML, "allowed by sandboxing to
+/// navigate"; what the three browsers block beyond that, asked from outside). TODO(lane anew).
 fn framebustingAllowed(context: *BrowsingContext, top: *BrowsingContext) bool {
-    var current = context;
-    // (A page whose frames are nested deeper than this is refused.)
-    for (0..256) |_| {
-        const parent = current.parent orelse return true;
-        if (current == top) return true;
-        if (sameOriginDomainWith(current, top)) return true;
-        // Sandboxed with allow-top-navigation: its active document's active
-        // sandboxing flag set is not empty, and lacks the sandboxed top-level
-        // navigation without user activation browsing context flag.
-        const document: *Instance = @ptrCast(@alignCast(current.getActiveDocument() orelse return false));
-        const flags = dom.document_scripts.activeSandboxingFlags(document);
-        if (flags.isEmpty() or flags.top_level_navigation_without_user_activation) return false;
-        current = parent;
-    }
-    return false;
+    _ = context;
+    _ = top;
+    @panic("TODO: written anew");
 }
 
 /// Whether the active windows of `a` and `b` are same origin-domain (HTML

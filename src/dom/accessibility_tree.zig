@@ -3062,11 +3062,7 @@ fn isPositioned(element: *Instance) !bool {
     return computed.keyword(.position) != .static;
 }
 
-/// Text::TextLayoutObjectIsNeeded for white space (with
-/// CanHaveWhitespaceChildren): table parts, flex and grid containers take
-/// none unless it follows text that does not end in white space; preserved
-/// breaks always make one; otherwise one follows inline content that is not
-/// a <br> or text ending in white space, or starts an inline parent.
+/// Whether white space `text` in `parent_element` has a place in the tree; asked once for each text.
 fn whitespaceNeedsLayout(tree: *Tree, text: *Instance, parent_element: *Instance) bool {
     if (tree.whitespace_layout.get(text)) |known| return known;
     const result = whitespaceNeedsLayoutOnce(tree, text, parent_element);
@@ -3074,30 +3070,12 @@ fn whitespaceNeedsLayout(tree: *Tree, text: *Instance, parent_element: *Instance
     return result;
 }
 
+/// TODO(lane anew): written anew from CSS Text 3 and CSS Display 3, or asked of the layout.
 fn whitespaceNeedsLayoutOnce(tree: *Tree, text: *Instance, parent_element: *Instance) bool {
-    const prev = previousInFlow(tree, text);
-    if (!canHaveWhitespaceChildren(parent_element)) {
-        const p = prev orelse return false;
-        if (!isText(p)) return false;
-        return preservesBreaks(parent_element) or !endsWithWhitespace(p);
-    }
-    if (preservesBreaks(parent_element)) return true;
-    const p = prev orelse return isInlineLevel(parent_element) and !isDisplayContentsElement(parent_element);
-    if (isText(p)) return !endsWithWhitespace(p);
-    return isInlineLevel(p) and !(isHtml(p) and eq(localName(p), "br"));
-}
-
-fn canHaveWhitespaceChildren(element: *Instance) bool {
-    const computed_hold = (style.computedStyle(element, null) catch return true) orelse return true;
-    defer computed_hold.release();
-    const computed = computed_hold.style;
-    const display = computed.display();
-    if (display.box == .internal) switch (display.internal) {
-        .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => return false,
-        else => {},
-    };
-    if (display.box == .normal and (display.inner == .table or display.inner == .flex or display.inner == .grid)) return false;
-    return !isSvg(element) or eq(localName(element), "text");
+    _ = tree;
+    _ = text;
+    _ = parent_element;
+    @panic("TODO: written anew");
 }
 
 fn preservesBreaks(element: *Instance) bool {
