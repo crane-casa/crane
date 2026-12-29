@@ -763,43 +763,34 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
     base.child_facts.layout_told = true;
 }
 
-/// What shows the labels that `base` may be a part of, if the layout has read those of a select (`labelsRead`): each select that it is in, or in a list
-/// box the option, which is a row of its own there. A layout that is told of a node goes up the flat tree to the box that the change is for, but the
-/// labels are read from the select's own tree: from the child of a shadow host that no slot has, or of a slot that has other nodes, there is no way up
-/// (GitHub #1620). Nor may there be one any more when the layout looks for it, where there was one when it was told; so these are always named. (Firefox
-/// 162 measures each of these texts again. Chrome 160 and Safari 27.3 miss any that is not the option's own child.)
+/// What shows the labels that `base` may be a part of, if the layout has read those of a select (`labelsRead`): each drop-down box that it is in, and each option,
+/// which is a row of its own in a list box. A layout that is told of a node goes up the flat tree to the box that the change is for, but the labels are read
+/// from the select's own tree: from the child of a shadow host that no slot has, or of a slot that has other nodes, there is no way up (GitHub #1620). Nor may
+/// there be one any more when the layout looks for it, where there was one when it was told; so these are always named. (Firefox 162 measures each of these
+/// texts again. Chrome 160 and Safari 27.3 miss any that is not the option's own child.)
+///
+/// So is an option that is in no select now: the row that it was may be one again, box and all, before the layout looks (GitHub #2198). Firefox 162 has the
+/// new label then. (Chrome 160 and Safari 27.3 give a page no number that says which: `scrollWidth` of a list box with a width follows no label there.)
 const Labelled = struct {
-    base: *NodeBase,
-    /// Where the next select is looked for from; null once there is none.
+    /// Where the next one is looked for from; null once there is none.
     at: ?*NodeBase,
 
     fn of(document: *Instance, base: *NodeBase) Labelled {
-        const counts = refcount.countsOfDocumentNode(bridge.getNodeBase(document) orelse return .{ .base = base, .at = null });
-        return .{ .base = base, .at = if (counts != null and counts.?.readsLabels()) base else null };
+        const counts = refcount.countsOfDocumentNode(bridge.getNodeBase(document) orelse return .{ .at = null });
+        return .{ .at = if (counts != null and counts.?.readsLabels()) base else null };
     }
 
     fn next(self: *Labelled) ?*Instance {
         while (self.at) |at| {
             // (One in an option may have a style from where it was before, and no box: the one around that has.)
-            self.at = refcount.styledSelectAround(at);
-            const select = self.at orelse return self.inShadow();
-            if (selector_matching.selectKindOf(element_data.ofElement(select)) != .list_box) return select.registeredInstance() orelse continue;
-            const option = option_list.optionAround(self.base, select) orelse continue;
-            if (isRow(option)) return option.registeredInstance() orelse continue;
+            self.at = refcount.labelledAround(at);
+            const around = self.at orelse return null;
+            // (A list box shows its options, which are named themselves.)
+            const data = element_data.ofElement(around);
+            if (data.name.is(.html, "select") and selector_matching.selectKindOf(data) == .list_box) continue;
+            return around.registeredInstance() orelse continue;
         }
         return null;
-    }
-
-    /// The option in a shadow tree: a row too, where what the tree is of is in a list box.
-    fn inShadow(self: *const Labelled) ?*Instance {
-        const option = option_list.optionAround(self.base, null) orelse return null;
-        return if (isInShadow(option)) option.registeredInstance() else null;
-    }
-
-    fn isInShadow(node: *NodeBase) bool {
-        var root = node;
-        while (root.parent_node) |above| root = above;
-        return root.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE and root.rc_flags.hosted;
     }
 };
 
