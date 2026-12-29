@@ -71,7 +71,7 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once, 
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 8.7 GB | 8.7 GB | 11.2 GB |
+| `zig build crane-release -Dstrip-programs` | 9.1 GB | 8.3 GB | 11.2 GB |
 | `zig build crane-release` | 10.0 GB | 10.1 GB | 12.7 GB |
 
 `-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). The aim for a release with its debug information is 12 GB ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8): on macOS it still needs one more.
