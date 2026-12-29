@@ -51,7 +51,7 @@ pub const FetchDispatch = struct {
         .redirect_received = redirectReceived,
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
-        .hears_certificate = hearsCertificate,
+        .hears_details = hearsDetails,
         .decides_requests = decidesRequests,
         .served_from_cache = servedFromCache,
         .watches = watches,
@@ -154,9 +154,9 @@ pub const FetchDispatch = struct {
         return call(l.context, request);
     }
 
-    fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+    fn hearsDetails(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
-        const call = l.hears_certificate orelse return false;
+        const call = l.hears_details orelse return false;
         return call(l.context, request);
     }
 

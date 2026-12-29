@@ -1,27 +1,18 @@
-//! Implementation for StorageManager interface
+//! Implementation for StorageManager interface (Storage Standard 7): `navigator.storage`.
 //!
-//! Connects WebIDL interface to Storage Standard backend at src/storage/storage_manager.zig
+//! persisted(), persist() and estimate() are about the storage shelf of the relevant settings object (its storage key), whose stores are the
+//! Browser's, or the browser's process's for a page of its own process. Their in-parallel steps run where a cache's do, and their promises
+//! are settled from a task as a cache's are (service_worker.cache.api, "StorageManager").
 //!
 //! Spec: https://storage.spec.whatwg.org/#storagemanager
-//!
-//! StorageManager provides methods for querying and managing storage persistence:
-//! - persisted() - Check if storage is in persistent mode
-//! - persist() - Request persistent storage
-//! - estimate() - Get storage usage and quota estimates
-//! - getDirectory() - Get the origin-private file system root
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const dom = @import("dom");
+const permissions = @import("permissions");
+const site = @import("service_worker").cache.api;
 const StorageManagerInterface = interfaces.StorageManager;
-
-// Backend imports
-const storage = @import("storage");
-const BackendStorageManager = storage.storage_manager.StorageManager;
 
 pub const State = StorageManagerInterface.State;
 
@@ -31,21 +22,7 @@ pub const ImplError = error{
     SecurityError,
 };
 
-/// Internal state for StorageManager
-///
-/// Stores the backend StorageManager instance that manages storage operations.
-pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-
-    /// Backend storage manager
-    manager: *BackendStorageManager,
-
-    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
-        self.manager.deinit();
-        allocator.destroy(self.manager);
-        allocator.destroy(self);
-    }
-};
+pub const InternalState = struct {};
 
 /// Initialize instance (creates the instance)
 pub fn init(
@@ -54,42 +31,12 @@ pub fn init(
     vtable: *const runtime.VTable,
     ctx: runtime.Context,
 ) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    const state = instance.getState(StateType);
-
-    // Create internal state
-    state.own._internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(state.own._internal.?);
-
-    const internal = state.own._internal.?;
-    internal.allocator = allocator;
-
-    // Create backend storage manager
-    internal.manager = try allocator.create(BackendStorageManager);
-    errdefer allocator.destroy(internal.manager);
-
-    // Its shelves are in the user agent's storage shed: the Browser's this
-    // realm belongs to (a supplement of its scope). A realm no Browser made
-    // has none.
-    const user_agent_storage = @import("dom").browser_state.userAgentStorageOf(ctx) orelse return error.InvalidState;
-
-    // Initialize with default origin
-    // TODO: Get origin from runtime context
-    internal.manager.* = try BackendStorageManager.init(allocator, user_agent_storage, "default-origin");
-
-    return instance;
+    return runtime.Instance.init(allocator, StateType, vtable, ctx);
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit(internal.allocator);
-        state.own._internal = null;
-    }
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
+    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
 /// Operation: getDirectory
@@ -106,69 +53,34 @@ pub fn call_getDirectory(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return error.InvalidState; // Not implemented
 }
 
-/// Operation: persist
-///
-/// Requests persistent storage for the origin.
-///
+/// The persisted() method (Storage 7).
+/// Spec: https://storage.spec.whatwg.org/#dom-storagemanager-persisted
+pub fn call_persisted(instance: *runtime.Instance) anyerror!runtime.JSValue {
+    return site.isPersistent(instance);
+}
+
+/// The persist() method (Storage 7).
 /// Spec: https://storage.spec.whatwg.org/#dom-storagemanager-persist
 ///
-/// Returns a Promise that resolves to true if persistence was granted.
+/// Step 5.1, "requesting permission to use "persistent-storage"": what somebody has said of it, a client of DevTools or of the web tests; where
+/// nobody has there is nobody to ask, and the answer is no, which is not kept: a page that asks again once leave is
+/// given has it. (With no window Chrome 160 says no too, and Firefox 162 never answers.)
 pub fn call_persist(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
-
-    // TODO(persist permission): step 5.1's "request permission to use
-    // persistent-storage" belongs to this realm's Browser - its permission
-    // store (src/permissions/browser_store.zig, through BrowserScope) and
-    // the platform protocol's os_permissions `requestPermission`, an
-    // asynchronous Reply that resolves the promise. This operation is still
-    // a placeholder (it returns no promise), so nothing requests yet: denied,
-    // as the process-wide callback no embedder set answered before.
-    const result = internal.manager.persist(.denied) catch {
-        return error.SecurityError;
-    };
-
-    // TODO: Convert bool result to Promise<boolean>
-    _ = result;
-    return error.InvalidState; // Placeholder until Promise integration
+    return site.persist(instance, try isGranted(instance.ctx));
 }
 
-/// Operation: estimate
-///
-/// Returns storage usage and quota estimates.
-///
+fn isGranted(realm: runtime.Context) !bool {
+    const scope = realm.browserScope() orelse return false;
+    const store = scope.existing(permissions.BrowserStore) orelse return false;
+    const record = realm.getRealm() orelse return false;
+    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return false));
+    const key = (try dom.global_settings.topLevelOriginOf(global)) orelse return false;
+    defer global.ctx.allocator.free(key);
+    return store.get(key, .simple(.persistent_storage)) == .granted;
+}
+
+/// The estimate() method (Storage 7).
 /// Spec: https://storage.spec.whatwg.org/#dom-storagemanager-estimate
-///
-/// Returns a Promise that resolves to a StorageEstimate dictionary.
 pub fn call_estimate(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
-
-    const estimate = internal.manager.estimate() catch {
-        return error.SecurityError;
-    };
-
-    // TODO: Convert StorageEstimate to Promise<StorageEstimate>
-    _ = estimate;
-    return error.InvalidState; // Placeholder until Promise integration
-}
-
-/// Operation: persisted
-///
-/// Checks if storage is currently in persistent mode.
-///
-/// Spec: https://storage.spec.whatwg.org/#dom-storagemanager-persisted
-///
-/// Returns a Promise that resolves to true if storage is persistent.
-pub fn call_persisted(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
-
-    const result = internal.manager.persisted() catch {
-        return error.SecurityError;
-    };
-
-    // TODO: Convert bool result to Promise<boolean>
-    _ = result;
-    return error.InvalidState; // Placeholder until Promise integration
+    return site.estimate(instance);
 }

@@ -471,7 +471,7 @@ eviction are Crane's.
 | `cursorNext` | `(cursor, allocator) StoreError!?KeyValue` | same | OWNED key and value. |
 | `closeCursor` | `(cursor) void` | same | |
 | `compactStore` | `(browser, store: ?*Store, readers: .now / .wait) bool` | one that may write | Give back the room on the disk that a store took to write what it has, and needs no more; null: every store of the profile, opened or not. Commits do so by themselves, but not while a transaction reads that began before them: false then, to be asked again when it is over (`.wait` gives it a tenth of a second). What was committed stays, whenever the process ends. kit/sqlite: a write-ahead log over 8 MB is copied and cut; kit/memory_store has nothing to give back. |
-| `storeSize` | `(store) StoreError!u64` | any | Usage, for Storage 6. |
+| `storeSize` | `(txn, range: KeyRange) StoreError!u64` | same | The bytes of the keys and values in the range, in the transaction's view: what a site takes, for Storage 6. No value is read. |
 
 `StoreError = error{ OutOfMemory, NotFound, Conflict, Corrupt, QuotaExceeded, Io, Closed }`.
 

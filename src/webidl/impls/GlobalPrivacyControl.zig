@@ -39,8 +39,9 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for globalPrivacyControl
+/// The globalPrivacyControl getter (Global Privacy Control 4): the gpcAtNavigation of the page that
+/// this navigator is in, or that a dedicated worker is of. Always there, and false where nobody asked.
+/// Spec: https://w3c.github.io/gpc/#javascript-property-to-detect-preference
 pub fn get_globalPrivacyControl(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return @import("dom").privacy_control.ofRealm(instance.ctx);
 }

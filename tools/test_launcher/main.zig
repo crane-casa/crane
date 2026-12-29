@@ -96,6 +96,8 @@ const Args = struct {
     timeout_s: u32 = 60,
     slow_factor: u32 = 4,
     alone_runs: u8 = 2,
+    /// `--chance-runs=R` (scheduler.Options.chance_runs).
+    chance_runs: u32 = 0,
     only_batch: ?u32 = null,
     /// `--filter=PATTERN`, repeatable: run-time selection (filter.zig) - a
     /// test runs when any pattern matches its whole name (`*`: any run of
@@ -127,6 +129,10 @@ const Args = struct {
     /// each with its reason - declared, never a silent skip (build.zig
     /// suite_configs `alone`).
     alone: []const Declared = &.{},
+    /// Tests that hold much memory (`--heavy=NAME`, each with the `--heavy-reason=`
+    /// after it): each runs in a process of its own, and one of them at a time in
+    /// the whole build (build.zig suite_configs `heavy`, GitHub #2160).
+    heavy: []const Declared = &.{},
     /// Tests excluded from the ThreadSanitizer variant (`--tsan-skip=NAME`,
     /// each with the `--tsan-skip-reason=` after it): under
     /// --sanitize-thread each is not run - reported as skipped - and the run
@@ -191,6 +197,7 @@ const Args = struct {
         var slow: std.ArrayList([]const u8) = .empty;
         var verify: std.ArrayList([]const u8) = .empty;
         var alone: std.ArrayList(Declared) = .empty;
+        var heavy: std.ArrayList(Declared) = .empty;
         var tsan_skip: std.ArrayList(Declared) = .empty;
         var groups: std.ArrayList(Group) = .empty;
         var plain: std.ArrayList([]const u8) = .empty;
@@ -242,6 +249,13 @@ const Args = struct {
                 a.tsan_symbolizer = v;
             } else if (std.mem.eql(u8, arg, "--many-browsers")) {
                 a.many_browsers = true;
+            } else if (value(arg, "--chance-runs=")) |v| {
+                a.chance_runs = try std.fmt.parseUnsigned(u32, v, 10);
+            } else if (value(arg, "--heavy=")) |v| {
+                try heavy.append(arena, .{ .name = v });
+            } else if (value(arg, "--heavy-reason=")) |v| {
+                if (heavy.items.len == 0) return error.HeavyReasonWithoutHeavy;
+                heavy.items[heavy.items.len - 1].reason = v;
             } else if (value(arg, "--alone=")) |v| {
                 try alone.append(arena, .{ .name = v });
             } else if (value(arg, "--alone-reason=")) |v| {
@@ -297,6 +311,8 @@ const Args = struct {
         a.verify = verify.items;
         a.alone = alone.items;
         for (a.alone) |declared| if (declared.reason.len == 0) return error.AloneWithoutReason;
+        a.heavy = heavy.items;
+        for (a.heavy) |declared| if (declared.reason.len == 0) return error.HeavyWithoutReason;
         a.tsan_skip = tsan_skip.items;
         for (a.tsan_skip) |declared| if (declared.reason.len == 0) return error.TsanSkipWithoutReason;
         a.groups = groups.items;
@@ -416,9 +432,16 @@ const usage =
     \\  --child-env=NAME=VALUE  set NAME in every process the launcher starts (repeatable)
     \\  --many-browsers   the many-Browsers variant: every test runs beside a busy Browser on another
     \\                    thread (CRANE_TEST_MANY_BROWSERS=1; the Crane test runner starts it)
+    \\  --chance-runs=R   a FLAKY test - it failed or timed out once, and passed alone and after the tests before
+    \\                    it - runs alone R times more, several at once; when all pass its verdict is CHANCE,
+    \\                    printed and counted, and no failure (default 0: FLAKY stands)
     \\  --alone=NAME      with --many-browsers: a test (full name) that needs its process to itself runs in
     \\                    one of its own with no busy Browser, and the run names it; each needs the
     \\  --alone-reason=R  that follows it: why (printed with it)
+    \\  --heavy=NAME      a test (full name, or a pattern of it with *) that holds more than 1 GB of memory
+    \\                    runs in a process of its own, and one of them at a time among all launchers
+    \\                    that share --slots-dir; each needs the
+    \\  --heavy-reason=R  that follows it: what takes the memory
     \\  --tsan-skip=NAME  with --sanitize-thread: a test (full name) whose subject is real time is not run, and
     \\                    the run names it; each needs the
     \\  --tsan-skip-reason=R  that follows it: why (printed with it)
@@ -467,6 +490,7 @@ test "args: options, defaults, and errors" {
     try std.testing.expect(!a.shuffle);
     try std.testing.expectEqual(@as(u32, 5), a.timeout_s);
     try std.testing.expectEqual(@as(u8, 3), a.alone_runs);
+    try std.testing.expectEqual(20, (try Args.parse(arena, &.{ "x", "--chance-runs=20" })).chance_runs);
     try std.testing.expectEqual(@as(?u32, 2), a.only_batch);
     try std.testing.expectEqual(@as(usize, 1), a.filters.len);
     try std.testing.expectEqualStrings("css", a.filters[0]);
@@ -582,6 +606,39 @@ test "verify's exit status: a prefix no test of the executable starts with fails
     // A failed verification fails, may miss or not.
     try std.testing.expectEqual(@as(u8, 1), verifyStatus(.{ .failed = 1, .verified = 3, .unmatched = 0, .may_miss = true }));
     try std.testing.expectEqual(@as(u8, 1), verifyStatus(.{ .failed = 1, .verified = 3, .unmatched = 0, .may_miss = false }));
+}
+
+/// Marks the test of that name, or those that a name with a `*` is the pattern of (filter.zig
+/// `glob`). Whether there is one.
+fn markDeclared(marked: []bool, names: []const []const u8, declared: []const u8) bool {
+    var found = false;
+    for (marked, names) |*is, name| if (std.mem.eql(u8, name, declared) or filter_mod.glob(declared, name)) {
+        is.* = true;
+        found = true;
+    };
+    return found;
+}
+
+test "a declared name is a test's own, or a pattern of it, and one that names none says so" {
+    const names = [_][]const u8{ "f.test.fills a heap", "f.test.what * is", "f.test.what a heap is" };
+    var marked: [names.len]bool = @splat(false);
+    try std.testing.expect(markDeclared(&marked, &names, "f.test.fills a heap"));
+    try std.testing.expectEqualSlices(bool, &.{ true, false, false }, &marked);
+    try std.testing.expect(!markDeclared(&marked, &names, "f.test.fills"));
+    try std.testing.expect(markDeclared(&marked, &names, "f.test.what a * is"));
+    try std.testing.expectEqualSlices(bool, &.{ true, false, true }, &marked);
+}
+
+test "args: a test declared heavy carries its reason, and one without a reason is refused" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const a = try Args.parse(arena, &.{ "x", "--heavy=f.test.fills a heap", "--heavy-reason=V8 ends a process at 4 GB" });
+    try std.testing.expectEqual(@as(usize, 1), a.heavy.len);
+    try std.testing.expectEqualStrings("f.test.fills a heap", a.heavy[0].name);
+    try std.testing.expectEqualStrings("V8 ends a process at 4 GB", a.heavy[0].reason);
+    try std.testing.expectError(error.HeavyWithoutReason, Args.parse(arena, &.{ "x", "--heavy=f.test.t" }));
+    try std.testing.expectError(error.HeavyReasonWithoutHeavy, Args.parse(arena, &.{ "x", "--heavy-reason=why" }));
 }
 
 test "args: a test declared alone carries its reason, and one without a reason is refused" {
@@ -896,6 +953,17 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    // Declared heavy: a process of its own in every variant.
+    const heavy = try arena.alloc(bool, md.names.len);
+    @memset(heavy, false);
+    for (args.heavy) |declared| {
+        // A selection of a suite's files may have none of it (-Dtest-file).
+        if (!markDeclared(heavy, md.names, declared.name) and selected.items.len == md.names.len)
+            try out.print("test_launcher: {s}: --heavy names no test of this executable: {s}\n", .{ name, declared.name });
+    }
+    const by_itself = try arena.alloc(bool, md.names.len);
+    for (by_itself, alone, heavy) |*b, a, h| b.* = h or (a and args.many_browsers);
+
     const group_batch = try arena.alloc(u32, args.groups.len);
     for (args.groups, group_batch) |g, *size| size.* = g.batch;
     // Plain (`--plain`): the tests of a suite whose own executable links no
@@ -914,7 +982,7 @@ pub fn main(init: std.process.Init) !void {
         .seed = seed,
         .shuffle = args.shuffle,
         .batch_size = args.batch,
-        .alone = if (args.many_browsers) alone else &.{},
+        .alone = by_itself,
         .group = group_of,
         .group_batch = group_batch,
     });
@@ -957,6 +1025,7 @@ pub fn main(init: std.process.Init) !void {
     const no_busy = try arena.alloc(bool, md.names.len);
     for (no_busy, alone, plain) |*n, a, p| n.* = a or p;
     executor.alone = no_busy;
+    executor.heavy = heavy;
     executor.slow = slow;
     executor.slow_factor = args.slow_factor;
     // The build-wide process cap: the given directory, or in server mode one
@@ -1001,6 +1070,7 @@ pub fn main(init: std.process.Init) !void {
     var run = try sched.Run.init(gpa, io, &plan, md.names.len, executor.executor(), .{
         .jobs = jobs,
         .alone_runs = args.alone_runs,
+        .chance_runs = args.chance_runs,
         .on_verdict = if (args.listen) server_mod.Session.onVerdict else Printer.onVerdict,
         .on_verdict_ctx = if (args.listen) @ptrCast(&session) else @ptrCast(&printer),
         .on_progress = if (args.listen) null else Printer.onProgress,
@@ -1060,6 +1130,8 @@ pub fn main(init: std.process.Init) !void {
         try filter.writeNote(&note.writer, listed.items.len, md.names.len);
         try note.writer.writeAll(if (listed.items.len == 0) "" else "; ");
     }
+    // Only where there is one: whoever reads the line knows it as it was.
+    const chance = if (c.chance == 0) "" else try std.fmt.allocPrint(arena, " CHANCE {d}", .{c.chance});
     if (filter.active() and listed.items.len == 0) {
         try out.print("test_launcher: {s}{s}: {s}\n", .{ name, variants, note.written() });
     } else if (args.listen) {
@@ -1067,17 +1139,17 @@ pub fn main(init: std.process.Init) !void {
         // which prints each suite's seed and its own wall time. The replay
         // command only when something did not pass.
         try out.print(
-            "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
-            .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
+            "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}{s}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
+            .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, chance, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
         );
-        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched != null) patched_note else "" });
+        if (c.bad() + c.chance != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched != null) patched_note else "" });
         if (exit_failures != 0) try out.print("  {d} test processes exited non-zero after exit\n", .{exit_failures});
         if (stray_pipes != 0) try out.print("  closed {d} pipe ends inherited from a racing spawn of the build runner (spawn.zig)\n", .{stray_pipes});
     } else try out.print(
-        "test_launcher: {s}{s}: {s}PASS {d}  SKIP {d}  FAIL {d}  ORDER-DEPENDENT {d}  FLAKY {d}  NOT-RUN {d}  LAUNCHER-ERROR {d}  (seed 0x{x}, batch {d}, {d} jobs)\n" ++
+        "test_launcher: {s}{s}: {s}PASS {d}  SKIP {d}  FAIL {d}  ORDER-DEPENDENT {d}  FLAKY {d}  NOT-RUN {d}  LAUNCHER-ERROR {d}{s}  (seed 0x{x}, batch {d}, {d} jobs)\n" ++
             "  wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB, {d} exited non-zero after exit\n",
         .{
-            name,                variants, note.written(),                 c.pass, c.skip,        c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, seed, args.batch, jobs,
+            name,                variants, note.written(),                 c.pass, c.skip,        c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, chance, seed, args.batch, jobs,
             fmtSeconds(wall_ns), cpu_s,    run.processes.load(.monotonic), rss_mb, exit_failures,
         },
     );
@@ -1085,6 +1157,13 @@ pub fn main(init: std.process.Init) !void {
     var slowest: report.Slowest = .{};
     for (run.records, 0..) |*rec, t| slowest.add(@intCast(t), rec.ns);
     try slowest.write(out, md.names);
+    const times = try arena.alloc(report.Time, run.records.len);
+    for (times, run.records, 0..) |*time, *rec, t| time.* = .{ .test_index = @intCast(t), .ns = rec.ns, .limit_ns = executor.timeoutFor(@intCast(t)) };
+    try report.writeNearLimits(arena, out, md.names, times);
+    const largest = executor.largest();
+    try largest.write(out, md.names);
+    // The thread checker and a busy Browser hold more than the test does.
+    const undeclared = if (args.sanitize_thread or args.many_browsers) 0 else try largest.writeUndeclared(out, name, md.names, heavy);
 
     // What the launcher could not run fails the run; say what, once.
     try report.writeLauncherErrors(out, gpa, name, md.names, run.records);
@@ -1103,7 +1182,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try out.flush();
 
-    const status = exitStatus(args.listen, args.report_only, c, exit_failures);
+    const status = if (undeclared != 0) 1 else exitStatus(args.listen, args.report_only, c, exit_failures);
     if (status != 0) std.process.exit(status);
 }
 
@@ -1241,6 +1320,8 @@ test "exit status: a launcher error fails the run in server mode too, where a te
     try testing.expectEqual(@as(u8, 1), exitStatus(false, false, .{ .pass = 3, .fail = 1 }, 0));
     try testing.expectEqual(@as(u8, 1), exitStatus(false, false, .{ .pass = 3, .launcher_error = 1 }, 0));
     try testing.expectEqual(@as(u8, 0), exitStatus(false, false, .{ .pass = 3, .skip = 1 }, 0));
+    // Chance is told, and fails nothing.
+    try testing.expectEqual(@as(u8, 0), exitStatus(false, false, .{ .pass = 3, .chance = 1 }, 0));
     // Report-only: only the launcher's own failure fails.
     try testing.expectEqual(@as(u8, 0), exitStatus(false, true, .{ .pass = 3, .fail = 1, .flaky = 2 }, 0));
     try testing.expectEqual(@as(u8, 0), exitStatus(true, true, .{ .pass = 3 }, 1));

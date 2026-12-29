@@ -62,6 +62,23 @@ pub const Slots = struct {
         }
     }
 
+    /// The one place for a test that holds much memory (build.zig suite_configs
+    /// `heavy`), or null while another such test of the build runs.
+    pub fn tryAcquireHeavy(s: *Slots) !?Slot {
+        const file = try openOrCreate(s.io, s.dir, "heavy");
+        if (file.tryLock(s.io, .exclusive) catch false) return .{ .file = file };
+        file.close(s.io);
+        return null;
+    }
+
+    /// Waits for that place.
+    pub fn acquireHeavy(s: *Slots) !Slot {
+        while (true) {
+            if (try s.tryAcquireHeavy()) |place| return place;
+            try s.io.sleep(.fromMilliseconds(20), .awake);
+        }
+    }
+
     pub fn release(s: *Slots, slot: Slot) void {
         slot.file.unlock(s.io);
         slot.file.close(s.io);
@@ -166,6 +183,28 @@ const ColdLauncher = struct {
         _ = l.first_error.cmpxchgStrong(0, @intFromError(err), .monotonic, .monotonic);
     }
 };
+
+test "slots: one place for a test that holds much memory, whatever slots are free, and it comes back" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/slots", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    // Two launchers of one build, with room for four processes.
+    var one: Slots = try .open(testing.io, path, 4);
+    defer one.close();
+    var other: Slots = try .open(testing.io, path, 4);
+    defer other.close();
+    const place = (try one.tryAcquireHeavy()).?;
+    try testing.expectEqual(@as(?Slots.Slot, null), try other.tryAcquireHeavy());
+    try testing.expectEqual(@as(?Slots.Slot, null), try one.tryAcquireHeavy());
+    // Every other test runs on beside it.
+    const slot = (try other.tryAcquire(null)).?;
+    other.release(slot);
+    one.release(place);
+    const next = try other.acquireHeavy();
+    try testing.expectEqual(@as(?Slots.Slot, null), try one.tryAcquireHeavy());
+    other.release(next);
+}
 
 test "slots: launchers that create the slot files at the same moment all get a slot (a cold build)" {
     // A cold `zig build test` starts launchers - and each launcher its

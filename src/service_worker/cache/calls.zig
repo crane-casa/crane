@@ -8,6 +8,8 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const store = @import("store.zig");
 const records = @import("records.zig");
+const site_usage = @import("../site_usage.zig");
+const BrowserScope = @import("runtime").BrowserScope;
 
 /// A batch operation (5.4), owning its request and response.
 pub const Operation = struct {
@@ -52,11 +54,16 @@ pub const Work = union(enum) {
     match_storage: struct { request: records.StoredRequest, options: store.QueryOptions, cache_name: ?[]u8 = null },
     query: struct { cache: u64, request: ?records.StoredRequest = null, options: store.QueryOptions, bodies: store.Bodies },
     batch: struct { cache: u64, operations: []Operation },
+    /// Of `navigator.storage` (Storage 7), whose steps run and answer as those of the caches do: what the site keeps in all its
+    /// stores, and whether it is to be kept for good, or from now on.
+    usage,
+    is_persistent,
+    persist,
 
     pub fn deinit(self: *Work, allocator: Allocator) void {
         switch (self.*) {
             .has, .open, .delete_cache => |name| allocator.free(name),
-            .nothing, .names => {},
+            .nothing, .names, .usage, .is_persistent, .persist => {},
             .match_storage => |*m| {
                 m.request.deinit(allocator);
                 if (m.cache_name) |name| allocator.free(name);
@@ -89,6 +96,7 @@ pub const Outcome = union(enum) {
     names: [][]u8,
     entries: []records.Entry,
     removed: usize,
+    usage: site_usage.Usage,
 
     /// Not what `cache` holds: `Storage.release`.
     pub fn deinit(self: *Outcome, allocator: Allocator) void {
@@ -105,9 +113,15 @@ pub const Outcome = union(enum) {
 };
 
 /// `work` on `caches`, whose store is `browser`'s, for the storage key `key`. The outcome is OWNED
-/// by `allocator`.
-pub fn perform(caches: *store.Storage, browser: *platform.BrowserPlatform, allocator: Allocator, key: []const u8, work: *const Work) store.Error!Outcome {
+/// by `allocator`. `scope`: whose stores they are; `local`: site_usage.localOf's, for `usage`.
+pub fn perform(scope: *BrowserScope, caches: *store.Storage, browser: *platform.BrowserPlatform, allocator: Allocator, key: []const u8, work: *const Work, local: ?u64) store.Error!Outcome {
     switch (work.*) {
+        .usage => return .{ .usage = site_usage.of(scope, key, local) },
+        .is_persistent => return .{ .boolean = try caches.isPersistent(browser, key) },
+        .persist => {
+            try caches.makePersistent(browser, key);
+            return .{ .boolean = true };
+        },
         .nothing => return .none,
         .has => |name| return .{ .boolean = try caches.hasCache(browser, key, name) },
         .open => |name| {

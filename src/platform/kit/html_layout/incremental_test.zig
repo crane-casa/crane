@@ -1854,6 +1854,75 @@ fn betweenTwo(f: *Fixture, parent: u64, widths: [2]f64) !struct { upper: u64, lo
     return .{ .upper = try f.tree.element(parent, "div", upper), .lower = try f.tree.element(parent, "div", lower), .beside = try f.tree.element(parent, "div", beside) };
 }
 
+test "a scroll box that takes no room while the cell that it is in is measured is not held to have the height there that it had beside a float (GitHub #2213)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    // (What was too high for a room is kept in a document with one of these.)
+    _ = try f.tree.element(body, "div", sizeContainer(300));
+    var style = sized(test_tree.block(), 100, 1);
+    style.display = .{ .outer = .block, .inner = .table };
+    const table = try f.tree.element(body, "div", style);
+    style = sized(test_tree.block(), 50, 40);
+    style.float = .left;
+    _ = try f.tree.element(table, "div", style);
+    // Its margin takes it above the float, where there is room for it as long as it has no height.
+    style = sized(test_tree.block(), 80, null);
+    style.height = platform.LayoutLength.percentage(100);
+    style.overflow_x = .auto;
+    style.overflow_y = .auto;
+    style.margin[0] = platform.LayoutLength.fixed(-1);
+    style.margin[2] = platform.LayoutLength.fixed(7);
+    const scrolls = try f.tree.element(table, "div", style);
+    _ = try f.tree.element(scrolls, "div", sized(test_tree.block(), null, 20));
+    const last = try f.tree.element(table, "div", test_tree.block());
+    try f.start();
+    const high = (try f.rect(table)).height;
+    const at = (try f.rect(scrolls)).y;
+    // The table and its cell are laid out again, and nothing in the box.
+    f.inserted(last, try f.tree.element(last, "div", sized(test_tree.block(), null, 0)));
+    try f.expectWhole();
+    try testing.expectEqual(high, (try f.rect(table)).height);
+    try testing.expectEqual(at, (try f.rect(scrolls)).y);
+}
+
+test "a box that was too high for its room beside a float when its container was measured is not held to be so high in that one's own height, whatever else is on the page (GitHub #2213)" {
+    for ([_]bool{ false, true }) |has_container| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        if (has_container) _ = try f.tree.element(body, "div", sizeContainer(300));
+        var style = sized(test_tree.block(), 160, 40);
+        style.display.inner = .flex;
+        style.flex_direction = .column;
+        const container = try f.tree.element(body, "div", style);
+        style = test_tree.block();
+        style.flex_grow = 1;
+        style.min_height = platform.LayoutLength.fixed(0);
+        const item = try f.tree.element(container, "div", style);
+        for ([_]f64{ 50, 100 }) |width| {
+            style = sized(test_tree.block(), width, 50);
+            style.float = .left;
+            style.clear = .left;
+            _ = try f.tree.element(item, "div", style);
+        }
+        // As high as its contents while nobody knows how high the item is, and 20 then.
+        style = test_tree.block();
+        style.height = platform.LayoutLength.percentage(50);
+        style.overflow_x = .hidden;
+        style.overflow_y = .hidden;
+        const half = try f.tree.element(item, "div", style);
+        _ = try f.tree.element(half, "div", sized(test_tree.block(), null, 100));
+        try f.start();
+        const at = try f.rect(half);
+        try testing.expectEqual([3]f64{ 50, 110, 20 }, [3]f64{ at.x, at.width, at.height });
+    }
+}
+
+test "a fuzz round that once differed (version 51): a scroll box beside a float, with a height in percent, in a cell that was measured after it was laid out (GitHub #2213)" {
+    try fuzzRoundWith(0x4cc51246e3ed02ae, 51, .{ .marks = true, .changes = 40 });
+}
+
 test "a box beside two floats, too high for the room beside the upper one, is laid out again where it or that room is another one, and not for a word in a float (GitHub #1819)" {
     var f = try Fixture.init();
     defer f.deinit();

@@ -2438,7 +2438,7 @@ noinline fn offeredLess(ctx: *Context, child: Index, available: *const Available
         room.first_width = room.width;
         room.first_height = high;
     }
-    try ctx.tree.setTooHigh(ctx.allocator, child, room.width, high);
+    try ctx.tree.setTooHigh(ctx.allocator, child, offeredBeside(ctx, child, offer, room.width), high);
     try besideFloats(ctx, child, available, floats, offer, high, room);
     return true;
 }
@@ -2453,6 +2453,11 @@ fn isNarrower(floats: *const FloatContext, available: *const Available, offer: *
     return l > has_l + rounding(has_l) or r < has_r - rounding(has_r);
 }
 
+/// What `child` is laid out in where it stands between floats, `width` wide: how high it comes out there is of all of it (GitHub #2213).
+fn offeredBeside(ctx: *const Context, child: Index, offer: *const Offer, width: f64) box_tree.TooHigh.Room {
+    return .{ .width = width, .height = offer.available.height, .quirk_height = offer.available.quirk_height, .pressed = isPressed(ctx, ctx.tree.get(child)) };
+}
+
 /// How high `child` will be in what it is offered, as far as that is known before it is laid out in it: as high as its style says, or 0; and as high as it was in the same
 /// room before, where it was too high for that and nothing in it is another now (`room` keeps that then).
 ///
@@ -2464,7 +2469,7 @@ noinline fn heightBefore(ctx: *const Context, child: Index, available: *const Av
     var at = tree.get(child).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) between += @intFromBool(tree.rooms.contains(at));
     if (between >= most_between) return as_high_as_can_be;
-    if (tree.tooHighFor(child, room.width)) |high| return high;
+    if (tree.tooHighFor(child, offeredBeside(ctx, child, offer, room.width))) |high| return high;
     const c = tree.get(child);
     if (tree.rooms.get(child)) |kept| if (kept.first_width == room.width and isAsBefore(ctx, child, offer.available, .normal)) {
         room.first_width = kept.first_width;

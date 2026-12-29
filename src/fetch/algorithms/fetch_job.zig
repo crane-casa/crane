@@ -985,17 +985,18 @@ pub const FetchJob = struct {
     pub fn requestSentAgain(self: *FetchJob) void {
         if (self.network_request_is_preflight) return;
         if (self.cache_transaction) |*transaction| transaction.requestSent();
-        self.askForCertificate();
+        self.askForDetails();
         self.letWatch(true);
     }
 
-    /// The waiting request brings its server's certificate, where somebody hears of it.
-    fn askForCertificate(self: *FetchJob) void {
+    /// The waiting request brings its server's certificate and its answer's head as it comes,
+    /// where somebody hears of them.
+    fn askForDetails(self: *FetchJob) void {
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        const hears = o.hears_certificate orelse return;
-        request.tells_certificate = hears(o.context, watched);
+        const hears = o.hears_details orelse return;
+        request.tells_details = hears(o.context, watched);
     }
 
     /// DevTools' part of the browser's process hears of the waiting request, if a session
@@ -1018,7 +1019,7 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
-        self.askForCertificate();
+        self.askForDetails();
         self.letWatch(false);
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
