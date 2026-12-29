@@ -111,7 +111,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         const about: checks_.About = .{ .paths = paths, .tests = try reaches.testFiles(arena, l.git, next, paths), .commit = next, .base = range.main };
         const only_text = for (paths) |path| {
             if (!reaches.isText(path)) break false;
-        } else true;
+        } else paths.len > 0;
         if (only_text or (try checks_.commandOf(arena, c, l.settings.programs, about)) == null) {
             try pass(arena, p, next);
             return false;
@@ -215,7 +215,7 @@ fn measuredNext(l: *Lander, arena: Allocator, last: []const u8, newest: []const 
 /// Whether a landing's work is speed or memory, by its message's category or the label of an
 /// issue that it names; never by the word of whoever wrote it.
 pub fn isOfSpeed(l: *Lander, arena: Allocator, m: join.Member) !bool {
-    const message = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse "";
+    const message = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse return error.GitFailed;
     if (std.mem.find(u8, message, "\nRelease-note-category: Performance") != null) return true;
     if (l.settings.labels.len == 0) return false;
     var numbers: std.ArrayList([]const u8) = .empty;
@@ -223,9 +223,9 @@ pub fn isOfSpeed(l: *Lander, arena: Allocator, m: join.Member) !bool {
     for (numbers.items) |n| {
         const file = try std.fmt.allocPrint(arena, "labels/{s}.txt", .{n});
         const labels = (try l.fileText(arena, file)) orelse blk: {
-            const r = std.process.run(arena, l.io, .{ .argv = try @import("settings.zig").fill(arena, l.settings.labels, &.{.{ "{issue}", n }}) }) catch continue;
-            // Nobody answers: it is asked again the next time.
-            if (!r.term.success()) continue;
+            // Nobody answers: it is asked again the next time, and until then the landing is measured by itself.
+            const r = std.process.run(arena, l.io, .{ .argv = try @import("settings.zig").fill(arena, l.settings.labels, &.{.{ "{issue}", n }}) }) catch return true;
+            if (!r.term.success()) return true;
             const path = try std.fs.path.join(arena, &.{ l.settings.state, file });
             try Io.Dir.cwd().createDirPath(l.io, std.fs.path.dirname(path).?);
             try Io.Dir.cwd().writeFile(l.io, .{ .sub_path = path, .data = r.stdout });
@@ -800,7 +800,7 @@ test "the checkout of a commit stays as long as a job of it runs, whichever roun
     try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, checkout.dir, .{}));
 }
 
-test "what measures takes a landing of speed by itself, by its category or its issue's label" {
+test "what measures takes a landing of speed by itself, by its category or its issue's label, and one of which nobody says it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -810,7 +810,7 @@ test "what measures takes a landing of speed by itself, by its category or its i
     try t.init(arena, &tmp.sub_path);
     const d = &t.d;
     d.lander.checks = &.{ Trial.table[0], .{ .name = "pair", .command = "pair {base} {commit}", .stands = .behind, .within = 5, .apart = true, .minutes = 9 } };
-    d.settings.labels = &.{ "sh", "-c", "[ $1 = 9 ] && echo area && echo perf || echo area", "sh", "{issue}" };
+    d.settings.labels = &.{ "sh", "-c", "[ $1 != 8 ] || exit 1; [ $1 = 9 ] && echo area && echo perf || echo area", "sh", "{issue}" };
     _ = try step(&d.lander, arena);
     for ([_][]const u8{ "a", "b", "quick", "c", "said", "d" }, 7..) |name, issue| {
         try d.handIn(name, "main", try std.fmt.allocPrint(arena, "src/{s}.zig", .{name}), "x", @intCast(issue));
@@ -834,7 +834,7 @@ test "what measures takes a landing of speed by itself, by its category or its i
         }
         try got.append(arena, ']');
     };
-    try testing.expectEqualStrings("[a b ][quick ][c ][said ][d ]", got.items);
+    try testing.expectEqualStrings("[a ][b ][quick ][c ][said ][d ]", got.items);
 
     // Shared measurements hid too much: each has its own.
     try d.lander.write(arena, "single/always.json", .{ .day = "x" });
