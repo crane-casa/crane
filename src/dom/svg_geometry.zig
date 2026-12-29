@@ -81,7 +81,7 @@ pub const Targets = enum { pointer, all };
 /// Firefox). True where the value names none.
 pub fn clipPathHas(allocator: Allocator, element: *NodeBase, value: Value, size: struct { width: f64, height: f64 }, p: Point) Allocator.Error!bool {
     const clip = Drawing.referenced(element, value, .clip_path) orelse return true;
-    const drawing = (try Drawing.beginAlone(allocator, outermostOf(clip) orelse return true, &no_page)) orelse return true;
+    const drawing = (try Drawing.beginAlone(allocator, outermostOf(clip) orelse return true, &@import("html").layout_reads.drawing_host)) orelse return true;
     defer drawing.end();
     const box: Drawing.Clipped = .{ .box = .{ size.width, size.height } };
     if (!try drawing.clipHas(clip, box, p, 0)) return false;
@@ -98,7 +98,7 @@ pub fn outlineLeaves(allocator: Allocator, commands: []const canvas_path.Command
     return around.isBeforeEnd(p) and try canvas_path.contains(allocator, commands, p, rule);
 }
 
-/// Of a clip path alone, for an element of HTML: nobody measures its letters, and a text in it clips all away. APPROXIMATION (GitHub #1715).
+/// For the layout, which asks while it lays a drawing out: nobody measures its letters.
 const no_page: Host = .{ .measureText = &measuresNothing };
 
 fn measuresNothing(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []const u8, _: []f64) ?platform.TextMeasure {

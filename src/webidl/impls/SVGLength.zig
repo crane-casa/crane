@@ -145,8 +145,9 @@ fn current(internal: *InternalState) !Value {
 /// What the length resolves against: its associated element and
 /// directionality (4.5.2), none when detached.
 fn context(internal: *InternalState) lengths.Context {
-    if (internal.reflected) |descriptor| return .{ .element = internal.element.get(), .direction = descriptor.direction };
-    return internal.item.context();
+    var out: lengths.Context = if (internal.reflected) |descriptor| .{ .element = internal.element.get(), .direction = descriptor.direction } else internal.item.context();
+    out.by_script = true;
+    return out;
 }
 
 /// Each setter's first step: "If the SVGLength object is read only, then
