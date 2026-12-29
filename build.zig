@@ -4438,6 +4438,8 @@ pub fn build(b: *std.Build) void {
     // The counted profile of the release programs (GitHub #790): the tool
     // that hands one to the optimizer and makes one, and which it is.
     const counted_bar_module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    // Both tools that start LLVM over a release as a whole start it so.
+    const one_processor_module = b.createModule(.{ .root_source_file = b.path("tools/one_processor.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const counted_profile_module = b.createModule(.{
         .root_source_file = b.path("tools/release/counted_profile.zig"),
         .target = b.graph.host,
@@ -4448,7 +4450,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "one_processor", .module = one_processor_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
             .root_source_file = b.path("tools/perf_bench/cdp.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
@@ -4461,6 +4463,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "one_processor", .module = one_processor_module }},
     });
     const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
     // Each is read where it is made. The memory: the most that was seen of a release on any
@@ -7999,6 +8002,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = c_units_module }), "tools-c_units", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = one_processor_module }), "tools-one_processor", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tools/release/taken_symbols.zig"),
         .target = b.graph.host,
