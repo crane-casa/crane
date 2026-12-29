@@ -144,6 +144,8 @@ pub const Session = struct {
         is_loaded: bool = false,
         /// Something came of the navigation that a command waits for (`await`).
         has_moved: bool = false,
+        /// Its page did not answer `settle`, and has said nothing since.
+        is_busy: bool = false,
 
         fn destroy(self: *Window, allocator: Allocator) void {
             allocator.free(self.target);
@@ -342,6 +344,7 @@ pub const Session = struct {
             else => {},
         }
         const window = self.windowOf(session) orelse return;
+        window.is_busy = false;
         // (What is said of a frame within the page is said of its id.)
         const frame = member(params, "frame") orelse params;
         const id = if (member(params, "frame") == null) textOf(params, "frameId") else textOf(frame, "id");
@@ -488,17 +491,22 @@ pub const Session = struct {
     }
 
     /// How long a page may take for what the command before had it queue, before the browser's own answer
-    /// is what it is: a page that is busy with something else says nothing about its window.
+    /// is what it is: a page that is busy with something else says nothing about its window. It is
+    /// asked no more until it has said something. (Chrome 160 answers the commands about windows from
+    /// the browser alone, in 8 ms beside such a page.)
     const settle_ms = 1000;
 
     /// The current page has done what the command before had it queue: it may have closed its window.
     fn settle(self: *Session) Error!void {
         const window = self.currentWindow() catch return;
-        if (window.has_crashed or self.prompt != null) return;
+        if (window.has_crashed or window.is_busy or self.prompt != null) return;
         self.was_prompted = false;
         var answer = self.client.callTextOrAbort(commands_in_pages.method, "{\"command\":\"" ++ @tagName(remote_end.Command.settle) ++ "\"}", window.session, settle_ms, &self.was_prompted) catch |err| return switch (err) {
             error.OutOfMemory, error.Closed => errorOf(err),
-            // It went, it stands in a prompt, or it is busy.
+            error.Timeout => {
+                window.is_busy = true;
+            },
+            // It went, or it stands in a prompt.
             else => {},
         };
         answer.deinit();
@@ -805,6 +813,7 @@ pub const Session = struct {
             }
         };
         defer answer.deinit();
+        window.is_busy = false;
         return switch (try commands_in_pages.Read.of(arena, answer.text)) {
             .value => |json| .{ .success = try allocator.dupe(u8, json) },
             .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
