@@ -12,19 +12,41 @@ fn say(channel: platform.PageChannel, bytes: []const u8) !void {
     if (try platform.pageChannelWrite(channel, .from(bytes), .empty, true) != bytes.len) return error.CutShort;
 }
 
+fn pauseForGood() void {
+    while (true) _ = pause();
+}
+
+/// What comes goes back, until the other end closes.
+fn echo(channel: platform.PageChannel) u8 {
+    var buffer: [64 * 1024]u8 = undefined;
+    while (true) {
+        const got = platform.pageChannelRead(channel, &buffer) catch return 8;
+        if (got == 0) return 7;
+        say(channel, buffer[0..got]) catch return 8;
+    }
+}
+
 pub fn main(init: std.process.Init) !u8 {
-    const channel = try platform.inheritedPageChannel();
+    // (Nobody starts it then.)
+    if (comptime platform.capabilities.page_processes == .unsupported) return 1;
+    const inherited = try platform.inheritedPageChannel();
+    const channel = inherited.channel;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const what: []const u8 = if (args.len > 1) args[1] else "";
-    if (std.mem.eql(u8, what, "echo")) {
-        // What comes goes back, until the other end closes.
-        var buffer: [64 * 1024]u8 = undefined;
-        while (true) {
-            const got = platform.pageChannelRead(channel, &buffer) catch return 8;
-            if (got == 0) return 7;
-            say(channel, buffer[0..got]) catch return 8;
-        }
-    }
+    if (std.mem.eql(u8, what, "echo")) return echo(channel);
+    if (comptime platform.capabilities.page_process_copies != .unsupported) if (std.mem.eql(u8, what, "copied") or std.mem.eql(u8, what, "busy")) {
+        // Each copy says how many there were before it, and then what is said to it. A busy one has a thread that
+        // it does not speak of.
+        if (std.mem.eql(u8, what, "busy")) (try std.Thread.spawn(.{}, pauseForGood, .{})).detach();
+        var before: u8 = '0';
+        while (platform.waitForPageCopy(inherited.copier)) |its| : (before += 1) {
+            if (platform.copyThisProcess(inherited.copier, its, 1) catch |err| return if (err == error.Busy) 6 else 9) {
+                try say(channel, &.{before});
+                return echo(channel);
+            }
+            platform.pageChannelClose(its);
+        } else |_| return 5;
+    };
     if (std.mem.eql(u8, what, "abort")) c.abort();
     if (std.mem.eql(u8, what, "open")) {
         // Which descriptors are open, a byte for each.
@@ -48,6 +70,14 @@ pub fn main(init: std.process.Init) !u8 {
         const got = c.read(fd, &buffer, buffer.len);
         if (got > 0) try say(channel, buffer[0..@intCast(got)]);
         try say(channel, args[0]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "surroundings")) {
+        // Two settings that it finds: one of every program's, and one of a page's process on macOS.
+        for ([_][*:0]const u8{ "PATH", "MallocSpaceEfficient" }) |name| {
+            try say(channel, if (c.getenv(name)) |value| std.mem.span(value) else "none");
+            try say(channel, "\n");
+        }
         return 0;
     }
     if (std.mem.eql(u8, what, "again")) {

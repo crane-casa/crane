@@ -45,10 +45,12 @@ pub const ParsedCookie = struct {
     }
 };
 
-/// Layered cookies "Parse a Cookie" given `input` and the request URL's
-/// path (serialized) - isSecure and host are only Store a Cookie's
-/// concern. Null for failure.
-pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path: []const u8) !?ParsedCookie {
+/// A `Set-Cookie` value's parts, BORROWED of it: the attributes with the `;`
+/// before them.
+pub const Parts = struct { name: []const u8, value: []const u8, attributes: []const u8 };
+
+/// "Parse a Cookie" steps 1-12. Null for failure.
+fn partsOf(input: []const u8) ?Parts {
     // 1. A CTL byte other than HTAB is failure.
     for (input) |byte| {
         if ((byte <= 0x08) or (byte >= 0x0A and byte <= 0x1F) or byte == 0x7F) return null;
@@ -57,7 +59,6 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
     //      attributes the rest (with that `;`).
     const semicolon = std.mem.indexOfScalar(u8, input, ';');
     const name_value_input = if (semicolon) |i| input[0..i] else input;
-    var attributes_input = if (semicolon) |i| input[i..] else "";
     // 7-10 / RFC 6265bis 5.6 step 3: no `=` means a nameless cookie whose
     // value is the whole pair. Chrome is nameless, Firefox uses the token
     // as a name with an empty value, Safari stores nothing: three-way
@@ -82,9 +83,19 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
     // rejection (2026-10-12; gr2audit).
     // 12. Empty, or longer than 4096 bytes together: failure.
     if (name.len + value.len == 0 or name.len + value.len > max_name_value_size) return null;
+    return .{ .name = name, .value = value, .attributes = if (semicolon) |i| input[i..] else "" };
+}
+
+/// Layered cookies "Parse a Cookie" given `input` and the request URL's
+/// path (serialized) - isSecure and host are only Store a Cookie's
+/// concern. Null for failure.
+pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path: []const u8) !?ParsedCookie {
+    // 1-12.
+    const parts = partsOf(input) orelse return null;
+    var attributes_input = parts.attributes;
 
     // 13. A new cookie with that name and value.
-    var parsed: ParsedCookie = .{ .cookie = try Cookie.init(allocator, name, value) };
+    var parsed: ParsedCookie = .{ .cookie = try Cookie.init(allocator, parts.name, parts.value) };
     errdefer parsed.deinit();
     parsed.cookie.same_site = .unset;
     // 14. Its path is the Cookie Default Path of the request path.
@@ -454,7 +465,10 @@ fn startsWithLower(bytes: []const u8, prefix: []const u8) bool {
 /// (the jar does, as it stores).
 pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input: []const u8, request_path: []const u8, options: StoreOptions) !StoreResult {
     if (jar.away) |away| {
-        try away.storeLine(input, request_path, options);
+        // (The browser's process parses it. What is no cookie is not said, for
+        // a script may make it as long as it likes.)
+        const parts = partsOf(input) orelse return .ignored;
+        try away.storeLine(input, parts, request_path, options);
         return .said;
     }
     // 1-2. Parse it; failure stores nothing.
@@ -470,14 +484,20 @@ pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input:
 /// Layered cookies "Serialize Cookies": `name=value` pairs joined by `; `,
 /// a nameless cookie as its value alone. OWNED.
 pub fn serializeCookies(allocator: std.mem.Allocator, cookies: []const Cookie) ![]u8 {
+    return serializeNoting(allocator, cookies, null);
+}
+
+/// `starts`, one for each of `cookies`: where its value begins in the text.
+pub fn serializeNoting(allocator: std.mem.Allocator, cookies: []const Cookie, starts: ?[]usize) ![]u8 {
     var output: std.ArrayListUnmanaged(u8) = .empty;
     errdefer output.deinit(allocator);
-    for (cookies) |cookie| {
+    for (cookies, 0..) |cookie, i| {
         if (output.items.len > 0) try output.appendSlice(allocator, "; ");
         if (cookie.name.len > 0) {
             try output.appendSlice(allocator, cookie.name);
             try output.append(allocator, '=');
         }
+        if (starts) |all| all[i] = output.items.len;
         try output.appendSlice(allocator, cookie.value);
     }
     return output.toOwnedSlice(allocator);

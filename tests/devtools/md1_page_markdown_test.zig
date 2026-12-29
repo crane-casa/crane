@@ -198,7 +198,7 @@ test "get_page_markdown answers the same Markdown the CLI's dump prints for the 
         .{ "{\"pageId\":1,\"mode\":\"full\"}", .{ .mode = .raw } },
     }) |case| {
         var dumped: Dumped = .{ .allocator = a, .mode = case[1] };
-        try h.host.call(&dumped, Dumped.run);
+        try (try h.browserHost()).call(&dumped, Dumped.run);
         try testing.expectEqualStrings(dumped.text.?, textOf(try call(&h, case[0])));
     }
 }

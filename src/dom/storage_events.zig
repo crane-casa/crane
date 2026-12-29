@@ -123,7 +123,14 @@ pub fn clearSessions(scope: *runtime.BrowserScope, storage_key: storage.StorageK
 /// others of its Profile by a task each (`Relay`). A Browser with a storage of
 /// its own calls this on its window thread, a Profile's storage is cleared on
 /// any (`here` null: on none of theirs).
+///
+/// In a page's process the browser's has cleared the area by now, and said so before it said
+/// what had it cleared: that is what `here` has yet to hear.
 pub fn clearLocal(user_agent_storage: *UserAgentStorage, storage_key: storage.StorageKey, here: ?*runtime.BrowserScope) void {
+    if (user_agent_storage.away != null) {
+        if (here) |scope| if (scope.existing(Relay)) |relay| relay.catchUp();
+        return;
+    }
     const own = if (here) |scope| if (scope.existing(Relay)) |relay| &relay.hearer else null else null;
     const cleared = user_agent_storage.clearLocalArea(storage_key, own) catch |err| {
         std.log.scoped(.storage).err("a local storage area could not be cleared ({s})", .{@errorName(err)});
@@ -132,6 +139,12 @@ pub fn clearLocal(user_agent_storage: *UserAgentStorage, storage_key: storage.St
     if (!cleared) return;
     const change: Change = .{ .allocator = user_agent_storage.allocator, .storage_key = storage_key };
     if (here) |scope| if (fire_steps.get()) |steps| steps(scope, &change);
+}
+
+/// `scope`'s Browser, whose window thread this is, knows from here on of all that others have
+/// changed of its local storage until now, before its task for that has run.
+pub fn hearNow(scope: *runtime.BrowserScope) void {
+    if (scope.existing(Relay)) |relay| relay.catchUp();
 }
 
 // ============================================================================
@@ -232,6 +245,10 @@ pub const Relay = struct {
     scope: ?*runtime.BrowserScope = null,
     sink: ?*runtime.TaskSink = null,
     hearer: UserAgentStorage.Hearer = .{ .context = undefined, .changed = &changed },
+    mutex: std.Io.Mutex = .init,
+    /// Under `mutex`: what was heard and the window thread has not been told of yet, in the
+    /// order heard. The first has a task there. Each OWNED.
+    coming: std.ArrayListUnmanaged(*Change) = .empty,
 
     pub fn init(allocator: Allocator) Relay {
         return .{ .allocator = allocator };
@@ -260,41 +277,47 @@ pub const Relay = struct {
 
     pub fn deinit(self: *Relay) void {
         self.stop();
+        for (self.coming.items) |change| change.destroy();
+        self.coming.deinit(self.allocator);
     }
 
     /// The hearer's hook, on the changing Browser's thread: a copy of the
-    /// change, posted to this Browser's window thread.
+    /// change, for this Browser's window thread, which has a task for it.
     fn changed(context: *anyopaque, change: *const UserAgentStorage.Change) void {
         const self: *Relay = @ptrCast(@alignCast(context));
         const sink = self.sink orelse return;
         const copy = Change.create(self.allocator, change) catch return;
-        const task = self.allocator.create(Posted) catch return copy.destroy();
-        task.* = .{ .relay = self, .change = copy };
-        _ = sink.post(.{ .run = Posted.run, .drop = Posted.drop, .data = task, .source = .dom_manipulation });
+        const is_first = is_first: {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            self.coming.append(self.allocator, copy) catch return copy.destroy();
+            break :is_first self.coming.items.len == 1;
+        };
+        if (is_first) _ = sink.post(.{ .run = run, .drop = drop, .data = self, .source = .dom_manipulation });
     }
-};
-
-/// A change on its way to a Browser's window thread.
-const Posted = struct {
-    relay: *Relay,
-    change: *Change,
 
     fn run(data: ?*anyopaque) void {
-        const self: *Posted = @ptrCast(@alignCast(data orelse return));
-        defer self.destroy();
-        const scope = self.relay.scope orelse return;
-        if (fire_steps.get()) |steps| steps(scope, self.change);
+        const self: *Relay = @ptrCast(@alignCast(data.?));
+        self.catchUp();
     }
 
-    fn drop(data: ?*anyopaque) void {
-        const self: *Posted = @ptrCast(@alignCast(data orelse return));
-        self.destroy();
-    }
+    /// (The loop ends, and the Browser's scope, which has this, after it.)
+    fn drop(_: ?*anyopaque) void {}
 
-    fn destroy(self: *Posted) void {
-        const allocator = self.change.allocator;
-        self.change.destroy();
-        allocator.destroy(self);
+    /// This Browser's window thread, on which this runs, knows now of all that was heard, each
+    /// once and in its order.
+    pub fn catchUp(self: *Relay) void {
+        var coming = coming: {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            defer self.coming = .empty;
+            break :coming self.coming;
+        };
+        defer coming.deinit(self.allocator);
+        for (coming.items) |change| {
+            defer change.destroy();
+            if (self.scope) |scope| if (fire_steps.get()) |steps| steps(scope, change);
+        }
     }
 };
 

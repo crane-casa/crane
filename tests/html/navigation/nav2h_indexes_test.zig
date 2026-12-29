@@ -202,6 +202,7 @@ test "the history's indexed lookups agree with a scan of its entries after every
 test "clearing a long forward history removes every entry past the current step in one pass, keeping the others in order" {
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
+    h.most_steps = 1000;
     try h.addInitialEntry(top, "http://x.test/0", null, "http://x.test");
     try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test", .{});
     var i: usize = 0;

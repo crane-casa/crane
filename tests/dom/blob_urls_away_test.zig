@@ -81,6 +81,7 @@ const Fixture = struct {
 };
 
 test "a process reads another's blob URL, in its partition alone, and revokes it" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -119,6 +120,7 @@ test "a process reads another's blob URL, in its partition alone, and revokes it
 }
 
 test "a blob longer than a message comes whole" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -133,6 +135,7 @@ test "a blob longer than a message comes whole" {
 }
 
 test "blob URLs go with their environment, and with their process" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var index: away.Index = .init(allocator);
     defer index.deinit();
     var two: PageProcess = undefined;

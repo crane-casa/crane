@@ -144,6 +144,11 @@ test "a page that is asked for beside another page's open dialog is not made, an
     const blank = "\"url\":\"data:text/html,<title>new</title>\"," ++ limit;
     const refused = try h.tool("new_page", "{" ++ blank ++ "}");
     errdefer std.debug.print("{s}\n", .{refused.text});
+    if (h.way == .processes) {
+        // It has a process of its own, and with that a thread that stands in nothing.
+        try testing.expect(!refused.is_error and std.mem.indexOf(u8, refused.text, "\n2: new (") != null);
+        return answer(&h);
+    }
     try testing.expect(refused.is_error);
     try testing.expect(std.mem.indexOf(u8, refused.text, "A dialog is open on page 1 (" ++ dialog ++ "). Call handle_dialog with pageId 1 to handle it, and then new_page again.") != null);
     const left = try h.tool("list_pages", "{}");

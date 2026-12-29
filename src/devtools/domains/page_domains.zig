@@ -31,6 +31,7 @@ pub const Handlers = struct {
     pub const Network = @import("network.zig");
     pub const Fetch = @import("fetch.zig");
     pub const Security = @import("security.zig");
+    pub const Storage = @import("storage_key.zig");
     pub const Accessibility = @import("accessibility.zig");
     pub const WebAuthn = @import("webauthn.zig");
     /// Crane's private, in-process-only methods for its MCP server:
@@ -127,6 +128,7 @@ pub const States = struct {
     Network: Handlers.Network.State = .{},
     Fetch: Handlers.Fetch.State = .{},
     Security: Handlers.Security.State = .{},
+    Storage: Handlers.Storage.State = .{},
     Accessibility: Handlers.Accessibility.State = .{},
     WebAuthn: Handlers.WebAuthn.State = .{},
     Crane: Handlers.Crane.State = .{},

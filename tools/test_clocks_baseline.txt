@@ -109,7 +109,6 @@ tests/runtime/console_state_test.zig host-clock 2
 tests/v8/bf1_engine_tasks_test.zig host-clock 2
 tests/v8/detplat1_agent_clock_seed_test.zig host-clock 2
 tests/v8/detplat1_agent_clock_seed_test.zig js-clock 3
-tests/v8/engine_agent_test.zig host-clock 2
 tests/v8/finpace1_paced_finalizers_test.zig host-clock 6
 tests/v8/finpile1_cleared_finalizers_test.zig host-clock 2
 tests/wpt_runner/file_lock.zig host-clock 2

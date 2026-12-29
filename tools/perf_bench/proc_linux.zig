@@ -14,7 +14,11 @@
 //!   macOS's phys_footprint (dirty and compressed anonymous memory): it
 //!   leaves out the executable's and the libraries' file pages, which a sum
 //!   over a process set would count once per process. On a kernel older
-//!   than 4.5, which has no RssAnon, it is VmRSS + VmSwap;
+//!   than 4.5, which has no RssAnon, it is VmRSS + VmSwap. In a pass that
+//!   measures memory (`proc.Selector.shares`) a process of several has its
+//!   share alone of what they have in common, Pss_Anon + SwapPss of
+//!   /proc/<pid>/smaps_rollup: a page's process is a copy of one that waits
+//!   (docs/research/a-process-for-each-page.md), as Chrome's is of its zygote;
 //! - resident: VmRSS (anonymous, file and shmem pages; for reference only,
 //!   as on macOS);
 //! - instructions and cycles: none per process (Usage reads 0). Counting
@@ -112,6 +116,28 @@ pub fn parseStatus(text: []const u8) Status {
         field.* = (std.fmt.parseInt(u64, number, 10) catch continue) * 1024;
     }
     return s;
+}
+
+/// A process's share of the anonymous memory that it has, resident or swapped
+/// (`proc.Selector.shares`), from its /proc/<pid>/smaps_rollup; null where the
+/// file does not say it (a kernel before 5.3).
+pub fn parseShare(text: []const u8) ?u64 {
+    const resident = parseSize(text, "Pss_Anon") orelse return null;
+    return resident + (parseSize(text, "SwapPss") orelse 0);
+}
+
+/// The bytes that the line `key` of a /proc file says, "Pss_Anon:   12200 kB".
+fn parseSize(text: []const u8, key: []const u8) ?u64 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (!std.mem.eql(u8, line[0..colon], key)) continue;
+        var it = std.mem.tokenizeAny(u8, line[colon + 1 ..], " \t");
+        const number = it.next() orelse return null;
+        if (!std.mem.eql(u8, it.next() orelse return null, "kB")) return null;
+        return (std.fmt.parseInt(u64, number, 10) catch return null) * 1024;
+    }
+    return null;
 }
 
 /// A thread's context switches from its /proc/<pid>/task/<tid>/status: the
@@ -265,6 +291,14 @@ pub fn usageOf(pid: i32) ?Usage {
         .resident = status.vm_rss orelse 0,
         .start_abs = stat.starttime,
     };
+}
+
+/// `parseShare` of `pid` now; null where it has ended, or the kernel does not say it.
+pub fn shareOf(pid: i32) ?u64 {
+    var path_buf: [64]u8 = undefined;
+    var buf: [2048]u8 = undefined;
+    const path = pathZ(&path_buf, "/proc/{d}/smaps_rollup", .{pid}) orelse return null;
+    return parseShare(readFile(path, &buf) orelse return null);
 }
 
 const Pids = struct {
@@ -486,6 +520,17 @@ test "a status file: resident, anonymous and swapped memory in bytes; the footpr
     const zombie = parseStatus("Name:\tcrane\nState:\tZ (zombie)\nThreads:\t1\n");
     try testing.expectEqual(@as(u64, 0), zombie.footprint());
     try testing.expectEqual(@as(?u64, null), zombie.vm_rss);
+}
+
+test "a smaps_rollup file: the process's share of anonymous memory, resident and swapped, in bytes" {
+    const text = "55e0c8a4f000-7ffd3b1f2000 ---p 00000000 00:00 0                          [rollup]\n" ++
+        "Rss:               51404 kB\nPss:               23118 kB\nPss_Dirty:         12264 kB\nPss_Anon:          12200 kB\n" ++
+        "Pss_File:          10854 kB\nPss_Shmem:            64 kB\nShared_Clean:      21000 kB\nAnonymous:         24310 kB\n" ++
+        "Swap:               4096 kB\nSwapPss:            2048 kB\nLocked:                0 kB\n";
+    try testing.expectEqual(@as(?u64, (12200 + 2048) * 1024), parseShare(text));
+    // A kernel before 5.3 has no such line, and its Pss counts the program's pages too.
+    try testing.expectEqual(@as(?u64, null), parseShare("Rss:               51404 kB\nPss:               23118 kB\nSwapPss:            2048 kB\n"));
+    try testing.expectEqual(@as(?u64, null), parseShare(""));
 }
 
 test "a children file: the pids, none twice, never past the buffer" {

@@ -144,7 +144,7 @@ pub const Session = struct {
     fn onBrowserEvent(context: *anyopaque, event: *const browser_mod.host_events.Event) void {
         _ = context;
         switch (event.*) {
-            .dialog_opening => |opening| opening.claim.* = true,
+            .dialog_opening => |opening| opening.claim.* = .host,
             else => {},
         }
     }

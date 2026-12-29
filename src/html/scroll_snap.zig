@@ -35,6 +35,7 @@ const LayoutNode = platform.LayoutNode;
 const layout_source = dom.layout_source;
 const ScrollSnaps = dom.style.scroll_snaps.ScrollSnaps;
 const Container = dom.style.scroll_snaps.Container;
+const whatItIsIn = dom.style.engine.whatItIsIn;
 
 /// What a scroll means to do (6.1).
 pub const How = enum {
@@ -580,7 +581,7 @@ const Look = struct {
             var first: ?*const Area = null;
             for (lists[a].items) |area| {
                 if (overlap and std.mem.indexOfScalar(*const Area, lists[1 - a].items, area) == null) continue;
-                if (first == null or (first.?.node != area.node and dom.animations.css_animations.treeOrderLessThan(area.node, first.?.node) orelse false)) first = area;
+                if (first == null or isBefore(area.node, first.?.node)) first = area;
             }
             container.to[a] = if (first) |area| area.id else 0;
         }
@@ -743,9 +744,47 @@ fn placeOfPair(box: *const Box, areas: []const Area, from: Pair, end: Pair, how:
 }
 
 /// Whether `node` is `around`, or in it.
+/// Whether the box of `node` is in that of `around`, or is that: in the flat tree, where what a slot shows is in the slot.
 fn isIn(node: *Instance, around: *Instance) bool {
     const outer = dom.instance_bridge.getNodeBase(around) orelse return false;
-    return outer.contains(dom.instance_bridge.getNodeBase(node));
+    var at = dom.instance_bridge.getNodeBase(node);
+    while (at) |inner| : (at = whatItIsIn(inner)) if (inner == outer) return true;
+    return false;
+}
+
+/// Whether the box of `a` comes before that of `b`, by the order of the flat tree: slots may show the children of a shadow host in another one than they have. A box is before what is in it.
+/// (So Chrome 160 and Firefox 162 have it. Safari 27.3 follows the first one of the document: WPT css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/
+/// prefer-first-in-flat-tree-order.html.)
+fn isBefore(a: *Instance, b: *Instance) bool {
+    var one = dom.instance_bridge.getNodeBase(a) orelse return false;
+    var other = dom.instance_bridge.getNodeBase(b) orelse return false;
+    if (one == other) return false;
+    const depth = depthOf(one);
+    const others = depthOf(other);
+    for (others..@max(others, depth)) |_| one = whatItIsIn(one).?;
+    for (depth..@max(others, depth)) |_| other = whatItIsIn(other).?;
+    if (one == other) return depth < others;
+    // Up to the two that are in the same one.
+    const holder = while (true) {
+        const around = whatItIsIn(one) orelse return false;
+        const beside = whatItIsIn(other) orelse return false;
+        if (around == beside) break around;
+        one = around;
+        other = beside;
+    };
+    if (dom.slot_helpers.slotState(holder)) |slot| for (slot.assigned_nodes.items) |shown| {
+        if (shown.is(one)) return true;
+        if (shown.is(other)) return false;
+    };
+    return dom.animations.css_animations.treeOrderLessThan(one.registeredInstance() orelse return false, other.registeredInstance() orelse return false) orelse false;
+}
+
+/// How many nodes `node` is in.
+fn depthOf(node: *dom.NodeBase) usize {
+    var out: usize = 0;
+    var at = node;
+    while (whatItIsIn(at)) |around| : (at = around) out += 1;
+    return out;
 }
 
 fn isElement(node: *Instance) bool {

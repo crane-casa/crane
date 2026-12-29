@@ -325,7 +325,7 @@ fn dropQueued(host: *AgentHost) void {
     const audit = &host.refcount_audit;
     if (audit.queued == 0) return;
     const owner = queueOwner(audit);
-    var at = host.deferred_teardown.head;
+    var at = host.deferred_teardown.items.head;
     while (at) |item| : (at = item.next) {
         if (item.owner != owner) continue;
         if (runtime.SlabAllocator.generationOf(item.instance) != item.generation) continue;

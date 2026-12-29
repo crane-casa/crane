@@ -254,6 +254,13 @@ pub fn initializeBeforeThreadCreation() void {
     ffi.v8_Platform_InitializeBeforeThreadCreation();
 }
 
+/// V8's worker threads are the platform's that it is given (v8_wrapper.cpp CranePlatform).
+pub fn holdThreads() void {
+    ffi.v8_Platform_HoldWorkers(true);
+}
+
+pub const agentCopied = protocol_agents.agentCopied;
+
 pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     return protocol_agents.initializeEngine(options);
 }
@@ -376,6 +383,7 @@ pub fn requestGarbageCollection(agent: *Agent) void {
     }
     protocol_agents.collectGarbageNow(agent);
     protocol_agents.drainDeferredTeardown(agent);
+    _ = ffi.v8_Isolate_TakeCollectsAll(isolateOf(agent));
 }
 
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
