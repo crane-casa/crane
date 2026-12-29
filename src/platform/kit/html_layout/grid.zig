@@ -872,7 +872,8 @@ pub const Grid = struct {
         const tree = self.ctx.tree;
         const holder = subgrid.itemOf(tree, self.index);
         const inside: subgrid.Inside = .of(tree, holder);
-        const around = if (holder == self.index) self.around[0] else block.numberOrNull(tree.get(holder).cache.width);
+        // Its sides in percent are of nothing while the columns are asked for (CSS Sizing 3 5.2.1): what the box was in before says nothing of it. (Of its rows it is asked as it is laid out.)
+        const around = if (holder == self.index) self.around[0] else if (inside.side(s) == 0) null else if (self.ctx.sides.box == self.index) self.ctx.sides.of else null;
         const edges = self.edgesOf(tree.get(holder), inside.side(s), around orelse 0, side.far != inside.reverses(inside.side(s)));
         const half = (side.gap - it.gap) / 2;
         var told: std.ArrayList(subgrid.Told) = .empty;

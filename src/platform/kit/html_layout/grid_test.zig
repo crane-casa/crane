@@ -1512,6 +1512,28 @@ test "a subgrid whose lines cross those of the grid around has its rows along th
     });
 }
 
+test "the sides in percent of a subgrid with other lines are of nothing while the columns are made as wide as they need, before a change and behind it (CSS Grid 2 9, CSS Sizing 3 5.2.1)" {
+    // (Chrome 160, Firefox 162 and Safari 27.3. The column is 40 px long, and `s` 4 less.)
+    for ([_][]const u8{ "margin-top", "margin-bottom" }) |side| {
+        const html = try std.mem.concat(testing.allocator, u8, &.{
+            "<div t=g style=\"display:grid;writing-mode:vertical-rl;grid-template-columns:auto auto;justify-content:start;align-content:start;width:100px;height:200px\">",
+            "<div t=s style=\"writing-mode:horizontal-tb;display:grid;grid-template-rows:subgrid;",
+            side,
+            ":10%\"><div t=a style=\"width:20px;height:40px\"></div></div><div t=b style=\"width:10px;height:10px\"></div></div>",
+        });
+        defer testing.allocator.free(html);
+        var page = try test_page.Page.init(html, "");
+        defer page.deinit();
+        const y: f64 = if (std.mem.eql(u8, side, "margin-top")) 4 else 0;
+        for ([_]f64{ 20, 30, 20 }) |width| {
+            page.tree.at(page.node("a")).style.width = platform.LayoutLength.fixed(width);
+            _ = page.layout.invalidate(TestTree.document, .{ .id = page.node("a") }, .style, .none);
+            try testing.expectEqual(platform.Rect{ .x = 100 - width, .y = y, .width = width, .height = 36 }, try page.rect(page.node("s")));
+            try testing.expectEqual(platform.Rect{ .x = 90, .y = 40, .width = 10, .height = 10 }, try page.rect(page.node("b")));
+        }
+    }
+}
+
 test "an item that stands by its first line is on one with what does so in the first row of a subgrid beside it, which fills its area (CSS Grid 2 9, 11.6)" {
     // (Chrome 160 and Safari 27.3's WebKit. Firefox 162 lines up the items of the two grids apart: `a` stays where it is.)
     try test_page.expectBrowser(&.{
