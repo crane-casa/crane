@@ -510,6 +510,17 @@ fn loadInWindows1252(text: []const u8, ahead: bool) !void {
     try testing.expectEqual(@as(u32, 1), gate.reached.load(.acquire));
 }
 
+/// A process parses the browser's own style sheet once, for the first page that is laid out: 90 M instructions of a Debug build. Of the two pages above only
+/// `ahead`'s has a part that asks for a layout, the speculative parser, which wants to know how wide the frame is (GitHub #2218).
+fn layOutOnce() !void {
+    const page = try Page.open(testing.allocator, &.{}, listening ++ "<script>seen.push(getComputedStyle(document.body).display, innerWidth > 0);</script>");
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.indexOf(u8, said, "block\ntrue") != null);
+}
+
 fn decodeWindows1252(text: []const u8) !void {
     const encoding_sniffing = @import("html_core").parser.encoding_sniffing;
     testing.allocator.free(try encoding_sniffing.decode(testing.allocator, text, encoding_sniffing.windows_1252));
@@ -524,6 +535,7 @@ test "a script that is parsed ahead of its element is decoded once" {
     const end = "*/ran('large \xe9');";
     @memcpy(text[size - end.len ..], end);
 
+    try layOutOnce();
     const decode = try instruction_count.ofThisThread(decodeWindows1252, .{text});
     const at_its_element = try instruction_count.ofThisThread(loadInWindows1252, .{ text, false });
     const ahead = try instruction_count.ofThisThread(loadInWindows1252, .{ text, true });
