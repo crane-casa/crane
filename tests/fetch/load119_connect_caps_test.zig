@@ -1,16 +1,14 @@
 //! How long a connection may take to be made, and its TLS handshake, before
-//! the request fails - the browsers' limits (GitHub #119 finish-line item 3,
-//! [rulings load119-1, -2, -3]).
+//! the request fails (GitHub #119 finish-line item 3, [rulings load119-2, -3]).
 //!
-//! On one Mac, a frame's tracking pixel to an address that drops SYNs held
-//! the page's load 75.4-75.6 s in Chrome 158, Firefox 161 and Safari 27 - the
-//! kernel's own TCP connect timeout - and 30.3 s in Crane, whose request
-//! capped DNS, TCP and TLS together at 30 s. Chrome gives DNS and TCP 4
-//! minutes (TransportConnectJob::ConnectionTimeout), so the kernel decides,
-//! and caps the TLS handshake alone at 30 s (SSLConnectJob's
-//! kSSLHandshakeTimeout). fetch.network.backend.connect_cap_ms and
-//! tls_handshake_cap_ms are those two; the unit test in http_fetch.zig pins
-//! that a fetch's request carries them.
+//! A host that drops what comes holds the load of every page that asks it for
+//! a picture: 134 s in Chrome 160 and 30.5 s in Firefox 162 on Linux, 75 s in
+//! Safari 27.3 on a Mac. Crane gives the connection 30 s, whatever the
+//! operating system does ([ruling sites2-36], GitHub #2190), and the TLS
+//! handshake 30 s of its own, as Chrome and Firefox do. fetch.network.backend.
+//! connect_cap_ms and tls_handshake_cap_ms are those two; the unit test in
+//! http_fetch.zig pins that a fetch's request carries them, and
+//! sites2_connect_limit_test.zig has what they are of.
 //!
 //! These tests inject short caps - the kernel's timeout is not something a
 //! test can shorten - and show that each cap ends the phase it caps, through
@@ -70,71 +68,7 @@ fn pumpUntilDone(scheduler: *NetworkScheduler, outcome: *Outcome, limit_ms: i64)
     }
 }
 
-/// One connection to `port` made in a thread of its own: a connect to a
-/// listener whose queue is full blocks until the kernel gives up or the
-/// listener closes.
-const Filler = struct {
-    port: u16,
-    /// 0 connecting, 1 connected, 2 failed.
-    state: std.atomic.Value(u8) = .init(0),
-    stream: ?std.Io.net.Stream = null,
-    thread: ?std.Thread = null,
-
-    fn run(self: *Filler) void {
-        const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(self.port) };
-        if (address.connect(std.testing.io, .{ .mode = .stream })) |stream| {
-            self.stream = stream;
-            self.state.store(1, .release);
-        } else |_| self.state.store(2, .release);
-    }
-
-    /// Whether the connect completed within `ms`.
-    fn connectedWithin(self: *Filler, ms: i64) bool {
-        const deadline = clock.monotonicMillis() + ms;
-        while (clock.monotonicMillis() < deadline) {
-            if (self.state.load(.acquire) != 0) return self.state.load(.acquire) == 1;
-            clock.sleep(5 * std.time.ns_per_ms);
-        }
-        return false;
-    }
-};
-
-/// A listener nobody accepts on, with its accept queue full: connects to it
-/// are made until one does not complete within half a second - its SYNs are
-/// being dropped, and so will the next one's be.
-const FullQueue = struct {
-    server: std.Io.net.Server,
-    fillers: [16]Filler = undefined,
-    used: usize = 0,
-
-    fn open(self: *FullQueue) !void {
-        const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) };
-        self.* = .{ .server = try address.listen(std.testing.io, .{ .kernel_backlog = 0, .reuse_address = true }) };
-        const listening = self.server.socket.address.getPort();
-        while (self.used < self.fillers.len) {
-            const filler = &self.fillers[self.used];
-            filler.* = .{ .port = listening };
-            filler.thread = try std.Thread.spawn(.{}, Filler.run, .{filler});
-            self.used += 1;
-            if (!filler.connectedWithin(500)) return;
-        }
-        return error.QueueNeverFilled;
-    }
-
-    fn port(self: *const FullQueue) u16 {
-        return self.server.socket.address.getPort();
-    }
-
-    /// Close the listener - a connect still waiting is refused at its next
-    /// SYN - then join every filler and close what it holds.
-    fn close(self: *FullQueue) void {
-        self.server.deinit(std.testing.io);
-        for (self.fillers[0..self.used]) |*filler| {
-            if (filler.thread) |t| t.join();
-            if (filler.stream) |stream| loopback_listener.resetClose(stream);
-        }
-    }
-};
+const FullQueue = loopback_listener.FullQueue;
 
 test "a connect the kernel never completes ends at the request's connect cap, as a timeout" {
     // Only Linux drops the SYNs of a listener whose accept queue is full. On

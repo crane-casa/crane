@@ -107,7 +107,7 @@ const CBrowser = struct {
         const self: *CBrowser = @ptrCast(@alignCast(context));
         // A dialog is claimed whether or not anyone listens: the embedder
         // said it answers them.
-        if (event.* == .dialog_opening and self.answers_dialogs) event.dialog_opening.claim.* = true;
+        if (event.* == .dialog_opening and self.answers_dialogs) event.dialog_opening.claim.* = .host;
         const callback = self.on_event orelse return;
         var strings: CallStrings = .{};
         defer strings.deinit();

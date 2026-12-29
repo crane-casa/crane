@@ -132,6 +132,12 @@ pub const Document = struct {
             .{ "namedFlows", "get_namedFlows", null },
             .{ "activeViewTransition", "get_activeViewTransition", null },
             .{ "scrollingElement", "get_scrollingElement", null },
+            .{ "webkitFullscreenEnabled", "get_webkitFullscreenEnabled", null },
+            .{ "webkitFullscreenElement", "get_webkitFullscreenElement", null },
+            .{ "webkitIsFullScreen", "get_webkitIsFullScreen", null },
+            .{ "webkitCurrentFullScreenElement", "get_webkitCurrentFullScreenElement", null },
+            .{ "onwebkitfullscreenchange", "get_onwebkitfullscreenchange", "set_onwebkitfullscreenchange" },
+            .{ "onwebkitfullscreenerror", "get_onwebkitfullscreenerror", "set_onwebkitfullscreenerror" },
             .{ "fullscreenEnabled", "get_fullscreenEnabled", "set_fullscreenEnabled" },
             .{ "fullscreen", "get_fullscreen", "set_fullscreen" },
             .{ "onfullscreenchange", "get_onfullscreenchange", "set_onfullscreenchange" },
@@ -369,6 +375,8 @@ pub const Document = struct {
             .{ "caretPositionFromPoint", "call_caretPositionFromPoint", 2 },
             .{ "measureElement", "call_measureElement", 1 },
             .{ "measureText", "call_measureText", 2 },
+            .{ "webkitExitFullscreen", "call_webkitExitFullscreen", 0 },
+            .{ "webkitCancelFullScreen", "call_webkitCancelFullScreen", 0 },
             .{ "exitFullscreen", "call_exitFullscreen", 0 },
             .{ "getElementsByName", "call_getElementsByName", 1 },
             .{ "open", "call_open", 0 },
@@ -444,6 +452,8 @@ pub const Document = struct {
             "caretPositionFromPoint",
             "measureElement",
             "measureText",
+            "webkitExitFullscreen",
+            "webkitCancelFullScreen",
             "exitFullscreen",
             "parseHTMLUnsafe",
             "parseHTML",
@@ -527,6 +537,12 @@ pub const Document = struct {
             .{ "namedFlows", "get_namedFlows", null },
             .{ "activeViewTransition", "get_activeViewTransition", null },
             .{ "scrollingElement", "get_scrollingElement", null },
+            .{ "webkitFullscreenEnabled", "get_webkitFullscreenEnabled", null },
+            .{ "webkitFullscreenElement", "get_webkitFullscreenElement", null },
+            .{ "webkitIsFullScreen", "get_webkitIsFullScreen", null },
+            .{ "webkitCurrentFullScreenElement", "get_webkitCurrentFullScreenElement", null },
+            .{ "onwebkitfullscreenchange", "get_onwebkitfullscreenchange", "set_onwebkitfullscreenchange" },
+            .{ "onwebkitfullscreenerror", "get_onwebkitfullscreenerror", "set_onwebkitfullscreenerror" },
             .{ "fullscreenEnabled", "get_fullscreenEnabled", "set_fullscreenEnabled" },
             .{ "fullscreen", "get_fullscreen", "set_fullscreen" },
             .{ "onfullscreenchange", "get_onfullscreenchange", "set_onfullscreenchange" },
@@ -923,6 +939,8 @@ pub const Document = struct {
         .get_onwebkitanimationend = if (implemented.get_onwebkitanimationend) &get_onwebkitanimationend else null,
         .get_onwebkitanimationiteration = if (implemented.get_onwebkitanimationiteration) &get_onwebkitanimationiteration else null,
         .get_onwebkitanimationstart = if (implemented.get_onwebkitanimationstart) &get_onwebkitanimationstart else null,
+        .get_onwebkitfullscreenchange = if (implemented.get_onwebkitfullscreenchange) &get_onwebkitfullscreenchange else null,
+        .get_onwebkitfullscreenerror = if (implemented.get_onwebkitfullscreenerror) &get_onwebkitfullscreenerror else null,
         .get_onwebkittransitionend = if (implemented.get_onwebkittransitionend) &get_onwebkittransitionend else null,
         .get_onwheel = if (implemented.get_onwheel) &get_onwheel else null,
         .get_permissionsPolicy = if (implemented.get_permissionsPolicy) &get_permissionsPolicy else null,
@@ -942,6 +960,10 @@ pub const Document = struct {
         .get_visibilityState = if (implemented.get_visibilityState) &get_visibilityState else null,
         .get_vlinkColor = if (implemented.get_vlinkColor) &get_vlinkColor else null,
         .get_wasDiscarded = if (implemented.get_wasDiscarded) &get_wasDiscarded else null,
+        .get_webkitCurrentFullScreenElement = if (implemented.get_webkitCurrentFullScreenElement) &get_webkitCurrentFullScreenElement else null,
+        .get_webkitFullscreenElement = if (implemented.get_webkitFullscreenElement) &get_webkitFullscreenElement else null,
+        .get_webkitFullscreenEnabled = if (implemented.get_webkitFullscreenEnabled) &get_webkitFullscreenEnabled else null,
+        .get_webkitIsFullScreen = if (implemented.get_webkitIsFullScreen) &get_webkitIsFullScreen else null,
 
         .set_adoptedStyleSheets = if (implemented.set_adoptedStyleSheets) &set_adoptedStyleSheets else null,
         .set_alinkColor = if (implemented.set_alinkColor) &set_alinkColor else null,
@@ -1070,6 +1092,8 @@ pub const Document = struct {
         .set_onwebkitanimationend = if (implemented.set_onwebkitanimationend) &set_onwebkitanimationend else null,
         .set_onwebkitanimationiteration = if (implemented.set_onwebkitanimationiteration) &set_onwebkitanimationiteration else null,
         .set_onwebkitanimationstart = if (implemented.set_onwebkitanimationstart) &set_onwebkitanimationstart else null,
+        .set_onwebkitfullscreenchange = if (implemented.set_onwebkitfullscreenchange) &set_onwebkitfullscreenchange else null,
+        .set_onwebkitfullscreenerror = if (implemented.set_onwebkitfullscreenerror) &set_onwebkitfullscreenerror else null,
         .set_onwebkittransitionend = if (implemented.set_onwebkittransitionend) &set_onwebkittransitionend else null,
         .set_onwheel = if (implemented.set_onwheel) &set_onwheel else null,
         .set_title = if (implemented.set_title) &set_title else null,
@@ -1138,6 +1162,8 @@ pub const Document = struct {
         .call_replaceChildren = if (implemented.call_replaceChildren) &call_replaceChildren else null,
         .call_requestStorageAccess = if (implemented.call_requestStorageAccess) &call_requestStorageAccess else null,
         .call_startViewTransition = if (implemented.call_startViewTransition) &call_startViewTransition else null,
+        .call_webkitCancelFullScreen = if (implemented.call_webkitCancelFullScreen) &call_webkitCancelFullScreen else null,
+        .call_webkitExitFullscreen = if (implemented.call_webkitExitFullscreen) &call_webkitExitFullscreen else null,
         .call_write = if (implemented.call_write) &call_write else null,
         .call_writeln = if (implemented.call_writeln) &call_writeln else null,
 
@@ -1331,6 +1357,48 @@ pub const Document = struct {
         return try DocumentImpl.get_scrollingElement(instance);
     }
 
+    pub fn get_webkitFullscreenEnabled(instance: *runtime.Instance) anyerror!bool {
+        if (comptime !implemented.get_webkitFullscreenEnabled) @compileError("DocumentImpl declares no get_webkitFullscreenEnabled: Document.webkitFullscreenEnabled is not implemented");
+        return try DocumentImpl.get_webkitFullscreenEnabled(instance);
+    }
+
+    pub fn get_webkitFullscreenElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        if (comptime !implemented.get_webkitFullscreenElement) @compileError("DocumentImpl declares no get_webkitFullscreenElement: Document.webkitFullscreenElement is not implemented");
+        return try DocumentImpl.get_webkitFullscreenElement(instance);
+    }
+
+    pub fn get_webkitIsFullScreen(instance: *runtime.Instance) anyerror!bool {
+        if (comptime !implemented.get_webkitIsFullScreen) @compileError("DocumentImpl declares no get_webkitIsFullScreen: Document.webkitIsFullScreen is not implemented");
+        return try DocumentImpl.get_webkitIsFullScreen(instance);
+    }
+
+    pub fn get_webkitCurrentFullScreenElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        if (comptime !implemented.get_webkitCurrentFullScreenElement) @compileError("DocumentImpl declares no get_webkitCurrentFullScreenElement: Document.webkitCurrentFullScreenElement is not implemented");
+        return try DocumentImpl.get_webkitCurrentFullScreenElement(instance);
+    }
+
+    const event_handlers = @import("dom").event_handlers;
+
+    pub fn get_onwebkitfullscreenchange(instance: *runtime.Instance) anyerror!EventHandler {
+        if (comptime @hasDecl(DocumentImpl, "get_onwebkitfullscreenchange")) return try DocumentImpl.get_onwebkitfullscreenchange(instance);
+        return event_handlers.value(EventHandler, instance, "onwebkitfullscreenchange");
+    }
+
+    pub fn set_onwebkitfullscreenchange(instance: *runtime.Instance, value: EventHandler) anyerror!void {
+        if (comptime @hasDecl(DocumentImpl, "set_onwebkitfullscreenchange")) return try DocumentImpl.set_onwebkitfullscreenchange(instance, value);
+        try event_handlers.setValue(EventHandler, instance, "onwebkitfullscreenchange", value);
+    }
+
+    pub fn get_onwebkitfullscreenerror(instance: *runtime.Instance) anyerror!EventHandler {
+        if (comptime @hasDecl(DocumentImpl, "get_onwebkitfullscreenerror")) return try DocumentImpl.get_onwebkitfullscreenerror(instance);
+        return event_handlers.value(EventHandler, instance, "onwebkitfullscreenerror");
+    }
+
+    pub fn set_onwebkitfullscreenerror(instance: *runtime.Instance, value: EventHandler) anyerror!void {
+        if (comptime @hasDecl(DocumentImpl, "set_onwebkitfullscreenerror")) return try DocumentImpl.set_onwebkitfullscreenerror(instance, value);
+        try event_handlers.setValue(EventHandler, instance, "onwebkitfullscreenerror", value);
+    }
+
     /// Extended attributes: [LegacyLenientSetter]
     pub fn get_fullscreenEnabled(instance: *runtime.Instance) anyerror!bool {
         if (comptime !implemented.get_fullscreenEnabled) @compileError("DocumentImpl declares no get_fullscreenEnabled: Document.fullscreenEnabled is not implemented");
@@ -1358,8 +1426,6 @@ pub const Document = struct {
         _ = instance;
         _ = value;
     }
-
-    const event_handlers = @import("dom").event_handlers;
 
     pub fn get_onfullscreenchange(instance: *runtime.Instance) anyerror!EventHandler {
         if (comptime @hasDecl(DocumentImpl, "get_onfullscreenchange")) return try DocumentImpl.get_onfullscreenchange(instance);
@@ -2325,6 +2391,11 @@ pub const Document = struct {
         return try DocumentImpl.call_static_parseHTMLUnsafe(instance, html, options);
     }
 
+    pub fn call_webkitCancelFullScreen(instance: *runtime.Instance) anyerror!void {
+        if (comptime !implemented.call_webkitCancelFullScreen) @compileError("DocumentImpl declares no call_webkitCancelFullScreen: Document.webkitCancelFullScreen is not implemented");
+        return try DocumentImpl.call_webkitCancelFullScreen(instance);
+    }
+
     /// Extended attributes: [CEReactions]
     pub fn call_writeln(instance: *runtime.Instance, text: []const TrustedHTMLOrDOMString) anyerror!void {
         if (comptime !implemented.call_writeln) @compileError("DocumentImpl declares no call_writeln: Document.writeln is not implemented");
@@ -2335,23 +2406,23 @@ pub const Document = struct {
         return try DocumentImpl.call_writeln(instance, text);
     }
 
-    pub fn call_exitPointerLock(instance: *runtime.Instance) anyerror!void {
-        if (comptime !implemented.call_exitPointerLock) @compileError("DocumentImpl declares no call_exitPointerLock: Document.exitPointerLock is not implemented");
-        return try DocumentImpl.call_exitPointerLock(instance);
-    }
-
     pub fn call_hasFocus(instance: *runtime.Instance) anyerror!bool {
         if (comptime !implemented.call_hasFocus) @compileError("DocumentImpl declares no call_hasFocus: Document.hasFocus is not implemented");
         return try DocumentImpl.call_hasFocus(instance);
     }
 
-    pub const call_append = mixins.ParentNode.call_append;
+    pub fn call_exitPointerLock(instance: *runtime.Instance) anyerror!void {
+        if (comptime !implemented.call_exitPointerLock) @compileError("DocumentImpl declares no call_exitPointerLock: Document.exitPointerLock is not implemented");
+        return try DocumentImpl.call_exitPointerLock(instance);
+    }
 
     pub fn call_queryCommandSupported(instance: *runtime.Instance, commandId: runtime.DOMString) anyerror!bool {
         if (comptime !implemented.call_queryCommandSupported) @compileError("DocumentImpl declares no call_queryCommandSupported: Document.queryCommandSupported is not implemented");
 
         return try DocumentImpl.call_queryCommandSupported(instance, commandId);
     }
+
+    pub const call_append = mixins.ParentNode.call_append;
 
     pub const call_getBoxQuads = mixins.GeometryUtils.call_getBoxQuads;
 
@@ -2529,6 +2600,11 @@ pub const Document = struct {
         // [NewObject] - Caller owns the returned object
 
         return try DocumentImpl.call_createAttributeNS(instance, namespace, qualifiedName);
+    }
+
+    pub fn call_webkitExitFullscreen(instance: *runtime.Instance) anyerror!void {
+        if (comptime !implemented.call_webkitExitFullscreen) @compileError("DocumentImpl declares no call_webkitExitFullscreen: Document.webkitExitFullscreen is not implemented");
+        return try DocumentImpl.call_webkitExitFullscreen(instance);
     }
 
     /// Extended attributes: [CEReactions]
@@ -2782,6 +2858,8 @@ pub const Document = struct {
 
     /// The event handler setters as direct members (codegen writer.zig
     /// writeHandlerSetters).
+    pub const direct_set_onwebkitfullscreenchange = event_handlers.directSetter("onwebkitfullscreenchange", @hasDecl(DocumentImpl, "set_onwebkitfullscreenchange"));
+    pub const direct_set_onwebkitfullscreenerror = event_handlers.directSetter("onwebkitfullscreenerror", @hasDecl(DocumentImpl, "set_onwebkitfullscreenerror"));
     pub const direct_set_onfullscreenchange = event_handlers.directSetter("onfullscreenchange", @hasDecl(DocumentImpl, "set_onfullscreenchange"));
     pub const direct_set_onfullscreenerror = event_handlers.directSetter("onfullscreenerror", @hasDecl(DocumentImpl, "set_onfullscreenerror"));
     pub const direct_set_onreadystatechange = event_handlers.directSetter("onreadystatechange", @hasDecl(DocumentImpl, "set_onreadystatechange"));
@@ -2909,7 +2987,7 @@ pub const Document = struct {
     };
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
-    pub const legacy_treat_non_object_as_null = .{ "set_onfullscreenchange", "set_onfullscreenerror", "set_onreadystatechange", "set_onvisibilitychange", "set_onfreeze", "set_onresume", "set_onpointerlockchange", "set_onpointerlockerror", "set_onprerenderingchange", "set_onabort", "set_onauxclick", "set_onbeforeinput", "set_onbeforematch", "set_onbeforetoggle", "set_onblur", "set_oncancel", "set_oncanplay", "set_oncanplaythrough", "set_onchange", "set_onclick", "set_onclose", "set_oncommand", "set_oncontextlost", "set_oncontextmenu", "set_oncontextrestored", "set_oncopy", "set_oncuechange", "set_oncut", "set_ondblclick", "set_ondrag", "set_ondragend", "set_ondragenter", "set_ondragleave", "set_ondragover", "set_ondragstart", "set_ondrop", "set_ondurationchange", "set_onemptied", "set_onended", "set_onerror", "set_onfocus", "set_onformdata", "set_oninput", "set_oninvalid", "set_onkeydown", "set_onkeypress", "set_onkeyup", "set_onload", "set_onloadeddata", "set_onloadedmetadata", "set_onloadstart", "set_onmousedown", "set_onmouseenter", "set_onmouseleave", "set_onmousemove", "set_onmouseout", "set_onmouseover", "set_onmouseup", "set_onpaste", "set_onpause", "set_onplay", "set_onplaying", "set_onprogress", "set_onratechange", "set_onreset", "set_onresize", "set_onscroll", "set_onscrollend", "set_onsecuritypolicyviolation", "set_onseeked", "set_onseeking", "set_onselect", "set_onslotchange", "set_onstalled", "set_onsubmit", "set_onsuspend", "set_ontimeupdate", "set_ontoggle", "set_onvolumechange", "set_onwaiting", "set_onwebkitanimationend", "set_onwebkitanimationiteration", "set_onwebkitanimationstart", "set_onwebkittransitionend", "set_onwheel", "set_onanimationstart", "set_onanimationiteration", "set_onanimationend", "set_onanimationcancel", "set_onsnapchanged", "set_onsnapchanging", "set_ontransitionrun", "set_ontransitionstart", "set_ontransitionend", "set_ontransitioncancel", "set_onfencedtreeclick", "set_oninstallresult", "set_onpointerover", "set_onpointerenter", "set_onpointerdown", "set_onpointermove", "set_onpointerrawupdate", "set_onpointerup", "set_onpointercancel", "set_onpointerout", "set_onpointerleave", "set_ongotpointercapture", "set_onlostpointercapture", "set_onselectstart", "set_onselectionchange", "set_ontouchstart", "set_ontouchend", "set_ontouchmove", "set_ontouchcancel", "set_onbeforexrselect" };
+    pub const legacy_treat_non_object_as_null = .{ "set_onwebkitfullscreenchange", "set_onwebkitfullscreenerror", "set_onfullscreenchange", "set_onfullscreenerror", "set_onreadystatechange", "set_onvisibilitychange", "set_onfreeze", "set_onresume", "set_onpointerlockchange", "set_onpointerlockerror", "set_onprerenderingchange", "set_onabort", "set_onauxclick", "set_onbeforeinput", "set_onbeforematch", "set_onbeforetoggle", "set_onblur", "set_oncancel", "set_oncanplay", "set_oncanplaythrough", "set_onchange", "set_onclick", "set_onclose", "set_oncommand", "set_oncontextlost", "set_oncontextmenu", "set_oncontextrestored", "set_oncopy", "set_oncuechange", "set_oncut", "set_ondblclick", "set_ondrag", "set_ondragend", "set_ondragenter", "set_ondragleave", "set_ondragover", "set_ondragstart", "set_ondrop", "set_ondurationchange", "set_onemptied", "set_onended", "set_onerror", "set_onfocus", "set_onformdata", "set_oninput", "set_oninvalid", "set_onkeydown", "set_onkeypress", "set_onkeyup", "set_onload", "set_onloadeddata", "set_onloadedmetadata", "set_onloadstart", "set_onmousedown", "set_onmouseenter", "set_onmouseleave", "set_onmousemove", "set_onmouseout", "set_onmouseover", "set_onmouseup", "set_onpaste", "set_onpause", "set_onplay", "set_onplaying", "set_onprogress", "set_onratechange", "set_onreset", "set_onresize", "set_onscroll", "set_onscrollend", "set_onsecuritypolicyviolation", "set_onseeked", "set_onseeking", "set_onselect", "set_onslotchange", "set_onstalled", "set_onsubmit", "set_onsuspend", "set_ontimeupdate", "set_ontoggle", "set_onvolumechange", "set_onwaiting", "set_onwebkitanimationend", "set_onwebkitanimationiteration", "set_onwebkitanimationstart", "set_onwebkittransitionend", "set_onwheel", "set_onanimationstart", "set_onanimationiteration", "set_onanimationend", "set_onanimationcancel", "set_onsnapchanged", "set_onsnapchanging", "set_ontransitionrun", "set_ontransitionstart", "set_ontransitionend", "set_ontransitioncancel", "set_onfencedtreeclick", "set_oninstallresult", "set_onpointerover", "set_onpointerenter", "set_onpointerdown", "set_onpointermove", "set_onpointerrawupdate", "set_onpointerup", "set_onpointercancel", "set_onpointerout", "set_onpointerleave", "set_ongotpointercapture", "set_onlostpointercapture", "set_onselectstart", "set_onselectionchange", "set_ontouchstart", "set_ontouchend", "set_ontouchmove", "set_ontouchcancel", "set_onbeforexrselect" };
 
     /// WebIDL `double` and `float` (not `unrestricted`): the values NaN and
     /// the infinities throw a TypeError for (bit i = argument i; an attribute
@@ -3029,6 +3107,14 @@ pub const Document = struct {
         .get_namedFlows = false, // DocumentImpl.get_namedFlows is a NotImplemented stub
         .get_activeViewTransition = @hasDecl(DocumentImpl, "get_activeViewTransition"),
         .get_scrollingElement = @hasDecl(DocumentImpl, "get_scrollingElement"),
+        .get_webkitFullscreenEnabled = @hasDecl(DocumentImpl, "get_webkitFullscreenEnabled"),
+        .get_webkitFullscreenElement = @hasDecl(DocumentImpl, "get_webkitFullscreenElement"),
+        .get_webkitIsFullScreen = @hasDecl(DocumentImpl, "get_webkitIsFullScreen"),
+        .get_webkitCurrentFullScreenElement = @hasDecl(DocumentImpl, "get_webkitCurrentFullScreenElement"),
+        .get_onwebkitfullscreenchange = true,
+        .set_onwebkitfullscreenchange = true,
+        .get_onwebkitfullscreenerror = true,
+        .set_onwebkitfullscreenerror = true,
         .get_fullscreenEnabled = @hasDecl(DocumentImpl, "get_fullscreenEnabled"),
         .set_fullscreenEnabled = @hasDecl(DocumentImpl, "get_fullscreenEnabled"),
         .get_fullscreen = @hasDecl(DocumentImpl, "get_fullscreen"),
@@ -3330,11 +3416,12 @@ pub const Document = struct {
         .call_open = webidl.exposure.overloadSet("Document", "open", .{ @hasDecl(DocumentImpl, "call_open"), @hasDecl(DocumentImpl, "call_open__1") }),
         .call_elementsFromPoint = @hasDecl(DocumentImpl, "call_elementsFromPoint"),
         .call_static_parseHTMLUnsafe = @hasDecl(DocumentImpl, "call_static_parseHTMLUnsafe"),
+        .call_webkitCancelFullScreen = @hasDecl(DocumentImpl, "call_webkitCancelFullScreen"),
         .call_writeln = @hasDecl(DocumentImpl, "call_writeln"),
-        .call_exitPointerLock = @hasDecl(DocumentImpl, "call_exitPointerLock"),
         .call_hasFocus = @hasDecl(DocumentImpl, "call_hasFocus"),
-        .call_append = mixins.ParentNode.implemented.call_append,
+        .call_exitPointerLock = @hasDecl(DocumentImpl, "call_exitPointerLock"),
         .call_queryCommandSupported = @hasDecl(DocumentImpl, "call_queryCommandSupported"),
+        .call_append = mixins.ParentNode.implemented.call_append,
         .call_getBoxQuads = mixins.GeometryUtils.implemented.call_getBoxQuads,
         .call_createTreeWalker = @hasDecl(DocumentImpl, "call_createTreeWalker"),
         .call_static_parseHTML = @hasDecl(DocumentImpl, "call_static_parseHTML"),
@@ -3361,6 +3448,7 @@ pub const Document = struct {
         .call_createRange = @hasDecl(DocumentImpl, "call_createRange"),
         .call_queryCommandEnabled = @hasDecl(DocumentImpl, "call_queryCommandEnabled"),
         .call_createAttributeNS = @hasDecl(DocumentImpl, "call_createAttributeNS"),
+        .call_webkitExitFullscreen = @hasDecl(DocumentImpl, "call_webkitExitFullscreen"),
         .call_adoptNode = @hasDecl(DocumentImpl, "call_adoptNode"),
         .call_write = @hasDecl(DocumentImpl, "call_write"),
         .call_hasStorageAccess = false, // DocumentImpl.call_hasStorageAccess is a NotImplemented stub

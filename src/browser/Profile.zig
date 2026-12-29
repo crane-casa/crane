@@ -54,6 +54,8 @@ pub const Profile = struct {
     /// Its profile directory (`Options.profile_dir`), OWNED by `allocator`;
     /// null: in memory.
     profile_dir: ?[]u8 = null,
+    /// `Options.send_wait_ms`.
+    send_wait_ms: u32,
 
     pub const Options = struct {
         /// Where the Profile's stores live (BrowserOptions.profile_dir: the
@@ -71,6 +73,8 @@ pub const Profile = struct {
         /// Whether it hears from the system that memory runs short
         /// (platform.BrowserOptions.watches_memory). A test that says so itself wants no other word.
         watches_memory: bool = true,
+        /// How long its end waits at most for what goes on without the page's process that asked for it (BrowserConfig.send_wait_ms).
+        send_wait_ms: u32 = 1000,
     };
 
     /// The version of the Crane that used the profile directory last, as it says
@@ -140,6 +144,8 @@ pub const Profile = struct {
         // gives memory back there (`releaseMemory`), and the Profile heap's
         // pressure hook reports there.
         thread.on_pressure = .{ .context = scope, .call = releaseMemory };
+        // And what is freed in the heap goes back from there.
+        if (scope.general) thread.heap = scope.existingHeapEngine();
         try thread.start(allocator);
         if (scope.existingHeapEngine()) |heap| heap.pressure_hook = .{ .context = thread, .call = profile_thread.ProfileThread.heapPressure };
         // Its shared workers (lane conc1 B6a-1, [ruling conc1-43]): one
@@ -193,7 +199,7 @@ pub const Profile = struct {
         // With a profile directory its HTTP cache keeps a disk level there,
         // attached when the first Browser's configuration makes the cache.
         (try scope.of(fetch.network.NetworkContext)).shareIn(store_platform, clear_site_data.clearerForProfile(scope), if (profile_dir != null) .{ .context = self, .attach = attachHttpCache } else null);
-        self.* = .{ .allocator = allocator, .scope = scope, .profile_dir = profile_dir };
+        self.* = .{ .allocator = allocator, .scope = scope, .profile_dir = profile_dir, .send_wait_ms = options.send_wait_ms };
         return self;
     }
 
@@ -202,7 +208,7 @@ pub const Profile = struct {
     /// Null: `config` names one, or asks for none.
     pub fn ofItsOwn(allocator: std.mem.Allocator, config: *@import("Browser.zig").BrowserConfig) !?*Profile {
         if (!config.own_profile or config.profile != null) return null;
-        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils });
+        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils, .send_wait_ms = config.send_wait_ms });
         config.profile = profile;
         return profile;
     }
@@ -217,8 +223,25 @@ pub const Profile = struct {
         }
         const network = try self.scope.of(fetch.network.NetworkContext);
         try network.configureShared(@import("Browser.zig").Browser.networkOptions(config, null));
+        network.givesBackBy(.{ .context = self.scope, .release = releaseHeap });
         // And the host's folder for what they download.
         if (config.downloads) |own| try (try self.scope.of(html.downloads.Store)).setOwn(own, null);
+    }
+
+    /// What is free in the Profile's heap goes back to the system, as a Browser's loop has it do when it is idle
+    /// (event_loop.zig `decommitWhenIdle`): where the pages are elsewhere, what they load passes through here all the same,
+    /// and no loop does. On the network's thread (`NetworkContext.givesBackBy`), a millisecond long. False: there is more.
+    fn releaseHeap(context: ?*anyopaque) bool {
+        const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context.?));
+        const heap = scope.existingHeapEngine() orelse return true;
+        const began = platform.monotonicNow().ns;
+        const now_ms: u32 = @truncate(began / std.time.ns_per_ms);
+        heap.setNow(now_ms);
+        while (true) {
+            const result = heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
+            if (!result.more) return result.next_due_ms == null;
+            if (platform.monotonicNow().ns - began >= std.time.ns_per_ms) return false;
+        }
     }
 
     /// Whether `dir` names this Profile's own profile directory: a Browser
@@ -335,6 +358,8 @@ pub const Profile = struct {
                 .some => registry.joinThoseThatEnd(),
             }
         }
+        // What pages' processes have left to it goes: a beacon of a page that a client closed with its context (GitHub #691, #1549).
+        if (self.scope.existing(fetch.network.NetworkContext)) |network| network.sendKept(self.send_wait_ms);
         // Its thread next: no commit runs from here, and a timer still
         // armed is dropped - the flush below writes what it would have - and
         // so is a worker's end it had not run yet.

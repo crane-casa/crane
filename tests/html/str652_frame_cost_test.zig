@@ -36,7 +36,8 @@ fn visitsOf(count: usize) !u64 {
     const window = tabs.hostWindow(place.browser) orelse return error.NoPage;
     const bc = dom.browser_state.browsingContextOf(window) orelse return error.NoPage;
     const history = try bc.jointHistory();
-    // As that many pushState()s would have left it: a page's own are limited.
+    // As that many pushState()s would have left it, had a tab no limit of its own (`max_steps`): a page's are limited too.
+    history.most_steps = std.math.maxInt(u32);
     for (0..count) |_| try history.commitSameDocument(bc.id, places.origin ++ "/page.html#state", .null, .push, null);
     // What is made for the first frame alone is not counted.
     try frameComes(place);

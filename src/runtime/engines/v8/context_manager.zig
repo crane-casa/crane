@@ -386,7 +386,7 @@ fn endRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
         const kv = it.next().?;
         // Never through the context handle, which may be its maker's and
         // let go: the entry knows its Window and its global's anchor.
-        removeContextByKey(kv.key_ptr.*);
+        removeContextByKey(kv.key_ptr.*, .freed);
     }
 
     // What the realms' ends left garbage - a node a platform object their
@@ -1025,7 +1025,7 @@ pub fn isContextAddressAlive(raw_addr: usize) bool {
 pub fn removeContext(v8_ctx: *v8.Context) void {
     // Use the raw V8 internal address as the key (must match getOrCreate*)
     const raw_addr = v8.v8_Context_GetRawAddress(v8_ctx) orelse return;
-    removeContextByKey(@intFromPtr(raw_addr));
+    removeContextByKey(@intFromPtr(raw_addr), .freed);
 }
 
 /// The key `removeContextByKey` takes for `v8_ctx` - read while the context
@@ -1074,11 +1074,29 @@ fn markInRealmMap(ctx_data: runtime.Context, in_map: bool) void {
     }
 }
 
+/// What a realm's end does with the trees that it leaves with no hold.
+pub const Garbage = enum {
+    /// They go with it, all at once: its page is closed, or its agent ends.
+    freed,
+    /// They stay on the agent's queue, whose event loop frees them behind it in slices (DeferredTeardown.left). The collector took the
+    /// realm while its agent goes on, as a rule because a tab went to another page, whose tasks run between the slices. The end freed a
+    /// page of 84,000 nodes in one task of 42 million instructions (GitHub #2121). A tree whose realm has ended is freed as any other:
+    /// one that another realm held outlives its realm since refcount step 7b.
+    ///
+    /// Blink's document goes with its heap's sweep, five milliseconds a task at the most and what a thread beside it can take
+    /// (V8 15.7.112.43 src/heap/cppgc-internal/sweeper.cc IncrementalSweepTask, ConcurrentSweepTask). Gecko's cycle collector takes a
+    /// document's children off it and leaves each one's subtree to an idle task, 500 of them a time (dom/base/FragmentOrElement.cpp
+    /// ContentUnbinder), and what waits to be released to slices of five milliseconds (xpcom/base/CycleCollectedJSRuntime.cpp
+    /// IncrementalFinalizeRunnable). WebKit frees the whole tree where the document's last reference goes (dom/Document.cpp
+    /// removedLastRef -> removeDetachedChildren).
+    queued,
+};
+
 /// `removeContext` by the context's key (`keyOf`): the realm's Window, its
 /// wrapper cache and its realm record go, and the entry is retired. Never
 /// touches the context, which the collector may already have taken: the
 /// entry knows its Window and its global's anchor.
-pub fn removeContextByKey(key: usize) void {
+pub fn removeContextByKey(key: usize, garbage: Garbage) void {
     const state = currentRealms() orelse return;
 
     // The garbage this realm's trees left - trees whose counts reached zero
@@ -1097,7 +1115,7 @@ pub fn removeContextByKey(key: usize) void {
             const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(cache_storage));
             cache.drainDeferred();
             // And the garbage its trees left (refcount step 7: counts decide).
-            cache.drainRealmGarbage(&entry.runtime_ctx);
+            if (garbage == .freed) cache.drainRealmGarbage(&entry.runtime_ctx);
         }
     }
 
@@ -1243,7 +1261,9 @@ pub fn removeContextByKey(key: usize) void {
 
             // The agent's deferred teardown queue, which the realm's garbage
             // is queued on (the realm's end runs with its agent entered).
-            const garbage_queue: ?*runtime.gc.DeferredTeardown = if (v8.v8_Isolate_GetCurrent()) |isolate|
+            const garbage_queue: ?*runtime.gc.DeferredTeardown = if (garbage == .queued)
+                null
+            else if (v8.v8_Isolate_GetCurrent()) |isolate|
                 protocol_agents.deferredTeardownOf(isolate)
             else
                 null;

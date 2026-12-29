@@ -51,10 +51,11 @@ pub const FetchDispatch = struct {
         .redirect_received = redirectReceived,
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
-        .hears_certificate = hearsCertificate,
+        .hears_details = hearsDetails,
         .decides_requests = decidesRequests,
         .served_from_cache = servedFromCache,
         .watches = watches,
+        .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -153,9 +154,9 @@ pub const FetchDispatch = struct {
         return call(l.context, request);
     }
 
-    fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+    fn hearsDetails(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
-        const call = l.hears_certificate orelse return false;
+        const call = l.hears_details orelse return false;
         return call(l.context, request);
     }
 
@@ -180,6 +181,12 @@ pub const FetchDispatch = struct {
     fn watches(context: *anyopaque, request: *const InternalRequest) ?network.NetworkRequest.Watched {
         const l = of(context).listener orelse return null;
         const call = l.watches orelse return null;
+        return call(l.context, request);
+    }
+
+    fn hearsPreflight(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.hears_preflight orelse return false;
         return call(l.context, request);
     }
 

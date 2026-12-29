@@ -80,6 +80,8 @@ pub const Context = struct {
     /// The first renderer's: how many renderers the context may run (at
     /// least 1; 1 when it has no `profile`).
     limit: u32 = 1,
+    /// How many tabs it has, by the last count (Server.placeTab).
+    counted: u32 = 0,
     /// The first renderer's, OWNED: the proxy Target.createBrowserContext
     /// gave (proxyServer, proxyBypassList), which its later renderers start
     /// with.
@@ -92,6 +94,10 @@ pub const Context = struct {
     /// reference, closed when the context is retired.
     door: *worker_relay.WorkerDoor,
     disposed: bool = false,
+    /// The first renderer's: the context's pages are being told of their end,
+    /// and it is disposed of behind them (Server.sayFarewell). No client finds
+    /// it any more.
+    leaves: bool = false,
     /// This renderer's Browser crashed (GH #418): its thread ended it, and
     /// its page targets stay listed as crashed (`Target.crashed`) until
     /// closed. No new tab is placed on it (Server.placeTab).
@@ -114,8 +120,8 @@ pub const Context = struct {
     /// needs its Browser - revives it (Server.reviveRenderer). The context's
     /// web state is its Profile's, which outlives it.
     retired: bool = false,
-    /// Its process is one of a site's shared workers (html.worker_processes, whose number for it
-    /// this is), which takes no tab and ends when they have; 0: no such one.
+    /// Its process is one of a site's shared and service workers (html.worker_processes, whose number
+    /// for it this is), which takes no tab and ends when they have; 0: no such one.
     workers: u64 = 0,
 
     /// The context's first renderer, which keeps the context's own state.
@@ -172,6 +178,8 @@ pub const Target = struct {
     /// The simple dialog open in the tab, while its Browser thread waits in
     /// it (a page target's).
     dialog: ?host_bridge.DialogAnswer = null,
+    /// Told to close, as what it belongs to ends (Server.sayFarewell).
+    leaves: bool = false,
     attached_sessions: u32 = 0,
     /// A worker target's relay: the target's reference, let go when it is
     /// freed. Null for every other target.

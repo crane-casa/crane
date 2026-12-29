@@ -260,7 +260,7 @@ pub const Registry = struct {
     /// The lock managers are another process's: what is asked of them goes there, and
     /// `managers` stays empty. Set before the first Client. BORROWED: there as long as a
     /// Client is.
-    away: ?*LockChannel = null,
+    away: ?@import("ipc").Only(*LockChannel) = null,
     /// With `away`: the requests that nothing has been heard of yet, and whose they are.
     waiting: std.AutoArrayHashMapUnmanaged(u64, *const Client) = .empty,
 

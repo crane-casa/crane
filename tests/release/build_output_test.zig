@@ -37,23 +37,26 @@ test "all that a build and its children write is in one file, in the order in wh
     try testing.expectEqual(std.process.Child.Term{ .exited = 3 }, ended.term);
     try testing.expectEqualStrings("one\ntwo\nthree\nfour\n", ended.text);
     try testing.expectEqualStrings(ended.text, try Io.Dir.cwd().readFileAlloc(testing.io, path, d.arena.allocator(), .unlimited));
-    // What its largest process held, which the log compares with what was kept free for it.
     try testing.expect(ended.largest_mb != null);
 }
 
 /// A build that ends when the file `go` is there.
 const Waiting = struct {
     d: *Dir,
+    command: []const u8 = "while [ ! -e go ]; do sleep 0.02; done; echo gone",
     pid: std.atomic.Value(i64) = .init(0),
+    together_mb: std.atomic.Value(u64) = .init(0),
     ended: ?output.Ended = null,
 
     fn run(w: *Waiting) void {
         const a = w.d.arena.allocator();
         w.ended = output.into(a, testing.io, .{
-            .argv = &.{ "/bin/sh", "-c", "while [ ! -e go ]; do sleep 0.02; done; echo gone" },
+            .argv = &.{ "/bin/sh", "-c", w.command },
             .cwd = w.d.path(".") catch return,
             .path = w.d.path("build.log") catch return,
             .pid = &w.pid,
+            .together_mb = &w.together_mb,
+            .look_again = .fromMilliseconds(5),
         }) catch null;
     }
 };
@@ -81,6 +84,31 @@ test "a build is known by its process while it runs, and what that holds can be 
     try testing.expect(pid > 0);
     try testing.expectEqual(@as(i64, 0), w.pid.load(.acquire));
     try testing.expectEqualStrings("gone\n", w.ended.?.text);
+}
+
+/// Two programs of which the first has 32 MB until the file `go` is there: it has read them, and
+/// nobody takes them from it before that.
+const has_32_mb = "dd if=/dev/zero bs=33554432 count=1 2>/dev/null | (while [ ! -e go ]; do sleep 0.02; done; cat > /dev/null; echo gone)";
+
+test "what a build takes of the host is what all of its processes hold together, and no one of them alone" {
+    var d: Dir = .init();
+    defer d.deinit();
+    var w: Waiting = .{ .d = &d, .command = has_32_mb ++ " & " ++ has_32_mb ++ " & " ++ has_32_mb ++ " & wait" };
+    const thread = try std.Thread.spawn(.{}, Waiting.run, .{&w});
+    {
+        defer {
+            d.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" }) catch {};
+            thread.join();
+        }
+        const waiting: give_up.Deadline = .start(give_up.floor_ms);
+        while (waiting.on("three programs that have 32 MB each")) : (testing.io.sleep(.fromMilliseconds(1), .awake) catch {}) {
+            if (w.together_mb.load(.acquire) >= 3 * 32) break;
+        }
+    }
+    const ended = w.ended.?;
+    try testing.expectEqualStrings("gone\ngone\ngone\n", ended.text);
+    try testing.expect(ended.together_mb >= 3 * 32);
+    try testing.expect(ended.largest_mb.? < 3 * 32);
 }
 
 const failed_head = "[3:10 AM ET] linux-arm64 library: FAILED after 3 min: exited with code 1. It wrote";

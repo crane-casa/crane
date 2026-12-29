@@ -732,21 +732,29 @@ pub const FetchJob = struct {
         var headers: std.ArrayList(NetworkRequest.Header) = .empty;
         defer headers.deinit(allocator);
         var cookie_given = request.cookie_given;
+        var gives_password = false;
+        var gives_proxys = false;
         if (overrides.headers) |given| {
             const copies = try allocator.alloc(NetworkRequest.Header, given.len);
             defer allocator.free(copies);
             cookie_given = false;
             for (given, copies) |header, *copy| {
+                // One that the client gives is its own: no password that is remembered takes its
+                // place (`NetworkRequest.password_ask`), and it is none to remember.
+                if (std.ascii.eqlIgnoreCase(header.name, "Authorization")) gives_password = true;
+                if (std.ascii.eqlIgnoreCase(header.name, "Proxy-Authorization")) gives_proxys = true;
                 copy.* = .{ .name = try ownedCopy(allocator, &owned, header.name), .value = try ownedCopy(allocator, &owned, header.value) };
                 if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) cookie_given = true;
             }
             headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies, overrides.body != null);
         } else try headers.appendSlice(allocator, request.headers);
-        var facts: ?cookies.Facts = null;
-        if (!cookie_given and !self.network_request_is_preflight and http_fetch.httpNetworkFetchUsesCookies(self.request)) facts = cookies.factsFor(self.request);
-        if (facts != null) {
+        // (The browser's process keeps its response's cookies by them, whoever gave its own.)
+        const facts = if (!self.network_request_is_preflight and http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.factsFor(self.request) else null;
+        if (cookie_given or self.network_request_is_preflight) {
+            // Its header `Cookie` is what the client gave, or there is none.
+        } else if (facts != null) {
             try told_headers.set(allocator, &headers, .{ .name = "Cookie", .value = "" });
-        } else if (!cookie_given and !self.network_request_is_preflight) {
+        } else {
             const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;
             if (cookies_now) |value| {
                 try takeOwned(allocator, &owned, value);
@@ -783,6 +791,13 @@ pub const FetchJob = struct {
         request.body = body;
         request.cookie_given = cookie_given;
         request.cookies = facts;
+        if (gives_password) request.password_ask = null;
+        if (gives_proxys) request.proxy_password_for = 0;
+        // What another URL allows is nothing about this one.
+        if (overrides.url != null) if (request.preflight) |ask| {
+            allocator.free(ask.headers);
+            request.preflight = null;
+        };
     }
 
     /// A copy of `text` that `owned` holds.
@@ -907,10 +922,10 @@ pub const FetchJob = struct {
     }
 
     /// The preflight `sent` has an answer, or has failed (null). If it was the browser's
-    /// process that sent it, its observer hears now that it did.
+    /// process that sent it, its observer hears now that it did, unless it has heard so already.
     fn hearPreflight(self: *FetchJob, sent: *const NetworkRequest, answer: ?*const NetworkResponse) void {
         const context = self.request.network orelse return;
-        if (context.channel == null) return;
+        if (context.channel == null or self.preflight != null) return;
         if (answer) |its| if (its.cache_state == .local) return;
         self.observePreflight(sent);
     }
@@ -970,17 +985,18 @@ pub const FetchJob = struct {
     pub fn requestSentAgain(self: *FetchJob) void {
         if (self.network_request_is_preflight) return;
         if (self.cache_transaction) |*transaction| transaction.requestSent();
-        self.askForCertificate();
+        self.askForDetails();
         self.letWatch(true);
     }
 
-    /// The waiting request brings its server's certificate, where somebody hears of it.
-    fn askForCertificate(self: *FetchJob) void {
+    /// The waiting request brings its server's certificate and its answer's head as it comes,
+    /// where somebody hears of them.
+    fn askForDetails(self: *FetchJob) void {
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        const hears = o.hears_certificate orelse return;
-        request.tells_certificate = hears(o.context, watched);
+        const hears = o.hears_details orelse return;
+        request.tells_details = hears(o.context, watched);
     }
 
     /// DevTools' part of the browser's process hears of the waiting request, if a session
@@ -1003,7 +1019,7 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
-        self.askForCertificate();
+        self.askForDetails();
         self.letWatch(false);
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
@@ -1163,7 +1179,7 @@ pub const FetchJob = struct {
     /// cache a page's process asks (network/relay_cache.zig).
     const HeldStore = union(enum) {
         own: cache_transaction.Transaction,
-        far: struct { channel: *network.NetworkChannel, transfer: u64 },
+        far: network.Only(struct { channel: *network.NetworkChannel, transfer: u64 }),
     };
 
     /// HTTP-network-or-cache fetch steps 11.3-11.5 for `response`,
@@ -1604,8 +1620,22 @@ pub const FetchJob = struct {
             const failed = internal_response.networkErrorWith(allocator, .internet_disconnected) catch return FetchError.OutOfMemory;
             return self.mainFetchFetched(failed);
         }
-        const preflight = http_fetch.corsPreflightFetchStart(allocator, self.request) catch |err| {
+        var preflight = http_fetch.corsPreflightFetchStart(allocator, self.request) catch |err| {
             return self.httpFetchFailed(err);
+        };
+        // The browser's process may answer it by what an earlier one allowed. Whoever hears of one
+        // that goes out, or holds it, hears it before that: so that process is asked first.
+        // Elsewhere it is told of once it is known that it went out (`hearPreflight`).
+        var is_told_first = true;
+        if (self.request.network) |context| if (context.channel) |channel| {
+            is_told_first = if (self.observer()) |o| if (o.hears_preflight) |hears| hears(o.context, self.request) else false else false;
+            if (is_told_first) if (preflight.preflight) |*ask| {
+                if (channel.remembersPreflight(preflight.url, ask)) {
+                    http_fetch.freeNetworkRequest(allocator, preflight);
+                    return self.httpNetworkOrCacheFetch();
+                }
+                ask.goes_out = true;
+            };
         };
         self.network_request = preflight;
         self.network_route = http_fetch.routeOf(self.request);
@@ -1613,9 +1643,7 @@ pub const FetchJob = struct {
         self.empty_response_retried = false;
         try self.giveProxyPassword();
         self.network_start_time = http_fetch.getCurrentTimeMs();
-        // (Where the browser's process may answer it by what an earlier one allowed, it is told
-        // of once it is known that it went out: `hearPreflight`.)
-        if (self.request.network == null or self.request.network.?.channel == null) self.observePreflight(&self.network_request.?);
+        if (is_told_first) self.observePreflight(&self.network_request.?);
         // A CORS-preflight request never carries credentials for its server: its
         // credentials mode is "same-origin" and its tainting "cors". (Its proxy's
         // password is the proxy's.)
@@ -2375,7 +2403,7 @@ pub const FetchJob = struct {
                 return;
             };
             self.dropDeferredTiming();
-            self.deferred_timing = .{ .facts = facts, .timing_info = copy };
+            self.deferred_timing = .{ .facts = facts, .timing_info = copy, .is_stored = response.cache_state == .local };
             return;
         }
         defer facts.deinit(self.allocator);
@@ -2397,7 +2425,9 @@ pub const FetchJob = struct {
         };
         self.deferred_timing = null;
         defer deferred.deinit(self.allocator);
-        deferred.timing_info.end_time = self.endTimeMs();
+        // (A stored response has its times from here, `finish`: the browser's process, which had
+        // all of it at once, said so before this one began to read it.)
+        deferred.timing_info.end_time = if (deferred.is_stored) http_fetch.getCurrentTimeMs() else self.endTimeMs();
         deferred.facts.setSizes(sizes);
         self.reportFacts(&deferred.facts, &deferred.timing_info);
     }
@@ -2662,6 +2692,8 @@ const TimingFacts = struct {
 const DeferredTiming = struct {
     facts: TimingFacts,
     timing_info: FetchTimingInfo,
+    /// The HTTP cache served the response on its own.
+    is_stored: bool,
 
     fn deinit(self: *DeferredTiming, allocator: Allocator) void {
         self.facts.deinit(allocator);

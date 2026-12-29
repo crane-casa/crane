@@ -1,0 +1,71 @@
+// What a change passes on its way to main, and behind it (tools/lander/, GitHub #2179, #2180).
+//
+//   name      its job, and its log
+//   command   what runs. {tests}: the new and changed test files, with commas. Or
+//   program   one of the integrator's own programs, by its name in the settings
+//   retry     what runs again to find whose fault an error is that no test named (default: command)
+//   retry_program  the same, a program: {item} is what the program found, a web test's file or a row
+//   system    linux (x86-64), linuxarm or macos
+//   stands    front: before main moves. behind: on main's newest commit, without a pause.
+//             A check stands in front as soon as a whole round with it ends within 25
+//             minutes in the middle and 35 in the worst tenth.
+//   within    behind: the hours in which what it finds is taken out again
+//   when      always (the default), tests (some test is new or changed), or the paths that it is for
+//   apart     a landing whose work is speed or memory is measured by itself
+//   minutes   its job's limit
+//
+// The table that main has is the one that the lander goes by, so a command may only name what
+// main's build.zig knows.
+.{
+    .{
+        .name = "tests",
+        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j10 --summary line",
+        .retry = "zig build crane-check lints -j4 --summary line",
+        .minutes = 90,
+    },
+    .{ .name = "browser", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .minutes = 60 },
+    .{ .name = "repeated", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .minutes = 90 },
+    .{
+        .name = "links",
+        .command = "zig build check-cross-links -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -fqemu -j2 --summary line",
+        .minutes = 60,
+    },
+
+    // What `test` leaves out above: a fifth of its work, and nearly nobody's.
+    .{
+        .name = "tools",
+        .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line",
+        .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
+        .minutes = 60,
+    },
+    .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
+
+    .{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .within = 3, .minutes = 240 },
+    .{
+        .name = "release-mac",
+        .command = "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ]",
+        .system = .macos,
+        .stands = .behind,
+        .within = 3,
+        .minutes = 120,
+    },
+    .{ .name = "test262", .command = "zig build test262 -Dtest262 -j2 --summary line", .stands = .behind, .within = 3, .when = .{ .paths = .{ "src/runtime/**", "src/html/microtask*", "src/html/module_script.zig", "build.zig.zon", "tools/test262/**" } }, .minutes = 120 },
+
+    .{ .name = "tests-mac", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line", .retry = "zig build crane-check lints -j4 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 150 },
+    .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 5, .minutes = 120 },
+    .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    .{
+        .name = "links-mac",
+        .command = "zig build check-cross-links -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -Dchannel=nightly -frosetta -j2 --summary line",
+        .system = .macos,
+        .stands = .behind,
+        .within = 5,
+        .minutes = 60,
+    },
+    .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 180 },
+    .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 5, .minutes = 180 },
+    .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
+    .{ .name = "instructions", .program = "instructions", .retry_program = "instructions-row", .apart = true, .stands = .behind, .within = 5, .minutes = 240 },
+    .{ .name = "memory", .program = "memory", .retry_program = "memory-row", .apart = true, .system = .macos, .stands = .behind, .within = 5, .minutes = 240 },
+}

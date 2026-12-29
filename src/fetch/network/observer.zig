@@ -106,15 +106,21 @@ pub const Observer = struct {
     /// HTTP-network-or-cache fetch answered from the Browser's HTTP cache.
     served_from_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) void = null,
 
-    /// Whether somebody hears of the answer to `request`, and with it of the server's
-    /// certificate, which is read for nobody else. Asked right before `request_sent`.
-    hears_certificate: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+    /// Whether somebody hears of the answer to `request`, and with it of the server's certificate
+    /// and the head as it came, which are kept for nobody else. Asked right before `request_sent`.
+    hears_details: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
     /// In a page's process (NetworkContext.channel): by which numbers the browser's tells its
     /// own watcher what goes over the network for `request`, the headers among it that this
     /// process does not have (NetworkRelay.Watcher). Null: nobody hears it. Asked right
     /// before `request_sent`.
     watches: ?*const fn (context: *anyopaque, request: *const InternalRequest) ?NetworkRequest.Watched = null,
+
+    /// In a page's process: whether anybody hears of the CORS preflight that `request` needs, or
+    /// may hold it. Then the browser's process, which remembers what earlier ones allowed, is
+    /// asked for that before the preflight is told of (`will_send_request`) and goes out. Where
+    /// nobody does, one message asks for both. Null: nobody does.
+    hears_preflight: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
     /// HTTP-network fetch hands `network_request` to the network now - the
     /// transfer starts, its headers final (what HTTP-network-or-cache fetch
@@ -417,6 +423,7 @@ pub fn fulfilledResponse(allocator: Allocator, url: []const u8, f: Fulfillment) 
         .redirect_count = 0,
         .remote_ip = null,
         .remote_port = null,
+        .is_clients = true,
     };
 }
 
@@ -449,6 +456,7 @@ pub fn replaceHead(response: *NetworkResponse, f: Fulfillment) Allocator.Error!v
     if (response.status_message.len > 0) allocator.free(response.status_message);
     response.headers = headers;
     response.status = f.status;
+    response.is_clients = true;
     response.status_message = status_message;
 }
 

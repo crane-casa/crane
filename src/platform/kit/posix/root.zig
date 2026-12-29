@@ -51,8 +51,13 @@ pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
 pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
 /// A process for a page, and the channel to it (protocol 6.13).
 const page_processes = @import("page_processes.zig");
+pub const page_process_copies = page_processes.page_process_copies;
 pub const startPageProcess = page_processes.startPageProcess;
+pub const pageProcessRoom = page_processes.pageProcessRoom;
 pub const inheritedPageChannel = page_processes.inheritedPageChannel;
+pub const copyPageProcess = page_processes.copyPageProcess;
+pub const waitForPageCopy = page_processes.waitForPageCopy;
+pub const copyThisProcess = page_processes.copyThisProcess;
 pub const waitPageProcess = page_processes.waitPageProcess;
 pub const killPageProcess = page_processes.killPageProcess;
 pub const newPageChannelPair = page_processes.newPageChannelPair;

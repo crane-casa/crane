@@ -83,6 +83,8 @@ test "a tab that is brought to the front beside its dialog has the focus once th
     var fx: events.Fixture = .{};
     try fx.start(.{ .focus = .active_tab }, &pages);
     defer fx.stop();
+    // (The focus goes from tab to tab of one Browser. Only a program that builds Crane in asks for that, and its pages are in one process.)
+    _ = try fx.browserHost();
     const page: Tab = .first(&fx);
     try page.go("/page");
     const other = try page.beside("/page?other");

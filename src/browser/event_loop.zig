@@ -381,9 +381,8 @@ pub const EventLoop = struct {
     heap: ?*runtime.heap.Engine = null,
 
     /// The heap of the Browser's Profile, where the network has its bodies and
-    /// its decoders: it is no loop's, so that an idle turn of any of the
-    /// Profile's Browsers gives back what is free in it too
-    /// (`decommitWhenIdle`). Null without a Profile. BORROWED: the Browser
+    /// its decoders: a turn tells it the time, and an idle one gives it what
+    /// this thread's agents keep of it (`decommitWhenIdle`). Null without a Profile. BORROWED: the Browser
     /// holds the Profile until after its loop has ended.
     profile_heap: ?*runtime.heap.Engine = null,
 
@@ -1040,7 +1039,7 @@ pub const EventLoop = struct {
 
         // Step 2b': the collected trees the agent queued for teardown -
         // between tasks, never inside script (runtime.gc.DeferredTeardown).
-        if (self.runDeferredTeardown()) did_work = true;
+        if (self.runDeferredTeardown(wake_seen)) did_work = true;
 
         // Step 2c: hand the fetches what the Browser's network thread
         // received for them (fetch.network.NetworkThread: transfers run there
@@ -1395,8 +1394,7 @@ pub const EventLoop = struct {
     /// Step 6, the heap's half: on a turn of an idle stretch past
     /// memory_release.idle_delay_ns, decommit the heap's spans that have been
     /// empty for heap.decommit_age_ms (design 5.1: libpas's 1.5 s on Mac),
-    /// on this thread - the node partition has no lock - and then those of the
-    /// Profile's heap, in slices of
+    /// on this thread - the node partition has no lock - in slices of
     /// `decommit_slice_spans` while `decommit_turn_ns` lasts (Chrome keeps
     /// its foreground reclaim to about a millisecond). Asks again when the
     /// next empty span comes of age, on the idle turn the loop wakes for
@@ -1406,6 +1404,9 @@ pub const EventLoop = struct {
     /// millisecond - and was most of what an idle Browser's thread did
     /// (GH #138: decommitAged's drainMagazines in 35 of the 51 samples a
     /// tab-less Browser was awake in).
+    ///
+    /// The Profile's heap gives back by itself (profile_thread.zig `giveBack`),
+    /// but for what this thread's agents keep of it: that goes to it from here.
     fn decommitWhenIdle(self: *Self, did_work: bool) void {
         const h = self.heap orelse return;
         if (did_work) {
@@ -1421,22 +1422,19 @@ pub const EventLoop = struct {
         const now_ms = realMonotonicMs();
         if (self.heap_decommit_due_ms) |due| if (@as(i32, @bitCast(now_ms -% due)) < 0) return;
         h.setNow(now_ms);
-        if (self.profile_heap) |of_profile| of_profile.setNow(now_ms);
+        if (self.profile_heap) |of_profile| {
+            of_profile.setNow(now_ms);
+            of_profile.giveBackWhatAgentsKeep(now_ms, runtime.heap.decommit_age_ms);
+        }
         self.heap_decommit_due_ms = null;
-        for ([_]?*runtime.heap.Engine{ h, self.profile_heap }) |either| {
-            const heap = either orelse continue;
-            while (true) {
-                const result = if (heap == h) heap.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans) else heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
-                if (result.next_due_ms) |due| {
-                    const is_sooner = if (self.heap_decommit_due_ms) |other| @as(i32, @bitCast(due -% other)) < 0 else true;
-                    if (is_sooner) self.heap_decommit_due_ms = due;
-                }
-                if (!result.more) break;
-                if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
-                    // The rest on the next idle turn.
-                    self.heap_decommit_due_ms = now_ms;
-                    return;
-                }
+        while (true) {
+            const result = h.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans);
+            if (result.next_due_ms) |due| self.heap_decommit_due_ms = due;
+            if (!result.more) break;
+            if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
+                // The rest on the next idle turn.
+                self.heap_decommit_due_ms = now_ms;
+                return;
             }
         }
         if (self.heap_decommit_due_ms == null) self.heap_decommit_idle_done = true;
@@ -1626,24 +1624,44 @@ pub const EventLoop = struct {
     /// The agent's deferred teardown, between tasks: a slice, and more while
     /// no task waits and the turn's share lasts - and, past the queue's
     /// `loop_low_water`, down to it whatever waits. Whether any ran.
-    fn runDeferredTeardown(self: *Self) bool {
+    /// `wake_seen` is the sink's wake word before the turn looked at anything.
+    fn runDeferredTeardown(self: *Self, wake_seen: u32) bool {
         const DeferredTeardown = runtime.gc.DeferredTeardown;
         const queue = self.deferred_teardown orelse return false;
         if (queue.isEmpty()) return false;
         // A work budget, so real time even on a virtual clock - which
         // stands still while the loop works.
         const start = realMonotonicNs();
-        while (true) {
+        while (queue.ownWaits()) {
             _ = queue.runSlice(DeferredTeardown.slice_budget);
             // A slice's frees are held until it ends, as a task's are: the
             // slices run between tasks with no checkpoint of their own.
             if (self.heap) |h| h.purge();
-            if (queue.isEmpty()) break;
             if (queue.pendingNodes() > DeferredTeardown.loop_low_water) continue;
             if (self.runnableQueued() or self.sink.hasPosted()) break;
             if (realMonotonicNs() - start >= deferred_teardown_turn_ns) break;
         }
+        // The pages that the agent's tabs have left (GitHub #2121): what is due beside what the pages make now, and the rest while
+        // nobody waits. Anybody's word ends it, that of the network's thread too: an answer waits for a slice, not for a page.
+        if (queue.leftWaits()) {
+            _ = queue.runLeft(queue.leftDue(.a_turn));
+            while (true) {
+                if (self.heap) |h| h.purge();
+                if (!queue.leftWaits() or self.isWantedSince(wake_seen)) break;
+                if (realMonotonicNs() - start >= deferred_teardown_turn_ns) break;
+                _ = queue.runLeft(DeferredTeardown.left_slice);
+            }
+        }
         return true;
+    }
+
+    /// Whether somebody waits for this turn's end: a task, one that another thread posted, a timer that is due, or whoever woke the loop since
+    /// its wake word was `wake_seen` - the network's news, an engine's task.
+    fn isWantedSince(self: *Self, wake_seen: u32) bool {
+        if (self.runnableQueued() or self.changes_noted or self.sink.hasPosted() or self.sink.wakeWord() != wake_seen) return true;
+        const timers = self.timer_manager orelse return false;
+        const deadline = timers.nextDeadlineNs() orelse return false;
+        return deadline <= timers.nowNs();
     }
 
     /// Collected trees wait for their teardown, or finalizers the engine's
@@ -1831,6 +1849,11 @@ pub const EventLoop = struct {
     fn runScheduled(self: *Self, entry: *runtime.ScheduledTask, after: AfterTask) void {
         self.scheduled.remove(entry);
         self.runTask(taskOfScheduled(entry), after);
+    }
+
+    /// Whether the page's scheduler has raised a task that waits.
+    pub fn hasRaised(self: *const Self) bool {
+        return self.scheduled.any(.raised);
     }
 
     /// The task of the page's own scheduler that is next at this boundary, or
@@ -4305,20 +4328,79 @@ test "a microtask still queued at the loop's end is told once that it will not r
 const QueuedTree = struct {
     nodes: usize,
     freed: usize = 0,
+    /// Another thread's word to the loop, which comes once so many are freed.
+    word: ?struct { at: usize, to: *runtime.TaskSink } = null,
 
     fn run(item: *runtime.gc.DeferredTeardown.Item, budget: usize) runtime.gc.DeferredTeardown.Progress {
         const self: *QueuedTree = @ptrCast(@alignCast(item.data.?));
         const n = @min(budget, self.nodes - self.freed);
         self.freed += n;
+        if (self.word) |word| if (self.freed >= word.at) {
+            self.word = null;
+            word.to.notify();
+        };
         return .{ .freed = n, .done = self.freed == self.nodes };
     }
 
     const steps: runtime.gc.DeferredTeardown.Steps = .{ .run = run };
+    /// Of a page that was left.
+    const left_steps: runtime.gc.DeferredTeardown.Steps = .{ .run = run, .at_return = false, .left = true };
 
     fn queue(self: *QueuedTree, q: *runtime.gc.DeferredTeardown, instance: *runtime.Instance) !void {
-        try testing.expect(q.push(.{ .instance = instance, .generation = 1, .owner = null, .steps = &steps, .data = self, .weight = self.nodes }));
+        return self.queueWith(q, instance, &steps);
+    }
+
+    fn queueWith(self: *QueuedTree, q: *runtime.gc.DeferredTeardown, instance: *runtime.Instance, its: *const runtime.gc.DeferredTeardown.Steps) !void {
+        try testing.expect(q.push(.{ .instance = instance, .generation = 1, .owner = null, .steps = its, .data = self, .weight = self.nodes }));
     }
 };
+
+test "bst598: a page that was left goes while nobody waits for the loop, and anybody's word ends the turn" {
+    var loop = try testLoop();
+    defer endTestLoop(&loop);
+    var q = runtime.gc.DeferredTeardown.init(testing.allocator);
+    defer q.deinit();
+    loop.deferred_teardown = &q;
+    var instance: runtime.Instance = undefined;
+    const DeferredTeardown = runtime.gc.DeferredTeardown;
+    var page: QueuedTree = .{ .nodes = 100 * DeferredTeardown.slice_budget };
+    try page.queueWith(&q, &instance, &QueuedTree.left_steps);
+    // The loop goes on turning for it.
+    try testing.expect(loop.hasPendingWork());
+
+    // A task waits: what is due and no more, and the slice of what the pages dropped themselves as ever.
+    try loop.tasks.append(testing.allocator, .{ .callback = &noop, .context = null, .source = .internal });
+    var own: QueuedTree = .{ .nodes = 2 * DeferredTeardown.slice_budget };
+    try own.queue(&q, &instance);
+    try testing.expect(loop.runDeferredTeardown(loop.sink.wakeWord()));
+    try testing.expectEqual(DeferredTeardown.left_least, page.freed);
+    try testing.expectEqual(DeferredTeardown.slice_budget, own.freed);
+    _ = loop.tasks.orderedRemove(0);
+
+    // Nobody waits, until another thread wakes the loop while a slice is under way: the turn ends with that slice.
+    const at = page.nodes / 2;
+    page.word = .{ .at = at, .to = loop.sink };
+    while (page.word != null) {
+        const before = page.freed;
+        try testing.expect(loop.runDeferredTeardown(loop.sink.wakeWord()));
+        try testing.expect(page.freed > before);
+    }
+    try testing.expect(page.freed < at + DeferredTeardown.left_slice);
+    // One that came before the turn looked at anything is what the turn has answered. One since is not.
+    const seen = loop.sink.wakeWord();
+    loop.sink.notify();
+    const before = page.freed;
+    try testing.expect(loop.runDeferredTeardown(seen));
+    try testing.expectEqual(before + DeferredTeardown.left_least, page.freed);
+
+    var turns: usize = 0;
+    while (loop.deferredPending()) : (turns += 1) {
+        try testing.expect(turns < 1000);
+        try testing.expect(loop.runDeferredTeardown(loop.sink.wakeWord()));
+    }
+    try testing.expectEqual(page.nodes, page.freed);
+    try testing.expect(!loop.hasPendingWork());
+}
 
 test "the deferred teardown runs between tasks: slices while nothing waits, one when a task does, down to the mark regardless" {
     var loop = try testLoop();
@@ -4329,7 +4411,7 @@ test "the deferred teardown runs between tasks: slices while nothing waits, one 
     var instance: runtime.Instance = undefined;
 
     // Nothing queued: nothing to do, and no reason to keep turning.
-    try testing.expect(!loop.runDeferredTeardown());
+    try testing.expect(!loop.runDeferredTeardown(loop.sink.wakeWord()));
     try testing.expect(!loop.hasPendingWork());
 
     // A task waiting, and more queued than a turn leaves: down to the
@@ -4339,13 +4421,13 @@ test "the deferred teardown runs between tasks: slices while nothing waits, one 
     try big.queue(&q, &instance);
     try testing.expect(loop.hasPendingWork());
     try loop.tasks.append(testing.allocator, .{ .callback = &noop, .context = null, .source = .internal });
-    try testing.expect(loop.runDeferredTeardown());
+    try testing.expect(loop.runDeferredTeardown(loop.sink.wakeWord()));
     try testing.expect(q.pendingNodes() <= DeferredTeardown.loop_low_water);
     try testing.expect(q.pendingNodes() > DeferredTeardown.loop_low_water - DeferredTeardown.slice_budget);
 
     // At the mark, with a task waiting: one slice, then the task's turn.
     const at_mark = big.freed;
-    try testing.expect(loop.runDeferredTeardown());
+    try testing.expect(loop.runDeferredTeardown(loop.sink.wakeWord()));
     try testing.expectEqual(at_mark + DeferredTeardown.slice_budget, big.freed);
     _ = loop.tasks.orderedRemove(0);
 
@@ -4354,7 +4436,7 @@ test "the deferred teardown runs between tasks: slices while nothing waits, one 
     var turns: usize = 0;
     while (loop.deferredPending()) : (turns += 1) {
         const before = big.freed;
-        try testing.expect(loop.runDeferredTeardown());
+        try testing.expect(loop.runDeferredTeardown(loop.sink.wakeWord()));
         try testing.expect(big.freed > before);
         try testing.expect(turns < 1000);
     }
