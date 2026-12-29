@@ -390,6 +390,46 @@ pub fn containsScope(complex: *const p.ComplexSelector) bool {
     return complexContains(complex, .scope);
 }
 
+/// Where the root of a scope is that a selector in an @scope rule names, beside the element that the selector is for (Cascade 6 3.5.1, 3.5.3).
+pub const RootPlace = enum(u8) {
+    /// Not said, or not in every branch of it: `.a:not(:scope)`.
+    unknown,
+    /// The element is the root: `:scope`, `&.a`.
+    subject,
+    /// The element is below the root: `.a` with the anchor that such a selector has, `:scope > .a`, or the `.b` of `.a { & .b { } }`. (A `:scope` of another
+    /// compound is an element before this one in the tree, and the root of a scope that an element is in is around it.)
+    above,
+};
+
+pub fn rootPlace(complex: *const p.ComplexSelector) RootPlace {
+    for (complex.combinators) |*pair| if (compoundRootPlace(&pair.compound) != .unknown) return .above;
+    return compoundRootPlace(&complex.compound);
+}
+
+fn compoundRootPlace(compound: *const p.CompoundSelector) RootPlace {
+    for (compound.simple_selectors) |*simple| switch (simple.*) {
+        .PseudoClass => |*pseudo| switch (pseudo.kind) {
+            .Scope => return .subject,
+            .Is, .Where => |list| {
+                var place: ?RootPlace = null;
+                for (list.selectors) |*each| {
+                    const said = rootPlace(each);
+                    if (place != null and place.? != said) break;
+                    place = said;
+                } else if (place) |all| if (all != .unknown) return all;
+            },
+            else => {},
+        },
+        else => {},
+    };
+    return .unknown;
+}
+
+/// Whether `compound` names a `:scope` anywhere in it.
+pub fn compoundContainsScope(compound: *const p.CompoundSelector) bool {
+    return compoundContains(compound, .scope);
+}
+
 fn complexContains(complex: *const p.ComplexSelector, kind: Search) bool {
     if (compoundContains(&complex.compound, kind)) return true;
     for (complex.combinators) |*pair| if (compoundContains(&pair.compound, kind)) return true;
