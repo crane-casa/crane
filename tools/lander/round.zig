@@ -648,11 +648,47 @@ test "where several could have done it, the trees between them say who" {
 
     // An error that names no file of theirs: the check runs again at the trees of all who changed code.
     const lint = try t.end(arena, "tests", "words", 1, "it is wrong\ntest\n+- run exe lint_x failure\nfailed command: x");
-    const again = try t.end(arena, "again-tests", "network", 1, "it is wrong\ntest\n+- run exe lint_x failure\nfailed command: x");
-    const found = (try t.verdict(arena, &.{ lint, again })).red;
+    const wrong = "it is wrong\ntest\n+- run exe lint_x failure\nfailed command: x";
+    const found = (try t.verdict(arena, &.{ lint, try t.end(arena, "again-tests", "words", 1, wrong), try t.end(arena, "again-tests", "network", 1, wrong) })).red;
     try testing.expectEqual(1, found.out[0].member);
-    try testing.expectEqualStrings("tests@words repeated@words again-tests@main again-tests@layout again-tests@network", try t.started(arena));
+    try testing.expectEqualStrings("tests@words repeated@words again-tests@words again-tests@main again-tests@layout again-tests@network", try t.started(arena));
     try testing.expectEqualStrings("check", t.fake.started.items[2].command);
+}
+
+test "a check that failed and named nothing is asked again at the same tree, and what it does not do twice is nobody's" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    // The network did not answer once.
+    t.behind = false;
+    t.settings.programs = &.{ .{ .name = "web", .command = "web {commit} on {base}" }, .{ .name = "web-file", .command = "file {item} {commit} on {base}" } };
+    t.checks = &.{.{ .name = "web", .program = "web", .retry_program = "web-file", .minutes = 9 }};
+    const nothing = "fatal: a directory is already there";
+    const once = try t.end(arena, "web", "words", 1, nothing);
+    const by_chance = (try t.verdict(arena, &.{once})).green;
+    try testing.expectEqual(1, by_chance.len);
+    try testing.expectEqual(.chance, by_chance[0].kind);
+    try testing.expectEqualStrings("the check web", by_chance[0].failure.names[0]);
+    try testing.expectEqualStrings("web@words whole-web@words", try t.started(arena));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web {s} on {s}", .{ t.round.head(), t.round.main }), t.fake.started.items[1].command);
+    // Twice: the trees between say who.
+    const twice = try t.end(arena, "whole-web", "words", 1, nothing);
+    const found = (try t.verdict(arena, &.{ once, twice, try t.end(arena, "whole-web", "layout", 1, nothing) })).red;
+    try testing.expectEqual(0, found.out[0].member);
+    try testing.expectEqualStrings("web@words whole-web@words whole-web@main whole-web@layout whole-web@network", try t.started(arena));
+
+    // What asks about less than the whole check may not see it: then that says nothing.
+    t.checks = &Trial.table;
+    t.behind = true;
+    const unseen = try t.end(arena, "tests", "words", 1, "Segmentation fault");
+    try testing.expectEqual(.chance, (try t.verdict(arena, &.{unseen})).green[0].kind);
+    try testing.expectEqualStrings("tests@words repeated@words again-tests@words whole-tests@words", try t.started(arena));
+    const network = (try t.verdict(arena, &.{ unseen, try t.end(arena, "whole-tests", "words", 1, "Segmentation fault"), try t.end(arena, "whole-tests", "network", 1, "Segmentation fault") })).red;
+    try testing.expectEqual(1, network.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words again-tests@words whole-tests@words whole-tests@main whole-tests@layout whole-tests@network", try t.started(arena));
 }
 
 test "a job that its machine ended is given again, and three such ends are the integrator's to look at" {

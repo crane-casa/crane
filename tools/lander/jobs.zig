@@ -160,6 +160,12 @@ pub const Local = struct {
         }
     }
 
+    /// Forgets that a job failed, so that whoever asks for it next has it done anew. False when it did not fail.
+    pub fn forget(self: *Local, arena: Allocator, commit: []const u8, name: []const u8) !bool {
+        _ = .{ self, arena, commit, name };
+        return false;
+    }
+
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
         const text = (try self.read(arena, try std.mem.concat(arena, u8, &.{ path, ".end" }))) orelse return null;
         return std.fmt.parseInt(u8, std.mem.trim(u8, text, " \n"), 10) catch null;
@@ -315,6 +321,11 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" });
     try testing.expectEqual(3, try waitFor(arena, jobs, ask));
 
+    // It can be asked for anew when it failed, and only then.
+    try testing.expect(try second.forget(arena, ask.commit, ask.name));
+    try testing.expectEqual(State.absent, try jobs.state(arena, ask));
+    try testing.expect(!try second.forget(arena, ask.commit, ask.name));
+
     // One that may go elsewhere says so.
     var elsewhere = ask;
     elsewhere.name = "elsewhere";
@@ -323,6 +334,7 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try jobs.start(arena, elsewhere);
     try testing.expectEqual(0, try waitFor(arena, jobs, elsewhere));
     try testing.expectEqualStrings("macos 7 x-1 own=0\n", try jobs.log(arena, elsewhere));
+    try testing.expect(!try second.forget(arena, elsewhere.commit, elsewhere.name));
 
     // A program of this machine says the same of itself as a job elsewhere.
     var here_ask = ask;
