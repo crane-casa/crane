@@ -25,7 +25,11 @@ fn forgetStyles(page: helpers.Page) !void {
     const document = page.browser.current_context.?.document_instance.?;
     const root = (try interfaces.Document.get_documentElement(document)) orelse return;
     const state = dom.style.element_style.existingOfNode(dom.instance_bridge.getNodeBase(root).?) orelse return;
-    if (state.cached) |*cached| cached.animations +%= 1;
+    // (And that its parent is another: it has none, and one that is animated keeps what is below where only its own effects moved.)
+    if (state.cached) |*cached| {
+        cached.animations +%= 1;
+        cached.parent_serial +%= 1;
+    }
     // (What was proved of the styles, and how far the last read came, is as old as they are.)
     dom.animations.registry.valuesChanged(document.ctx);
     (try engineOf(page)).layoutReadsAll();

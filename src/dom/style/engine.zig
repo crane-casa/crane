@@ -6048,6 +6048,16 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                     }
                 }
             };
+            // With an effect of an animation or of a transition on either of them.
+            if (serial != serial_before) if (state.cached) |*old| if (old.base != null or resolved.base != null) {
+                const own_alone = !parent_volatile and old.parent_serial == parent_serial and !old.@"volatile" and
+                    (if (old.invalidated) old.keep_serial and old.inputsHold(res.key, is_focused_now) else old.validFor(res.key, is_focused_now));
+                if (own_alone and keepsChildren(engine, old, &resolved, event != null)) {
+                    serial = old.serial;
+                    base_serial = old.base_serial;
+                    child_explicit_inheritance = old.child_explicit_inheritance;
+                }
+            };
             // GitHub #547: a laid-out document's layout reads the children's
             // styles again when the values they read moved (the serial: no
             // style is compared here; one bit test where nothing is laid
@@ -7303,6 +7313,23 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
     if (!a.get(.justify_items).eql(b.get(.justify_items))) return false;
     if (isQueryContainer(a) or isQueryContainer(b)) return false;
     return true;
+}
+
+/// Whether no child reads another value of an element that is animated, or was, than of its last style (`sameForChildren`): the frames of an `opacity` had
+/// every element below it styled again, each time to the style that it had (GitHub #2272). `changed`: more moved than the time of its effects. A
+/// transition of a child begins at what the base style of its parent says, so that has to be the same for them too then.
+fn keepsChildren(engine: *StyleEngine, old: *const element_style.Cached, new: *const Resolved, changed: bool) bool {
+    if (old.rendered != new.rendered) return false;
+    // An @container query for a style asks for any value of the elements around it.
+    const features = (engine.invalidationFeatures() catch null) orelse return false;
+    if (features.asks_styles) return false;
+    if (!sameForChildren(old.style, new.style, old.child_explicit_inheritance)) return false;
+    if (changed) {
+        const before = old.base orelse old.style;
+        const after = new.base orelse new.style;
+        if (!sameForChildren(before, after, old.child_explicit_inheritance) or !CustomProperties.eql(before.custom, after.custom)) return false;
+    }
+    return sameCustoms(old.style, new.style);
 }
 
 /// `element`'s style comes out as `style`, of which a child may read another value than
