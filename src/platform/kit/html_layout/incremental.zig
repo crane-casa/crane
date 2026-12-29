@@ -1505,7 +1505,7 @@ const Pass = struct {
         return read(self.reader.source.context, self.document);
     }
 
-    /// `hasPseudoBox` for the element's own pseudo-element (Debug's
+    /// `kindsIn` for the element's own pseudo-element (Debug's
     /// `verifyUnchanged`): a box of that kind in its level whose node the
     /// source still names as the element's. Its level may hold a display:
     /// contents child's pseudo-element boxes too, and a pseudo-element taken
@@ -1594,11 +1594,14 @@ const Pass = struct {
             const last = children[children.len - 1];
             if (self.reader.kind(last) == .after) wanted[2] = last;
         }
-        for (wanted, 0..) |pseudo, slot| {
+        // (Which kinds have a box in the level, until something is made again in it.)
+        var there: ?std.EnumSet(platform.LayoutNodeKind) = null;
+        for (wanted, [_]platform.LayoutNodeKind{ .marker, .before, .after, .backdrop }, 0..) |pseudo, kind, slot| {
             const boxed = if (pseudo.id != 0) tree.of(pseudo) else null;
             if (pseudo.id == 0) {
                 // None now: a box of that kind under the element goes.
-                if (self.hasPseudoBox(index, slot)) return self.regenerateLevel(index, true);
+                if (there == null) there = self.kindsIn(index);
+                if (there.?.contains(kind)) return self.regenerateLevel(index, true);
                 if (slot == 0) try self.recheckMarker(index, null);
                 continue;
             }
@@ -1610,6 +1613,7 @@ const Pass = struct {
                 continue;
             }
             try self.recheck(pseudo);
+            there = null;
         }
     }
 
@@ -1636,19 +1640,13 @@ const Pass = struct {
         return box.holdsNoBox() or box.more.waits or self.tree.skips(box.style);
     }
 
-    /// Whether the element box `index` has a box for its ::marker (slot 0),
-    /// ::before (1), ::after (2) or ::backdrop (3) among its level's boxes.
-    fn hasPseudoBox(self: *Pass, index: Index, slot: usize) bool {
-        const kind: platform.LayoutNodeKind = switch (slot) {
-            0 => .marker,
-            1 => .before,
-            2 => .after,
-            else => .backdrop,
-        };
+    /// Of which kinds the boxes of the level of element box `index` are.
+    fn kindsIn(self: *Pass, index: Index) std.EnumSet(platform.LayoutNodeKind) {
         const tree = self.tree;
+        var out: std.EnumSet(platform.LayoutNodeKind) = .empty;
         var it = tree.boxesOf(index);
-        while (it.next()) |child| if (tree.get(child).node_kind == kind) return true;
-        return false;
+        while (it.next()) |child| out.insert(tree.get(child).node_kind);
+        return out;
     }
 
     fn isHtml(self: *Pass, node: LayoutNode, local: []const u8) bool {
@@ -2005,14 +2003,18 @@ const Pass = struct {
                 c.style = new;
                 tree.styles.release(self.allocator, old);
             } else if (c.isWrapper() and (c.kind == .anonymous_block or c.part() != .none)) {
-                if (tree.node_styles.count() != 0) tree.useNodeStyle(self.allocator, child);
+                const has_collapsed = tree.node_styles.count() != 0;
+                if (has_collapsed) tree.useNodeStyle(self.allocator, child);
                 const was = tree.get(child).style;
                 var value = box_tree.anonymousStyle(new);
                 value.display = was.display;
-                const anonymous = try tree.styles.intern(self.allocator, &value);
-                tree.get(child).style = anonymous;
-                try self.restyledPart(child, was, anonymous);
-                tree.styles.release(self.allocator, was);
+                // (Of a box that is wider now, or in another place, it inherits what it had. Which borders it has where those collapse is found again.)
+                if (has_collapsed or !style_mod.sameStyle(&value, was)) {
+                    const anonymous = try tree.styles.intern(self.allocator, &value);
+                    tree.get(child).style = anonymous;
+                    try self.restyledPart(child, was, anonymous);
+                    tree.styles.release(self.allocator, was);
+                }
                 if (lays_out) tree.mark(child);
                 try self.restyleLevel(child, old, new, lays_out);
             }
