@@ -847,7 +847,8 @@ pub const Server = struct {
     ///
     /// A script may as well begin to stand behind the marker, while the navigation is on its way: its
     /// answer comes to a thread that takes it no more. So a marker follows every `follow_ms` until the
-    /// tab stays where it is or has its next page, with the same second for each (`PageWatch.leaves`). The
+    /// tab stays where it is or has its next page, with the same second for each (`PageWatch.leaves`). One that
+    /// begins to stand before the navigation itself has come there is stopped too (`Departure.abortScript`). The
     /// script that stands by then may be the next page's, or that of a page that stays, and goes on: one of the page that is left is
     /// stopped, and no other.
     fn watchNavigate(self: *Server, target: *targets.Target) void {
@@ -971,7 +972,7 @@ pub const Server = struct {
     /// `abortScript` while `tab` is on its way from `document` (host_bridge.shownBy; null: in any case).
     fn abortScriptOf(_: *Server, context: *targets.Context, tab: host_bridge.TabId, document: ?u64) void {
         if (context.side.remote) |remote| return remote.tell(.{ .abort_script = .{ .tab = tab, .document = document } }) catch {};
-        host_bridge.abortTabScript(context.side.host, tab, document);
+        browser_side.Departure.abortScript(context.side, tab, document);
     }
 
     /// The time that the page of `watch` has for its end is over, or for the question whether it may go.
