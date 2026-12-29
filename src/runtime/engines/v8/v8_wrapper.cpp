@@ -3450,6 +3450,38 @@ class CranePlatform final : public Platform {
     bool made_before_threads_;
 };
 
+#if defined(__x86_64__) && defined(__linux__)
+/// Abseil's (absl/base/internal/sysinfo.h, which V8's headers do not bring): the
+/// rate of the processor's clock, found out once in a process.
+extern "C++" {
+namespace absl::base_internal {
+double NominalCPUFrequency();
+}
+}
+
+/// Has a worker thread ask for the rate of the processor's clock, before V8 does.
+///
+/// The first isolate of a process asks for it (16.0.141.32 src/libsampler/sampler.cc,
+/// Sampler::Sampler, from V8FileLogger::SetUp), whether anything is ever profiled or
+/// not. Linux does not tell the rate on this processor, so Abseil measures it: it
+/// sleeps for 1 and 2 ms, and on until two measures agree. That was a third of the
+/// time that a command for a small page took from start to end, all of it on the
+/// thread that the page waited for (GitHub #2231). Asked for here, it is measured
+/// while V8 starts, and that thread waits for what is left.
+///
+/// Where the workers are held or cannot be made (CranePlatform::makeWorkers), the
+/// isolate comes first and measures as before.
+class AskForClockRate final : public Task {
+ public:
+    void Run() override {
+        absl::base_internal::NominalCPUFrequency();
+#if CRANE_FOR_TESTS
+        g_platform.clock_rate_asked.store(true, std::memory_order_release);
+#endif
+    }
+};
+#endif
+
 static Platform* defaultPlatform() {
     return static_cast<CranePlatform*>(g_platform.platform)->backend();
 }
@@ -3921,7 +3953,16 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
         std::lock_guard<std::mutex> guard(g_platform.mutex);
         if (g_platform.disposed) return kPlatformDisposed;
         if (!g_platform.started.load(std::memory_order_relaxed)) {
-            // Flags first: V8 reads them from InitializePlatform on and
+            // The process start's platform when it made one
+            // (v8_Platform_InitializeBeforeThreadCreation), else one made
+            // here, on this thread, which hands V8 no thread-isolated
+            // allocator (CranePlatform::GetThreadIsolatedAllocator).
+            if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
+            static_cast<CranePlatform*>(g_platform.platform)->makeWorkers();
+#if defined(__x86_64__) && defined(__linux__)
+            g_platform.platform->PostTaskOnWorkerThread(TaskPriority::kUserBlocking, std::make_unique<AskForClockRate>());
+#endif
+            // Flags before all of V8: V8 reads them from InitializePlatform on and
             // freezes them in Initialize (crbug.com/v8/11043).
             if (flags && *flags) V8::SetFlagsFromString(flags);
             // Per-isolate seeds (engine.AgentOptions.random_seed), before V8
@@ -3935,12 +3976,6 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             V8::InitializeICUDefaultLocation("");
             if (default_locale && *default_locale) setIcuDefaultLocale(default_locale);
             V8::InitializeExternalStartupData("");
-            // The process start's platform when it made one
-            // (v8_Platform_InitializeBeforeThreadCreation), else one made
-            // here, on this thread, which hands V8 no thread-isolated
-            // allocator (CranePlatform::GetThreadIsolatedAllocator).
-            if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
-            static_cast<CranePlatform*>(g_platform.platform)->makeWorkers();
             V8::InitializePlatform(g_platform.platform);
             // cppgc's process start, before any agent's C++ heap is made
             // (CppHeap::Create - every isolate this file makes has one,
