@@ -4757,6 +4757,7 @@ fn lifecycleStop(document: *runtime.Instance) void {
     const had_engine = realm.hasEngine();
     const generation = runtime.SlabAllocator.generationOf(document);
     const internal = getInternal(document) orelse return;
+    giveUpRefresh(document, internal);
     const loads = !internal.ready_for_post_load_tasks;
     if (loads) {
         internal.load_aborted = true;
@@ -6205,6 +6206,30 @@ fn armDeclarativeRefresh(document: *runtime.Instance) void {
     if (id == 0) return;
     refresh.timer = timer;
     refresh.timer_id = id;
+    // The Browser's navigation observer hears of it (CDP frameScheduledNavigation).
+    const window = (get_defaultView(document) catch null) orelse return;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .refresh_scheduled = .{ .url = refresh.url, .delay_ms = refresh.delay_ms, .reason = if (refresh.of_meta) .meta_refresh else .header_refresh } } });
+}
+
+/// A stopped page goes nowhere by itself any more: a refresh that waits is given
+/// up, by window.stop() as by a browser's Stop.
+///
+/// Stated deviation (docs/deviations.md; GitHub #49): HTML's refresh goes "if the
+/// user has not canceled the redirect", and window.stop() ends only what loads.
+/// Chrome 160 (FrameLoader::StopAllLoaders cancels the HttpRefreshScheduler) and
+/// Firefox 162 (nsDocShell::Stop suspends its refreshes) give it up for both;
+/// Safari 27.3 goes there all the same. A page that calls stop() and one whose
+/// user does mean the same: stay here.
+fn giveUpRefresh(document: *runtime.Instance, internal: *InternalState) void {
+    const refresh = internal.declarative_refresh orelse return;
+    const waited = refresh.timer != null;
+    internal.declarative_refresh = null;
+    refresh.cancel();
+    if (!waited) return;
+    const window = (get_defaultView(document) catch null) orelse return;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .refresh_given_up });
 }
 
 /// Step 13's navigation, once the refresh has come due: "navigate document's

@@ -50,7 +50,10 @@ pub const State = packed struct(u16) {
     phase: Phase = .not_started,
     /// The engine was started with a snapshot that agents can be made from.
     has_snapshot: bool = false,
-    _unused: u7 = 0,
+    /// The engine was not started at all: the process's pages are other processes
+    /// (GitHub #691, browser.Process.Options.runs_pages).
+    has_no_engine: bool = false,
+    _unused: u6 = 0,
 };
 
 /// The process's record of the releases of the system allocator's free
@@ -156,9 +159,9 @@ const Start = struct {
         return true;
     }
 
-    fn finish(self: *Start, has_snapshot: bool) void {
+    fn finish(self: *Start, running: State) void {
         invariant.assert(self.word.load(.acquire).phase == .starting, @src());
-        self.word.store(.{ .phase = .running, .has_snapshot = has_snapshot }, .release);
+        self.word.store(running, .release);
         self.unlockInstalls();
     }
 
@@ -210,7 +213,12 @@ pub fn begin() bool {
 
 /// starting -> running: every hook is installed.
 pub fn finish(has_snapshot: bool) void {
-    state.finish(has_snapshot);
+    state.finish(.{ .phase = .running, .has_snapshot = has_snapshot });
+}
+
+/// `finish` of a process that has not started the engine.
+pub fn finishWithoutEngine() void {
+    state.finish(.{ .phase = .running, .has_no_engine = true });
 }
 
 /// running -> ended, or starting -> ended for a start that failed.
@@ -390,7 +398,7 @@ test "a start that fails mid-install gives the install lock back; a finished one
 
     var finished: Start = .{};
     try std.testing.expect(finished.begin());
-    finished.finish(false);
+    finished.finish(.{ .phase = .running });
     try std.testing.expect(finished.installs.tryLock());
     std.Io.Threaded.mutexUnlock(&finished.installs);
     finished.end(); // Process.deinit: nothing to give back
@@ -413,7 +421,7 @@ test "the process start's own test start, on its thread, does not wait on itself
         fn run() void {
             if (!start.begin()) return;
             start.installForTest(install);
-            start.finish(false);
+            start.finish(.{ .phase = .running });
             done.store(true, .release);
         }
     };
@@ -448,7 +456,7 @@ test "ending the process leaves the install lock free from every phase" {
     // Running: finish gave it back; end gives nothing back twice.
     var running: Start = .{};
     try std.testing.expect(running.begin());
-    running.finish(false);
+    running.finish(.{ .phase = .running });
     running.end();
     try std.testing.expect(running.installs.tryLock());
     std.Io.Threaded.mutexUnlock(&running.installs);
@@ -479,7 +487,7 @@ test "a test start waits for a process start under way, holding nothing it needs
     while (spins < 100_000) : (spins += 1) std.Thread.yield() catch {};
     try std.testing.expect(!Order.test_start_ran.load(.acquire));
     Order.started_finishing.store(true, .release);
-    Order.start.finish(false);
+    Order.start.finish(.{ .phase = .running });
     thread.join();
     try std.testing.expect(Order.test_start_ran.load(.acquire));
     try std.testing.expect(Order.ran_after_finish);

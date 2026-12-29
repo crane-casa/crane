@@ -27,6 +27,8 @@
 //! Runtime options (passed after `--`):
 //! - `--output=path` - Output directory for results (default: wpt-results/)
 //! - `--quiet` or `-q` - Minimal output (progress bar only, no individual tests)
+//! - `--process-per-tab` - What the pages of a browser context share is asked for over a
+//!   channel, as in crane where each page has a process of its own (browser_side_end.zig)
 //! - `--parallel=N` - Number of parallel test runners
 //! - `--limit=N` - Run only the first N test files (useful for quick iteration)
 //! - `--pattern=GLOB` - Only run tests matching glob pattern (e.g., "*constructor*")
@@ -870,7 +872,7 @@ pub fn executeTests(
     // - Single V8 isolate per browser instance
     // - New V8 context per test (navigation)
     // Context isolation is handled by the browser, not the test runner
-    var browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, poisoning != null);
+    var browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, .{ .poison_freed_state = poisoning != null, .process_per_tab = options.process_per_tab });
     defer browser.deinit();
 
     var progress = ProgressTracker.init(allocator, total, options.verbose);
@@ -1275,7 +1277,7 @@ pub fn executeTests(
         // behind, whatever its status (journal.Status.restartsBrowser).
         if (will_restart) {
             browser.deinit();
-            browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, poisoning != null);
+            browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, .{ .poison_freed_state = poisoning != null, .process_per_tab = options.process_per_tab });
             handle_before = null;
         }
     }

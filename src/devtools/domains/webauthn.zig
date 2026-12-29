@@ -124,6 +124,9 @@ fn notify(context: *anyopaque, va: *virtual.VirtualAuthenticator, event: virtual
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const id = va.idText();
+    // A page's script made this and no command: what the browser keeps of it goes ahead of
+    // the word to the client.
+    if (event != .removed) session.changed(.WebAuthn);
     switch (event) {
         .credential_added => |c| session.emit(W.credentialAdded, .{ .authenticatorId = id, .credential = credentialOf(arena, c) catch return }),
         .credential_asserted => |c| session.emit(W.credentialAsserted, .{ .authenticatorId = id, .credential = credentialOf(arena, c) catch return }),
@@ -369,53 +372,44 @@ pub fn setCredentialProperties(session: *PageSession, params: W.setCredentialPro
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// WebAuthnHandler's state, the browser's: its virtual environment enabled,
-/// with its authenticators and their credentials (a copy of the tab's
-/// credentials.virtual.TabState, restored on the tab's new Browser once - by
-/// the first session that carries it), and the authenticators whose events
+/// with its authenticators and their credentials (the tab's
+/// credentials.virtual.TabState, described; made again for the tab's next page once - by
+/// the first session that has it), and the authenticators whose events
 /// this session hears.
-pub const Carry = struct {
+pub const Kept = struct {
     enabled: bool = false,
-    environment: ?virtual.TabState.Snapshot = null,
-    /// OWNED.
-    observed: std.ArrayListUnmanaged([36]u8) = .empty,
+    environment: ?virtual.Description = null,
+    observed: []const [36]u8 = &.{},
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.enabled = session.states.WebAuthn.enabled;
-    if (!carry.enabled) return;
-    const tab = (tabStateOf(session) catch null) orelse return;
-    carry.environment = tab.snapshot(session.allocator) catch null;
-    const env = tab.environment orelse return;
+pub fn keep(session: *PageSession, arena: std.mem.Allocator) std.mem.Allocator.Error!Kept {
+    if (!session.states.WebAuthn.enabled) return .{};
+    const tab = (tabStateOf(session) catch null) orelse return .{ .enabled = true };
+    const env = tab.environment orelse return .{ .enabled = true };
+    var observed: std.ArrayListUnmanaged([36]u8) = .empty;
     for (env.authenticators.items) |va| {
-        if (va.observer) |o| if (o.context == @as(*anyopaque, session)) {
-            carry.observed.append(session.allocator, va.id) catch {};
-        };
+        if (va.observer) |o| if (o.context == @as(*anyopaque, session)) try observed.append(arena, va.id);
     }
+    return .{ .enabled = true, .environment = try env.describe(arena), .observed = observed.items };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (!carry.enabled) return;
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (!kept.enabled) return;
     const tab = (tabStateOf(session) catch null) orelse return;
     if (tab.environment == null) {
-        if (carry.environment) |*kept| {
-            tab.restore(credentials.client.random, kept, session.allocator) catch {};
+        if (kept.environment) |*described| {
+            tab.restore(credentials.client.random, described) catch {};
         } else _ = tab.enable(credentials.client.random, false) catch return;
     }
     session.states.WebAuthn.enabled = true;
     const env = tab.environment orelse return;
-    for (carry.observed.items) |id| {
+    for (kept.observed) |id| {
         for (env.authenticators.items) |va| if (std.mem.eql(u8, &va.id, &id)) {
             va.observer = observerOf(session);
         };
     }
-}
-
-pub fn freeCarry(allocator: std.mem.Allocator, carry: *Carry) void {
-    if (carry.environment) |*kept| kept.deinit(allocator);
-    carry.observed.deinit(allocator);
-    carry.* = .{};
 }

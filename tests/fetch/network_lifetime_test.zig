@@ -25,8 +25,8 @@ fn expectFetchOk(server: *TestServer, context: ?*NetworkContext) !void {
     const url = try std.fmt.bufPrint(&url_buf, "{s}/get", .{server.getBaseUrl(&base_buf)});
     const backend = try network.LibcurlBackend.init(testing.allocator);
     defer backend.deinit();
-    const request: NetworkRequest = .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .network = context };
-    var response = try backend.getBackend().send(testing.allocator, &request);
+    const request: NetworkRequest = .{ .url = url, .method = "GET", .headers = &.{}, .body = null };
+    var response = try backend.getBackend().send(testing.allocator, &request, &.{ .network = context });
     defer response.deinit();
     try testing.expectEqual(@as(u16, 200), response.status);
 }

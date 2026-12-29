@@ -25,12 +25,14 @@ const Table = struct {
     entries: []const Entry,
     fetched: std.ArrayListUnmanaged([]const u8) = .empty,
 
-    fn fetcher(self: *Table) update_fetch.Fetcher {
-        return .{ .ctx = self, .fetch = fetchOne, .wrap_policy = wrapPolicy };
+    /// What the update of `p` comes to, each of its fetches answered as it is asked for.
+    fn update(self: *Table, p: *const registry.FetchPlan) registry.FetchOutcome {
+        var its: update_fetch.Update = .{ .allocator = testing.allocator, .plan = p };
+        while (its.next()) |ask| its.heard(self.fetchOne(testing.allocator, ask.url));
+        return its.finish(dropPolicy);
     }
 
-    fn fetchOne(ctx: *anyopaque, allocator: std.mem.Allocator, url: []const u8, _: script_fetch.ServiceWorkerResourceKind, _: bool) error{ NetworkError, OutOfMemory }!script_fetch.ServiceWorkerResource {
-        const self: *Table = @ptrCast(@alignCast(ctx));
+    fn fetchOne(self: *Table, allocator: std.mem.Allocator, url: []const u8) error{ NetworkError, OutOfMemory }!script_fetch.ServiceWorkerResource {
         self.fetched.append(testing.allocator, url) catch {};
         for (self.entries) |entry| {
             if (!std.mem.eql(u8, entry.url, url)) continue;
@@ -47,7 +49,7 @@ const Table = struct {
         return error.NetworkError;
     }
 
-    fn wrapPolicy(_: *anyopaque, _: std.mem.Allocator, container: fetch.internal.PolicyContainer) ?*anyopaque {
+    fn dropPolicy(_: std.mem.Allocator, container: fetch.internal.PolicyContainer) ?*anyopaque {
         var taken = container;
         taken.deinit();
         return null;
@@ -84,7 +86,7 @@ test "a first registration's script: fetched, checked, and updated (no newest wo
     var table: Table = .{ .entries = &.{.{ .url = "https://e.com/js/sw.js", .body = "v1" }} };
     defer table.deinit();
     const p = plan("https://e.com/js/sw.js", "https://e.com/js/", null);
-    var outcome = update_fetch.run(testing.allocator, &p, table.fetcher());
+    var outcome = table.update(&p);
     defer freeOutcome(&outcome);
     try testing.expect(outcome.failure == null);
     try testing.expect(outcome.has_updated_resources);
@@ -97,20 +99,20 @@ test "a status that is not ok is a network error; a MIME type that is not JavaSc
     var missing: Table = .{ .entries = &.{.{ .url = "https://e.com/sw.js", .status = 404, .content_type = "text/html", .body = "nope" }} };
     defer missing.deinit();
     const p = plan("https://e.com/sw.js", "https://e.com/", null);
-    var a = update_fetch.run(testing.allocator, &p, missing.fetcher());
+    var a = missing.update(&p);
     defer freeOutcome(&a);
     try testing.expectEqual(registry.FetchOutcome.Failure.network, a.failure.?);
 
     var plain: Table = .{ .entries = &.{.{ .url = "https://e.com/sw.js", .content_type = "text/plain", .body = "x" }} };
     defer plain.deinit();
-    var b = update_fetch.run(testing.allocator, &p, plain.fetcher());
+    var b = plain.update(&p);
     defer freeOutcome(&b);
     try testing.expectEqual(registry.FetchOutcome.Failure.security, b.failure.?);
 
     var deep: Table = .{ .entries = &.{.{ .url = "https://e.com/js/sw.js", .body = "x" }} };
     defer deep.deinit();
     const above = plan("https://e.com/js/sw.js", "https://e.com/", null);
-    var c = update_fetch.run(testing.allocator, &above, deep.fetcher());
+    var c = deep.update(&above);
     defer freeOutcome(&c);
     try testing.expectEqual(registry.FetchOutcome.Failure.security, c.failure.?);
 
@@ -118,12 +120,12 @@ test "a status that is not ok is a network error; a MIME type that is not JavaSc
     // network error.
     var allowed: Table = .{ .entries = &.{.{ .url = "https://e.com/js/sw.js", .body = "x", .allowed = "/" }} };
     defer allowed.deinit();
-    var d = update_fetch.run(testing.allocator, &above, allowed.fetcher());
+    var d = allowed.update(&above);
     defer freeOutcome(&d);
     try testing.expect(d.failure == null);
     var broken: Table = .{ .entries = &.{.{ .url = "https://e.com/js/sw.js", .body = "x", .allowed = "http://[" }} };
     defer broken.deinit();
-    var e = update_fetch.run(testing.allocator, &above, broken.fetcher());
+    var e = broken.update(&above);
     defer freeOutcome(&e);
     try testing.expectEqual(registry.FetchOutcome.Failure.network, e.failure.?);
 }
@@ -135,14 +137,14 @@ test "an unchanged main script is no update; another body is" {
 
     var same: Table = .{ .entries = &.{.{ .url = "https://e.com/sw.js", .body = "v1" }} };
     defer same.deinit();
-    var a = update_fetch.run(testing.allocator, &p, same.fetcher());
+    var a = same.update(&p);
     defer freeOutcome(&a);
     try testing.expect(a.failure == null);
     try testing.expect(!a.has_updated_resources);
 
     var changed: Table = .{ .entries = &.{.{ .url = "https://e.com/sw.js", .body = "v2" }} };
     defer changed.deinit();
-    var b = update_fetch.run(testing.allocator, &p, changed.fetcher());
+    var b = changed.update(&p);
     defer freeOutcome(&b);
     try testing.expect(b.has_updated_resources);
 }
@@ -164,7 +166,7 @@ test "an unchanged main script with imported scripts: each import is fetched and
         .{ .url = "https://e.com/b.js", .status = 404, .content_type = "text/html", .body = "gone" },
     } };
     defer unchanged.deinit();
-    var a = update_fetch.run(testing.allocator, &p, unchanged.fetcher());
+    var a = unchanged.update(&p);
     defer freeOutcome(&a);
     try testing.expect(a.failure == null);
     try testing.expect(!a.has_updated_resources);
@@ -178,7 +180,7 @@ test "an unchanged main script with imported scripts: each import is fetched and
         .{ .url = "https://e.com/b.js", .body = "b1" },
     } };
     defer changed.deinit();
-    var b = update_fetch.run(testing.allocator, &p, changed.fetcher());
+    var b = changed.update(&p);
     defer freeOutcome(&b);
     try testing.expect(b.has_updated_resources);
     try testing.expectEqual(@as(usize, 3), b.resources.items.len);
@@ -203,7 +205,7 @@ test "a module worker's unchanged main script: the modules its graph imported ar
         .{ .url = "https://e.com/dep.mjs", .body = "dep1" },
     } };
     defer same.deinit();
-    var a = update_fetch.run(testing.allocator, &p, same.fetcher());
+    var a = same.update(&p);
     defer freeOutcome(&a);
     try testing.expect(a.failure == null);
     try testing.expect(!a.has_updated_resources);
@@ -214,7 +216,7 @@ test "a module worker's unchanged main script: the modules its graph imported ar
         .{ .url = "https://e.com/dep.mjs", .body = "dep2" },
     } };
     defer changed.deinit();
-    var b = update_fetch.run(testing.allocator, &p, changed.fetcher());
+    var b = changed.update(&p);
     defer freeOutcome(&b);
     try testing.expect(b.has_updated_resources);
 }

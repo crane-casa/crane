@@ -308,6 +308,18 @@ pub const BlobData = struct {
         return self;
     }
 
+    /// `initWithType` with `bytes` (`allocator`'s) themselves, taken where it succeeds.
+    pub fn initTakingWithType(allocator: std.mem.Allocator, bytes: []u8, mime_type: []const u8) error{OutOfMemory}!*BlobData {
+        const self = try allocator.create(BlobData);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .storage = .{ .memory = .{ .bytes = bytes, .whose = .own } },
+            .mime_type = if (mime_type.len > 0) try allocator.dupe(u8, mime_type) else "",
+            .allocator = allocator,
+        };
+        return self;
+    }
+
     /// Initialize a BlobData that borrows bytes from another source.
     pub fn initBorrowed(allocator: std.mem.Allocator, bytes: []const u8, mime_type: []const u8) !*BlobData {
         return initMemory(allocator, bytes, .borrowed, mime_type);

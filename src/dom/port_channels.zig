@@ -30,6 +30,9 @@
 //! - disentangle: the channel is no longer entangled; the peer's owner, if
 //!   any, gets a `close` task on its sink.
 //! - discard: the end's holder lets it go - disentangled, its queue dropped.
+//! - giveToFar: the end's port is in another process (GitHub #691, port_links.zig): the
+//!   link between the two processes takes what is posted to it at once, on the
+//!   poster's thread.
 //!
 //! Lifetime: the channel counts one reference per end still held (by an
 //! owner, or inside a message in flight) and one per task in flight. A task
@@ -315,6 +318,27 @@ pub const Owner = struct {
     global: runtime.global_tasks.CrossThreadGlobal = .none,
 };
 
+/// Where the messages of an end go whose port is in another process: the link between the two
+/// processes (port_links.zig), which has a name for it.
+pub const Far = struct {
+    link: *anyopaque,
+    name: u64,
+    steps: *const Steps,
+
+    /// Run on whichever thread posted or disentangled, with none of the channel's locks held.
+    pub const Steps = struct {
+        retain: *const fn (link: *anyopaque) void,
+        release: *const fn (link: *anyopaque) void,
+        /// Something waits at the end, or it is alone now (`End.takeFar`).
+        attend: *const fn (link: *anyopaque, name: u64) void,
+    };
+
+    fn held(self: Far) Far {
+        self.steps.retain(self.link);
+        return self;
+    }
+};
+
 /// The end's state, read under the lock for a decision on the owner's thread
 /// (a port's pending activity).
 pub const EndState = struct {
@@ -350,16 +374,17 @@ pub const Channel = struct {
         return &self.ends[side];
     }
 
-    fn retain(self: *Channel) void {
+    /// For whoever keeps a pointer to an end that another may discard meanwhile (port_links.zig).
+    pub fn retain(self: *Channel) void {
         _ = self.refs.fetchAdd(1, .monotonic);
     }
 
-    fn release(self: *Channel) void {
+    pub fn release(self: *Channel) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         // Both ends discarded and no task in flight: nothing can reach it.
         for (&self.ends) |*e| {
             invariant.assert(e.queue.items.len == 0, @src());
-            invariant.assert(e.owner == null, @src());
+            invariant.assert(e.holder == .nobody, @src());
             e.queue.deinit(self.allocator);
         }
         self.allocator.destroy(self);
@@ -382,7 +407,13 @@ pub const End = struct {
     /// Enabled by its owner's start() (or onmessage); a received end starts
     /// disabled.
     enabled: bool = false,
-    owner: ?Owner = null,
+    /// Who has what arrives here: its port's owner; or, of a port that is in another process, the link between the two.
+    holder: union(enum) { nobody, owner: Owner, far: Far } = .nobody,
+    /// How many messages that had gone to another process, whose port came back untold of them,
+    /// are on their way here (`putBack`), and how many of those have come: they stand before all
+    /// else in the queue, and nothing is delivered while one is missing.
+    missing: u32 = 0,
+    put_back: u32 = 0,
     /// A "has messages" task is posted and has not run.
     notify_pending: bool = false,
     /// The end's place for a posted "has messages" task's data, which a
@@ -402,6 +433,14 @@ pub const End = struct {
         return &self.channel.ends[1 - self.side];
     }
 
+    fn ownerOf(self: *const End) ?Owner {
+        return if (self.holder == .owner) self.holder.owner else null;
+    }
+
+    fn farOf(self: *const End) ?Far {
+        return if (self.holder == .far) self.holder.far else null;
+    }
+
     /// Bind `owner` (HTML's transfer-receiving steps, or a new port on a
     /// fresh channel): it receives what arrives here from now on, once it
     /// enables the queue. Takes a reference to `owner.sink`.
@@ -409,8 +448,9 @@ pub const End = struct {
         const channel = self.channel;
         _ = owner.sink.retain();
         channel.lock();
-        const previous = self.owner;
-        self.owner = owner;
+        invariant.assert(self.holder != .far, @src());
+        const previous = self.ownerOf();
+        self.holder = .{ .owner = owner };
         self.epoch +%= 1;
         self.notify_pending = false;
         self.enabled = false;
@@ -424,8 +464,8 @@ pub const End = struct {
     pub fn unbind(self: *End) void {
         const channel = self.channel;
         channel.lock();
-        const previous = self.owner;
-        self.owner = null;
+        const previous = self.ownerOf();
+        if (previous != null) self.holder = .nobody;
         self.epoch +%= 1;
         self.notify_pending = false;
         channel.unlock();
@@ -438,28 +478,32 @@ pub const End = struct {
         const channel = self.channel;
         channel.lock();
         self.enabled = true;
-        const notify = self.claimNotify();
+        const claimed = self.claim();
         channel.unlock();
-        if (notify) |n| n.send();
+        claimed.send();
     }
 
     /// The message port post message steps' step 7, from this end: `message`
     /// joins the queue of the end this one is entangled with. Taken: a
     /// message with nowhere to go - the channel is not entangled - is freed.
     pub fn post(self: *End, message: *PortMessage) void {
+        if (!self.offer(message)) message.destroy();
+    }
+
+    /// `post`, for one who may free no message where it calls this from: false when the message
+    /// has nowhere to go, and is the caller's still.
+    pub fn offer(self: *End, message: *PortMessage) bool {
         const channel = self.channel;
         channel.lock();
         if (!channel.entangled or self.discarded) {
             channel.unlock();
-            message.destroy();
-            return;
+            return false;
         }
         const target = self.peer();
         target.queue.append(channel.allocator, message) catch {
             channel.unlock();
             log.warn("out of memory queueing a message; dropped", .{});
-            message.destroy();
-            return;
+            return false;
         };
         // A worker its page's back/forward cache keeps suspended holds what
         // reaches its ends (GitHub #633, [ruling bfw2-3]): the message is
@@ -468,12 +512,13 @@ pub const End = struct {
         // item. Past the budget, its loop is woken to answer the trip. The
         // bound owner's sink is the end's (a reference) while the lock is
         // held; charging and waking take no lock.
-        if (target.owner) |owner| {
+        if (target.ownerOf()) |owner| {
             if (owner.sink.chargeHeld(runtime.task_sink.hold_item_bytes + message.byteSize())) owner.sink.notify();
         }
-        const notify = target.claimNotify();
+        const claimed = target.claim();
         channel.unlock();
-        if (notify) |n| n.send();
+        claimed.send();
+        return true;
     }
 
     /// HTML "disentangle", from this end: the channel is no longer entangled,
@@ -490,14 +535,20 @@ pub const End = struct {
         channel.entangled = false;
         const other = self.peer();
         var close: ?Notify = null;
-        if (other.owner) |owner| {
+        if (other.ownerOf()) |owner| {
             // One whose queue is not enabled has nothing to end (`ReceiverHooks.closed`): what an owner keeps for its messages it
             // keeps from there on, and asks then whether the ends are entangled.
             if (!other.discarded and other.enabled) close = .{ .channel = channel, .side = other.side, .epoch = other.epoch, .sink = owner.sink.retain(), .global = owner.global, .kind = .close };
         }
         if (close != null) channel.retain();
+        // (One that is not enabled yet: its link looks as it enables it.)
+        const far: ?Far = if (other.farOf()) |far| (if (other.enabled) far.held() else null) else null;
         channel.unlock();
         if (close) |n| n.send();
+        if (far) |f| {
+            f.steps.attend(f.link, f.name);
+            f.steps.release(f.link);
+        }
     }
 
     /// The holder lets the end go for good: disentangled, unbound, its queue
@@ -508,14 +559,17 @@ pub const End = struct {
         channel.lock();
         invariant.assert(!self.discarded, @src());
         self.discarded = true;
-        const previous = self.owner;
-        self.owner = null;
+        const previous = self.ownerOf();
+        const far = self.farOf();
+        self.holder = .nobody;
         self.epoch +%= 1;
         self.notify_pending = false;
+        self.missing = 0;
         var queue = self.queue;
         self.queue = .empty;
         channel.unlock();
         if (previous) |old| old.sink.release();
+        if (far) |f| f.steps.release(f.link);
         for (queue.items) |message| message.destroy();
         queue.deinit(channel.allocator);
         channel.release();
@@ -538,7 +592,7 @@ pub const End = struct {
         const channel = self.channel;
         channel.lock();
         defer channel.unlock();
-        return .{ .bound = self.owner != null, .enabled = self.enabled, .entangled = channel.entangled, .queued = self.queue.items.len };
+        return .{ .bound = self.holder == .owner, .enabled = self.enabled, .entangled = channel.entangled, .queued = self.queue.items.len + self.missing };
     }
 
     /// Whether `other` is the end this one is entangled with.
@@ -550,12 +604,149 @@ pub const End = struct {
         return channel.entangled;
     }
 
+    // -- An end whose port is in another process (port_links.zig) ----------
+
+    /// The end's port is `far`'s from here on: what is posted to the end, and what waits there, is
+    /// for the other process, once it is enabled (`enableFar`). Takes a reference to the link.
+    /// For an end that has no owner: a new one, or one that is shipped.
+    pub fn giveToFar(self: *End, far: Far) void {
+        const channel = self.channel;
+        const held = far.held();
+        channel.lock();
+        defer channel.unlock();
+        invariant.assert(self.holder == .nobody and !self.discarded, @src());
+        self.holder = .{ .far = held };
+        self.enabled = false;
+    }
+
+    /// The link hears of what comes from here on (`Far.Steps.attend`), and looks itself at what is
+    /// there (`takeFar`).
+    pub fn enableFar(self: *End) void {
+        const channel = self.channel;
+        channel.lock();
+        defer channel.unlock();
+        self.enabled = true;
+    }
+
+    /// The name of the end that this one is entangled with, whose port is `link`'s. Null: that one
+    /// is of this process, or another link's.
+    pub fn peerNameOf(self: *End, link: *const anyopaque) ?u64 {
+        const channel = self.channel;
+        channel.lock();
+        defer channel.unlock();
+        const far = self.peer().farOf() orelse return null;
+        return if (far.link == link) far.name else null;
+    }
+
+    pub const ForFar = union(enum) {
+        nothing,
+        /// The first that waits, OWNED by the link that takes it.
+        message: *PortMessage,
+        /// Nothing waits, and nothing comes any more: the other end was disentangled.
+        alone,
+    };
+
+    /// What the link is to say of the end.
+    pub fn takeFar(self: *End) ForFar {
+        const channel = self.channel;
+        channel.lock();
+        defer channel.unlock();
+        if (self.holder != .far or self.missing != 0) return .nothing;
+        if (self.queue.items.len != 0) return .{ .message = self.queue.orderedRemove(0) };
+        return if (channel.entangled) .nothing else .alone;
+    }
+
+    /// All that waits at an end that has no owner: what its port was told and has not taken.
+    /// OWNED by the caller, and the list (the channel's allocator).
+    pub fn takeWaiting(self: *End) std.ArrayListUnmanaged(*PortMessage) {
+        const channel = self.channel;
+        channel.lock();
+        defer channel.unlock();
+        invariant.assert(self.holder != .owner and self.missing == 0, @src());
+        defer self.queue = .empty;
+        return self.queue;
+    }
+
+    /// The port is not the other process's any more: it is in a message that came from there. It
+    /// had taken all but the last `missing` of what it was told, and those come back (`putBack`).
+    pub fn takeFromFar(self: *End, missing: u32) void {
+        const channel = self.channel;
+        channel.lock();
+        const far = self.farOf();
+        if (far != null) self.holder = .nobody;
+        self.enabled = false;
+        self.epoch +%= 1;
+        // It may have been sent on, and back again, before what it had not taken elsewhere was here:
+        // nothing was told to it meanwhile.
+        if (self.missing == 0) {
+            self.missing = missing;
+            self.put_back = 0;
+        } else invariant.assert(missing == 0, @src());
+        channel.unlock();
+        if (far) |f| f.steps.release(f.link);
+    }
+
+    /// The next of the messages that `takeFromFar` waits for (null: it was lost). False when the
+    /// end is gone: the message is the caller's still.
+    pub fn putBack(self: *End, message: ?*PortMessage) bool {
+        const channel = self.channel;
+        channel.lock();
+        if (self.discarded or self.missing == 0) {
+            channel.unlock();
+            return false;
+        }
+        self.missing -= 1;
+        var kept = true;
+        if (message) |its| {
+            if (self.queue.insert(channel.allocator, self.put_back, its)) |_| {
+                self.put_back += 1;
+            } else |_| {
+                log.warn("out of memory for a message that came back; dropped", .{});
+                kept = false;
+            }
+        }
+        const claimed = self.claim();
+        channel.unlock();
+        claimed.send();
+        return kept;
+    }
+
+    /// None of those that are missing comes any more.
+    pub fn putNoneBack(self: *End) void {
+        const channel = self.channel;
+        channel.lock();
+        self.missing = 0;
+        const claimed = self.claim();
+        channel.unlock();
+        claimed.send();
+    }
+
+    /// Whom to tell of what waits at an end, once its lock is let go.
+    const Claimed = struct {
+        notify: ?Notify,
+        far: ?Far,
+
+        fn send(self: Claimed) void {
+            if (self.notify) |n| n.send();
+            if (self.far) |f| {
+                f.steps.attend(f.link, f.name);
+                f.steps.release(f.link);
+            }
+        }
+    };
+
+    /// Under the lock: `claimNotify`, and the link's part.
+    fn claim(self: *End) Claimed {
+        const waits = self.enabled and self.missing == 0 and (self.queue.items.len != 0 or !self.channel.entangled);
+        return .{ .notify = self.claimNotify(), .far = if (self.farOf()) |far| (if (waits) far.held() else null) else null };
+    }
+
     /// Under the lock: if this end should be told it has messages, mark the
     /// notification pending and return it (sent after the unlock).
     fn claimNotify(self: *End) ?Notify {
         if (self.notify_pending or !self.enabled or self.discarded) return null;
-        if (self.queue.items.len == 0) return null;
-        const owner = self.owner orelse return null;
+        if (self.queue.items.len == 0 or self.missing != 0) return null;
+        const owner = self.ownerOf() orelse return null;
         self.notify_pending = true;
         self.channel.retain();
         const in_place = !self.task_taken;
@@ -634,7 +825,7 @@ const Notify = struct {
 
         channel.lock();
         if (self.in_place) end.task_taken = false;
-        const owner = if (end.epoch == self.epoch) end.owner else null;
+        const owner = if (end.epoch == self.epoch) end.ownerOf() else null;
         channel.unlock();
         const current = owner orelse return;
 

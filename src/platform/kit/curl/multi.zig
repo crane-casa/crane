@@ -23,12 +23,19 @@ const std = @import("std");
 const CURLM = anyopaque;
 const CURL = anyopaque;
 
-/// struct curl_waitfd (unused: no extra descriptors are passed).
-const WaitFd = extern struct {
+/// struct curl_waitfd: a socket that is no transfer's, for `Multi.poll`.
+pub const WaitFd = extern struct {
     fd: c_int = 0,
     events: c_short = 0,
     revents: c_short = 0,
+
+    /// Until something has arrived there, and until something may be sent.
+    pub fn of(handle: i64, reads: bool, writes: bool) WaitFd {
+        return .{ .fd = @intCast(handle), .events = @as(c_short, if (reads) CURL_WAIT_POLLIN else 0) | @as(c_short, if (writes) CURL_WAIT_POLLOUT else 0) };
+    }
 };
+const CURL_WAIT_POLLIN = 0x0001;
+const CURL_WAIT_POLLOUT = 0x0004;
 
 /// struct CURLMsg.
 const Msg = extern struct {
@@ -123,8 +130,13 @@ pub const Multi = struct {
     /// to act, `timeout_ms` passes, or `wakeup` is called - whichever comes
     /// first.
     pub fn poll(self: Multi, timeout_ms: c_int) void {
+        return self.pollWith(&.{}, timeout_ms);
+    }
+
+    /// `poll`, until one of `others` is ready too.
+    pub fn pollWith(self: Multi, others: []WaitFd, timeout_ms: c_int) void {
         var ready: c_int = 0;
-        _ = curl_multi_poll(self.handle, null, 0, timeout_ms, &ready);
+        _ = curl_multi_poll(self.handle, others.ptr, @intCast(others.len), timeout_ms, &ready);
     }
 
     /// End a `poll` now, or the next one at once. Any thread.

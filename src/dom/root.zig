@@ -70,6 +70,10 @@ pub const message_ports = @import("message_ports.zig");
 /// message queues and entanglement MessagePort and a worker's implicit
 /// ports share.
 pub const port_channels = @import("port_channels.zig");
+pub const broadcast_channels = @import("broadcast_channels.zig");
+pub const broadcast_away = @import("broadcast_away.zig");
+pub const port_links = @import("port_links.zig");
+pub const wire_blobs = @import("wire_blobs.zig");
 /// HTML 2.7's transfer steps and transfer-receiving steps of every
 /// transferable platform object, as the one step every carrier of a
 /// transfer list runs.
@@ -229,6 +233,7 @@ pub const reporting = @import("reporting.zig");
 pub const trusted_types = @import("trusted_types.zig");
 pub const fetch_objects = @import("fetch_objects.zig");
 pub const blob_bytes = @import("blob_bytes.zig");
+pub const blob_urls_away = @import("blob_urls_away.zig");
 /// FileAPI "process blob parts" for the Blob and File constructors.
 pub const blob_parts = @import("blob_parts.zig");
 pub const union_values = @import("union_values.zig");

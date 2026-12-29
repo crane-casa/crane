@@ -152,8 +152,11 @@ test "conformance: the bound platform matches every operation" {
     // seen of a page; GitHub #717); 297 since textGlyphs (6.9: the letters of a
     // canvas's text; GitHub #717); 298 since printList (6.9: a page on sheets of
     // paper; GitHub #717); 300 since openTypeFont and fallbackFont (the letters of
-    // a page's font and of the machine's; GitHub #717).
-    try testing.expectEqual(@as(usize, 300), count);
+    // a page's font and of the machine's; GitHub #717); 309 since a page's process
+    // is started, spoken to and ended (startPageProcess and the eight around it;
+    // GitHub #691); 310 since webSocketWaits (6.7: what a thread that sleeps on more
+    // than one connection waits for; GitHub #691).
+    try testing.expectEqual(@as(usize, 310), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

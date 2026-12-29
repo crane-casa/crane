@@ -22,6 +22,9 @@
 //!   pressure hook may call it from inside an allocation, so it only stores
 //!   a level and wakes the thread - no lock, no allocation.
 //!
+//! And who has asked hears that the system's memory runs short (`hearPressure`): pages that are
+//! processes of their own have no watch of theirs, and are told (GitHub #691).
+//!
 //! The thread waits on its sink's wake word (TaskSink.waitForWorkSince):
 //! a post, an arm, a relief and the stop all bump it.
 //!
@@ -59,6 +62,9 @@ pub const ProfileThread = struct {
     /// What the Profile does under pressure (Profile.create sets it before
     /// `start`): its HTTP cache gives memory back.
     on_pressure: ?OnPressure = null,
+    /// Who hears the system's level when it changes, and that level. Under `mutex`.
+    hearers: std.ArrayListUnmanaged(OnPressure) = .empty,
+    system_level: platform.MemoryPressureLevel = .normal,
 
     const State = enum { idle, running, stopped };
 
@@ -85,6 +91,8 @@ pub const ProfileThread = struct {
     pub fn deinit(self: *ProfileThread) void {
         self.stop();
         self.timers.deinit(self.allocator);
+        invariant.assert(self.hearers.items.len == 0, @src());
+        self.hearers.deinit(self.allocator);
     }
 
     /// Start the thread (Profile.create), its sink made with
@@ -155,6 +163,47 @@ pub const ProfileThread = struct {
         var seen = self.pressure.load(.acquire);
         while (seen < value) seen = self.pressure.cmpxchgWeak(seen, value, .acq_rel, .acquire) orelse break;
         self.wake();
+    }
+
+    /// `hearer` hears the system's level from now on, on the thread that watches, and now if
+    /// it is not normal. It never blocks, and it hears nothing more once `unhearPressure` returns.
+    pub fn hearPressure(self: *ProfileThread, hearer: OnPressure) std.mem.Allocator.Error!void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        try self.hearers.append(self.allocator, hearer);
+        if (self.system_level != .normal) hearer.call(hearer.context, self.system_level);
+    }
+
+    pub fn unhearPressure(self: *ProfileThread, hearer: OnPressure) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.hearers.items, 0..) |other, i| if (std.meta.eql(other, hearer)) {
+            _ = self.hearers.swapRemove(i);
+            return;
+        };
+    }
+
+    /// The system's memory is at `level`: what the Profile's own platform state saw. Any
+    /// thread, until the Profile's platform state ends.
+    pub fn systemPressure(self: *ProfileThread, level: platform.MemoryPressureLevel) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.system_level = level;
+        self.tellPressure(level);
+    }
+
+    /// `systemPressure` of a level that is only said to be (Memory.simulatePressureNotification):
+    /// who comes later does not hear it.
+    pub fn simulatePressure(self: *ProfileThread, level: platform.MemoryPressureLevel) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.tellPressure(level);
+    }
+
+    /// `mutex` held: the thread runs or has not begun, and `sink` stays as it is.
+    fn tellPressure(self: *ProfileThread, level: platform.MemoryPressureLevel) void {
+        if (self.state != .stopped) self.relieve(level);
+        for (self.hearers.items) |hearer| hearer.call(hearer.context, level);
     }
 
     /// The Profile heap's pressure hook (runtime.heap.Engine.pressure_hook):
@@ -298,6 +347,42 @@ test "a Profile's thread runs a timer once due, on its own thread, and a cancell
     try std.testing.expectEqual(@as(u32, 1), never.dropped.load(.acquire));
     // Stopped: nothing is armed any more.
     try std.testing.expectEqual(@as(u64, 0), timers.arm(timers.context, 0, Seen.run, &never, Seen.drop));
+}
+
+test "who asked hears the system's level when it changes, one that comes later hears where it stands, and nobody after it has let go" {
+    var thread: ProfileThread = .init(std.testing.allocator);
+    defer thread.deinit();
+    const Heard = struct {
+        levels: [8]platform.MemoryPressureLevel = undefined,
+        count: usize = 0,
+
+        fn call(context: *anyopaque, level: platform.MemoryPressureLevel) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.levels[self.count] = level;
+            self.count += 1;
+        }
+
+        fn hearer(self: *@This()) ProfileThread.OnPressure {
+            return .{ .context = self, .call = call };
+        }
+
+        fn expect(self: *const @This(), levels: []const platform.MemoryPressureLevel) !void {
+            try std.testing.expectEqualSlices(platform.MemoryPressureLevel, levels, self.levels[0..self.count]);
+        }
+    };
+    var first: Heard = .{};
+    var second: Heard = .{};
+    try thread.hearPressure(first.hearer());
+    try first.expect(&.{});
+    thread.systemPressure(.warning);
+    try thread.hearPressure(second.hearer());
+    // Only said to be: it is not where the system stands.
+    thread.simulatePressure(.critical);
+    thread.unhearPressure(first.hearer());
+    thread.systemPressure(.normal);
+    try first.expect(&.{ .warning, .critical });
+    try second.expect(&.{ .warning, .critical, .normal });
+    thread.unhearPressure(second.hearer());
 }
 
 test "a Profile's thread answers memory pressure on its own thread, the highest level asked" {

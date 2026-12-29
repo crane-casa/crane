@@ -28,6 +28,7 @@ const emulation_domain = @import("domains/emulation.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const dom = @import("dom");
 const platform = @import("platform");
+const wire = @import("ipc").wire;
 
 const log = std.log.scoped(.devtools);
 
@@ -43,6 +44,9 @@ pub const PageSession = struct {
     /// result may be allocated from it (it lives until the answer is sent;
     /// an async handler copies what it keeps).
     arena: ?Allocator = null,
+    /// What its half in a page's process is known by (GitHub #691; RemoteRenderer
+    /// .attach): this one is the browser's then, and never attached. 0: none.
+    line: u64 = 0,
     /// The Browser's devtools record (null until attached).
     side: ?*BrowserSide = null,
     /// The Browser this session's page lives in (null until attached).
@@ -82,18 +86,30 @@ pub const PageSession = struct {
     /// The posted session message that sends them on, if one is posted; a
     /// detach cancels it.
     release: ?*ReleaseTask = null,
-    /// What the session kept of its state when its Browser crashed (GH #420;
-    /// page_domains.Carried): made on the crashed Browser's thread before
-    /// the crash is posted (`carryOut`), then the devtools thread's - it
-    /// answers a crashed tab's browser-side commands into it - until the
-    /// session attaches to the tab's new Browser, which applies it
-    /// (`attach`). OWNED.
-    carried: ?*page_domains.Carried = null,
+    /// What the browser keeps of its state for the tab's next page (GH #420, #691;
+    /// page_domains.Kept). In one process it is made on the thread of a Browser that
+    /// crashed, before the crash is posted (`keepAll`), and is the devtools thread's from
+    /// then on - it answers a crashed tab's browser-side commands out of it and into it - until
+    /// the session attaches to the tab's new Browser, which takes it up (`attach`). With a
+    /// process for the page, the half there says it ahead of each answer that a change of
+    /// it came with (`keeper`), and the browser's half is told.
+    kept: page_domains.Kept = .{},
+    /// In a page's process: who tells the browser. Null in one process, where the crash of
+    /// a Browser leaves its thread the time to do it at the end.
+    keeper: ?Keeper = null,
     /// What runs on its behalf (`enter`): its commands, one in the pause of
     /// another one's script.
     running: u32 = 0,
     /// `detach` has been while something ran: the last that returns frees it.
     detached: bool = false,
+
+    pub const Keeper = struct {
+        context: *anyopaque,
+        /// What the browser knows the session by.
+        line: u64,
+        /// `bytes` are BORROWED for the call.
+        say: *const fn (context: *anyopaque, line: u64, domain: page_domains.Keeps, bytes: []const u8) void,
+    };
 
     /// Devtools thread: a session for `tab`, not yet attached. `link` is
     /// retained.
@@ -106,47 +122,81 @@ pub const PageSession = struct {
     /// Free a session that never attached (its Browser went first).
     pub fn discard(self: *PageSession) void {
         std.debug.assert(!self.attached);
-        self.freeCarried();
+        self.kept.deinit(self.allocator);
         self.link.end();
         self.link.release();
         self.allocator.destroy(self);
     }
 
-    /// Browser thread, its Browser crashed (GH #420): each domain's state as
-    /// its `carryOut` keeps it, before the session's end frees it.
-    pub fn carryOut(self: *PageSession) void {
-        if (!self.attached or self.carried != null) return;
-        const carried = self.allocator.create(page_domains.Carried) catch return;
-        carried.* = .{};
-        inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
-            const H = @field(page_domains.Handlers, name);
-            // hasdecl: a handler module of page_domains.Handlers declares
-            // `carryOut` pub when it keeps something across a crash.
-            if (comptime @hasDecl(H, "carryOut")) H.carryOut(self, &@field(carried, name));
-        }
-        self.carried = carried;
+    /// Browser thread, its Browser crashed (GH #420): each domain's state as it is,
+    /// before the session's end frees it.
+    pub fn keepAll(self: *PageSession) void {
+        if (!self.attached) return;
+        inline for (comptime std.enums.values(page_domains.Keeps)) |domain| _ = self.keep(domain);
     }
 
-    fn freeCarried(self: *PageSession) void {
-        const carried = self.carried orelse return;
-        self.carried = null;
-        inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
-            const H = @field(page_domains.Handlers, name);
-            // hasdecl: as `carryOut`'s.
-            if (comptime @hasDecl(H, "freeCarry")) H.freeCarry(self.allocator, &@field(carried, name));
+    /// The page's thread: `domain`'s state as it is now takes the place of what was kept
+    /// of it. Whether that was another one: the bytes of it.
+    fn keep(self: *PageSession, comptime domain: page_domains.Keeps) ?[]const u8 {
+        const H = @field(page_domains.Handlers, @tagName(domain));
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const now = H.keep(self, arena_state.allocator()) catch return null;
+        const bytes = wire.encode(arena_state.allocator(), H.Kept, now) catch return null;
+        // A new session's state is known without a word.
+        if (self.kept.messages.get(domain) == null) {
+            const new = wire.encode(arena_state.allocator(), H.Kept, .{}) catch return null;
+            if (std.mem.eql(u8, bytes, new)) return null;
         }
-        self.allocator.destroy(carried);
+        const is_other = self.kept.put(self.allocator, domain, bytes) catch return null;
+        return if (is_other) self.kept.messages.get(domain) else null;
+    }
+
+    /// The page's thread: `domain`'s state may be another one. Where the page has a process of
+    /// its own, the browser is told what it is.
+    pub fn changed(self: *PageSession, comptime domain: page_domains.Keeps) void {
+        const keeper = self.keeper orelse return;
+        if (!self.attached) return;
+        if (self.keep(domain)) |bytes| keeper.say(keeper.context, keeper.line, domain, bytes);
+    }
+
+    /// The page's thread, ahead of the answer to `method` (dispatch.zig): the browser is
+    /// told what the command changed before the client hears that it did, so what
+    /// is kept is never older than the last answer.
+    pub fn beforeAnswer(self: *PageSession, comptime method: []const u8) void {
+        if (comptime keptBy(method) == null) return;
+        const domain = comptime keptBy(method).?;
+        if (self.keeper == null) return;
+        self.changed(domain);
+        // An override of the tab is the last session's that set it: another one's no more.
+        if (domain == .Emulation or domain == .Network) for (self.browserSessions()) |session| {
+            if (session != self and session.tab == self.tab) session.changed(domain);
+        };
+    }
+
+    /// The domain whose state `method` may change: none where that domain keeps nothing,
+    /// nor for a command that only asks or does something once, as its name says. (What the engine's
+    /// inspector answers is seen to where it answers: runtime.zig `sendToClient`.)
+    fn keptBy(comptime method: []const u8) ?page_domains.Keeps {
+        @setEvalBranchQuota(20_000);
+        const dot = std.mem.indexOfScalar(u8, method, '.').?;
+        if (!@hasField(page_domains.Keeps, method[0..dot])) return null;
+        for ([_][]const u8{ "get", "capture", "print", "describe", "query", "resolve", "request", "search", "push", "collect", "take", "navigate", "reload", "handle", "create", "load", "bringToFront", "stop", "scroll", "highlight", "crash", "close" }) |verb| {
+            if (std.mem.startsWith(u8, method[dot + 1 ..], verb)) return null;
+        }
+        return @field(page_domains.Keeps, method[0..dot]);
     }
 
     /// Devtools thread, the crashed Browser ended (GH #420): the session,
     /// ended with it, made ready to attach to the tab's new Browser with a
-    /// new link of its own (retained) - its domains' state cleared, what it
-    /// carried kept for `attach`.
+    /// new link of its own (retained) - its domains' state cleared, what is
+    /// kept of them for `attach`.
     pub fn renew(self: *PageSession, link: *outbound.SessionLink) void {
         invariant.assert(!self.attached, @src());
         self.link.end();
         self.link.release();
         self.link = link.retain();
+        self.line = 0;
         self.side = null;
         self.browser = null;
         self.failure = .{};
@@ -166,20 +216,19 @@ pub const PageSession = struct {
         self.side = side;
         self.browser = browser;
         self.attached = true;
+        self.link.speakFor(browser.scope);
         inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
             const H = @field(page_domains.Handlers, name);
             if (comptime @hasDecl(H, "sessionStarted")) H.sessionStarted(self);
         }
-        // A session that crashed with its tab's Browser and attaches to the
-        // Browser of the tab's reload: what it carried applies here, as a
-        // Blink agent's Restore() does (GH #420).
-        if (self.carried) |carried| {
-            inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
-                const H = @field(page_domains.Handlers, name);
-                // hasdecl: as `carryOut`'s.
-                if (comptime @hasDecl(H, "carryIn")) H.carryIn(self, &@field(carried, name));
+        // A session that a page before this one had in the tab: what is kept of it is taken
+        // up here, as a Blink agent's Restore() does (GH #420).
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
+            if (comptime @hasField(page_domains.Keeps, name)) {
+                if (self.kept.get(@field(page_domains.Keeps, name), arena_state.allocator())) |*kept| @field(page_domains.Handlers, name).restore(self, kept);
             }
-            self.freeCarried();
         }
     }
 
@@ -189,7 +238,7 @@ pub const PageSession = struct {
     /// replies it kept.
     pub fn detach(self: *PageSession) void {
         self.endWithBrowser();
-        self.freeCarried();
+        self.kept.deinit(self.allocator);
         self.link.end();
         self.detached = true;
         if (self.running == 0) self.free();
@@ -240,13 +289,9 @@ pub const PageSession = struct {
     pub fn endWithBrowser(self: *PageSession) void {
         if (self.attached) {
             if (self.running == 0) self.endDomains() else page_domains.Handlers.Runtime.sessionEnded(self);
-            if (self.side) |side| {
-                for (side.sessions.items, 0..) |s, i| if (s == self) {
-                    _ = side.sessions.swapRemove(i);
-                    break;
-                };
-            }
+            if (self.side) |side| _ = side.sessions.remove(self);
             self.attached = false;
+            self.link.speakFor(null);
         }
         // What it held is dropped, unanswered, as Chrome drops a closed
         // session's pending messages; its release, if posted, finds no
