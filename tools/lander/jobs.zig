@@ -200,7 +200,7 @@ pub const Fake = struct {
     started: std.ArrayList(Ask) = .empty,
     /// The commits of which a job runs still.
     running: []const []const u8 = &.{},
-    /// The names of jobs that do not come to an end.
+    /// The names of jobs that do not come to an end, or `name@commit` as in `ends`.
     slow: []const []const u8 = &.{},
     /// The commits whose jobs were ended.
     ended: std.ArrayList([]const u8) = .empty,
@@ -247,7 +247,10 @@ pub const Fake = struct {
         const self: *Fake = @ptrCast(@alignCast(context));
         for (self.started.items) |s| {
             if (!std.mem.eql(u8, s.name, ask.name) or !std.mem.eql(u8, s.commit, ask.commit)) continue;
-            for (self.slow) |name| if (std.mem.eql(u8, name, ask.name)) return .running;
+            for (self.slow) |name| {
+                const at = std.mem.findScalarLast(u8, name, '@') orelse name.len;
+                if (std.mem.eql(u8, name[0..at], ask.name) and (at == name.len or std.mem.startsWith(u8, ask.commit, name[at + 1 ..]))) return .running;
+            }
             return .{ .ended = self.endOf(ask).exit };
         }
         return .absent;

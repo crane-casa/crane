@@ -136,6 +136,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             try l.noteDown(arena, at, 0, notes);
             try l.tell(arena, .{ .at = l.now, .what = .passed, .commit = at, .text = try std.fmt.allocPrint(arena, "{s}, {d} landings, {d} minutes", .{ c.name, range.members.len, @divFloor(l.now - p.since, 60) }) });
             try pass(arena, p, at);
+            try stay(l, arena, c);
             return false;
         },
         .red => |red| {
@@ -153,6 +154,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
                 }
             }
             if (all_out) {
+                try stay(l, arena, c);
                 p.waits_for = names.items;
                 p.at = null;
                 p.failed = null;
@@ -349,18 +351,25 @@ fn refs(arena: Allocator, numbers: []const []const u8) ![]const u8 {
 
 // Main goes back.
 
+/// The commit that main would go back with. It is made once, and found again by whoever asks next.
+const WayBack = struct { commit: []const u8, from: []const u8, to: []const u8, check: []const u8 = "" };
+
+/// What `c` found has its answer: main need not go back for it. Nothing lands as long as it is about to.
+fn stay(l: *Lander, arena: Allocator, c: *const Check) !void {
+    const state = (try l.read(arena, WayBack, "wayback.json")) orelse return;
+    if (std.mem.eql(u8, state.check, c.name)) try l.remove(arena, "wayback.json");
+}
+
 fn wayBack(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, range: *const round_.Round, c: *const Check) !bool {
     const main = chain[0];
     const to = lastGood(chain, passes) orelse {
         try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = main, .text = "main has to go back, and no commit has passed everything" });
         return false;
     };
-    // The commit is made once, and found again by whoever asks next.
-    const State = struct { commit: []const u8, from: []const u8, to: []const u8 };
-    const state = (try l.read(arena, State, "wayback.json")) orelse blk: {
+    const state = (try l.read(arena, WayBack, "wayback.json")) orelse blk: {
         const text = try std.fmt.allocPrint(arena, "main is again as it was at {s}\n\n{s} fails since then, and within an hour nobody found the change that it fails with. The changes that nothing speaks against come again.\n", .{ to[0..12], c.name });
         const commit = (try l.git.run(arena, &.{ "commit-tree", try std.fmt.allocPrint(arena, "{s}^{{tree}}", .{to}), "-p", main, "-m", text })) orelse return error.NotCommitted;
-        const s: State = .{ .commit = commit, .from = main, .to = to };
+        const s: WayBack = .{ .commit = commit, .from = main, .to = to, .check = c.name };
         // Something has to name it until main does.
         if ((try l.git.run(arena, &.{ "update-ref", "refs/lander/wayback", commit })) == null) return error.NotCommitted;
         try l.write(arena, "wayback.json", s);
@@ -760,18 +769,57 @@ test "the search goes on after main went back, and whoever it does not name come
         .{ .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ alone, landed[0..12] }), .exit = 1, .log = said },
         .{ .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ alone, (try d.at("main~1"))[0..12] }), .exit = 1, .log = said },
     });
-    _ = try step(&d.lander, arena);
-    _ = try step(&d.lander, arena);
-    d.lander.now += 60 * 60;
     // The job at the first tree is asked for, and runs; the hour is over.
-    d.settings.search_minutes = 0;
+    d.fake.slow = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "{s}@{s}", .{ alone, first[0..12] })});
+    for (0..4) |_| _ = try step(&d.lander, arena);
+    try testing.expectEqualStrings(landed, try d.at("main"));
+    d.lander.now += 60 * 60;
+    for (0..4) |_| _ = try step(&d.lander, arena);
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "went_back\n"));
+    d.fake.slow = &.{};
     try t.work(arena);
-    try testing.expect(!std.mem.eql(u8, first, try d.at("main")));
     try testing.expectEqualStrings("2", (try git.run(arena, &.{ "show", "main:src/dom/b.zig" })).?);
     try testing.expectEqual(null, try git.run(arena, &.{ "show", "main:src/dom/c.zig" }));
     try testing.expectEqualStrings("4", (try git.run(arena, &.{ "show", "main:src/dom/d.zig" })).?);
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/y.txt")).?, "web fails with it") != null);
     try testing.expectEqual(null, try d.lander.fileText(arena, "search.json"));
+}
+
+test "who is found while main is about to go back is taken out, and main stays where it is" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const git = d.world.repository.git;
+    try d.handIn("x", "main", "src/dom/b.zig", "2", 7);
+    try d.handIn("y", "main", "src/dom/c.zig", "3", 8);
+    try d.work();
+    const landed = try d.at("main");
+    const first = try d.at("main~1");
+    const said = "crane-remote: tree {commit} clean\ntest\n+- test tests-dom 3 pass, 1 fail (4 total)\nerror: 'old_test.test.x' failed:\n       FAIL old_test.test.x (first run: fail, batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n";
+    const alone = try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "old_test.test.x")))});
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
+        .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = said },
+        .{ .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ alone, landed[0..12] }), .exit = 1, .log = said },
+    });
+    d.fake.slow = try arena.dupe([]const u8, &.{ try std.fmt.allocPrint(arena, "{s}@{s}", .{ alone, first[0..12] }), "mac" });
+    for (0..4) |_| _ = try step(&d.lander, arena);
+    d.lander.now += 60 * 60;
+    // The commit that main would go back to is there, and its release is being started once more.
+    for (0..2) |_| _ = try step(&d.lander, arena);
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "goes_back\n"));
+    try testing.expect((try d.lander.fileText(arena, "wayback.json")) != null);
+    // Now the answer comes.
+    d.fake.slow = &.{};
+    try t.work(arena);
+    try testing.expectEqual(null, try git.run(arena, &.{ "show", "main:src/dom/c.zig" }));
+    try testing.expectEqualStrings("2", (try git.run(arena, &.{ "show", "main:src/dom/b.zig" })).?);
+    try testing.expect(std.mem.find(u8, try d.told(), "went_back") == null);
+    try testing.expectEqual(null, try d.lander.fileText(arena, "wayback.json"));
 }
 
 test "the checkout of a commit stays as long as a job of it runs, whichever round ends" {
