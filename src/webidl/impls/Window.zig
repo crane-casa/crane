@@ -629,8 +629,6 @@ fn settingsOriginRecord(instance: *runtime.Instance) ?*@import("dom").origin_rec
     return @import("dom").document_origin.record(document);
 }
 
-/// Mixed Content 4.3: any embedding document of an https origin prohibits
-/// mixed content, even when this document's own origin is opaque.
 /// Global Privacy Control 3.2's gpcAtNavigation: of the page that this Window is in, which is the
 /// top-level one's (dom.privacy_control).
 fn settingsPrivacyControl(instance: *runtime.Instance) bool {
@@ -644,6 +642,8 @@ fn beganWithPrivacyControl(instance: *runtime.Instance, asked: bool) void {
     if (getInternal(instance)) |internal| internal.privacy_control = asked;
 }
 
+/// Mixed Content 4.3: any embedding document of an https origin prohibits
+/// mixed content, even when this document's own origin is opaque.
 fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{OutOfMemory}!bool {
     const internal = getInternal(instance) orelse return false;
     const mixed = @import("fetch").mixed_content;

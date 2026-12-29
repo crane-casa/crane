@@ -459,7 +459,8 @@ fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{Out
 
 /// Global Privacy Control 3.2, dom.privacy_control.
 fn settingsPrivacyControl(instance: *runtime.Instance) bool {
-    const internal = instance.getState(State).own._internal orelse return false;
+    const state = instance.stateAs(State) orelse return false;
+    const internal = state.own._internal orelse return false;
     return internal.privacy_control orelse @import("dom").privacy_control.preferenceOf(instance.ctx);
 }
 
