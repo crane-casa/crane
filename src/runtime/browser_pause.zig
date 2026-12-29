@@ -9,7 +9,8 @@
 //!   messages other threads post meanwhile stay queued (Chrome: a renderer
 //!   blocked on a dialog runs no other page message), but for those that ask
 //!   nothing of the page (`postMessageBesideDialogs`: what Chrome's browser
-//!   process answers by itself);
+//!   process answers by itself), which go beside a script that runs on and on
+//!   too, and beside a synchronous request (BrowserHost.besideScripts);
 //! - `.debugger`: V8's inspector paused the agent (a `debugger;` statement, a
 //!   breakpoint) and asked its client to run a message loop until it says
 //!   quit; the loop runs the session messages posted meanwhile, in order, and
@@ -68,6 +69,10 @@ pub const BrowserPause = struct {
     /// The host is stopping the Browser: a CPU throttle's debt
     /// (`pauseUntilDeadline`) ends now. Any thread sets it.
     throttle_interrupted: std.atomic.Value(bool) = .init(false),
+    /// Runs each message that the debugger's pause runs, for whoever has a
+    /// script of such a message to interrupt (BrowserHost.runInPause). Null: it
+    /// is run as it is.
+    around: ?Around = null,
     /// The Browser's window agent was killed - at its memory limit (GH
     /// #418), or by its host at shutdown (GH #161) - its AgentHost's
     /// `killed`, which Browser.init points this at: a pause that runs
@@ -80,6 +85,11 @@ pub const BrowserPause = struct {
     /// A test build's record of the CPU throttle's pauses (`ThrottleRecord`);
     /// void in any other, where nothing names the record's type.
     throttle_record: if (builtin.is_test) ?*ThrottleRecord else void = if (builtin.is_test) null else {},
+
+    pub const Around = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque, message: CrossThreadTask) void,
+    };
 
     pub fn init(allocator: Allocator) BrowserPause {
         return .{ .allocator = allocator };
@@ -130,12 +140,20 @@ pub const BrowserPause = struct {
         return self.messages.orderedRemove(0).task;
     }
 
-    /// The oldest one that a dialog does not hold up.
-    fn takeMessageBesideDialogs(self: *BrowserPause) ?CrossThreadTask {
+    /// The Browser's thread: the oldest one that a dialog does not hold up.
+    pub fn takeMessageBesideDialogs(self: *BrowserPause) ?CrossThreadTask {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         for (self.messages.items, 0..) |message, i| if (message.beside_dialogs) return self.messages.orderedRemove(i).task;
         return null;
+    }
+
+    /// Whether there is one of those.
+    pub fn hasMessageBesideDialogs(self: *BrowserPause) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.messages.items) |message| if (message.beside_dialogs) return true;
+        return false;
     }
 
     /// Wake a pause so it asks its goal again (an answer came, quit was
@@ -185,7 +203,7 @@ pub const BrowserPause = struct {
                     // performs the one that finishes what these messages
                     // started (and Long Animation Frames' script entry
                     // points with it).
-                    message.run(message.data);
+                    if (self.around) |around| around.run(around.context, message) else message.run(message.data);
                     if (self.agentKilled()) return;
                     continue;
                 }

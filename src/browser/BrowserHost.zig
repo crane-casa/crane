@@ -593,8 +593,9 @@ pub const BrowserHost = struct {
 
     /// `postSessionMessage` for one that asks nothing of the page, which
     /// Chrome's browser process answers by itself: an open dialog does not
-    /// hold it up (runtime.BrowserPause). `run` runs no script and changes
-    /// nothing of the page.
+    /// hold it up (runtime.BrowserPause), nor a synchronous request, nor a
+    /// script that runs on and on (`besideScripts`). `run` runs no script and
+    /// changes nothing of the page.
     pub fn postSessionMessageBesideDialogs(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
         if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, true);
         self.lockEnd();
@@ -649,7 +650,54 @@ pub const BrowserHost = struct {
         // The loop's turn for it: runs the oldest queued session message,
         // unless the nested loop of a pause already ran it.
         _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
+        if (beside_dialogs) self.script_abort.between(besideScripts, self, beside_after_ms);
         return true;
+    }
+
+    /// How long a script holds up what goes beside it: that of a "long task" (Long Tasks API 2.1, "50 ms"). In this time the session's
+    /// messages keep their order, which most scripts leave them; and a client whose page has a loop in it waits no longer. (Chrome 160
+    /// answers most of these in its browser process at once, whatever the page has been told before, and has the page's thread
+    /// interrupted at once for the rest.)
+    const beside_after_ms = 50;
+
+    /// The Browser's thread, between two steps of a script that has run for a while (engine.requestInterruptLater): what goes beside a
+    /// dialog goes beside the script, which stands here as it would in one. Blink's thread takes its inspector's interrupting tasks the same way
+    /// (third_party/blink/renderer/core/inspector/inspector_task_runner.cc, V8InterruptCallback; BSD-3: the design, not the code).
+    fn besideScripts(agent: *engine.Agent, data: ?*anyopaque) callconv(.c) void {
+        const self: *BrowserHost = @ptrCast(@alignCast(data.?));
+        const pause = self.pause orelse return;
+        // The engine asks in the host's own calls too, with no script there: the next one may be the one that runs on.
+        if (engine.hasRunningScript(agent)) return self.runBeside();
+        if (pause.hasMessageBesideDialogs()) self.script_abort.between(besideScripts, self, beside_after_ms);
+    }
+
+    /// `script_abort.blocking`'s `meanwhile`: the thread waits for a synchronous request's answer.
+    fn besideAWait(context: *anyopaque) void {
+        const self: *BrowserHost = @ptrCast(@alignCast(context));
+        self.runBeside();
+    }
+
+    fn runBeside(self: *BrowserHost) void {
+        const pause = self.pause orelse return;
+        while (pause.takeMessageBesideDialogs()) |message| message.run(message.data);
+    }
+
+    /// runtime.BrowserPause's `around`: a message of a client's, inside the script that the debugger has paused. What it runs is another
+    /// script, which has its own requests (`ScriptAbort.turn`) and can be stopped (engine.runInPause; GitHub #1891).
+    fn runInPause(context: *anyopaque, message: runtime.task_sink.CrossThreadTask) void {
+        const self: *BrowserHost = @ptrCast(@alignCast(context));
+        const agent = (if (self.browser_ptr) |b| b.agent else null) orelse return message.run(message.data);
+        if (comptime engine.capabilities.script_interrupt == .unsupported) return message.run(message.data);
+        const Its = struct {
+            fn run(data: ?*anyopaque) callconv(.c) void {
+                const its: *const runtime.task_sink.CrossThreadTask = @ptrCast(@alignCast(data.?));
+                its.run(its.data);
+            }
+        };
+        const outer = self.script_abort.beginTurn();
+        defer self.script_abort.endTurn(outer);
+        var its = message;
+        engine.runInPause(agent, Its.run, &its);
     }
 
     fn runNextSessionMessage(data: ?*anyopaque) void {
@@ -1548,10 +1596,12 @@ pub const BrowserHost = struct {
             // What the thread waits in with a script of its own on the stack
             // ends with the script.
             self.script_abort.blocking.aborted = .{ .context = &self.script_abort, .ask = ScriptAbort.abortsWaiting };
+            self.script_abort.blocking.meanwhile = .{ .context = self, .run = besideAWait };
             b.agent_host.fetches.blocking = &self.script_abort.blocking;
         }
         self.scope = b.scope;
         self.pause = b.scope.of(runtime.BrowserPause) catch null;
+        if (self.pause) |pause| pause.around = .{ .context = self, .run = runInPause };
         // A dialog that opens ends the waits of its tab's callers (WebDriver:
         // a navigation or a script that opened a prompt returns while it is
         // open).
@@ -2028,7 +2078,14 @@ pub const ScriptAbort = struct {
     /// The document of each of `tabs` whose script alone is asked for, for as long as the tab is on its way from it
     /// (`Browser.TraversableState.document_generation`). Null: whichever the tab shows. Under `lock`.
     documents: [max_requests]?u64 = undefined,
+    /// The `turn` in which each of `tabs` was asked for. Under `lock`.
+    asked_in: [max_requests]u64 = undefined,
     count: usize = 0,
+    /// The message of a client's that the debugger's pause runs now, by its number; 0: none (`beginTurn`). A request is for what runs as
+    /// it comes: one from before the message is for the script that stands at the breakpoint, and waits for that one (GitHub #1891). Under
+    /// `lock`.
+    turn: u64 = 0,
+    turns: u64 = 0,
     /// The tabs that have begun to end, the last of them (`forget`). No id comes again. Under `lock`.
     ending: [max_requests]u64 = @splat(any_tab),
     ending_next: usize = 0,
@@ -2142,6 +2199,7 @@ pub const ScriptAbort = struct {
             if (self.tabs[i] != tab) continue;
             if (self.served[i] == null) {
                 if (self.documents[i] != null) self.documents[i] = document;
+                self.asked_in[i] = self.turn;
                 break true;
             }
             self.remove(i);
@@ -2154,6 +2212,7 @@ pub const ScriptAbort = struct {
             self.since[self.count] = self.nowNs();
             self.served[self.count] = null;
             self.documents[self.count] = document;
+            self.asked_in[self.count] = self.turn;
             self.count += 1;
         }
         engine.requestInterrupt(agent, callback, data);
@@ -2179,7 +2238,7 @@ pub const ScriptAbort = struct {
 
     /// Request `index` goes, the others in their order. Under `lock`.
     fn remove(self: *ScriptAbort, index: usize) void {
-        inline for (.{ &self.tabs, &self.since, &self.served, &self.documents }) |list| {
+        inline for (.{ &self.tabs, &self.since, &self.served, &self.documents, &self.asked_in }) |list| {
             std.mem.copyForwards(@TypeOf(list[0]), list[index .. self.count - 1], list[index + 1 .. self.count]);
         }
         self.count -= 1;
@@ -2226,10 +2285,54 @@ pub const ScriptAbort = struct {
 
     /// Whether request `index` is for a script of `page`'s. Under `lock`.
     fn isFor(self: *const ScriptAbort, index: usize, page: Page) bool {
+        if (self.turn != 0 and self.asked_in[index] != self.turn) return false;
         const asked = self.tabs[index];
         if (asked == any_tab) return true;
         const its = page orelse return false;
         return asked == its.tab and (self.documents[index] == null or self.documents[index] == its.leaves);
+    }
+
+    /// Any thread: `callback(agent, data)` where the agent's script stands, if one still runs in `after_ms`, and at once where it waits
+    /// in `blocking`, whose `meanwhile` is to know of it.
+    pub fn between(self: *ScriptAbort, callback: engine.InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
+        if (comptime engine.capabilities.script_interrupt == .unsupported) return;
+        self.acquire();
+        defer self.release();
+        const agent = self.agent orelse return;
+        engine.requestInterruptLater(agent, callback, data, after_ms);
+        self.blocking.wake();
+    }
+
+    /// The Browser's thread: the debugger's pause runs a message, and what is asked for from here on is for a script of that. The turn before it,
+    /// for `endTurn`.
+    pub fn beginTurn(self: *ScriptAbort) u64 {
+        self.acquire();
+        defer self.release();
+        const outer = self.turn;
+        self.turns += 1;
+        self.turn = self.turns;
+        return outer;
+    }
+
+    /// The message is over, and a request that met its script with it. One that did not is for the script at the breakpoint from now on, as those
+    /// from before are, whose interrupt the message may have taken: it is asked for again, and comes once that one goes on.
+    pub fn endTurn(self: *ScriptAbort, outer: u64) void {
+        self.acquire();
+        defer self.release();
+        var i: usize = 0;
+        while (i < self.count) {
+            if (self.asked_in[i] == self.turn) {
+                if (self.served[i] != null) {
+                    self.remove(i);
+                    continue;
+                }
+                self.asked_in[i] = outer;
+            }
+            i += 1;
+        }
+        self.turn = outer;
+        if (comptime engine.capabilities.script_interrupt == .unsupported or engine.capabilities.script_abort == .unsupported) return;
+        if (self.count != 0) if (self.agent) |agent| engine.requestInterrupt(agent, interrupted, self);
     }
 
     /// Any thread: interrupt the agent's script again for `tab`'s request,

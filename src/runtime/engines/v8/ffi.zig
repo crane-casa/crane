@@ -6044,6 +6044,9 @@ pub extern fn v8_Isolate_NudgeMemoryPressure(isolate: *Isolate) void;
 /// Isolate::RequestInterrupt: any thread, no lock (engine.requestInterrupt).
 /// `callback` is V8's InterruptCallback: (Isolate*, void* data).
 pub extern fn v8_Isolate_RequestInterrupt(isolate: *Isolate, callback: *const fn (isolate: *Isolate, data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+/// `run(data)`, with the interrupts let through that V8 holds back while its
+/// debugger has a script paused (engine.runInPause). On the isolate's thread.
+pub extern fn v8_Isolate_RunInPause(isolate: *Isolate, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 /// `call(data)` on a thread of V8's platform, once, `milliseconds` from now
 /// (protocol_agents.zig runsAfterItsKill). Any thread.
 pub extern fn v8_Platform_CallOnWorkerThread(call: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque, milliseconds: u32) void;

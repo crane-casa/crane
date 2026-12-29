@@ -14,13 +14,13 @@ const all_ways = @import("page_ways.zig").ways;
 const Tab = @import("cmds1_tabs.zig").Tab;
 
 const loop =
-    \\self.rounds = 0;
-    \\self.run = () => {
+    \\var rounds = 0;
+    \\function run() {
     \\  console.log('in it');
     \\  for (;;) {
     \\    rounds++;
     \\  }
-    \\};
+    \\}
 ;
 
 const pages = [_]events.Page{
@@ -55,6 +55,7 @@ fn asksForAll(page: Tab, origin: []const u8) !void {
     _ = try page.ok("Security.setIgnoreCertificateErrors", .{ .ignore = false });
     _ = try page.ok("Page.setDownloadBehavior", .{ .behavior = "deny" });
     _ = try page.ok("Network.emulateNetworkConditionsByRule", .{ .offline = false, .emulateOfflineServiceWorker = false, .matchedNetworkConditions = &[_]bool{} });
+    for ([_]bool{ true, false }) |off| _ = try page.ok("Emulation.setScriptExecutionDisabled", .{ .value = off });
     for ([_][]const u8{ "Autofill.enable", "No.such" }) |method| try page.refused(method, .{}, -32601, try page.format("'{s}' wasn't found", .{method}));
 }
 

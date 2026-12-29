@@ -1011,6 +1011,8 @@ pub fn scriptsCutShort(_: *Agent) u32 {
 }
 /// [script_interrupt] is unsupported: never reached (the protocol gates it).
 pub fn requestInterrupt(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque) void {}
+pub fn requestInterruptLater(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque, _: u32) void {}
+pub fn runInPause(_: *Agent, _: *const fn (data: ?*anyopaque) callconv(.c) void, _: ?*anyopaque) void {}
 pub fn interruptedInMicrotask(_: *Agent) bool {
     return false;
 }
