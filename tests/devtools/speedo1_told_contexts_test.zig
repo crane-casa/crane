@@ -256,3 +256,110 @@ test "a script for new documents that has no code makes no context of an empty d
     _ = try h.call("Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"/* a */ globalThis.early = 1 // b\",\"worldName\":\"mine\",\"runImmediately\":true}");
     try testing.expectEqualStrings("1", try say(&h, try format(&h, "\"contextId\":{d},", .{next[1].id}), "early"));
 }
+
+/// The numbers that session 0 was told of contexts that are gone, since `from`, in order.
+fn gone(h: *Harness, from: usize) ![]const i64 {
+    h.drain();
+    var list: std.ArrayList(i64) = .empty;
+    for (h.seen.items[from..]) |message| {
+        const method = message.value.object.get("method") orelse continue;
+        if (std.mem.eql(u8, method.string, "Runtime.executionContextDestroyed")) try list.append(h.arena(), message.value.object.get("params").?.object.get("executionContextId").?.integer);
+    }
+    return list.items;
+}
+
+const no_code = "{\"source\":\"//# sourceURL=its:internal\",\"worldName\":\"mine\"}";
+
+test "a page's worlds are told, and each is made when its client uses it" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    _ = try h.call("Runtime.enable", "{}");
+    _ = try h.call("Page.addScriptToEvaluateOnNewDocument", no_code);
+    const from = h.seen.items.len;
+    try h.load("data:text/html,<p>text");
+    const contexts = try told(&h, 0, from);
+    try testing.expectEqual(2, contexts.len);
+    try testing.expect(contexts[0].is_default);
+    try testing.expectEqualStrings("mine", contexts[1].name);
+    try testing.expectEqual(contexts[1].id, try world(&h, "mine"));
+    try testing.expectEqualStrings("text", try say(&h, "", "document.body.textContent"));
+    try testing.expectEqual(Made{ .pages = 1, .worlds = 0 }, try made(&h));
+    try testing.expectEqualStrings("text", try say(&h, try format(&h, "\"contextId\":{d},", .{contexts[1].id}), "(globalThis.mine = 1, document.body.textContent)"));
+    try testing.expectEqualStrings("1 undefined", try say(&h, try format(&h, "\"contextId\":{d},", .{contexts[1].id}), "mine + ' ' + typeof its"));
+    try testing.expectEqual(Made{ .pages = 1, .worlds = 1 }, try made(&h));
+    try testing.expectEqual(2, (try told(&h, 0, from)).len);
+}
+
+test "a context that is made after others has the number that its client was told, in all that it says" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    _ = try h.call("Runtime.enable", "{}");
+    _ = try h.call("Page.addScriptToEvaluateOnNewDocument", no_code);
+    const from = h.seen.items.len;
+    try h.load("data:text/html,<p>text</p><iframe srcdoc='<p>frame'></iframe>");
+    // The page's own and its world, then the frame's own and its world.
+    const contexts = try told(&h, 0, from);
+    try testing.expectEqual(4, contexts.len);
+    for ([_]bool{ true, false, true, false }, contexts) |is_default, context| try testing.expectEqual(is_default, context.is_default);
+    try testing.expect(!std.mem.eql(u8, contexts[0].frame, contexts[2].frame));
+    try testing.expectEqualStrings(contexts[2].frame, contexts[3].frame);
+    try testing.expectEqual(0, (try made(&h)).worlds);
+
+    // The page's world, after the frame's own: V8 has another number for it.
+    const page = try format(&h, "\"contextId\":{d},", .{contexts[1].id});
+    try testing.expectEqualStrings("textframe", try say(&h, page, "document.body.firstChild.textContent + frames[0].document.body.textContent"));
+    try testing.expectEqualStrings("frame", try say(&h, try format(&h, "\"contextId\":{d},", .{contexts[3].id}), "document.body.textContent"));
+    try testing.expectEqualStrings("frame", try say(&h, try format(&h, "\"contextId\":{d},", .{contexts[2].id}), "document.body.textContent"));
+    try testing.expectEqualStrings("text", try say(&h, try format(&h, "\"uniqueContextId\":\"{s}\",", .{contexts[1].unique}), "document.body.firstChild.textContent"));
+    // By number in the other commands, and in what it says: its console, what it throws, a value with the protocol's own names in it.
+    const called = try h.call("Runtime.callFunctionOn", try format(&h, "{{\"executionContextId\":{d},\"functionDeclaration\":\"function(a) {{ globalThis.kept = a; return a }}\",\"arguments\":[{{\"value\":{{\"executionContextId\":7}}}}],\"returnByValue\":true}}", .{contexts[1].id}));
+    try testing.expectEqual(7, called.object.get("result").?.object.get("value").?.object.get("executionContextId").?.integer);
+    var at = h.seen.items.len;
+    _ = try h.call("Runtime.addBinding", try format(&h, "{{\"name\":\"bound\",\"executionContextId\":{d}}}", .{contexts[1].id}));
+    _ = try say(&h, page, "(console.log(kept), bound('a'), setTimeout(() => { throw new Error('later') }))");
+    const called_back = h.seen.items[try h.waitEvent("Runtime.bindingCalled", at)].value.object.get("params").?.object;
+    try testing.expectEqual(contexts[1].id, called_back.get("executionContextId").?.integer);
+    const logged = h.seen.items[try h.waitEvent("Runtime.consoleAPICalled", at)].value.object.get("params").?.object;
+    try testing.expectEqual(contexts[1].id, logged.get("executionContextId").?.integer);
+    const later = h.seen.items[try h.waitEvent("Runtime.exceptionThrown", at)].value.object.get("params").?.object.get("exceptionDetails").?.object;
+    try testing.expectEqual(contexts[1].id, later.get("executionContextId").?.integer);
+    // A context that comes now has a number that none had.
+    at = h.seen.items.len;
+    const another = try world(&h, "another");
+    for (contexts) |context| try testing.expect(context.id != another);
+    try testing.expectEqualStrings("text", try say(&h, try format(&h, "\"contextId\":{d},", .{another}), "document.body.firstChild.textContent"));
+    try testing.expectEqual(another, (try told(&h, 0, at))[0].id);
+}
+
+test "a frame that goes takes its contexts with it, made or not" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    _ = try h.call("Runtime.enable", "{}");
+    _ = try h.call("Page.addScriptToEvaluateOnNewDocument", no_code);
+    var from = h.seen.items.len;
+    try h.load("data:text/html,<iframe srcdoc=one></iframe><iframe srcdoc=two></iframe>");
+    const contexts = try told(&h, 0, from);
+    try testing.expectEqual(6, contexts.len);
+    var numbers: [2][2]i64 = undefined;
+    var firsts: [2][]const u8 = undefined;
+    var n: usize = 0;
+    for (contexts[2..]) |context| if (context.is_default) {
+        firsts[n] = context.frame;
+        n += 1;
+    };
+    for (contexts[2..]) |context| numbers[if (std.mem.eql(u8, context.frame, firsts[0])) 0 else 1][@intFromBool(!context.is_default)] = context.id;
+    // One whose world was used, and one whose was not.
+    const used = try say(&h, try format(&h, "\"contextId\":{d},", .{numbers[0][1]}), "document.body.textContent");
+    const place: usize = if (std.mem.eql(u8, used, "one")) 0 else 1;
+    for ([_]usize{ place, 0 }, [_]usize{ 0, 1 }) |element, i| {
+        from = h.seen.items.len;
+        _ = try say(&h, "", try format(&h, "document.querySelectorAll('iframe')[{d}].remove()", .{element}));
+        _ = try h.waitEvent("Page.frameDetached", from);
+        _ = try h.call("Runtime.getIsolateId", "{}");
+        try testing.expectEqualSlices(i64, &numbers[i], try gone(&h, from));
+        try testing.expectEqualStrings("Cannot find context with specified id", try h.errorMessage(try h.sendOn(0, "Runtime.evaluate", try format(&h, "{{\"contextId\":{d},\"expression\":\"1\"}}", .{numbers[i][1]}))));
+    }
+}
