@@ -177,6 +177,7 @@ fn runPostConnectionStepsForConnectedTrees(allocator: std.mem.Allocator, roots: 
     // InsertedInto asked for kInsertionShouldCallDidNotifySubtreeInsertions. The walk runs no
     // step, so it needs no list of its own.
     // The list itself is made for the first of them.
+    if (due) work_counts.add(.post_connection_walks);
     var collected: ?infra.List(Entry) = null;
     defer if (collected) |*list| list.deinit();
     for (roots) |root| {

@@ -65,6 +65,8 @@ pub const Counts = struct {
     style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
+    /// Insertions whose nodes were gone over again for those with post-connection steps (mutation.zig).
+    post_connection_walks: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };
