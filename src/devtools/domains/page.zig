@@ -636,7 +636,7 @@ const NavigationEnd = struct {
         };
         task.* = .{ .side = side.retain(), .navigable = navigable, .navigation_id = navigation_id };
         // Refused, the Browser ends: `drop` ran and let go of the record.
-        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop);
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {

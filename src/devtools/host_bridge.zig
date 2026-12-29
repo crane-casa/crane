@@ -44,6 +44,12 @@ pub const OpenedBy = @import("html").window.browsing_context.OpenedBy;
 
 pub const RunFn = *const fn (?*anyopaque, *Browser) void;
 pub const DropFn = *const fn (?*anyopaque) void;
+/// Whether a message that goes beside dialogs may (runtime.BrowserPause.Ready).
+pub const ReadyFn = @import("runtime").BrowserPause.Ready;
+
+pub fn always(_: ?*anyopaque) bool {
+    return true;
+}
 
 /// The stand-in until lane cdph's BrowserHost lands: it starts nothing.
 const StubHost = struct {
@@ -90,7 +96,7 @@ const StubHost = struct {
         _ = .{ self, tab, how };
         return false;
     }
-    pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+    pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn, _: ReadyFn) bool {
         return self.post(ctx, run, drop);
     }
     pub fn postSessionMessageOfInput(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
@@ -120,8 +126,8 @@ pub fn postSessionMessage(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop
 
 /// `postSessionMessage` for a message that an open dialog does not hold up,
 /// for it asks nothing of the page (BrowserHost's of the same name).
-pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
-    return host.postSessionMessageBesideDialogs(ctx, run, drop);
+pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn, ready: ReadyFn) bool {
+    return host.postSessionMessageBesideDialogs(ctx, run, drop, ready);
 }
 
 /// `postSessionMessage` for a client's input, which a page's own scheduler does not hold up (BrowserHost's of the same name).

@@ -590,22 +590,23 @@ pub const BrowserHost = struct {
     /// `run` and `drop` runs; false when the Browser has ended (`drop` already
     /// ran).
     pub fn postSessionMessage(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, false);
+        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, null);
         self.lockEnd();
         defer self.unlockEnd();
-        return self.postSessionMessageLocked(ctx, run, drop, false);
+        return self.postSessionMessageLocked(ctx, run, drop, null);
     }
 
     /// `postSessionMessage` for one that asks nothing of the page, which
     /// Chrome's browser process answers by itself: an open dialog does not
     /// hold it up (runtime.BrowserPause), nor a synchronous request, nor a
     /// script that runs on and on (`beside`). `run` runs no script and
-    /// changes nothing of the page.
-    pub fn postSessionMessageBesideDialogs(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, true);
+    /// changes nothing of the page. `ready(ctx)`, on the Browser's thread:
+    /// whether what it needs that waits before it has been done.
+    pub fn postSessionMessageBesideDialogs(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, ready: runtime.BrowserPause.Ready) bool {
+        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, ready);
         self.lockEnd();
         defer self.unlockEnd();
-        return self.postSessionMessageLocked(ctx, run, drop, true);
+        return self.postSessionMessageLocked(ctx, run, drop, ready);
     }
 
     /// `postSessionMessage` for a client's input: it does not wait for what the page's own scheduler has raised (`EventLoop.scheduled`),
@@ -639,7 +640,7 @@ pub const BrowserHost = struct {
 
     /// `postSessionMessage` with `pause` stable: on the Browser's thread, or
     /// under `end_lock`.
-    fn postSessionMessageLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, beside_dialogs: bool) bool {
+    fn postSessionMessageLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, beside_dialogs: ?runtime.BrowserPause.Ready) bool {
         const pause = self.pause orelse return self.post(ctx, run, drop);
         const sink = self.sink orelse {
             drop(ctx);
@@ -651,11 +652,14 @@ pub const BrowserHost = struct {
         };
         command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
         const message: runtime.task_sink.CrossThreadTask = .{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal };
-        if (!(if (beside_dialogs) pause.postMessageBesideDialogs(message) else pause.postMessage(message))) return false;
+        if (beside_dialogs) |ready| {
+            command.ready = ready;
+            if (!pause.postMessageBesideDialogs(message, PostedCommand.isReady)) return false;
+        } else if (!pause.postMessage(message)) return false;
         // The loop's turn for it: runs the oldest queued session message,
         // unless the nested loop of a pause already ran it.
         _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
-        if (beside_dialogs) self.beside.posted();
+        if (beside_dialogs != null) self.beside.posted();
         return true;
     }
 
@@ -1764,6 +1768,17 @@ pub const BrowserHost = struct {
         ctx: ?*anyopaque,
         run: *const fn (ctx: ?*anyopaque, b: *Browser) void,
         drop: *const fn (ctx: ?*anyopaque) void,
+        /// Of one that goes beside dialogs: whether it may (runtime.BrowserPause.Ready).
+        ready: runtime.BrowserPause.Ready = always,
+
+        fn always(_: ?*anyopaque) bool {
+            return true;
+        }
+
+        fn isReady(data: ?*anyopaque) bool {
+            const self: *const PostedCommand = @ptrCast(@alignCast(data.?));
+            return self.ready(self.ctx);
+        }
 
         fn runTask(data: ?*anyopaque) void {
             const self: *PostedCommand = @ptrCast(@alignCast(data.?));

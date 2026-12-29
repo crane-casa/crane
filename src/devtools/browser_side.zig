@@ -1029,7 +1029,14 @@ pub const MessageTask = struct {
     pub fn postBesideDialogs(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .beside_dialogs, raw);
         const task = try make(side, session, raw);
-        if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop)) return error.BrowserGone;
+        if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, isAttached)) return error.BrowserGone;
+    }
+
+    /// The Browser's thread: whether the session's attach, which waits as any other, was before it. (It went before that where the page
+    /// stood as its client came, and nobody answered it.)
+    fn isAttached(context: ?*anyopaque) bool {
+        const task: *const MessageTask = @ptrCast(@alignCast(context.?));
+        return task.session.attached;
     }
 
     /// `post` for the client's input (host_bridge.postSessionMessageOfInput).
@@ -1257,7 +1264,7 @@ pub const DialogLeftTask = struct {
         if (side.remote) |remote| return remote.tell(.{ .dialog_left = tab }) catch {};
         const task = side.allocator.create(DialogLeftTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
-        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop);
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {

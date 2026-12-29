@@ -681,8 +681,8 @@ pub const WorkerRelay = struct {
 
     /// `postToWorker` for one that goes beside the worker's script, where
     /// that runs on and on (held_commands.goesBesideScripts).
-    pub fn postBesideScripts(self: *WorkerRelay, task: runtime.CrossThreadTask) bool {
-        return self.messages.postMessageBesideDialogs(task) and self.turn(true);
+    pub fn postBesideScripts(self: *WorkerRelay, task: runtime.CrossThreadTask, ready: runtime.BrowserPause.Ready) bool {
+        return self.messages.postMessageBesideDialogs(task, ready) and self.turn(true);
     }
 
     fn turn(self: *WorkerRelay, beside: bool) bool {

@@ -236,7 +236,13 @@ pub const MessageTask = struct {
         };
         task.* = .{ .session = session.retain(), .raw = copy };
         const its: runtime.CrossThreadTask = .{ .run = run, .drop = drop, .data = task, .source = .internal };
-        return if (order == .beside_scripts) session.relay.postBesideScripts(its) else session.relay.postToWorker(its);
+        return if (order == .beside_scripts) session.relay.postBesideScripts(its, isAttached) else session.relay.postToWorker(its);
+    }
+
+    /// The worker's thread: whether the session's attach was before it.
+    fn isAttached(data: ?*anyopaque) bool {
+        const task: *const MessageTask = @ptrCast(@alignCast(data.?));
+        return task.session.attached;
     }
 
     fn run(data: ?*anyopaque) void {

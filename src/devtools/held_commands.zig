@@ -164,6 +164,8 @@ const beside_dialogs = setOf(&.{
     "Security.disable",
     "Security.enable",
     "Security.setIgnoreCertificateErrors",
+    "Storage.getStorageKey",
+    "Storage.getStorageKeyForFrame",
     "WebAuthn.addCredential",
     "WebAuthn.addVirtualAuthenticator",
     "WebAuthn.clearCredentials",

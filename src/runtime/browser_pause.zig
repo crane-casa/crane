@@ -109,14 +109,24 @@ pub const BrowserPause = struct {
 
     /// `postMessage` for one that a dialog does not hold up: it runs no
     /// script and changes nothing of the page. While a dialog is open it goes
-    /// before the messages that wait.
-    pub fn postMessageBesideDialogs(self: *BrowserPause, task: CrossThreadTask) bool {
-        return self.queue(.{ .task = task, .beside_dialogs = true });
+    /// before the messages that wait, once `ready(task.data)`, asked on the
+    /// Browser's thread: a session's command does not go before the attach of
+    /// the session, which waits. `ready` takes no lock and posts nothing.
+    pub fn postMessageBesideDialogs(self: *BrowserPause, task: CrossThreadTask, ready: Ready) bool {
+        return self.queue(.{ .task = task, .beside_dialogs = ready });
     }
+
+    pub const Ready = *const fn (data: ?*anyopaque) bool;
 
     const Message = struct {
         task: CrossThreadTask,
-        beside_dialogs: bool = false,
+        /// Null: it waits for the dialog.
+        beside_dialogs: ?Ready = null,
+
+        fn goesBeside(self: Message) bool {
+            const ready = self.beside_dialogs orelse return false;
+            return ready(self.task.data);
+        }
     };
 
     fn queue(self: *BrowserPause, message: Message) bool {
@@ -144,15 +154,15 @@ pub const BrowserPause = struct {
     pub fn takeMessageBesideDialogs(self: *BrowserPause) ?CrossThreadTask {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        for (self.messages.items, 0..) |message, i| if (message.beside_dialogs) return self.messages.orderedRemove(i).task;
+        for (self.messages.items, 0..) |message, i| if (message.goesBeside()) return self.messages.orderedRemove(i).task;
         return null;
     }
 
-    /// Whether there is one of those.
+    /// The Browser's thread: whether there is one of those.
     pub fn hasMessageBesideDialogs(self: *BrowserPause) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        for (self.messages.items) |message| if (message.beside_dialogs) return true;
+        for (self.messages.items) |message| if (message.goesBeside()) return true;
         return false;
     }
 
@@ -472,6 +482,10 @@ test "a dialog pause leaves session messages queued; a debugger pause runs them 
         fn drop(data: ?*anyopaque) void {
             _ = data;
         }
+        fn ready(data: ?*anyopaque) bool {
+            const entry: *Entry = @ptrCast(@alignCast(data.?));
+            return entry.ready;
+        }
         fn quit(context: *anyopaque) bool {
             const self: *@This() = @ptrCast(@alignCast(context));
             return self.ran.items.len >= self.quit_after;
@@ -481,7 +495,7 @@ test "a dialog pause leaves session messages queued; a debugger pause runs them 
             return flag.*;
         }
         // Inside Entry, @This() is Entry: the log is the enclosing Log.
-        const Entry = struct { log: *Self, tag: u8 };
+        const Entry = struct { log: *Self, tag: u8, ready: bool = true };
     };
     var log: Log = .{ .quit_after = 2 };
     defer log.ran.deinit(testing.allocator);
@@ -500,11 +514,20 @@ test "a dialog pause leaves session messages queued; a debugger pause runs them 
     // A dialog's runs what asks nothing of the page, and leaves the rest where it is.
     var c: Log.Entry = .{ .log = &log, .tag = 'c' };
     try testing.expect(pause.postMessage(.{ .run = Log.run, .drop = Log.drop, .data = &a, .source = .internal }));
-    try testing.expect(pause.postMessageBesideDialogs(.{ .run = Log.run, .drop = Log.drop, .data = &c, .source = .internal }));
+    try testing.expect(pause.postMessageBesideDialogs(.{ .run = Log.run, .drop = Log.drop, .data = &c, .source = .internal }, Log.ready));
     log.quit_after = 3;
     pause.pauseUntil(.{ .context = &log, .met = Log.quit }, .dialog);
     try testing.expectEqualStrings("abc", log.ran.items);
     log.quit_after = 4;
     pause.pauseUntil(.{ .context = &log, .met = Log.quit }, .debugger);
     try testing.expectEqualStrings("abca", log.ran.items);
+    // One that is not ready waits in its place, for what it needs is before it.
+    c.ready = false;
+    try testing.expect(pause.postMessage(.{ .run = Log.run, .drop = Log.drop, .data = &a, .source = .internal }));
+    try testing.expect(pause.postMessageBesideDialogs(.{ .run = Log.run, .drop = Log.drop, .data = &c, .source = .internal }, Log.ready));
+    try testing.expect(!pause.hasMessageBesideDialogs());
+    try testing.expectEqual(null, pause.takeMessageBesideDialogs());
+    log.quit_after = 6;
+    pause.pauseUntil(.{ .context = &log, .met = Log.quit }, .debugger);
+    try testing.expectEqualStrings("abcaac", log.ran.items);
 }
