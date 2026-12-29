@@ -20,4 +20,15 @@ git -C <lane worktree> update-index --cacheinfo 160000,$C,tests/wpt   # the gitl
 ```
 Only new objects reach the shared object store.
 
-**Takeaway**: **Never `git worktree add` from a submodule's checkout: its core.worktree points the new worktree back at the gitdir. Commit to the fork with `GIT_INDEX_FILE` + `commit-tree`, and bump the gitlink with `update-index --cacheinfo 160000`.**
+**Status 2026-12-28**: It happened again (GitHub #2028): the worktree was added without reading this, and a sparse checkout in it wrote two files into the git directory. Plumbing stays the way for a commit whose text is ready. Where a test has to be edited and run for a while and a work tree is wanted, the worktree gets its own `core.worktree` BEFORE anything is checked out in it:
+```bash
+G=<main checkout>/.git/modules/tests/wpt; W=<absolute path of the worktree>
+git -C tests/wpt worktree add --no-checkout -b lane/<lane> $W <gitlink commit>
+git config -f $G/worktrees/$(basename $W)/config.worktree core.worktree $W
+git -C $W rev-parse --show-toplevel        # has to say $W, not .../.git/modules/tests/wpt
+git -C $W sparse-checkout set --no-cone '/crane/<file>'
+git -C $W reset --hard
+```
+Tried in this order, it leaves every file of the git directory as it was. At the end: `git -C tests/wpt worktree remove --force $W`.
+
+**Takeaway**: **Never check anything out in a worktree of a submodule that has no core.worktree of its own: the shared one points it back at the gitdir. Commit to the fork with `GIT_INDEX_FILE` + `commit-tree`, and bump the gitlink with `update-index --cacheinfo 160000`.**

@@ -1463,6 +1463,8 @@ pub const NetworkThread = struct {
     incoming_attendants: std.ArrayListUnmanaged(Attendant) = .empty,
     attendants: std.ArrayListUnmanaged(Attendant) = .empty,
     waits: Waits,
+    /// The thread's (`atTurnEnd`).
+    turn_ends: std.ArrayListUnmanaged(TurnEnd) = .empty,
     /// An agent asked whether a request has left (NetworkScheduler.
     /// requestHasLeft): each turn looks from then on.
     tells_sent: std.atomic.Value(bool) = .init(false),
@@ -1530,6 +1532,25 @@ pub const NetworkThread = struct {
         }
     };
 
+    /// What is done once the thread has gone through all that came: what it told a page's process
+    /// goes there then, in one (`NetworkRelay`).
+    pub const TurnEnd = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) void,
+    };
+
+    /// `end` runs, once, before the thread sleeps. Called by who hears its news (`Port.Taker`,
+    /// `Attendant`), on this thread alone. False: no memory, and it does not.
+    pub fn atTurnEnd(self: *NetworkThread, end: TurnEnd) bool {
+        self.turn_ends.append(self.allocator, end) catch return false;
+        return true;
+    }
+
+    fn endTurn(self: *NetworkThread) void {
+        for (self.turn_ends.items) |end| end.run(end.context);
+        self.turn_ends.clearRetainingCapacity();
+    }
+
     /// `attendant` is this thread's from here on. Any thread.
     pub fn attendTo(self: *NetworkThread, attendant: Attendant) Allocator.Error!void {
         lock(&self.mutex);
@@ -1594,6 +1615,7 @@ pub const NetworkThread = struct {
             list.deinit(self.allocator);
         }
         self.waits.list.deinit(self.allocator);
+        self.turn_ends.deinit(self.allocator);
         self.session_race.deinit();
         self.multi.destroy();
         self.allocator.destroy(self);
@@ -1658,6 +1680,7 @@ pub const NetworkThread = struct {
                 // A slot that came free this round went to a waiter: start it
                 // in this same turn, not after the next wait.
                 if (self.publishAll()) again = true;
+                self.endTurn();
             }
             if (self.tells_sent.load(.acquire)) self.noteSent();
             if (self.options.tidier) |tidier| {
@@ -1665,14 +1688,17 @@ pub const NetworkThread = struct {
                 if (now >= tidier.due_ns.load(.acquire)) tidier.tidy(tidier.context, now);
             }
             var wait = self.waitMs(nowNs());
-            if (self.attendants.items.len != 0) {
+            const has_attendants = self.attendants.items.len != 0;
+            if (has_attendants) {
                 @branchHint(.unlikely);
                 const look_at = self.askAttendants();
                 const ms = (look_at -| nowNs()) / std.time.ns_per_ms;
                 wait = @min(wait, std.math.cast(c_int, ms) orelse idle_wait_ms);
-                self.multi.pollWith(self.waits.list.items, wait);
-            } else self.multi.poll(wait);
+            }
+            self.endTurn();
+            if (has_attendants) self.multi.pollWith(self.waits.list.items, wait) else self.multi.poll(wait);
         }
+        self.endTurn();
         // The Browser's end: what is still driven is dropped, with no news.
         for (self.driving.items) |ex| self.drop(ex);
         self.driving.clearRetainingCapacity();

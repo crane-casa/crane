@@ -552,7 +552,7 @@ pub const RelayedSocket = struct {
             defer unlock(&self.mutex);
             self.under_way += bytes.len + chunk_cost;
         }
-        self.relay.saySocket(.{ .chunk = .{ .id = self.id, .kind = chunk.kind, .bytes = bytes, .bytes_left = chunk.bytes_left, .more_fragments = chunk.more_fragments } });
+        self.relay.saySocketSoon(.{ .chunk = .{ .id = self.id, .kind = chunk.kind, .bytes = bytes, .bytes_left = chunk.bytes_left, .more_fragments = chunk.more_fragments } });
         return true;
     }
 };
