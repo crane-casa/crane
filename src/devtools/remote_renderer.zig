@@ -333,7 +333,7 @@ pub const RemoteRenderer = struct {
     /// Its workers that have not ended, by its own numbers for them, each a reference. The
     /// channel's thread's.
     workers: std.AutoArrayHashMapUnmanaged(u64, *WorkerRelay) = .empty,
-    markers: std.AutoArrayHashMapUnmanaged(u64, *std.atomic.Value(bool)) = .empty,
+    markers: std.AutoArrayHashMapUnmanaged(u64, *messages.Passed) = .empty,
     /// All that its process was told, until it says something: no page has run in one that goes without
     /// a word - it was ended as it waited ready, or it could not start - so another one is told the
     /// same (`takeOver`). Under `lines_lock`; null: it is not kept, or no more. Each OWNED.
@@ -914,7 +914,7 @@ pub const RemoteRenderer = struct {
 
     /// A number for the page's process to say (`ToBrowser.passed`): `passed` is set
     /// then, or never. BORROWED until `forgetMarker`.
-    pub fn newMarker(self: *RemoteRenderer, passed: *std.atomic.Value(bool)) Allocator.Error!u64 {
+    pub fn newMarker(self: *RemoteRenderer, passed: *messages.Passed) Allocator.Error!u64 {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         self.last_line += 1;
@@ -922,11 +922,11 @@ pub const RemoteRenderer = struct {
         return self.last_line;
     }
 
-    /// A marker goes to the page's thread, ahead of what its page has queued: it says its
+    /// A marker about `tab` goes to the page's thread, ahead of what its page has queued: it says its
     /// number when it comes to it.
-    pub fn mark(self: *RemoteRenderer, passed: *std.atomic.Value(bool)) error{ OutOfMemory, BrowserGone }!u64 {
+    pub fn mark(self: *RemoteRenderer, tab: TabId, passed: *messages.Passed) error{ OutOfMemory, BrowserGone }!u64 {
         const number = try self.newMarker(passed);
-        self.tell(.{ .marker = number }) catch |err| {
+        self.tell(.{ .marker = .{ .number = number, .tab = tab } }) catch |err| {
             self.forgetMarker(number);
             return err;
         };
@@ -951,11 +951,11 @@ pub const RemoteRenderer = struct {
         defer arena_state.deinit();
         switch (try ipc.wire.decode(message_.bytes, arena_state.allocator(), messages.ToBrowser)) {
             .said => |said| try self.pass(said.line, said.message),
-            .passed => |number| {
+            .passed => |at| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
                 // Its watch may be over.
-                if (self.markers.fetchSwapRemove(number)) |marker| marker.value.store(true, .release);
+                if (self.markers.fetchSwapRemove(at.number)) |marker| marker.value.say(at.shown);
             },
             .tab_made => |e| {
                 {
