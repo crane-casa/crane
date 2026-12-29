@@ -4,8 +4,9 @@
 //!
 //! The compiler says everything or nothing: it has no word for this, as clang has
 //! (`-gline-tables-only`). LLVM can take the rest out of a file (llvm/lib/IR/DebugInfo.cpp
-//! `stripNonLineTableDebugInfo`), once it holds all of it in memory. This does the same to
-//! the file, before LLVM gets it.
+//! `stripNonLineTableDebugInfo`; LLVM 22.1.8, commit ca7933e47d3a, Apache-2.0 with LLVM
+//! Exceptions, THIRD_PARTY_NOTICES.md), once it holds all of it in memory. This does the
+//! same to the file, before LLVM gets it.
 //!
 //! What becomes another one:
 //!

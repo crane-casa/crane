@@ -74,6 +74,8 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once, 
 | `zig build crane-release -Dstrip-programs` | 9.8 GB | 8.9 GB | 12.0 GB |
 | `zig build crane-release` | 11.5 GB | 11.1 GB | 13.7 GB |
 
+The nightly makes its program for arm64 Linux on an x86_64 host, and that build holds 11.5 GB too.
+
 `-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). The aim for a release with its debug information is 12 GB ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8). On macOS it still needs one more step, and on Linux it is close to that: a release holds more as Crane grows.
 
 On macOS a release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of profiles that fit 97 % of the counts and more; with one that fitted 78 % a build held half as much again. On Linux half of it is LLVM's first optimization, which has no counts.
