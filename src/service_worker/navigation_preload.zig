@@ -127,7 +127,7 @@ const PreloadCall = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *PreloadCall = @ptrCast(@alignCast(context));
-        return self.realm.engine_ctx != null;
+        return self.realm.hasEngine();
     }
 
     /// The worker's realm ended with the preload in flight: nothing is left
@@ -163,7 +163,7 @@ const PreloadCall = struct {
 
     fn settle(context: ?*anyopaque) void {
         const self: *PreloadCall = @ptrCast(@alignCast(context.?));
-        if (self.realm.engine_ctx != null) engine.runTaskInRealm(self.realm, settleSteps, self) catch {};
+        if (self.realm.hasEngine()) engine.runTaskInRealm(self.realm, settleSteps, self) catch {};
         self.taskDone();
     }
 

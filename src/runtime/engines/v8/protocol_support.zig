@@ -120,7 +120,7 @@ pub fn relevantWrapperIn(isolate: *ffi.Isolate, instance: *engine.Instance, worl
             if (cache.get(instance)) |wrapper| return ffi.v8_Global_Clone(@ptrCast(wrapper)) orelse error.OperationFailed;
         }
     }
-    const home: ?Entered = if (relevant.engine_ctx != null) blk: {
+    const home: ?Entered = if (relevant.engineContext() != null) blk: {
         if (realm_entry.agentOf(relevant) != isolate) return error.OperationFailed;
         break :blk realm_entry.enter(relevant) catch null;
     } else null;
@@ -425,7 +425,7 @@ pub const InAgent = struct {
     entered_isolate: bool,
 
     pub fn of(realm: engine.Context) ?InAgent {
-        if (realm.engine_ctx == null) return null;
+        if (realm.engineContext() == null) return null;
         const isolate = realm_entry.agentOf(realm) orelse return null;
         const entered_isolate = ffi.v8_Isolate_GetCurrent() != isolate;
         if (entered_isolate) ffi.v8_Isolate_Enter(isolate);

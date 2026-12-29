@@ -1487,7 +1487,7 @@ pub fn createPromiseResolvedWithDictionary(realm: Context, shape: *const engine.
 }
 
 fn contextOf(realm: Context) ?*ffi.Context {
-    return @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    return @ptrCast(@alignCast(realm.engineContext() orelse return null));
 }
 
 pub fn createResolvedPromise(realm: Context, value: JSValue) Error!Owned {
@@ -1756,7 +1756,7 @@ pub fn hasWrapper(instance: *Instance) bool {
 /// A wrapper in `instance`'s own realm's cache - a node's, in its own slot
 /// (node_wrappers).
 fn hasOwnRealmWrapper(instance: *Instance) bool {
-    const cache = instance.ctx.getV8WrapperCacheStorage() orelse return false;
+    const cache = instance.ctx.getV8WrapperCacheStorage() orelse return @import("waiting_realm.zig").keeps(instance);
     if (instance.vtable.counted != null) return @import("node_wrappers.zig").hasWrapper(instance);
     return v8_engine.v8GetWrapperForInstance(cache, cache, instance) != null;
 }
@@ -2111,6 +2111,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // The constructs that the current agent's realms have built so far
         // (isolate_templates.countConstruct).
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
+        // The contexts that its Window realms have got: a realm that waits for
+        // its own has none (waiting_realm.zig).
+        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.windowContextsMadeOfCurrent()) },
         // The members that were put on its objects by a call each, a new
         // realm's global among them (v8_Debug_MembersDefined).
         .{ .name = "members_defined", .value = @intCast(ffi.v8_Debug_MembersDefined(ffi.v8_Isolate_GetCurrent())) },

@@ -41,7 +41,7 @@ const html_core = @import("html_core");
 pub const Implementation = struct {
     /// Bind `window` to `global` (the engine's handle, BORROWED until the
     /// realm ends).
-    bind: *const fn (window: *runtime.Instance, global: *anyopaque) void,
+    bind: *const fn (window: *runtime.Instance, global: ?*anyopaque) void,
     /// Set the Window's associated document during document initialization.
     set_document: *const fn (window: *runtime.Instance, document: *runtime.Instance) void,
     /// The global `window` is bound to, or null when it has none (not bound
@@ -157,8 +157,9 @@ pub fn installHistory(history_steps: HistorySteps) void {
     hooks.installField("history", history_steps);
 }
 
-/// Bind `window` to the global object the engine made for its realm.
-pub fn bind(window: *runtime.Instance, global: *anyopaque) void {
+/// Bind `window` to the global object the engine made for its realm, or, with
+/// null, to none any more: a realm that could not be made after all.
+pub fn bind(window: *runtime.Instance, global: ?*anyopaque) void {
     const impl = hooks.read().window orelse return;
     impl.bind(window, global);
 }

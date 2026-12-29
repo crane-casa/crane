@@ -1848,8 +1848,7 @@ pub const Browser = struct {
     /// document) has no entry, and one fetched from no network a status of 0.
     pub fn traversableStatus(self: *Browser, id: u64) u16 {
         const window = self.traversableWindow(id) orelse return 0;
-        const entry = @import("dom").performance_timeline.navigationEntryOf(window.ctx) orelse return 0;
-        return interfaces.PerformanceResourceTiming.get_responseStatus(entry) catch 0;
+        return @import("dom").performance_timeline.navigationStatusOf(window.ctx);
     }
 
     /// HTML "navigate" traversable `id` to `url` as the browser's UI does -
