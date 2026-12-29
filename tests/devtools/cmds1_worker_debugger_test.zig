@@ -33,22 +33,24 @@ const pages = [_]events.Page{
     .{ "/worker.js", steps, js },
 };
 
-const Kind = struct { type: []const u8, begins: []const u8 };
+const Kind = struct { type: []const u8, begins: [2][]const u8 };
 const kinds = [_]Kind{
-    .{ .type = "worker", .begins = "w = new Worker('/worker.js'), 1" },
-    .{ .type = "shared_worker", .begins = "w = new SharedWorker('/worker.js'), 1" },
-    .{ .type = "service_worker", .begins = "navigator.serviceWorker.register('/worker.js').then(() => 1)" },
+    .{ .type = "worker", .begins = .{ "w = new Worker('", "'), 1" } },
+    .{ .type = "shared_worker", .begins = .{ "w = new SharedWorker('", "'), 1" } },
+    .{ .type = "service_worker", .begins = .{ "navigator.serviceWorker.register('", "').then(() => 1)" } },
 };
 
 /// The session of a worker of `kind` that `page` makes, whose script has run.
 fn workerOf(page: Tab, kind: Kind) !Tab {
     const from = page.fx.rec.log.items.len;
-    try page.run(kind.begins);
+    const url = try page.format("{s}/worker.js?{d}", .{ page.fx.origin, from });
+    try page.run(try page.format("{s}{s}{s}", .{ kind.begins[0], url, kind.begins[1] }));
     const waiting: @import("give_up").Deadline = .default();
-    const target = while (waiting.on(kind.type)) {
+    const target = search: while (waiting.on(kind.type)) {
         const listed = try Tab.browser(page.fx).ok("Target.getTargets", .{ .filter = &[_]struct { type: []const u8 }{.{ .type = kind.type }} });
-        const infos = cdp.at(listed, "targetInfos").?.array.items;
-        if (infos.len != 0) break cdp.stringAt(infos[infos.len - 1], "targetId").?;
+        for (cdp.at(listed, "targetInfos").?.array.items) |info| {
+            if (std.mem.eql(u8, cdp.stringAt(info, "url").?, url)) break :search cdp.stringAt(info, "targetId").?;
+        }
     } else return error.NoWorker;
     const worker = try (Tab{ .fx = page.fx, .target = target }).another();
     _ = try worker.hears("Inspector.workerScriptLoaded", from, &.{});
@@ -77,12 +79,13 @@ test "a client sets a breakpoint in a worker, looks at what stands there and let
 }
 
 fn breaks(page: Tab, worker: Tab) !void {
-    var from: usize = 0;
-    const parsed = worker.fx.rec.at(try worker.hears("Debugger.scriptParsed", from, &.{.{ .path = "params.url", .equals = try worker.format("{s}/worker.js", .{worker.fx.origin}) }}));
+    // The first that it is told of: it has no other.
+    const parsed = worker.fx.rec.at(try worker.hears("Debugger.scriptParsed", 0, &.{}));
+    errdefer std.debug.print("{f}\n", .{std.json.fmt(parsed, .{})});
     const source = try worker.ok("Debugger.getScriptSource", .{ .scriptId = cdp.stringAt(parsed, "params.scriptId").? });
     try testing.expectEqualStrings(steps, cdp.stringAt(source, "scriptSource").?);
-    const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js$", .lineNumber = 3 });
-    from = worker.fx.rec.log.items.len;
+    const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js", .lineNumber = 3 });
+    var from = worker.fx.rec.log.items.len;
     const stepped = try worker.tell("Runtime.evaluate", .{ .expression = "String(step(1))" });
     const paused = worker.fx.rec.at(try worker.hears("Debugger.paused", from, &.{}));
     const frame = cdp.at(paused, "params.callFrames").?.array.items[0];
@@ -118,7 +121,7 @@ fn ends(_: Tab, worker: Tab) !void {
         _ = try worker.ok("Debugger.resume", .{});
         // At a line of it, while it runs.
         from = worker.fx.rec.log.items.len;
-        const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js$", .lineNumber = 8 });
+        const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js", .lineNumber = 8 });
         _ = try worker.hears("Debugger.paused", from, &.{});
         _ = try worker.ok("Debugger.removeBreakpoint", .{ .breakpointId = cdp.stringAt(set, "breakpointId").? });
         _ = try worker.ok("Debugger.resume", .{});

@@ -522,7 +522,7 @@ pub const WorkerRelay = struct {
     /// Somebody has ended the worker, and its thread with it: a pause of it is over.
     terminated: std.atomic.Value(bool) = .init(false),
     /// Stops the worker's script for a client, and nothing after it (`endScript`; GitHub #2210).
-    script_abort: ScriptAbort = .{ .microtask_wait_ns = 0 },
+    script_abort: ScriptAbort = .{ .of_pages = false },
     /// `script_abort.publish`: a request is over with the worker's next task (`ScriptAbort.settleTask`), and none is counted.
     tasks: u64 = 0,
     /// What goes beside the worker's script. Set as its realm is there, with its link.

@@ -2060,8 +2060,9 @@ pub const ScriptAbort = struct {
     /// synchronous XMLHttpRequest's answer. No interrupt reaches the thread
     /// there, so each request and the kill wake it (GitHub #1820).
     blocking: BlockingWait = .{},
-    /// `microtask_bound_ns`, for an agent whose microtasks may be another tab's. A worker's are its own, and one that is asked for ends at once.
-    microtask_wait_ns: i64 = microtask_bound_ns,
+    /// Whether the agent's scripts are pages'. A worker's is asked for as `any_tab`: it is of no page, and its microtasks are nobody else's, so that
+    /// none of them is waited for.
+    of_pages: bool = true,
 
     /// Whichever tab's script runs.
     pub const any_tab: u64 = 0;
@@ -2080,6 +2081,10 @@ pub const ScriptAbort = struct {
         /// Nothing: none of the asked tabs runs script now.
         none,
     };
+
+    fn microtaskWaitNs(self: *const ScriptAbort) i64 {
+        return if (self.of_pages) microtask_bound_ns else 0;
+    }
 
     fn acquire(self: *ScriptAbort) void {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
@@ -2233,7 +2238,7 @@ pub const ScriptAbort = struct {
         if (self.count == 0) return .none;
         // In a checkpoint, another tab's microtask too: the asked tab's may
         // follow in it, before the thread is between tasks again.
-        if (in_microtask and (asked_since == null or now_ns - asked_since.? < self.microtask_wait_ns)) return .wait;
+        if (in_microtask and (asked_since == null or now_ns - asked_since.? < self.microtaskWaitNs())) return .wait;
         if (asked_since == null) return .none;
         for (0..self.count) |asked| if (self.isFor(asked, page)) {
             self.served[asked] = task;
@@ -2371,7 +2376,7 @@ pub const ScriptAbort = struct {
         };
         if (!engine.hasRunningScript(agent)) return false;
         const entry = engine.entryRealm();
-        const page: Page = if (entry) |realm| Browser.pageOfRealm(realm) else null;
+        const page: Page = if (!self.of_pages) null else if (entry) |realm| Browser.pageOfRealm(realm) else null;
         const in_microtask = engine.interruptedInMicrotask(agent);
         self.acquire();
         defer self.release();
@@ -2381,7 +2386,7 @@ pub const ScriptAbort = struct {
         for (0..self.count) |i| {
             if (!self.isFor(i, page)) continue;
             if (self.served[i]) |met| if (met != task or !in_microtask) continue;
-            if (!in_microtask or now_ns - self.since[i] >= self.microtask_wait_ns) return true;
+            if (!in_microtask or now_ns - self.since[i] >= self.microtaskWaitNs()) return true;
         }
         return false;
     }
@@ -2401,7 +2406,7 @@ pub const ScriptAbort = struct {
         if (!engine.hasRunningScript(agent)) return;
         // Whose script this is - read before the lock (the order above).
         const entry = engine.entryRealm();
-        const page: Page = if (entry) |realm| Browser.pageOfRealm(realm) else null;
+        const page: Page = if (!self.of_pages) null else if (entry) |realm| Browser.pageOfRealm(realm) else null;
         const in_microtask = engine.interruptedInMicrotask(agent);
         switch (self.decide(agent, page, in_microtask)) {
             .abort => engine.abortInterruptedScript(agent),
