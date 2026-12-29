@@ -53,6 +53,12 @@ fn run() !void {
     const heard = try page.evaluate("heard.join()");
     defer std.testing.allocator.free(heard);
     try std.testing.expectEqualStrings("focus abcd", heard);
+    // The caret that a document gets with its design mode is not a script's: the frame has the focus, and its events, when the page gives it
+    // (editing/crashtests/designMode-document-will-be-blurred-by-focus-event-listener.html waits for them).
+    try page.run("document.body.innerHTML = '<iframe></iframe>'; heard = []; f = frames[0]; f.document.body.innerHTML = '<div>abc</div>'; f.document.designMode = 'on'; f.onfocus = () => heard.push('focus ' + f.getSelection().rangeCount); f.focus()");
+    const frame = try page.evaluate("heard.join()");
+    defer std.testing.allocator.free(frame);
+    try std.testing.expectEqualStrings("focus 1", frame);
 }
 
 test "text that a script selects in an editable part of the page has the focus go there" {
