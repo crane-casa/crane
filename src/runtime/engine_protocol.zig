@@ -2736,8 +2736,7 @@ pub inline fn inspectorContextCreated(context: *const InspectorContext) Error!i6
 /// The name that a context will have which `agent`'s inspector does not know yet,
 /// for a host that tells its clients of a context before it is made
 /// (`InspectorContext.known_as`). No other context gets it, whether that one is ever
-/// made or not. The reserved ones that are made are registered in the order they were
-/// reserved, before any context that has none.
+/// made or not, and it is the context's from then on, whenever it is made.
 pub inline fn inspectorReserveContext(agent: *Agent) Error!InspectorContextName {
     comptime gate(.inspector_protocol, "inspectorReserveContext");
     return impl.inspectorReserveContext(agent);

@@ -59,6 +59,7 @@ const realm_entry = @import("realm_entry.zig");
 const inspector_json = @import("inspector_json.zig");
 const inspector_own_script = @import("inspector_own_script.zig");
 const inspector_breakpoints = @import("inspector_breakpoints.zig");
+const Numbers = @import("inspector_context_numbers.zig").Numbers;
 const Breakpoints = inspector_breakpoints.Breakpoints;
 
 const Context = engine.Context;
@@ -96,6 +97,8 @@ pub const Inspector = struct {
     /// The last one that is taken: V8's, or one that a host keeps for a context
     /// that is to come (`reserve`).
     last_taken: c_int = 0,
+    /// The contexts that V8 has another id for than the host's.
+    numbers: Numbers = .{},
     /// Whether V8 is told of a context that the host has told the sessions of
     /// already: they do not hear V8's executionContextCreated of it (`onSend`).
     is_known: bool = false,
@@ -137,6 +140,7 @@ pub const Inspector = struct {
         for (self.sessions.items) |session| session.endNative();
         while (self.realms.pop()) |registered| {
             unlinkRegistered(registered);
+            self.numbers.remove(registered.id);
             self.allocator.destroy(registered);
         }
         ffi.v8_Inspector_DetachContexts(self.native);
@@ -155,6 +159,7 @@ pub const Inspector = struct {
         self.realms.deinit(self.allocator);
         self.sessions.deinit(self.allocator);
         self.groups.deinit(self.allocator);
+        self.numbers.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -222,20 +227,23 @@ pub const Inspector = struct {
         const registered = try self.allocator.create(Registered);
         errdefer self.allocator.destroy(registered);
         try self.realms.ensureUnusedCapacity(self.allocator, 1);
-        // V8's next one, but for those that hosts have kept.
-        const its: c_int = if (info.known_as) |name| @intCast(name.id) else self.last_taken + 1;
-        if (its <= self.last_id) return error.OperationFailed;
+        try self.numbers.ensureRoom(self.allocator);
+        const id: c_int = if (info.known_as) |name| @intCast(name.id) else self.last_taken + 1;
+        // V8 gives the next one, and passes over those that others were promised. Where
+        // it is past this one, it has one here that nobody else has.
+        const native = if (id > self.last_id) id else self.last_taken + 1;
         self.is_known = info.known_as != null;
         defer self.is_known = false;
-        const id = ffi.v8_Inspector_ContextCreated(self.native, context, info.group, info.name.ptr, info.name.len, info.origin.ptr, info.origin.len, info.aux_data.ptr, info.aux_data.len, its - self.last_id - 1, if (info.known_as) |*name| &name.unique else null);
-        if (id == 0) return error.OperationFailed;
-        invariant.assert(id == its, @src());
-        self.last_id = id;
-        self.last_taken = @max(self.last_taken, id);
-        registered.* = .{ .inspector = self, .realm = realm, .id = id, .group = info.group, .is_default = info.is_default };
+        const got = ffi.v8_Inspector_ContextCreated(self.native, context, info.group, info.name.ptr, info.name.len, info.origin.ptr, info.origin.len, info.aux_data.ptr, info.aux_data.len, native - self.last_id - 1, if (info.known_as) |*name| &name.unique else null);
+        if (got == 0) return error.OperationFailed;
+        invariant.assert(got == native, @src());
+        self.last_id = native;
+        self.last_taken = @max(self.last_taken, native);
+        if (native != id) self.numbers.add(id, native);
+        registered.* = .{ .inspector = self, .realm = realm, .id = id, .native = native, .group = info.group, .is_default = info.is_default };
         if (list) |l| {
             l.add(&registered.node) catch {
-                ffi.v8_Inspector_ContextDestroyed(self.native, id);
+                self.contextGone(id, native);
                 return error.OperationFailed;
             };
             registered.cache = cacheOfList(l);
@@ -250,8 +258,15 @@ pub const Inspector = struct {
         unlinkRegistered(registered);
         self.remove(registered);
         const id = registered.id;
+        const native = registered.native;
         self.allocator.destroy(registered);
-        ffi.v8_Inspector_ContextDestroyed(self.native, id);
+        self.contextGone(id, native);
+    }
+
+    /// contextDestroyed, which says the context's id to the sessions once more.
+    fn contextGone(self: *Inspector, id: c_int, native: c_int) void {
+        ffi.v8_Inspector_ContextDestroyed(self.native, native);
+        self.numbers.remove(id);
     }
 
     fn remove(self: *Inspector, registered: *Registered) void {
@@ -272,6 +287,7 @@ pub const Inspector = struct {
             if (registered.group != group) continue;
             unlinkRegistered(registered);
             _ = self.realms.swapRemove(i);
+            self.numbers.remove(registered.id);
             self.allocator.destroy(registered);
         }
         ffi.v8_Inspector_ResetGroup(self.native, group);
@@ -327,7 +343,10 @@ pub fn mayBeRegistered(realm: Context) bool {
 const Registered = struct {
     inspector: *Inspector,
     realm: Context,
+    /// The host's.
     id: c_int,
+    /// V8's, the same but where `Inspector.numbers` says so.
+    native: c_int,
     group: c_int,
     is_default: bool,
     node: realm_finalizers.Node = .{ .drop = realmEnded },
@@ -348,8 +367,9 @@ const Registered = struct {
         const inspector = self.inspector;
         inspector.remove(self);
         const id = self.id;
+        const native = self.native;
         inspector.allocator.destroy(self);
-        ffi.v8_Inspector_ContextDestroyed(inspector.native, id);
+        inspector.contextGone(id, native);
     }
 };
 
@@ -411,6 +431,10 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
         return;
     };
     if (is_ended and std.mem.indexOf(u8, json.items, cut_off) != null) return;
+    session.inspector.numbers.toHost(allocator, &json) catch |err| {
+        log.err("a message of the inspector is lost: {t}", .{err});
+        return;
+    };
     if (session.inspector.is_known and std.mem.startsWith(u8, json.items, "{\"method\":\"Runtime.executionContextCreated\"")) return;
     const own = ffi.v8_KeptAnswers_ScriptId(session.inspector.isolate);
     if (own != 0) inspector_own_script.hide(&json, own);
@@ -613,10 +637,14 @@ pub fn inspectorDisconnect(opaque_session: *engine.InspectorSession) void {
 }
 
 /// engine.inspectorDispatch.
-pub fn inspectorDispatch(opaque_session: *engine.InspectorSession, message: []const u8) void {
+pub fn inspectorDispatch(opaque_session: *engine.InspectorSession, command: []const u8) void {
     const session = sessionOf(opaque_session);
-    if (message.len == 0) return;
+    if (command.len == 0) return;
     const native = session.native orelse return;
+    const allocator = session.inspector.allocator;
+    const translated = session.inspector.numbers.toV8(allocator, command) catch |err| return log.err("a command for the inspector is lost: {t}", .{err});
+    defer if (translated) |text| allocator.free(text);
+    const message = translated orelse command;
     // The client may go away inside its command: the debugger paused what it runs, and the pause's loop took the client's
     // detach (GitHub #890). `session` is freed then, and V8's goes when the command is over (v8_InspectorSession_Delete).
     const isolate = session.inspector.isolate;
@@ -959,11 +987,11 @@ pub fn inspectorStackTrace(agent: *engine.Agent, max_frames: u32, allocator: std
 // The console's REPL (protocol_repl.zig)
 // ============================================================================
 
-/// The context id and group the console evaluates `realm` in: the host's
+/// V8's context id and the group the console evaluates `realm` in: the host's
 /// registration when the realm has one, else the console's own group's,
 /// made now (named "crane-console", as before the fold).
 pub fn replContextOf(inspector: *Inspector, realm: Context) Error!struct { id: c_int, group: c_int } {
-    if (inspector.registeredOf(realm)) |registered| return .{ .id = registered.id, .group = registered.group };
-    const id = try inspector.register(.{ .realm = realm, .group = repl_group, .name = "crane-console" });
-    return .{ .id = id, .group = repl_group };
+    if (inspector.registeredOf(realm) == null) _ = try inspector.register(.{ .realm = realm, .group = repl_group, .name = "crane-console" });
+    const registered = inspector.registeredOf(realm) orelse return error.OperationFailed;
+    return .{ .id = registered.native, .group = registered.group };
 }
