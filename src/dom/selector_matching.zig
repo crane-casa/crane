@@ -3505,6 +3505,20 @@ pub const StyleMatcher = struct {
         return self.matcher.matchesComplex(.{ .node = node }, complex);
     }
 
+    /// Whether the subject compound of `complex` is `node`'s, for the pseudo-element `pseudo` of it: what a scoped rule is asked before its scopes are looked
+    /// for. The compound names no :scope.
+    pub fn matchesSubject(self: *StyleMatcher, node: *NodeBase, complex: *const ComplexSelector, pseudo: ?[]const u8) bool {
+        self.matcher.pseudo_target = pseudo;
+        defer self.matcher.pseudo_target = null;
+        return self.matcher.matchesCompound(.{ .node = node }, &complex.compound);
+    }
+
+    /// Whether `node` is the root of a scope with the <scope-start> `start`, an @scope rule's in no other.
+    pub fn isScopeStart(self: *StyleMatcher, node: *NodeBase, start: *const SelectorList) bool {
+        work_counts.add(.scope_starts);
+        return self.matcher.matchesList(.{ .node = node }, start);
+    }
+
     /// The combinators of `complex` from `node`, the element whose style is
     /// being resolved, its subject compound proven already - the bucket that
     /// gave the rule as a candidate (sheet.Cover; lane sel667, GitHub #667,
@@ -3620,6 +3634,7 @@ pub const StyleMatcher = struct {
             const is_document = candidate.node.node_type == DOCUMENT_NODE;
             const is_root = if (start) |list| blk: {
                 if (is_document) break :blk false;
+                work_counts.add(.scope_starts);
                 const outers = outer orelse break :blk self.matcher.matchesList(candidate, list);
                 for (outers) |o| {
                     // The candidate must be in that outer scope: an

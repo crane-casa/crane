@@ -71,6 +71,7 @@ const objects = @import("objects.zig");
 const text_sheets = @import("text_sheets.zig");
 const selector_matching = @import("../selector_matching.zig");
 const Generated = @import("element_style.zig").Generated;
+const ancestor_filter = @import("ancestor_filter.zig");
 
 /// The style engine that has a set of rules among its document's active sheets', and in
 /// how many of the document's trees: a sheet of a component library is in each
@@ -866,10 +867,13 @@ pub const RuleData = struct {
     /// every rule outside @scope, which matching checks first and nothing
     /// else.
     scope: ?u32 = null,
+    /// Where the root of that scope is, by the rule's own selector; `.above` only where the subject compound names no :scope of its own, so that it is asked
+    /// before any scope is looked for (engine.zig mayBeInScope).
+    scope_root: selector.nesting.RootPlace = .unknown,
     /// The ids, classes and type names its ancestor compounds require
     /// (ancestor_filter.Hashes): what the update walk's ancestor filter
     /// rejects it on before it is matched ([ruling load119-34]).
-    ancestor_hashes: @import("ancestor_filter.zig").Hashes = .{},
+    ancestor_hashes: ancestor_filter.Hashes = .{},
     /// What its bucket proves of its subject compound (`Cover`): 0 when
     /// the compound is matched in full.
     cover: u8 = 0,
@@ -1356,7 +1360,7 @@ pub const Contents = struct {
     /// as the index lives. The user agent's sheets, which every thread reads, are asked as they are made (ua_sheet.buildWith).
     pub fn readNames(self: *Contents) Allocator.Error!void {
         if (self.names_read) return;
-        self.names = try .of(self.allocator, self.rules.items);
+        self.names = try .of(self.allocator, self.rules.items, self.scopes.items);
         self.names_read = true;
     }
 
@@ -2151,6 +2155,15 @@ const Compiler = struct {
         self.position += 1;
         for (selectors.selectors) |*complex| {
             const spec = complex.calculateSpecificity();
+            var hashes: ancestor_filter.Hashes = .ofComplex(complex);
+            var root: selector.nesting.RootPlace = .unknown;
+            if (self.scope) |scope| {
+                root = selector.nesting.rootPlace(complex);
+                if (root == .above) {
+                    self.addRootNames(&hashes, complex, scope);
+                    if (selector.nesting.compoundContainsScope(&complex.compound)) root = .unknown;
+                }
+            }
             try self.contents.rules.append(a, .{
                 .complex = complex,
                 .specificity = .{ .a = spec.id, .b = spec.class, .c = spec.element },
@@ -2161,12 +2174,28 @@ const Compiler = struct {
                 .pseudo = styledPseudoElementOf(&complex.compound),
                 .starting = self.starting,
                 .scope = self.scope,
-                .ancestor_hashes = .ofComplex(complex),
+                .scope_root = root,
+                .ancestor_hashes = hashes,
                 .own_states = .of(&complex.compound),
             });
             if (self.starting) self.contents.starting_rules = true;
             if (!self.contents.names_style and namesStyleAttribute(complex)) self.contents.names_style = true;
         }
+    }
+
+    /// What the roots of the scope `index`, and of those around it, are named, which the elements of `complex` are below (`Hashes.addRootOf`).
+    fn addRootNames(self: *const Compiler, hashes: *ancestor_filter.Hashes, complex: *const selector.ComplexSelector, index: u32) void {
+        var marks = ancestor_filter.leavesMarks(complex);
+        var next: ?u32 = index;
+        while (next) |at| {
+            const scope = self.contents.scopes.items[at];
+            if (scope.start) |start| hashes.addRootOf(start);
+            for ([_]?*const selector.SelectorList{ scope.start, scope.end }) |list| if (list) |l| for (l.selectors) |*each| {
+                marks = marks or ancestor_filter.leavesMarks(each);
+            };
+            next = scope.parent;
+        }
+        hashes.leaves_marks = hashes.len != 0 and marks;
     }
 };
 
@@ -2513,7 +2542,8 @@ fn compoundKeys(compound: *const selector.CompoundSelector, depth: u8, out: *Key
 }
 
 /// What the selectors of a sheet's rules name, anywhere in them: all that they can tell of an element's attributes. A style walk leaves the
-/// rest out of the paths by which its elements share their matches (match_sharing.Mentions).
+/// rest out of the paths by which its elements share their matches (match_sharing.Mentions). And the IDs and classes that an @scope begins at: a rule in it is
+/// ruled out by the names above an element (`RuleData.ancestor_hashes`), and then it does not keep the element from sharing.
 pub const Names = struct {
     /// The attributes, by their local names in lower case - the selectors' own strings - each with the number of selectors that ask for its
     /// value; none ask but for whether an element has it where that is 0.
@@ -2523,7 +2553,7 @@ pub const Names = struct {
     /// Whether one asks for a language, which the `lang` attributes of an element and of those above it say.
     language: bool = false,
 
-    fn of(allocator: Allocator, rules: []const RuleData) Allocator.Error!Names {
+    fn of(allocator: Allocator, rules: []const RuleData, scopes: []const ScopeData) Allocator.Error!Names {
         var names: Names = .{};
         errdefer names.deinit(allocator);
         var counted: struct {
@@ -2540,6 +2570,7 @@ pub const Names = struct {
             }
         } = .{};
         for (rules) |*rule| _ = try eachNamed(rule.complex, &counted, @TypeOf(counted).take);
+        try eachNamedByRoots(scopes, &counted, @TypeOf(counted).take);
         names.ids = try .init(allocator, counted.ids);
         names.classes = try .init(allocator, counted.classes);
         const Reader = struct {
@@ -2562,7 +2593,25 @@ pub const Names = struct {
         };
         const reader: Reader = .{ .names = &names, .allocator = allocator };
         for (rules) |*rule| _ = try eachNamed(rule.complex, &reader, Reader.take);
+        try eachNamedByRoots(scopes, &reader, Reader.take);
         return names;
+    }
+
+    fn eachNamedByRoots(scopes: []const ScopeData, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!void {
+        const Roots = struct {
+            to: @TypeOf(context),
+
+            fn takeName(self: *const @This(), named: Named) Allocator.Error!bool {
+                return switch (named) {
+                    .id, .class => take(self.to, named),
+                    .attribute, .language => true,
+                };
+            }
+        };
+        const roots: Roots = .{ .to = context };
+        for (scopes) |*scope| if (scope.start) |start| for (start.selectors) |*complex| {
+            _ = try eachNamed(complex, &roots, Roots.takeName);
+        };
     }
 
     fn deinit(self: *Names, allocator: Allocator) void {

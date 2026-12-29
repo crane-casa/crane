@@ -160,29 +160,40 @@ const random_page =
     \\read(own); }
 ;
 
-fn asInACopy() !void {
+fn asInACopy(seed: u31, rounds: usize) !void {
     const a = std.testing.allocator;
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x20320);
-    // Four pages a run, each another one: with eight a busy machine did not get through in 300 s (GitHub #2202).
-    for (0..4) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..60) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("step();");
-            const said = try page.evaluate("holds()");
-            defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
-        }
+    errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+    const page = try helpers.Page.open();
+    defer page.close();
+    var number: [16]u8 = undefined;
+    const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer a.free(script);
+    try page.run(script);
+    for (0..rounds) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        try page.run("step();");
+        const said = try page.evaluate("holds()");
+        defer a.free(said);
+        try std.testing.expectEqualStrings("ok", said);
     }
 }
 
+fn randomPages() !void {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x20320);
+    // Four pages a run, each another one: with eight a busy machine did not get through in 300 s (GitHub #2202).
+    for (0..4) |_| try asInACopy(prng.random().int(u31) | 1, 60);
+}
+
+/// One where a `.d` in an `@scope (.a)` got the rules of a `.d` out of it, after 48 changes: nothing else in the page named the class `a` then (GitHub #2266; as a
+/// small page in sites2_scoped_rules_test.zig).
+fn scopeOfOne() !void {
+    try asInACopy(633594299, 50);
+}
+
 test "on random pages whose style elements are moved, copied and written to every style is the one that a copy of the page has" {
-    try helpers.onFreshThread(asInACopy);
+    try helpers.onFreshThread(randomPages);
+}
+
+test "the page on which an element in a scope had the rules of one that is out of it" {
+    try helpers.onFreshThread(scopeOfOne);
 }

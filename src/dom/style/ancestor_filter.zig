@@ -90,16 +90,34 @@ pub const Hashes = struct {
                 // ancestor of it necessarily carries its names.
                 .NextSibling, .SubsequentSibling => continue,
             }
-            for (pair.compound.simple_selectors) |*simple| switch (simple.*) {
-                .Id => |id| out.add(hashOf(.id, id.id)),
-                .Class => |class| out.add(hashOf(.class, class.class_name)),
-                .Type => |t| out.add(hashOf(.tag, t.lower_name)),
-                else => {},
-            };
+            out.addNamesOf(&pair.compound);
             if (out.len == capacity) break;
         }
         if (out.len != 0) out.leaves_marks = leavesMarks(complex);
         return out;
+    }
+
+    /// The names of the root of a scope that the element of a rule is below, whose <scope-start> is `start`, and those of what is around that root: each is on an
+    /// element above the rule's. None of a list, whose root has those of one of them (GitHub #2266).
+    pub fn addRootOf(self: *Hashes, start: *const selector.SelectorList) void {
+        if (start.selectors.len != 1) return;
+        const complex = &start.selectors[0];
+        if (complex.is_relative or !namesTreeAlone(&complex.compound)) return;
+        for (complex.combinators) |*pair| if (!namesTreeAlone(&pair.compound)) return;
+        self.addNamesOf(&complex.compound);
+        for (complex.combinators) |*pair| switch (pair.combinator) {
+            .Descendant, .Child => self.addNamesOf(&pair.compound),
+            .NextSibling, .SubsequentSibling => {},
+        };
+    }
+
+    fn addNamesOf(self: *Hashes, compound: *const selector.CompoundSelector) void {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Id => |id| self.add(hashOf(.id, id.id)),
+            .Class => |class| self.add(hashOf(.class, class.class_name)),
+            .Type => |t| self.add(hashOf(.tag, t.lower_name)),
+            else => {},
+        };
     }
 
     /// Whether `filter` rules the rule out: one of its hashes is on no
@@ -144,7 +162,7 @@ pub const NamesAbove = struct {
     }
 };
 
-fn leavesMarks(complex: *const selector.ComplexSelector) bool {
+pub fn leavesMarks(complex: *const selector.ComplexSelector) bool {
     for (complex.combinators) |*pair| switch (pair.combinator) {
         .NextSibling, .SubsequentSibling => return true,
         .Descendant, .Child => if (compoundLeavesMarks(&pair.compound)) return true,
@@ -168,10 +186,19 @@ fn compoundLeavesMarks(compound: *const selector.CompoundSelector) bool {
 /// tree.
 fn compoundAllowsFilter(compound: *const selector.CompoundSelector) bool {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
+        .PseudoClass => |pseudo| if (pseudo.kind == .Scope) return false,
+        else => {},
+    };
+    return namesTreeAlone(compound);
+}
+
+/// The same, where a :scope is one of the element's ancestors.
+fn namesTreeAlone(compound: *const selector.CompoundSelector) bool {
+    for (compound.simple_selectors) |*simple| switch (simple.*) {
         .Nesting => return false,
         .PseudoElement => |pseudo| if (pseudo.argument != null or pseudo.part_names.len != 0 or std.mem.eql(u8, pseudo.name, "slotted") or std.mem.eql(u8, pseudo.name, "part")) return false,
         .PseudoClass => |pseudo| switch (pseudo.kind) {
-            .Host, .Scope => return false,
+            .Host => return false,
             else => {},
         },
         else => {},
