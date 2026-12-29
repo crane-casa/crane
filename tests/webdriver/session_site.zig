@@ -87,7 +87,9 @@ pub const Client = struct {
         errdefer self.arena.deinit();
         self.sessions = .init(testing.allocator);
         errdefer self.sessions.deinit();
-        if (form == .processes) self.sessions.page_processes = .{};
+        if (comptime platform.capabilities.page_processes != .unsupported) if (form == .processes) {
+            self.sessions.page_processes = .{};
+        };
         try self.site.start(pages);
         errdefer self.site.stop();
         self.id = "";
