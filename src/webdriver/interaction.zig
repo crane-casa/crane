@@ -463,7 +463,7 @@ pub const ActionsRun = struct {
         // Step 7.7: "If element is not the active element run the focusing
         // steps for the element." Step 8, otherwise: "If element does not
         // currently have focus", the caret goes to the end of its value.
-        const was_focused = focus.currentlyFocusedArea(document) == element;
+        const was_focused = hasFocus(document, element);
         if (!was_focused) focus.focusingSteps(element, null, .other);
         if (!was_focused) moveCaretToEnd(element);
         if (takesAsWritten(element, self.text)) return null;
@@ -601,6 +601,15 @@ pub const ActionsRun = struct {
         return null;
     }
 };
+
+/// Whether `element` has the focus, or an editable part inside it has and with it the caret: text for the outer one goes where the caret
+/// stands, as a person's keys do. (Chrome 160 and Firefox 162 give the outer one the focus and type behind all that it has:
+/// docs/deviations.md.)
+fn hasFocus(document: *Instance, element: *Instance) bool {
+    const focused = focus.currentlyFocusedArea(document) orelse return false;
+    if (focused == element) return true;
+    return html.execcommand.isEditableTarget(element) and html.execcommand.isEditableTarget(focused) and (interfaces.Node.call_contains(element, focused) catch false);
+}
 
 /// Element Send Keys step 8: the caret at the end of the API value, for a
 /// control whose selection applies. The control shows it there, as after a key

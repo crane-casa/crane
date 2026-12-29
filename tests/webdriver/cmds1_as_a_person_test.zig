@@ -10,6 +10,7 @@ const Page = @import("session_site.zig").Page;
 const pages = [_]Page{
     .{ "/edit", "<!doctype html><title>edit</title><div id=plain contenteditable>Hello,</div><div id=rich contenteditable>Hel<span>lo</span>,</div>" ++
         "<div id=empty contenteditable></div><div id=low contenteditable style='margin-top: 200vh'>low</div><input id=file type=file multiple><input id=date type=date>", "" },
+    .{ "/inner", "<!doctype html><title>inner</title><div id=outer contenteditable>text <span contenteditable=false><span id=inner contenteditable>caption</span></span></div>", "" },
     .{ "/point", "<!doctype html><title>point</title><style>body { margin: 0 } div { position: absolute }</style>" ++
         "<div id=box style='left: 100px; top: 100px; width: 200px; height: 100px'></div><div id=out style='left: -200px; top: -100px; width: 100px; height: 50px'></div>" ++
         "<script>events = []; for (const t of ['pointermove', 'mousemove', 'dblclick', 'click', 'wheel']) addEventListener(t, e => events.push([t, e.clientX, e.clientY]))</script>", "" },
@@ -47,6 +48,24 @@ test "text goes behind what an editable part of the page has, and that is in vie
     _ = try client.run("plain.focus(); getSelection().collapse(plain.firstChild, 0)");
     try testing.expectEqualStrings("null", try types(&client, "plain", "x"));
     try client.expectRun("\"xHello, world!\"", "return plain.textContent.replace(/\\u00a0/g, ' ')");
+    // So it does where a script of the page has put it, by whatever method: the focus came with it.
+    _ = try client.run("document.activeElement.blur(); getSelection().setBaseAndExtent(low.firstChild, 3, low.firstChild, 3)");
+    try testing.expectEqualStrings("null", try types(&client, "low", "er"));
+    try client.expectRun("\"lower world!\"", "return low.textContent.replace(/\\u00a0/g, ' ')");
+}
+
+test "text goes to the caret where that is in an editable part inside the element that a client names" {
+    var client: Client = undefined;
+    try client.start(.threads, &pages);
+    defer client.stop();
+    try client.go("/inner");
+    // (Behind all that the outer one has in Chrome 160 and Firefox 162: docs/deviations.md.)
+    _ = try client.run("inner.focus(); getSelection().collapse(inner.firstChild, 2)");
+    try testing.expectEqualStrings("null", try types(&client, "outer", "x"));
+    try client.expectRun("[\"text caxption\",\"inner\"]", "return [outer.textContent, document.activeElement.id]");
+    _ = try client.run("document.activeElement.blur()");
+    try testing.expectEqualStrings("null", try types(&client, "outer", "!"));
+    try client.expectRun("[\"text caxption!\",\"outer\"]", "return [outer.textContent, document.activeElement.id]");
 }
 
 test "a date is typed as it is written, and a file field that has its files has the focus" {
