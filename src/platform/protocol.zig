@@ -3080,7 +3080,8 @@ pub const LayoutSource = extern struct {
     /// line feed after it, for a drop-down box - what is in the select changes them,
     /// which is reported of the node it happens to; the label of an option or of a
     /// group that is in a list box, where each has a row of its own.
-    /// Empty otherwise.
+    /// Empty otherwise. BORROWED until the next read; but a Text node's data are the
+    /// document's own: a read of them leaves what the others answered as it is.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,

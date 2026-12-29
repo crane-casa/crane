@@ -9,6 +9,7 @@
 const std = @import("std");
 const classes = @import("line_break_classes.zig");
 const text_metrics = @import("text_metrics.zig");
+const hot = @import("invariant").hot;
 
 /// The nearest character on a side that is not `isPassed`, or null where the text or the line ends or a box stands.
 pub const Side = ?u21;
@@ -77,7 +78,14 @@ pub fn asksLanguage(text: []const u8) bool {
 }
 
 /// The last character of `text` that is not `isPassed`.
-pub fn lastOf(text: []const u8) ?u21 {
+pub fn lastOf(text: []const u8) callconv(hot) ?u21 {
+    if (text.len == 0) return null;
+    const last = text[text.len - 1];
+    // (None of ASCII is passed but the controls.)
+    return if (last >= ' ' and last < 0x7F) last else lastBefore(text);
+}
+
+noinline fn lastBefore(text: []const u8) ?u21 {
     var end = text.len;
     while (end != 0) {
         var from = end - 1;
