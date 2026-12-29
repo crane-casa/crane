@@ -623,3 +623,152 @@ fn partitionIs(cookie: *const Cookie, key: ?N.CookiePartitionKey) bool {
     const wanted = key orelse return false;
     return std.mem.eql(u8, own.top_level_site, wanted.topLevelSite) and own.has_cross_site_ancestor == wanted.hasCrossSiteAncestor;
 }
+
+fn repeated(comptime text: []const u8, comptime times: usize) []const u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var long: [text.len * times]u8 = undefined;
+        for (0..times) |i| @memcpy(long[i * text.len ..][0..text.len], text);
+        const done = long;
+        return &done;
+    }
+}
+
+fn expectMade(expected: []const u8, param: Param) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const said = switch (try make(arena.allocator(), param, 1_000)) {
+        .refused => |why| @tagName(why),
+        .made => |made| try std.fmt.allocPrint(arena.allocator(), "{s}{s}", .{ made.host, made.parsed.cookie.path }),
+    };
+    std.testing.expectEqualStrings(expected, said) catch |err| {
+        std.debug.print("of {f}\n", .{std.json.fmt(param, .{ .emit_null_optional_fields = false })});
+        return err;
+    };
+}
+
+test "a client sets the names and values that a Set-Cookie line can say, and no other" {
+    const Case = struct { []const u8, []const u8, bool };
+    for (comptime [_]Case{
+        .{ "n", "v", true },
+        .{ "n", "", true },
+        .{ "", "v", true },
+        .{ "", "", false },
+        // Where the line would be cut: 5.6 steps 2 and 3.
+        .{ "a;b", "v", false },
+        .{ "n", "v;w", false },
+        .{ "a=b", "v", false },
+        .{ "n", "a=b", true },
+        .{ "n", "=", true },
+        // Sent without a name, the text before "=" would be one.
+        .{ "", "a=b", false },
+        .{ "", "=v", false },
+        // What is taken off the ends: step 4.
+        .{ " a", "v", false },
+        .{ "a ", "v", false },
+        .{ "n", "v\t", false },
+        .{ "n", " ", false },
+        .{ "a b", "v w", true },
+        .{ "n", "\u{A0}v", true },
+        // Controls, but for a tab inside: step 1.
+        .{ "a\tb", "v\tw", true },
+        .{ "a\x00b", "v", false },
+        .{ "n", "v\nw", false },
+        .{ "n", "v\r", false },
+        .{ "n", "v\x1Fw", false },
+        .{ "n", "v\x7Fw", false },
+        .{ "a,b", "\"v", true },
+        // Octets, both together: step 5.
+        .{ "n", repeated("\u{E9}", 2047), true },
+        .{ "n", repeated("\u{E9}", 2047) ++ "v", true },
+        .{ "n", repeated("\u{E9}", 2048), false },
+        .{ repeated("n", 4096), "", true },
+        .{ repeated("n", 4097), "", false },
+        // A value without a name does not read as a name with a prefix: 5.7 step 22.
+        .{ "", "__secure-x", false },
+        .{ "", "__Http-x", false },
+        .{ "n", "__Secure-x", true },
+        .{ "__Secure", "v", true },
+    }) |case| try expectMade(if (case[2]) "a.test/" else "sanitize", .{ .name = case[0], .value = case[1], .domain = "a.test" });
+}
+
+test "a cookie's path is one that a line can say and a request can have" {
+    const Case = struct { ?[]const u8, []const u8 };
+    for (comptime [_]Case{
+        .{ null, "a.test/" },
+        .{ "", "a.test/" },
+        .{ "/a/../b c", "a.test/b%20c" },
+        .{ "/a?b#c", "a.test/a%3Fb%23c" },
+        .{ "/\u{E9}", "a.test/%C3%A9" },
+        .{ "//b/c", "a.test//b/c" },
+        .{ "a", "sanitize" },
+        .{ " /a", "sanitize" },
+        .{ "/a ", "sanitize" },
+        .{ "/a;b", "sanitize" },
+        // A URL's path loses these, and the cookie would be another path's.
+        .{ "/a\tb", "sanitize" },
+        .{ "/a\nb", "sanitize" },
+        .{ "/" ++ repeated("p", 1023), "a.test/" ++ repeated("p", 1023) },
+        .{ "/" ++ repeated("p", 1024), "sanitize" },
+        // As long as it is kept.
+        .{ "/" ++ repeated(" p", 400), "sanitize" },
+    }) |case| try expectMade(case[1], .{ .name = "n", .value = "v", .domain = "a.test", .path = case[0] });
+}
+
+test "a cookie's domain is a host: a Domain attribute is one as it stands" {
+    const Case = struct { []const u8, []const u8 };
+    for (comptime [_]Case{
+        .{ "A.Test", "a.test/" },
+        .{ ".A.Test", "a.test/" },
+        .{ "b\u{FC}cher.test", "xn--bcher-kva.test/" },
+        .{ ".[::1]", "[::1]/" },
+        .{ "0x7f.1", "127.0.0.1/" },
+        .{ "a.test:81", "a.test/" },
+        .{ ".a.test:81", "sanitize" },
+        .{ ".a.test/x", "sanitize" },
+        .{ ".", "sanitize" },
+        .{ "..a.test", "sanitize" },
+        .{ "a b.test", "sanitize" },
+        .{ "1.2.3.999", "sanitize" },
+        .{ "." ++ repeated("a.", 600) ++ "test", "sanitize" },
+    }) |case| try expectMade(case[1], .{ .name = "n", .value = "v", .domain = case[0] });
+}
+
+test "what a prefix promises of a cookie holds for one that a client sets" {
+    const none: Param = .{ .name = "", .value = "v", .domain = "a.test" };
+    const Case = struct { []const u8, Param };
+    for ([_]Case{
+        .{ "__secure-x", .{ .name = "", .value = "", .secure = true } },
+        .{ "__HOST-x", .{ .name = "", .value = "", .secure = true, .path = "/" } },
+        .{ "__Host-x", .{ .name = "", .value = "", .secure = true, .path = "" } },
+        .{ "__Http-x", .{ .name = "", .value = "", .secure = true, .httpOnly = true, .path = "/p" } },
+        .{ "__Host-Http-x", .{ .name = "", .value = "", .secure = true, .httpOnly = true } },
+    }) |case| {
+        var param = case[1];
+        param.name = case[0];
+        param.value = none.value;
+        param.domain = none.domain;
+        try expectMade(if (param.path != null and param.path.?.len > 1) "a.test/p" else "a.test/", param);
+        param.secure = false;
+        try expectMade("sanitize", param);
+    }
+    // Not with a Domain attribute, though an address or a public suffix keeps none; not with another path, though it comes to "/".
+    for ([_][]const u8{ ".a.test", ".127.0.0.1", ".com" }) |domain| try expectMade("sanitize", .{ .name = "__Host-x", .value = "v", .domain = domain, .secure = true });
+    for ([_][]const u8{ "/p", "/./" }) |path| try expectMade("sanitize", .{ .name = "__Host-x", .value = "v", .domain = "a.test", .secure = true, .path = path });
+    try expectMade("sanitize", .{ .name = "__Host-Http-x", .value = "v", .domain = "a.test", .secure = true });
+    // A cookie of one partition is Secure.
+    const site: N.CookiePartitionKey = .{ .topLevelSite = "https://b.test", .hasCrossSiteAncestor = true };
+    try expectMade("a.test/", .{ .name = "n", .value = "v", .domain = "a.test", .secure = true, .partitionKey = site });
+    try expectMade("sanitize", .{ .name = "n", .value = "v", .domain = "a.test", .partitionKey = site });
+}
+
+test "a cookie is kept for 400 days at the most" {
+    const now: i64 = 1_800_000_000_000;
+    const Case = struct { ?i64, ?i64 };
+    for ([_]Case{ .{ null, null }, .{ -1, null }, .{ 0, 0 }, .{ 1_800_086_400, 1_800_086_400_000 }, .{ 1_834_560_000, 1_834_560_000_000 }, .{ 1_834_560_001, 1_834_560_000_000 }, .{ std.math.maxInt(i64), 1_834_560_000_000 } }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const outcome = try make(arena.allocator(), .{ .name = "n", .value = "v", .domain = "a.test", .expires = if (case[0]) |seconds| .{ .integer = seconds } else null }, now);
+        try std.testing.expectEqual(case[1], outcome.made.parsed.cookie.expiry_time);
+    }
+}
