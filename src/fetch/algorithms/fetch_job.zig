@@ -655,8 +655,8 @@ pub const FetchJob = struct {
         // A tab's DevTools extra headers (CDP Network.setExtraHTTPHeaders;
         // lane mcp1) join each request of its documents here, before main
         // fetch - so before CORS: a non-safelisted one makes a cross-origin
-        // request's preflight name it. Chrome's point, reproduced (BSD;
-        // algorithm only): Blink's InspectorNetworkAgent::PrepareRequest
+        // request's preflight name it. That is Chrome's point:
+        // Blink's InspectorNetworkAgent::PrepareRequest
         // (third_party/blink/renderer/core/inspector/inspector_network_agent.cc)
         // sets them in the renderer before the network service's CORS
         // loader sees the request, and navigations get them browser-side in
@@ -2715,9 +2715,9 @@ fn networkError(allocator: Allocator) FetchError!*InternalResponse {
 }
 
 /// The `Accept-Language` value for a comma-separated language list, OWNED:
-/// Chrome's net::HttpUtil::GenerateAcceptLanguageHeader (net/http/
-/// http_util.cc, BSD; reproduced, not copied) - the list's non-empty items
-/// in order, the first as it is (q=1.0 implied), each later one with
+/// follows Chrome's net::HttpUtil::GenerateAcceptLanguageHeader (net/http/
+/// http_util.cc at 3f93dceff730, BSD-3-Clause; THIRD_PARTY_NOTICES.md) - the
+/// list's non-empty items in order, the first as it is (q=1.0 implied), each later one with
 /// ";q=0.N", N starting at 9 and going down by one to 1, where it stays
 /// ("it does not make sense to have 'q=0'"). Items are taken as given (no
 /// white space trimmed: the function assumes a list from preferences).

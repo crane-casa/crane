@@ -93,6 +93,7 @@ pub const licenses = struct {
     pub const valgrind = License{ .title = "Valgrind's LICENSE (valgrind.h)", .marker = bsd_marker };
     pub const rapidhash = License{ .title = "rapidhash's LICENSE", .marker = bsd_marker };
     pub const whatwg = License{ .title = "BSD-3-Clause and CC BY 4.0: the WHATWG standards", .marker = bsd_marker };
+    pub const w3c = License{ .title = "The W3C Software and Document License", .marker = "Permission to copy, modify, and distribute this work, with or without modification, for any purpose" };
     pub const sqlite = License{ .title = "SQLite's blessing", .marker = "The author disclaims copyright to this source code" };
     pub const python = License{ .title = "Python's LICENSE: the PSF License Agreement", .marker = "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2" };
     pub const llvm_libc_legacy = License{ .title = "LLVM libc's LICENSE.TXT: its legacy University of Illinois/NCSA part", .marker = "University of Illinois/NCSA" };
@@ -164,6 +165,7 @@ pub const linked = [_]Dependency{
     .{ .name = "The Public Suffix List", .licenses = &.{l.mpl} },
     .{ .name = "Unicode data", .licenses = &.{l.unicode} },
     .{ .name = "The WHATWG standards", .licenses = &.{l.whatwg} },
+    .{ .name = "The W3C's standards", .licenses = &.{l.w3c} },
 };
 
 /// build.zig.zon packages no release compiles in: a package fetched only for

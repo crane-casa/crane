@@ -9,8 +9,8 @@
 //!
 //! Chrome's answers: Chrome for Testing 157.0.8103.78 over raw CDP (lane
 //! cookie1, tmp/probes/cookie1/probe1.mjs and result-probe1-chrome-1.txt),
-//! and Chromium's code at 157.0.8103.78 (BSD-3; the algorithms reproduced,
-//! not copied):
+//! and Chromium's code at 157.0.8103.78 (BSD-3-Clause), which this follows
+//! function by function (THIRD_PARTY_NOTICES.md):
 //! - content/browser/devtools/protocol/network_handler.cc: BuildCookie,
 //!   MakeCookieFromProtocolValues, ComputeCookieURLs,
 //!   CookieRetrieverNetworkService, FilterCookies, NetworkHandler::SetCookie
