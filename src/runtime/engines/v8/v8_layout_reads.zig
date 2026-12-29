@@ -982,6 +982,30 @@ pub fn Reads(comptime moved: ?Moved) type {
             return held;
         }
 
+        /// What an object that a node keeps for an isolated world is (held_objects.zig, "Isolated worlds"): that world's wrapper of
+        /// the node, by its record, and the number of its kind.
+        pub const HeldInWorld = struct { link: PlatformLink, kind: u8 };
+
+        /// What `this` is, when it is such an object; null for any other receiver.
+        pub fn receiverHeldInWorld(isolate: *Isolate, info: *const FunctionCallbackInfo) callconv(hot) ?HeldInWorld {
+            return heldInWorldOf(isolate, frameOf(info)[receiver_index]);
+        }
+
+        /// What the heap object `object` is, when it is such an object: `heldOf`'s tests, of a kept one, and in the first field the
+        /// wrapper that a record of a world's cache is of. So no object is what `heldOf` says and this: nothing that takes the
+        /// page's kept objects takes a world's by mistake.
+        pub fn heldInWorldOf(isolate: *Isolate, object: Tagged) callconv(hot) ?HeldInWorld {
+            if (instanceType(object) != placed("js_special_api_object_type")) return null;
+            if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) return null;
+            const words = load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
+            if (words != comptime wordsWithFields(2)) return null;
+            const field = taggedField(object, placed("internal_fields_offset"));
+            if (!isHeapObject(field) or !isApiObject(field)) return null;
+            if (comptime young_objects.enabled) if (nameOf(object) != null) return null;
+            const link = signedPlatformLink(isolate, field);
+            return if (link.worldRecord() != null) .{ .link = link, .kind = keptKind(object) } else null;
+        }
+
         /// The number of the kind of a kept object, in its second field.
         inline fn keptKind(object: Tagged) u8 {
             const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
@@ -1169,6 +1193,11 @@ pub fn Reads(comptime moved: ?Moved) type {
         pub inline fn holderKeptSlot(isolate: *Isolate, info: *const PropertyCallbackInfo) ?*NodeSlot {
             const held = heldOf(isolate, holderOf(info)) orelse return null;
             return if (held.kind != 0) held.slot else null;
+        }
+
+        /// `holderKeptSlot` of an object that a node keeps for an isolated world.
+        pub fn holderKeptInWorld(isolate: *Isolate, info: *const PropertyCallbackInfo) callconv(hot) ?HeldInWorld {
+            return heldInWorldOf(isolate, holderOf(info));
         }
 
         /// The String a named interceptor is asked about: `property` is its `Local<Name>`, whose one word is the address of the

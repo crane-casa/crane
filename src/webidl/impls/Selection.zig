@@ -419,6 +419,12 @@ fn put(internal: *InternalState, selection: *runtime.Instance, range: *runtime.I
     }
 }
 
+/// Behind the last step of a method that selects `range`: the focus follows a page's script into an editable part of the page, as it does in
+/// the browsers and as for collapse(). A user's selection has had the focus already. Its listeners may replace the selection or navigate.
+fn focusFollows(range: *runtime.Instance, who: Whose) void {
+    if (who == .pages) @import("html").focus.focusSelectionRange(range);
+}
+
 /// dom.selection.enterControl: Blink's DOMSelection reports a selection in a
 /// control's own tree at its host (ShadowAdjustedNode, ShadowAdjustedOffset),
 /// Gecko collapses the document's selection there (bug 2032191).
@@ -630,6 +636,7 @@ fn addRangeAs(instance: *runtime.Instance, range: *runtime.Instance, who: Whose)
     if (try get_rangeCount(instance) != 0) return;
     // Step 3: associate the supplied object by strong reference, never a copy.
     try put(internal, instance, range, .forward, who);
+    focusFollows(range, who);
 }
 
 /// Selection API - removeRange(range)
@@ -735,6 +742,7 @@ fn extendAs(instance: *runtime.Instance, node: *runtime.Instance, off: u32, who:
         try newRange(instance, anchor, anchor_offset, node, off);
     // Steps 8-9: replace only after successful validation and construction.
     try put(internal, instance, range, if (backward) .backward else .forward, who);
+    focusFollows(range, who);
 }
 
 /// Selection API - setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
@@ -765,6 +773,7 @@ fn setEndsAs(instance: *runtime.Instance, anchorNode: *runtime.Instance, anchorO
         try newRange(instance, focusNode, focusOffset, anchorNode, anchorOffset);
     // Steps 6-7.
     try put(internal, instance, range, if (backward) .backward else .forward, who);
+    focusFollows(range, who);
 }
 
 /// Selection API - selectAllChildren(node)
@@ -784,6 +793,7 @@ fn selectChildrenAs(instance: *runtime.Instance, node: *runtime.Instance, who: W
     // Steps 3-7: child count, including zero for CharacterData, not node length.
     const range = try newRange(instance, node, 0, node, countChildren(node));
     try put(internal, instance, range, .forward, who);
+    focusFollows(range, who);
 }
 
 /// Selection API - modify(alter, direction, granularity)

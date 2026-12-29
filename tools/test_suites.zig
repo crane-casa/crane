@@ -321,6 +321,14 @@ pub const SuiteConfig = struct {
     /// that-measures-a-process-wide-counter-assumes-it-is-alone.md). A name
     /// ending in ".test." declares every test of that file.
     alone: []const DeclaredTest = &.{},
+    /// Tests that hold more than 1 GB of memory (the launcher's --heavy). The
+    /// launcher starts a test process for each core, whatever each of them
+    /// takes. It gives each of these a process of its own, and starts no other
+    /// of them, of any suite of the build, until that one has ended (GitHub
+    /// #2160). A test that holds as much and is not here fails its suite.
+    /// First look whether it can do with less. A `*` in a name is any run of
+    /// characters.
+    heavy: []const DeclaredTest = &.{},
     /// Tests NOT run under ThreadSanitizer (-Dsanitize-thread; the
     /// launcher's --tsan-skip, which names each with its reason): only a test
     /// whose subject is real time itself, which the instrumentation's

@@ -86,7 +86,8 @@ const CallbackRealm = struct {
     ///   "every later entry into the agent's script fails as an aborted one
     ///   does" - the host's abort, not a failure (engine.Error.ScriptAborted;
     ///   GitHub #612);
-    /// - ScriptAborted too: a client has switched the scripts of its tab off;
+    /// - ScriptAborted too: a client has switched the scripts of its tab off,
+    ///   or a page that goes has had its time for that;
     /// - OperationFailed: its realm's Document is not fully active
     ///   (`runnable`).
     fn refusal(self: CallbackRealm) ?Error {
@@ -104,18 +105,13 @@ const CallbackRealm = struct {
 
     /// Why `realm`, which is not `runnable`, is not.
     noinline fn whyNot(realm: Context) Error {
-        return if (scriptsOff(realm)) error.ScriptAborted else error.OperationFailed;
-    }
-
-    /// A client has switched the page's scripts off (HTML "check if we can run
-    /// script" step 2; Emulation.setScriptExecutionDisabled): the callbacks of
-    /// its isolated worlds go on, which are the client's own.
-    fn scriptsOff(realm: Context) bool {
-        return realm.world == engine.main_world and runtime.TabScope.scriptingDisabled(realm);
+        return if (runtime.TabScope.refusesCallbacks(realm)) error.ScriptAborted else error.OperationFailed;
     }
 
     /// Whether the callback may run: not when a client has switched the scripts of
-    /// its tab off, nor when its associated realm's global
+    /// its tab off (HTML "check if we can run script" step 2;
+    /// Emulation.setScriptExecutionDisabled), or a page that goes has had its time
+    /// for that (runtime.TabScope.refusesCallbacks), nor when its associated realm's global
     /// is a Window whose associated Document is not fully active - a frame
     /// realm `destroyWindowRealm` detached, because a navigation replaced its
     /// document or its navigable was destroyed (protocol_realms.isDetached:
@@ -182,7 +178,7 @@ const CallbackRealm = struct {
 
     /// `realmRunnable`, found.
     fn findRunnable(realm: Context) bool {
-        if (scriptsOff(realm)) return false;
+        if (runtime.TabScope.refusesCallbacks(realm)) return false;
         switch (protocol_realms.frameRunState(realm)) {
             .detached => return false,
             // Only a frame's realm stays attached after its document is

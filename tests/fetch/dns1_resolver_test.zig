@@ -73,10 +73,12 @@ const log = std.log.scoped(.dns1_resolver_test);
 const quick_name = "quick.dns1.test";
 const held_name = "held.dns1.test";
 const absent_name = "absent.dns1.test";
+/// 127.0.0.1, 127.0.0.2 and 127.0.0.3, in that order.
+pub const three_addresses_name = "three.dns1.test";
 
 /// The resolver stub's record. One per process, because getaddrinfo is; a
 /// test resets it at its start (`begin`) and leaves it open (`end`).
-const Stub = struct {
+pub const Stub = struct {
     /// Whether a lookup of `held_name` or `absent_name` may answer.
     open: std.atomic.Value(bool) = .init(true),
     /// Lookups of those two that came into the stub, and those still in it.
@@ -107,11 +109,11 @@ const Stub = struct {
     key_state: std.atomic.Value(u8) = .init(0),
     key: std.c.pthread_key_t = undefined,
 
-    const default_cap_ms: u32 = 30_000;
+    pub const default_cap_ms: u32 = 30_000;
 
     /// A test's start: no lookup of a previous test is in the stub, and
     /// `held_name` is held until `release`.
-    fn begin(self: *Stub, cap_ms: u32) !void {
+    pub fn begin(self: *Stub, cap_ms: u32) !void {
         if (self.inside.load(.acquire) != 0) return error.StubStillHoldsALookup;
         self.began.store(0, .release);
         self.capped.store(0, .release);
@@ -128,7 +130,7 @@ const Stub = struct {
     /// A test's end: every held lookup answers, and has left the stub - and
     /// every lookup thread has ended, its descriptors closed, so none of
     /// them closes one while the next test reads the process's descriptors.
-    fn end(self: *Stub) void {
+    pub fn end(self: *Stub) void {
         self.release();
         const deadline = clock.monotonicMillis() + 70_000;
         while (self.inside.load(.acquire) != 0) {
@@ -225,7 +227,7 @@ const Getaddrinfo = fn (
 
 // The stub's record: getaddrinfo is one per process, so its record is too.
 // Test-only (this file is built into the tests/fetch executable alone).
-var stub: Stub = .{};
+pub var stub: Stub = .{};
 
 /// A lookup thread ended (the destructor of `Stub.key`).
 fn lookupThreadEnded(_: *anyopaque) callconv(.c) void {
@@ -259,6 +261,17 @@ fn stubGetaddrinfo(
         stub.noteLookupThread();
         stub.hold();
         return .NONAME;
+    }
+    if (std.ascii.eqlIgnoreCase(host, three_addresses_name)) {
+        stub.noteLookupThread();
+        // Each is a list of one (its maker's hints ask for one kind of socket), and freeaddrinfo goes down a list of them as it does down its own.
+        var last = res;
+        for ([_][*:0]const u8{ "127.0.0.1", "127.0.0.2", "127.0.0.3" }) |address| {
+            const said = next(address, service, hints, last);
+            if (@backingInt(said) != 0) return said;
+            while (last.*) |found| last = &found.next;
+        }
+        return @fromBackingInt(0);
     }
     if (std.ascii.eqlIgnoreCase(host, quick_name)) {
         stub.noteLookupThread();

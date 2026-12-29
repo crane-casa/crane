@@ -308,7 +308,7 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
     const bc = dom.browser_state.browsingContextOf(window);
     const navigable: u64 = if (bc) |b| b.id else 0;
     const tab: u64 = if (bc) |b| b.getTop().id else 0;
-    const about_close = kind == .beforeunload and if (bc) |b| b.getTop().asks_to_close else false;
+    const about_close = kind == .beforeunload and scope.leaving.step == .asked and scope.leaving.tab == tab;
 
     // Normalize newlines (and optionally truncate: Crane shows it whole).
     const normalized = normalizeNewlines(allocator, message) catch return .{ .accepted = false };

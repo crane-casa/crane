@@ -92,6 +92,14 @@ pub const BrowserDomain = struct {
         return .{};
     }
 
+    pub fn getGlobalPrivacyControl(session: *Session, _: B.getGlobalPrivacyControl.Params) !B.getGlobalPrivacyControl.Result {
+        return @import("domains/privacy_control.zig").get(session);
+    }
+
+    pub fn setGlobalPrivacyControl(session: *Session, params: B.setGlobalPrivacyControl.Params) !B.setGlobalPrivacyControl.Result {
+        return @import("domains/privacy_control.zig").set(session, params);
+    }
+
     /// Answered, then every page closes and the embedder ends (browser_handler.cc
     /// Close: replies, then closes every window and exits).
     pub fn close(session: *Session, _: B.close.Params, reply: Reply(B.close)) !void {
@@ -1017,7 +1025,7 @@ pub fn closePage(server: *Server, target: *targets.Target) void {
     server.watchAbort(target.context, target.tab);
     browser_side.TabClosesTask.post(side, target.tab);
     CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-    server.watchClosing(target.context, target.tab, false);
+    server.watchClosing(target.context, target.tab);
 }
 
 /// Page.stopLoading: what the tab is on its way to, and what its page loads, ends

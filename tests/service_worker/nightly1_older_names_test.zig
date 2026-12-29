@@ -97,7 +97,7 @@ test "a page's caches are found again, new ones are with them, and the version b
         {
             try session.start(directory);
             defer session.end();
-            session.caches.clear(session.browser, after);
+            session.caches.clear(session.browser, after, false);
             session.sequence.barrier();
             try session.expectNames(after, &.{});
         }

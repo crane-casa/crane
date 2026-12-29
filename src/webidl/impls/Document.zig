@@ -2564,7 +2564,8 @@ fn placeInitialCaret(document: *runtime.Instance) void {
     // nothing (editing/crashtests/designMode-document-will-be-blurred-by-
     // focus-event-listener.html waits for the frame window's focus event
     // after designMode turns on: Chrome, Firefox and Safari pass it).
-    // addRange() sets the range without that step.
+    // The selection is made for the user, not by the page's script, whose
+    // addRange() has the focus follow.
     // The selection keeps an added range (Selection's traced edge, as
     // collapse() keeps the one it makes); one it did not take is ours to let
     // go of.
@@ -2577,7 +2578,7 @@ fn placeInitialCaret(document: *runtime.Instance) void {
         return;
     };
     interfaces.Range.call_collapse(range, webidl.Opt(bool).passed(true)) catch {};
-    interfaces.Selection.call_addRange(selection, range) catch |err| {
+    @import("dom").selection.takeRange(selection, range) catch |err| {
         log.debug("designMode caret: {}", .{err});
         return;
     };

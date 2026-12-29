@@ -541,6 +541,17 @@ pub fn fileAt(realm: runtime.Context, path: []const u8) !*runtime.Instance {
     return fileOfPath(realm, realm.allocator, sources, browser, path);
 }
 
+/// `fileAt`, or null where `path` names no file, for who has to say so (WebDriver's Element Send Keys).
+pub fn fileThereAt(realm: runtime.Context, path: []const u8) !?*runtime.Instance {
+    if (comptime platform.capabilities.file_picker == .unsupported) return error.NotSupported;
+    if (!realm.hasEngine()) return error.NoEngine;
+    const browser = platform_state.storeOf(realm) orelse return error.NoPlatform;
+    const sources = dom.browser_state.profileAllocatorOf(realm) orelse realm.allocator;
+    var picked = (try userFile(realm.allocator, browser, path)) orelse return null;
+    defer picked.deinit(realm.allocator);
+    return try fileOfPicked(realm, realm.allocator, sources, browser, &picked);
+}
+
 // ---------------------------------------------------------------------------
 // The selection
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 //! The table of checks (checks.zon): what runs, where, and whether it stands in front of a landing or behind it.
 
 const std = @import("std");
+const change_times = @import("change_times");
 const cost_rows = @import("ab_dirs").cost_rows;
 const jobs = @import("jobs.zig");
 const settings = @import("settings.zig");
@@ -91,6 +92,15 @@ fn filled(arena: Allocator, program: ?[]const u8, otherwise: []const u8, program
     return words[0];
 }
 
+const table_path = "tools/lander/checks.zon";
+
+/// The table that `commit` has: its commands name what the build of that commit knows, and
+/// this program may be older or newer. Null, and why, when it cannot be read.
+pub fn at(arena: Allocator, git: change_times.Git, commit: []const u8, why: *[]const u8) !?[]const Check {
+    const text = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:" ++ table_path, .{commit}) })) orelse return table;
+    return settings.zonOf([]const Check, arena, try arena.dupeSentinel(u8, text, 0), table_path, why);
+}
+
 const testing = std.testing;
 
 test "the table is read from a file as it is built in" {
@@ -102,6 +112,30 @@ test "the table is read from a file as it is built in" {
     try testing.expectEqualDeep(table, read.?);
 }
 
+test "the table is the one that a commit has, where it has one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const r: change_times.Repository = try .init(arena, &tmp.sub_path);
+    var why: []const u8 = "";
+    try testing.expectEqualDeep(table, (try at(arena, r.git, "HEAD", &why)).?);
+    try tmp.dir.createDirPath(testing.io, "tools/lander");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = table_path, .data = ".{ .{ .name = \"one\", .command = \"x\", .minutes = 3 } }" });
+    try r.do(&.{ "add", "--", table_path });
+    _ = try r.commit("a table", 1_700_000_200);
+    const own = (try at(arena, r.git, "HEAD", &why)).?;
+    try testing.expectEqual(1, own.len);
+    try testing.expectEqualStrings("one", own[0].name);
+    // One that this program does not understand is not guessed at.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = table_path, .data = ".{ .{ .name = \"one\", .colour = \"red\", .minutes = 3 } }" });
+    try r.do(&.{ "add", "--", table_path });
+    _ = try r.commit("a later table", 1_700_000_300);
+    try testing.expectEqual(null, try at(arena, r.git, "HEAD", &why));
+    try testing.expect(std.mem.find(u8, why, "colour") != null);
+}
+
 test "the table: every check has a name of its own, a command or a program, and a limit" {
     for (table, 0..) |c, i| {
         try testing.expect((c.command.len > 0) != (c.program != null));
@@ -109,6 +143,29 @@ test "the table: every check has a name of its own, a command or a program, and 
         try testing.expectEqual(c.stands == .behind, c.within > 0);
         for (table[0..i]) |other| try testing.expect(!std.mem.eql(u8, other.name, c.name));
     }
+}
+
+test "the tests of the tools stand in front of a change of theirs, and behind main for every one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var behind: usize = 0;
+    for (table) |c| {
+        const all_tests = std.mem.startsWith(u8, c.command, "zig build test ");
+        // Who runs all tests in front leaves these out; behind main nobody does.
+        if (all_tests) try testing.expectEqual(c.stands == .front, std.mem.find(u8, c.command, "-Dtools-tests=false") != null);
+        if (!std.mem.startsWith(u8, c.command, "zig build test-tools ")) continue;
+        if (c.stands == .behind) {
+            try testing.expectEqual(.always, std.meta.activeTag(c.when));
+            behind += 1;
+            continue;
+        }
+        for ([_][]const u8{ "tools/lander/land.zig", "tests/wpt_runner/ab.zig", "build.zig", "build.zig.zon", "src/platform/kit/brotli/brotli_build.zig", "src/runtime/engine_build_protocol.zig", "src/runtime/engines/v8/build/archives.zig" }) |path|
+            try testing.expect(try commandOf(arena, &c, &.{}, .{ .paths = &.{ "src/dom/node.zig", path }, .tests = &.{}, .commit = "1", .base = "0" }) != null);
+        try testing.expectEqual(null, try commandOf(arena, &c, &.{}, .{ .paths = &.{ "src/dom/node.zig", "tests/dom/a_test.zig", "docs/x.md" }, .tests = &.{}, .commit = "1", .base = "0" }));
+        behind += 10;
+    }
+    try testing.expectEqual(11, behind);
 }
 
 test "a check is asked where it has something to do" {

@@ -299,6 +299,13 @@ typedef struct {
                                    "203.0.113.0/24=local,127.0.0.1:80=public";
                                    NULL, the default, none. A list that is
                                    none is CRANE_ERR_INVALID_ARGUMENT */
+    bool global_privacy_control; /* the person asks that their data be not sold
+                                   or shared (Global Privacy Control): every
+                                   request says Sec-GPC: 1, and
+                                   navigator.globalPrivacyControl is true;
+                                   false, the default. For a setting of the
+                                   embedder's: see
+                                   crane_browser_set_global_privacy_control */
 } crane_browser_options_t;
 
 typedef enum {
@@ -316,6 +323,9 @@ typedef enum {
 crane_status crane_browser_create(const crane_browser_options_t *options, crane_browser_t **out);
 /* Every tab closed without prompting; the thread joined. */
 void crane_browser_destroy(crane_browser_t *browser);
+/* What the person asks from now on, for each page that is opened next: a page
+ * that stands keeps what it began with, until it is loaded again. */
+crane_status crane_browser_set_global_privacy_control(crane_browser_t *browser, bool asked);
 
 /* ---- Tabs ------------------------------------------------------------- */
 
@@ -377,7 +387,10 @@ crane_status crane_tab_evaluate_with_options(crane_browser_t *browser, crane_tab
 void         crane_evaluate_result_free(crane_evaluate_result_t *result);
 /* prompt_unload: the page's beforeunload runs, and a prompt it asks for is
  * answered (answers_dialogs: by the embedder) before the call returns;
- * answered "stay", the tab stays open: CRANE_ERR_CLOSE_CANCELED. */
+ * answered "stay", the tab stays open: CRANE_ERR_CLOSE_CANCELED. The page has
+ * half a second for its beforeunload listeners, and again for those of
+ * pagehide, visibilitychange and unload: then the tab closes without the
+ * rest of them. The time that a dialog takes does not count. */
 crane_status crane_tab_close(crane_browser_t *browser, crane_tab_id tab, bool prompt_unload);
 /* Answer the dialog open in a tab: any thread, the event callback included.
  * text (NULL: none) is what an accepted prompt() returns. */

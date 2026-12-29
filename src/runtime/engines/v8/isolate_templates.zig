@@ -338,16 +338,19 @@ pub fn countConstruct(isolate: *v8.Isolate) void {
     if (getTemplateStorage(isolate)) |storage| storage.constructs_made += 1;
 }
 
-/// A Window realm of `isolate` gets its context (`window_contexts_made`).
-pub fn countWindowContext(isolate: *v8.Isolate) void {
-    if (getTemplateStorage(isolate)) |storage| storage.window_contexts_made += 1;
+/// How many contexts an agent's Window realms have got, and its isolated worlds'.
+pub const ContextsMade = struct { windows: u64 = 0, worlds: u64 = 0 };
+
+/// A realm of `isolate` gets its context (`contexts_made`).
+pub fn countContext(isolate: *v8.Isolate, comptime of: enum { windows, worlds }) void {
+    if (getTemplateStorage(isolate)) |storage| @field(storage.contexts_made, @tagName(of)) += 1;
 }
 
-/// The current isolate's `window_contexts_made`; 0 with none.
-pub fn windowContextsMadeOfCurrent() u64 {
-    const isolate = v8.v8_Isolate_GetCurrent() orelse return 0;
-    const storage = getTemplateStorage(isolate) orelse return 0;
-    return storage.window_contexts_made;
+/// The current isolate's `contexts_made`; none with no isolate.
+pub fn contextsMadeOfCurrent() ContextsMade {
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return .{};
+    const storage = getTemplateStorage(isolate) orelse return .{};
+    return storage.contexts_made;
 }
 
 /// The current isolate's `constructs_made`; 0 with none.
@@ -412,8 +415,8 @@ pub const IsolateTemplates = struct {
     /// something read them from a global, and how many namespace objects.
     /// engine.diagnosticCounters' `constructs_made`.
     constructs_made: u64 = 0,
-    /// The same of `window_contexts_made`.
-    window_contexts_made: u64 = 0,
+    /// engine.diagnosticCounters' `window_contexts_made` and `world_contexts_made`.
+    contexts_made: ContextsMade = .{},
     external_reported: usize = 0,
     /// This storage's isolate, for the report (set with `external_memory`).
     external_isolate: ?*anyopaque = null,

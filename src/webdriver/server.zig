@@ -9,7 +9,8 @@ const Allocator = std.mem.Allocator;
 // which main adopts from std.start.
 const net = std.Io.net;
 const host = @import("host");
-const protocol = @import("protocol.zig");
+const platform = @import("platform");
+const protocol = @import("webdriver_remote").protocol;
 const commands = @import("commands.zig");
 const SessionManager = @import("session.zig").SessionManager;
 
@@ -34,6 +35,9 @@ pub const Config = struct {
     enable_test_utils: bool = false,
     /// `--no-system-fonts`: as `crane` has it (browser process.zig Options.system_fonts), for tests whose pictures are compared.
     system_fonts: bool = true,
+    /// `--process-per-tab` (Chrome's switch, GitHub #691): every window is a process of its own, so
+    /// that one that ends takes no other window's with it, nor another session's.
+    process_per_tab: bool = false,
 
     /// What `parse` makes of a command line.
     pub const Parsed = union(enum) {
@@ -70,6 +74,8 @@ pub const Config = struct {
                 config.enable_test_utils = true;
             } else if (std.mem.eql(u8, arg, "--no-system-fonts")) {
                 config.system_fonts = false;
+            } else if (platform.capabilities.page_processes != .unsupported and std.mem.eql(u8, arg, "--process-per-tab")) {
+                config.process_per_tab = true;
             } else if (std.mem.eql(u8, arg, "--help")) {
                 return .help;
             } else return .{ .unknown = arg };
@@ -91,6 +97,8 @@ pub const Config = struct {
         \\                         every session's windows and workers, for running
         \\                         tests; off by default
         \\      --no-system-fonts  Draw with the page's fonts and Crane's own only
+        \\      --process-per-tab  Every window is a process of its own: one that ends takes
+        \\                         no other window with it, nor another session
         \\      --help             Show this help message
         \\
         \\Examples:
@@ -110,72 +118,132 @@ pub const Server = struct {
     allocator: Allocator,
     config: Config,
     sessions: SessionManager,
-    running: bool,
-    server: ?net.Server,
+    server: ?net.Server = null,
+    is_stopping: std.atomic.Value(bool) = .init(false),
+    /// The threads that answer clients beside the one that called `take`, and how many of them all
+    /// wait for a client now.
+    lock: std.Io.Mutex = .init,
+    others: std.ArrayList(platform.Thread) = .empty,
+    waiting: usize = 0,
 
     /// Initialize the WebDriver server
     pub fn init(allocator: Allocator, config: Config) Server {
         var sessions = SessionManager.init(allocator);
         // Every session's Browser takes the command line's TestUtils switch.
         sessions.enable_test_utils = config.enable_test_utils;
-        return .{
-            .allocator = allocator,
-            .config = config,
-            .sessions = sessions,
-            .running = false,
-            .server = null,
+        if (comptime platform.capabilities.page_processes != .unsupported) if (config.process_per_tab) {
+            sessions.page_processes = .{};
         };
+        return .{ .allocator = allocator, .config = config, .sessions = sessions };
     }
 
-    /// Clean up server resources
+    /// The end of a server that has stopped (`stop`), or never ran.
     pub fn deinit(self: *Server) void {
-        self.stop();
         self.sessions.deinit();
+        self.others.deinit(self.allocator);
+        if (self.server) |*server| server.deinit(host.io());
     }
 
-    /// Start the server and listen for connections
+    /// Listen on the port that was asked for, and answer clients until `stop`.
     pub fn run(self: *Server) !void {
-        const io = host.io();
+        try self.listen();
+        try self.take();
+    }
+
+    /// Port 0 is one that the system has free (`port`).
+    pub fn listen(self: *Server) !void {
         const address = try net.IpAddress.parseIp4(self.config.host, self.config.port);
+        self.server = try address.listen(host.io(), .{ .reuse_address = true });
+        std.log.info("WebDriver server listening on {s}:{d}", .{ self.config.host, self.port() });
+    }
 
-        self.server = try address.listen(io, .{
-            .reuse_address = true,
-        });
-        defer {
-            if (self.server) |*s| s.deinit(io);
-            self.server = null;
+    pub fn port(self: *const Server) u16 {
+        return self.server.?.socket.address.getPort();
+    }
+
+    /// Answer clients until `stop`. A command takes as long as a script or a page's load may: while
+    /// this thread has one, another waits for the next client, so that no command waits for another
+    /// session's (GitHub #1858). Those of one session have their turns (commands.zig).
+    pub fn take(self: *Server) !void {
+        defer while (self.oneOfTheOthers()) |thread| platform.joinThread(thread);
+        try self.answerClients();
+    }
+
+    fn oneOfTheOthers(self: *Server) ?platform.Thread {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        return self.others.pop();
+    }
+
+    fn answerClientsBeside(context: ?*anyopaque) callconv(.c) void {
+        const self: *Server = @ptrCast(@alignCast(context.?));
+        self.answerClients() catch |err| std.log.err("A thread for clients: {}", .{err});
+    }
+
+    fn answerClients(self: *Server) !void {
+        const io = host.io();
+        // One buffer for the whole request: the head, then its body.
+        const buffer = try self.allocator.alloc(u8, max_head_bytes + max_body_bytes);
+        defer self.allocator.free(buffer);
+        while (self.next(io)) |stream| {
+            defer stream.close(io);
+            self.handleConnection(io, stream, buffer) catch |err| std.log.err("Request handling error: {}", .{err});
         }
+    }
 
-        self.running = true;
-        std.log.info("WebDriver server listening on {s}:{d}", .{ self.config.host, self.config.port });
-
-        while (self.running) {
-            // accept blocks until a client connects.
+    /// The next client; null once the server stops.
+    fn next(self: *Server, io: std.Io) ?net.Stream {
+        self.count(.waits);
+        defer self.count(.goes);
+        while (!self.is_stopping.load(.acquire)) {
             const stream = self.server.?.accept(io) catch |err| {
                 std.log.err("Accept error: {}", .{err});
                 continue;
             };
-            defer stream.close(io);
-
-            // Handle the request
-            self.handleConnection(io, stream) catch |err| {
-                std.log.err("Request handling error: {}", .{err});
-            };
+            if (!self.is_stopping.load(.acquire)) return stream;
+            stream.close(io);
+            // Who else waits is woken as this one was (`stop`).
+            self.wake();
         }
+        return null;
     }
 
-    /// Stop the server
+    /// This thread waits for a client, or goes to answer one, and where it was the last that
+    /// waited there is one more. (Without the memory for that the next client waits for this one.)
+    fn count(self: *Server, what: enum { waits, goes }) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        if (what == .waits) {
+            self.waiting += 1;
+            return;
+        }
+        self.waiting -= 1;
+        if (self.waiting != 0 or self.is_stopping.load(.acquire)) return;
+        self.others.ensureUnusedCapacity(self.allocator, 1) catch return;
+        self.others.appendAssumeCapacity(platform.spawnThread(.{ .name = .from("webdriver-client") }, answerClientsBeside, self) catch |err| {
+            std.log.warn("no thread for the next client: {}", .{err});
+            return;
+        });
+    }
+
+    /// No client is answered from now on: `take` returns.
     pub fn stop(self: *Server) void {
-        self.running = false;
+        self.is_stopping.store(true, .release);
+        self.wake();
+    }
+
+    /// One who waits for a client has one: a connection of the server's own.
+    fn wake(self: *Server) void {
+        const io = host.io();
+        const stream = self.server.?.socket.address.connect(io, .{ .mode = .stream }) catch return;
+        stream.close(io);
     }
 
     /// Handle a single HTTP connection
-    fn handleConnection(self: *Server, io: std.Io, stream: net.Stream) !void {
-        // One buffer for the whole request: the head, then its body. Nothing is
-        // consumed from it, so the reader never moves what it holds and the
-        // slices parseHttpRequest returns stay valid.
-        var buf: [max_head_bytes + max_body_bytes]u8 = undefined;
-        var reader = stream.reader(io, &buf);
+    fn handleConnection(self: *Server, io: std.Io, stream: net.Stream, buffer: []u8) !void {
+        // Nothing is consumed from the buffer, so the reader never moves what it
+        // holds and the slices parseHttpRequest returns stay valid.
+        var reader = stream.reader(io, buffer);
 
         // Read until the end of the request head.
         while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) {
@@ -288,21 +356,35 @@ pub const Server = struct {
     /// Send raw HTTP response
     fn sendRawResponse(self: *Server, io: std.Io, stream: net.Stream, status_code: u16, body: []const u8) !void {
         _ = self;
-        const status_text = switch (status_code) {
-            200 => "OK",
-            400 => "Bad Request",
-            404 => "Not Found",
-            413 => "Payload Too Large",
-            500 => "Internal Server Error",
-            else => "Unknown",
-        };
-
         var response_buf: [256]u8 = undefined;
         var writer = stream.writer(io, &response_buf);
         // A client that has gone away gets nothing more; that is not an error
         // of this server's.
-        writer.interface.print("HTTP/1.1 {d} {s}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ status_code, status_text, body.len }) catch return;
-        writer.interface.writeAll(body) catch return;
+        writeResponse(&writer.interface, status_code, body) catch return;
         writer.interface.flush() catch return;
     }
 };
+
+/// WebDriver 6.3, "send a response".
+fn writeResponse(out: *std.Io.Writer, status_code: u16, body: []const u8) std.Io.Writer.Error!void {
+    const status_text = switch (status_code) {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        500 => "Internal Server Error",
+        else => "Unknown",
+    };
+    try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-cache\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ status_code, status_text, body.len });
+    try out.writeAll(body);
+}
+
+test "an answer is JSON that nobody keeps" {
+    var buffer: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try writeResponse(&out, 200, "{\"value\":null}");
+    const text = out.buffered();
+    try std.testing.expect(std.mem.startsWith(u8, text, "HTTP/1.1 200 OK\r\n"));
+    for ([_][]const u8{ "\r\nContent-Type: application/json; charset=utf-8\r\n", "\r\nCache-Control: no-cache\r\n", "\r\nContent-Length: 14\r\n" }) |line| try std.testing.expect(std.mem.indexOf(u8, text, line) != null);
+    try std.testing.expect(std.mem.endsWith(u8, text, "\r\n\r\n{\"value\":null}"));
+}

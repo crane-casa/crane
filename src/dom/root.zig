@@ -218,6 +218,7 @@ pub const performance_timeline = @import("performance_timeline.zig");
 // interactionCount and the rendering step that dispatches them (lane bindfix2).
 pub const event_timing = @import("event_timing.zig");
 pub const policy_containers = @import("policy_containers.zig");
+pub const privacy_control = @import("privacy_control.zig");
 /// CSP 5.5 report a violation: the securitypolicyviolation event at the
 /// global's side.
 pub const csp_violations = @import("csp_violations.zig");

@@ -33,6 +33,7 @@ pub fn writeLine(w: *std.Io.Writer, name: []const u8, index: u32, rec: *const sc
     }
     try w.writeAll("],\"replay\":");
     if (rec.replay) |s| try w.print("\"{t}\"", .{s}) else try w.writeAll("null");
+    if (rec.chance_runs != 0) try w.print(",\"chance\":[{d},{d}]", .{ rec.chance_ok, rec.chance_runs });
     if (rec.cause.len != 0) {
         try w.writeAll(",\"cause\":");
         try writeJsonString(w, std.mem.trimEnd(u8, rec.cause, "\n"));
@@ -74,6 +75,150 @@ pub const Slowest = struct {
         if (s.count > s.len) try w.print("  slow: and {d} more\n", .{s.count - s.len});
     }
 };
+
+/// What a test took of the time that it may take: a test declared slow may take longer.
+pub const Time = struct {
+    test_index: u32,
+    ns: u64,
+    limit_ns: u64,
+
+    fn isNearer(_: void, a: Time, b: Time) bool {
+        return @as(u128, a.ns) * b.limit_ns > @as(u128, b.ns) * a.limit_ns;
+    }
+};
+
+/// Names every test that took more than a third of its limit, the nearest to it first. With more
+/// beside it on the machine such a test runs into the limit, and its suite fails for that alone
+/// (GitHub #2202): it does less in one run, or is declared slow with the reason
+/// (`SuiteConfig.slow`), before it does.
+pub fn writeNearLimits(arena: std.mem.Allocator, w: *std.Io.Writer, names: []const []const u8, times: []const Time) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+    var near: std.ArrayList(Time) = .empty;
+    for (times) |t| if (t.ns > t.limit_ns / 3) try near.append(arena, t);
+    std.mem.sort(Time, near.items, {}, Time.isNearer);
+    for (near.items) |t| try w.print("  near its limit: {d:.1} s of {d}: {s}\n", .{ @as(f64, @floatFromInt(t.ns)) / std.time.ns_per_s, t.limit_ns / std.time.ns_per_s, names[t.test_index] });
+}
+
+test "every test that took more than a third of its limit is named with it, the nearest first" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const s = std.time.ns_per_s;
+    const names = [_][]const u8{ "a.test.a third", "a.test.a little more", "a.test.slow, and far from it", "a.test.over it", "a.test.slow, and near it" };
+    var aw: std.Io.Writer.Allocating = .init(state.allocator());
+    try writeNearLimits(state.allocator(), &aw.writer, &names, &.{
+        .{ .test_index = 0, .ns = 100 * s, .limit_ns = 300 * s },
+        .{ .test_index = 1, .ns = 101 * s, .limit_ns = 300 * s },
+        .{ .test_index = 2, .ns = 400 * s, .limit_ns = 1200 * s },
+        .{ .test_index = 3, .ns = 300 * s + s / 10, .limit_ns = 300 * s },
+        .{ .test_index = 4, .ns = 500 * s, .limit_ns = 1200 * s },
+    });
+    try testing.expectEqualStrings(
+        \\  near its limit: 300.1 s of 300: a.test.over it
+        \\  near its limit: 500.0 s of 1200: a.test.slow, and near it
+        \\  near its limit: 101.0 s of 300: a.test.a little more
+        \\
+    , aw.written());
+}
+
+/// The processes that held much memory at their worst, with the tests that each ran: which of
+/// them it was, `--batch=1` says. A build on a machine with 16 GB runs one test process for each
+/// core beside the compiler (GitHub #2160).
+pub const Largest = struct {
+    pub const Process = struct {
+        bytes: u64 = 0,
+        /// The first of its tests, and how many it had.
+        tests: [10]u32 = undefined,
+        count: usize = 0,
+
+        pub fn of(bytes: u64, tests: []const u32) Process {
+            var self: Process = .{ .bytes = bytes, .count = tests.len };
+            const named = @min(tests.len, self.tests.len);
+            @memcpy(self.tests[0..named], tests[0..named]);
+            return self;
+        }
+    };
+    const much = 1_000_000_000;
+    /// How many of them a run names.
+    const said = 5;
+
+    /// More than are named: those that are declared must not hide one that is not.
+    named: [16]Process = @splat(.{}),
+
+    pub fn add(self: *Largest, process: Process) void {
+        if (process.bytes < much) return;
+        var at = self.named.len;
+        while (at > 0 and self.named[at - 1].bytes < process.bytes) at -= 1;
+        if (at == self.named.len) return;
+        std.mem.copyBackwards(Process, self.named[at + 1 ..], self.named[at .. self.named.len - 1]);
+        self.named[at] = process;
+    }
+
+    pub fn write(self: *const Largest, w: *std.Io.Writer, names: []const []const u8) std.Io.Writer.Error!void {
+        for (self.named[0..said]) |process| {
+            if (process.bytes == 0) return;
+            try w.print("  held {d:.2} GB in one process: ", .{@as(f64, @floatFromInt(process.bytes)) / 1e9});
+            const named = @min(process.count, process.tests.len);
+            if (process.count != 1) try w.print("one of {d} tests, ", .{process.count});
+            for (process.tests[0..named], 0..) |t, i| try w.print("{s}{s}", .{ if (i == 0) "" else "; ", names[t] });
+            try w.writeAll(if (named < process.count) "; ...\n" else "\n");
+        }
+    }
+
+    /// The error of each of these processes that ran no test declared heavy, and how many there were.
+    pub fn writeUndeclared(self: *const Largest, w: *std.Io.Writer, suite: []const u8, names: []const []const u8, heavy: []const bool) std.Io.Writer.Error!usize {
+        var count: usize = 0;
+        for (self.named) |process| {
+            const tests = process.tests[0..@min(process.count, process.tests.len)];
+            if (process.bytes == 0 or tests.len == 0) continue;
+            for (tests) |t| {
+                if (t < heavy.len and heavy[t]) break;
+            } else {
+                count += 1;
+                try w.print("error: 'test {s}' failed: a process held {d:.2} GB, {s}{s}. A test that holds more than 1 GB is declared (tools/test_suites.zig `heavy`), and then no two of them run beside each other; -Dlaunch-batch=1 says which test it is, and whether it can do with less is the first question\n", .{
+                    suite,                                                     @as(f64, @floatFromInt(process.bytes)) / 1e9,
+                    if (process.count == 1) "" else "the first of its tests ", names[tests[0]],
+                });
+            }
+        }
+        return count;
+    }
+};
+
+test "the five processes that held the most are named with their tests, the largest first, and none that held little" {
+    const names = [_][]const u8{ "a.test.0", "a.test.1", "a.test.2" };
+    var largest: Largest = .{};
+    var none: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer none.deinit();
+    largest.add(.of(999_999_999, &.{0}));
+    try largest.write(&none.writer, &names);
+    try testing.expectEqualStrings("", none.written());
+    for ([_]u64{ 1_500, 4_330, 1_100, 2_000, 1_200, 1_300, 1_400 }) |megabytes| largest.add(.of(megabytes * 1_000_000, if (megabytes == 4_330) &.{ 2, 0 } else &.{1}));
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try largest.write(&aw.writer, &names);
+    try testing.expectEqualStrings(
+        \\  held 4.33 GB in one process: one of 2 tests, a.test.2; a.test.0
+        \\  held 2.00 GB in one process: a.test.1
+        \\  held 1.50 GB in one process: a.test.1
+        \\  held 1.40 GB in one process: a.test.1
+        \\  held 1.30 GB in one process: a.test.1
+        \\
+    , aw.written());
+    // Each that no declaration explains is an error.
+    var errors: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer errors.deinit();
+    try testing.expectEqual(@as(usize, 6), try largest.writeUndeclared(&errors.writer, "tests-a", &names, &.{ false, false, true }));
+    try testing.expectEqual(@as(usize, 6), std.mem.count(u8, errors.written(), "error: 'test tests-a' failed: a process held "));
+    try testing.expect(std.mem.indexOf(u8, errors.written(), "4.33") == null);
+    try testing.expectEqual(@as(usize, 0), try largest.writeUndeclared(&errors.writer, "tests-a", &names, &.{ true, true, true }));
+    // A process with many tests names the first ten.
+    var many: Largest = .{};
+    many.add(.of(1_000_000_000, &@as([12]u32, @splat(0))));
+    var long: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer long.deinit();
+    try many.write(&long.writer, &names);
+    try testing.expect(std.mem.endsWith(u8, long.written(), "a.test.0; ...\n"));
+    try testing.expectEqual(@as(usize, 10), std.mem.count(u8, long.written(), "a.test.0"));
+}
 
 test "the ten slowest tests are named, the slowest first, and how many more there are" {
     const names = try testing.allocator.alloc([]const u8, 14);
@@ -121,6 +266,7 @@ pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.
     });
     for (rec.aloneRuns()) |s| try w.print(" {t}", .{s});
     if (rec.replay) |s| try w.print("; after the tests before it in its process (from position {d}): {t}", .{ rec.process_start, s });
+    if (rec.chance_runs != 0) try w.print("; alone again: {d} of {d}", .{ rec.chance_ok, rec.chance_runs });
     try w.writeAll(")\n");
     if (rec.cause.len != 0) try w.print("{s}\n", .{std.mem.trimEnd(u8, rec.cause, "\n")});
     try writeOutputExcerpt(w, rec.output, results);
@@ -438,6 +584,19 @@ test "a failure whose classification the launcher could not finish: its runs, th
             "launcher: could not start the test process: no slot\nexpected 1, found 2\n",
         aw.written(),
     );
+}
+
+test "a verdict of chance says how often it passed alone" {
+    var rec: sched.TestRecord = .{ .batch = 3, .position = 4, .first = .timeout, .ran = true, .alone_len = 2, .replay = .pass, .chance_runs = 20, .chance_ok = 20, .verdict = .chance };
+    rec.alone[0] = .pass;
+    rec.alone[1] = .pass;
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x1f, null);
+    try testing.expect(std.mem.startsWith(u8, aw.written(), "CHANCE x.test.it (first run: timeout, batch 3 position 4, seed 0x1f; alone: pass pass; after the tests before it in its process (from position 0): pass; alone again: 20 of 20)\n"));
+    aw.clearRetainingCapacity();
+    try writeLine(&aw.writer, "x.test.it", 7, &rec, 0x1f);
+    try testing.expect(std.mem.find(u8, aw.written(), "\"status\":\"CHANCE\",\"first\":\"timeout\",\"alone\":[\"pass\",\"pass\"],\"replay\":\"pass\",\"chance\":[20,20],\"batch\":3") != null);
 }
 
 test "the launcher errors of a run, once, grouped by cause, with the tests they hit" {

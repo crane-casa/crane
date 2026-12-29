@@ -201,7 +201,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .will_send_request = willSendRequest,
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
-        .hears_certificate = hearsCertificate,
+        .hears_details = hearsDetails,
         .watches = watches,
         .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
@@ -256,7 +256,7 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
             // Chrome.
             if (side.browser) |b| if (frames.of(b)) |f| {
                 const left = f.noteCommitted(milestone.navigable_id, frames.isTab(b.scope, milestone.navigable_id), milestone.navigation_id, c);
-                if (left) |context| contexts.forgetDocument(b, context);
+                if (left) |context| contexts.forgetDocument(side, milestone.navigable_id, context);
             };
             settleNavigation(state, milestone.navigation_id);
         },
@@ -574,8 +574,9 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
     }
 }
 
-/// Whether a session of the request's tab hears of its answer (`Network.responseReceived`, `securityDetails`).
-fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
+/// Whether a session of the request's tab hears of its answer (`Network.responseReceived`, `securityDetails`; of its
+/// `responseReceivedExtraInfo`, `headersText`).
+fn hearsDetails(context: *anyopaque, request: *const InternalRequest) bool {
     const side = sideOf(context) orelse return false;
     const who = attributed(side, request) orelse return false;
     return !sessionsWith(side, who.tab, "Network").isEmpty();
@@ -650,6 +651,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
     var headers: std.json.ObjectMap = .empty;
     for (network_response.headers) |h| putHeader(arena, &headers, h.name, h.value) catch return;
     sortHeaders(&headers);
+    const headers_text = events.headersText(arena, network_response) catch return;
     var id_buffer: [48]u8 = undefined;
     while (sessions.next()) |s| {
         s.emit(N.responseReceivedExtraInfo, .{
@@ -658,6 +660,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
             .headers = .{ .object = headers },
             .resourceIPAddressSpace = addressSpaceOf(network_response.address_space),
             .statusCode = network_response.status,
+            .headersText = headers_text,
         });
     }
 }
