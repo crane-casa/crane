@@ -23,7 +23,7 @@ fn stands() !void {
         \\  'a table': '<table t=c class=rl><tr><td t=a>XXX<td t=b>X<tr><td>X<td>XX</table>',
         \\  'a float in it': '<div class=rl style="width:100px;height:60px"><span t=a style="float:left;width:20px;height:20px"></span><span t=b>XXXX X</span></div>',
         \\  'positioned': '<div class=rl style="position:relative;width:100px;height:60px"><div t=a style="position:absolute;inset-block-start:10px;inset-inline-start:5px">XX</div></div>',
-        \\  'pictures that say no size': '<div class="lr k" style="height:200px"><style>.k > * { display: block; border: 0 }</style><svg t=a></svg><video t=b></video><canvas t=c></canvas><iframe t=d></iframe><svg t=e style="width:60px"></svg><svg t=f style="height:60px"></svg></div>',
+        \\  'pictures that say no size': '<style>.k > * { display: block; border: 0 }</style><div class="lr k" style="height:200px"><svg t=a></svg><video t=b></video><canvas t=c></canvas><iframe t=d></iframe><svg t=e style="width:60px"></svg><svg t=f style="height:60px"></svg></div>',
         \\};
         \\const rects = (e) => { const r = document.createRange(); r.selectNodeContents(e); return [...r.getClientRects()]; };
         \\globalThis.places = Object.entries(pages).map(([name, html]) => {

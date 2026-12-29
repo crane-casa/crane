@@ -936,7 +936,7 @@ pub const Marker = struct {
         const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
         var out: Marker = .{ .above = above, .below = line - above };
         for (pictures) |*picture| {
-            const height = replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space));
+            const height = replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space), space);
             // (On a line that goes by its middle a picture stands on its own.)
             const under = if (font.central) height / 2 else 0;
             out = .{ .above = @max(out.above, height - under), .below = @max(out.below, under) };

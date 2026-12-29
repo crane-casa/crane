@@ -6676,6 +6676,15 @@ fn turnOver(at: *platform.LayoutVerticalAlign) void {
     };
 }
 
+/// A picture that says no size, or whose place asks for that in percent (`replaced.contentSize`), says the one that it has then.
+fn sayUsualSize(natural: *platform.NaturalSize, is_in_percent: bool) void {
+    if (natural.ratio > 0 and !is_in_percent) return;
+    if (!natural.has_width) natural.width = 300;
+    if (!natural.has_height) natural.height = 150;
+    natural.has_width = true;
+    natural.has_height = true;
+}
+
 /// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first. (`fuzz` has its grids.)
 fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !void {
     var prng = std.Random.DefaultPrng.init(seed);
@@ -6709,6 +6718,9 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         }
         // (A drawing knows nothing of lines.)
         if (node.namespace == .svg) node.style.display = .{ .box = .none };
+        // A picture that says no size is 300 by 150 px whichever way the page lies.
+        sayUsualSize(&node.natural, node.style.width.has_percent or node.style.height.has_percent);
+        for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| sayUsualSize(&picture.size, false);
     }
     try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
     chooseEdges(&f.tree, TestTree.document.id, .{});
