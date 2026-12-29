@@ -1178,7 +1178,7 @@ pub const FetchJob = struct {
     /// cache a page's process asks (network/relay_cache.zig).
     const HeldStore = union(enum) {
         own: cache_transaction.Transaction,
-        far: struct { channel: *network.NetworkChannel, transfer: u64 },
+        far: network.Only(struct { channel: *network.NetworkChannel, transfer: u64 }),
     };
 
     /// HTTP-network-or-cache fetch steps 11.3-11.5 for `response`,

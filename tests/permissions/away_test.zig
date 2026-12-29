@@ -57,6 +57,7 @@ const Fixture = struct {
 };
 
 test "a page's process asks for a key once, and hears what changes for it and for all" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -85,6 +86,7 @@ test "a page's process asks for a key once, and hears what changes for it and fo
 }
 
 test "what a page was answered stands for every page of its site" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -93,6 +95,7 @@ test "what a page was answered stands for every page of its site" {
 }
 
 test "a page's process grants itself nothing" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -115,6 +118,7 @@ const Status = struct {
 };
 
 test "whoever sets a permission for a page waits for the page's statuses, which hear of it by the browser's word" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();

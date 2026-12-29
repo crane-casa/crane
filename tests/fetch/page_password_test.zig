@@ -68,6 +68,7 @@ const Fixture = struct {
 };
 
 test "a password that a page's request was sent with is remembered in the browser's process, for whoever asks next" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -86,6 +87,7 @@ test "a password that a page's request was sent with is remembered in the browse
 }
 
 test "a password that the server refuses is remembered no longer" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -117,6 +119,7 @@ fn putFrom(its: *Fixture, path: []const u8) !bool {
 }
 
 test "what a preflight allowed is remembered in the browser's process, until the request that it was for fails" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -138,6 +141,7 @@ test "what a preflight allowed is remembered in the browser's process, until the
 }
 
 test "the proxy's password goes with every request once a page was given it, and is forgotten when the proxy refuses it" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.server.start(answerTo);
     defer its.server.stop();
@@ -166,6 +170,7 @@ test "the proxy's password goes with every request once a page was given it, and
 }
 
 test "a proxy is sent no password that the page was given for another one" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.server.start(answerTo);
     defer its.server.stop();
@@ -189,6 +194,7 @@ test "a proxy is sent no password that the page was given for another one" {
 }
 
 test "a page's request that goes on to the next proxy has that one's password, or none" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.server.start(answerTo);
     defer its.server.stop();

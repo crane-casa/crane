@@ -227,7 +227,7 @@ pub const NetworkContext = struct {
     /// transfer (channel.zig; GitHub #691). This context has none of its own then,
     /// nor a proxy or a certificate option that counts. BORROWED: the process's,
     /// set before anything runs in it.
-    channel: ?*NetworkChannel = null,
+    channel: ?@import("ipc").Only(*NetworkChannel) = null,
     /// The fetch observers (observer.zig): each told of a fetch's progress
     /// and able to hold a request before the network. One per thread that
     /// installed one (`setObserver`): the window thread of each Browser that

@@ -391,6 +391,7 @@ const All = struct {
 };
 
 test "pages in two processes have one registration, whose worker is in a third; the page that made it goes, and it stays" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var all: All = undefined;
     try all.start();
     defer all.stop();
@@ -414,6 +415,7 @@ test "pages in two processes have one registration, whose worker is in a third; 
 }
 
 test "a fetch, its request's body and its answer's cross in pieces, and nothing is left of them" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var all: All = undefined;
     try all.start();
     defer all.stop();
@@ -453,6 +455,7 @@ test "a fetch, its request's body and its answer's cross in pieces, and nothing 
 }
 
 test "a fetch that its worker does not answer, that nobody waits for any more, and one whose answer nobody reads" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var all: All = undefined;
     try all.start();
     defer all.stop();
@@ -508,6 +511,7 @@ test "a fetch that its worker does not answer, that nobody waits for any more, a
 }
 
 test "a request, or an answer, with more headers than a message has room for is a network error, and the next one is none" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var all: All = undefined;
     try all.start();
     defer all.stop();
@@ -562,6 +566,7 @@ test "a request, or an answer, with more headers than a message has room for is 
 }
 
 test "a home that goes leaves the fetches that it was to answer to the network, but one that it may have sent, and a page that goes takes its own back" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var all: All = undefined;
     try all.start();
     defer all.stop();
@@ -624,6 +629,7 @@ test "a home that goes leaves the fetches that it was to answer to the network, 
 }
 
 test "a browser context goes while a fetch of its waits for a worker whose process never comes" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     // Its worker is on its way there, or is not yet: the Manager's thread goes on for as long as the Manager does.
     for ([_]bool{ true, false }) |is_on_its_way| {
         var all: All = undefined;
@@ -645,6 +651,7 @@ test "a browser context goes while a fetch of its waits for a worker whose proce
 }
 
 test "a process that speaks of what is not its own is no page's" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var all: All = undefined;
     try all.start();
     defer all.stop();
@@ -720,6 +727,7 @@ test "a process that speaks of what is not its own is no page's" {
 }
 
 test "a process that calls two fetches alike, or says more of a body than anybody has read, is no page's" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     for ([_]bool{ false, true }) |says_too_much| {
         var all: All = undefined;
         try all.start();
@@ -825,6 +833,7 @@ const Chance = struct {
 };
 
 test "whatever a page's process says, or a home, the browser goes on, and so does the page beside it" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var random: std.Random.DefaultPrng = .init(testing.random_seed);
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();

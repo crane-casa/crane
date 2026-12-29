@@ -966,10 +966,10 @@ pub const Manager = struct {
     /// workers, a realm's steps here are said to that one (away.zig), and the
     /// registry is empty. Set before there is a realm. BORROWED. (Each function
     /// that is called there asks it: tests/service_worker/away_functions_test.zig.)
-    away: ?*ServiceWorkerChannel = null,
+    away: ?@import("ipc").Only(*ServiceWorkerChannel) = null,
     /// And in the browser's: whose workers run in processes, and whose
     /// environments are theirs. Under the lock. BORROWED (`useProcesses`).
-    processes: ?*away_host.ServiceWorkerProcesses = null,
+    processes: ?@import("ipc").Only(*away_host.ServiceWorkerProcesses) = null,
     /// How long a running worker with no event to handle lives on (2.1.1):
     /// Chromium's idle timeout.
     idle_timeout_ms: u64 = 30_000,

@@ -606,6 +606,7 @@ const Kept = struct {
 };
 
 test "a question is answered, however long the two are, and the answers come in the order given" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -638,6 +639,7 @@ test "a question is answered, however long the two are, and the answers come in 
 }
 
 test "the browser says what nobody asked for" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -646,6 +648,7 @@ test "the browser says what nobody asked for" {
 }
 
 test "whoever waits as the browser goes hears that nobody answers, and so does he who asks after it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -661,6 +664,7 @@ test "whoever waits as the browser goes hears that nobody answers, and so does h
 }
 
 test "a process that asks what nobody asks is over, and what it had asked is let go" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -676,6 +680,7 @@ test "a process that asks what nobody asks is over, and what it had asked is let
 }
 
 test "asking and answering leave nothing behind wherever memory runs out" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(allocator: Allocator) !void {
             var numbers = [_]u32{ 1, 2, 3 };

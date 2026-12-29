@@ -229,6 +229,7 @@ fn send(end: *End, from: *PageProcess, to: *PageProcess) !*End {
 }
 
 test "what is posted to a port reaches the one in the other process, behind what waited as it went, and what that answers comes back" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var one: PageProcess = undefined;
     try one.init();
     defer one.deinit();
@@ -251,6 +252,7 @@ test "what is posted to a port reaches the one in the other process, behind what
 }
 
 test "the end of a port is told in the other process once, behind what was posted to it, and no name is left" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var one: PageProcess = undefined;
     try one.init();
     defer one.deinit();
@@ -284,6 +286,7 @@ test "the end of a port is told in the other process once, behind what was poste
 }
 
 test "a page's process that ends lets go of its ports: the others hear so" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var one: PageProcess = undefined;
     try one.init();
     defer one.deinit();
@@ -317,6 +320,7 @@ const Poster = struct {
 };
 
 test "a port that is sent on and on while it is posted to: each message is heard once, in order" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var processes: [3]PageProcess = undefined;
     for (&processes) |*one| try one.init();
     defer for (&processes) |*one| one.deinit();
@@ -349,6 +353,7 @@ test "a port that is sent on and on while it is posted to: each message is heard
 }
 
 test "a port whose other end closed while it was on its way still brings what it had been told" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var one: PageProcess = undefined;
     try one.init();
     defer one.deinit();
@@ -380,6 +385,7 @@ test "a port whose other end closed while it was on its way still brings what it
 }
 
 test "what a message has goes with it: buffers, a Blob's data, a picture, ports; what one agent cluster alone can read is an error in the other process" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var one: PageProcess = undefined;
     try one.init();
     defer one.deinit();
@@ -426,6 +432,7 @@ test "what a message has goes with it: buffers, a Blob's data, a picture, ports;
 }
 
 test "what no page's process says of a port ends its channel" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const Words = port_links.Words;
     const empty: port_links.WireMessage = .{ .serialized = "", .primitive = .null, .array_buffers = &.{}, .holders = &.{}, .blobs = &.{} };
     const said = [_][]const Words{

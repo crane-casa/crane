@@ -52,6 +52,8 @@ pub const network_context = @import("network_context.zig");
 /// two say, and the end in each.
 pub const messages = @import("messages.zig");
 pub const NetworkChannel = @import("channel.zig").NetworkChannel;
+/// For who has something of the browser's process in a page's: its type where there are such processes.
+pub const Only = @import("ipc").Only;
 pub const relay = @import("relay.zig");
 pub const NetworkRelay = relay.NetworkRelay;
 pub const FarSocket = @import("sockets.zig").FarSocket;

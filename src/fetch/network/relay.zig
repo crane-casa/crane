@@ -1148,6 +1148,7 @@ fn refusalOfUrl(url: []const u8) ?[]const u8 {
 }
 
 test "what a page's process may not ask for" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const testing = std.testing;
     var given: GivenHeaders = .init(testing.allocator);
     defer given.deinit();

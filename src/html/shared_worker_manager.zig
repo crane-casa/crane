@@ -98,7 +98,7 @@ pub const SharedWorkerManager = struct {
     /// Where each page has a process of its own (GitHub #691): the pages of
     /// this one ask there for their shared workers, and are in the owner sets
     /// of a manager in another process.
-    away: ?Away = null,
+    away: ?@import("ipc").Only(Away) = null,
     /// The owners here are Documents of other processes, whose pages are given
     /// up there: this says so to theirs. Any thread.
     owners_elsewhere: ?struct {
