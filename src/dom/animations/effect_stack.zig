@@ -242,25 +242,14 @@ fn onlyWaits(effect: *model.Effect) bool {
     return madeBy(effect).holds() and !effect.isInEffect() and effect.isCurrent();
 }
 
-/// What the properties that `effect` is on make of the box of its element, whatever their values are. (None of them has a logical name. Kept until it is given something: a page may have a thousand that
-/// wait, and this is asked in each frame.)
+/// What the properties that `effect` is on make of the box of its element, whatever their values are. (Kept until it has other keyframes: a page may have a thousand that
+/// wait, and this is asked in each frame. A transition knows it as it is made.)
 fn madeBy(effect: *model.Effect) model.Effect.Layer {
     if (effect.layer.known) return effect.layer;
     var made: model.Effect.Layer = .{ .known = true };
     for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
         const found = css.properties.lookup(property.name) orelse continue;
-        if (found == .longhand) switch (found.longhand) {
-            .transform, .translate, .rotate, .scale, .offset_path, .perspective => {
-                made.stacks = true;
-                made.moves = true;
-            },
-            .filter, .backdrop_filter => {
-                made.stacks = true;
-                made.filters = true;
-            },
-            .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => made.stacks = true,
-            else => {},
-        };
+        if (found == .longhand) made.meets(found.longhand);
     };
     effect.layer = made;
     return made;
