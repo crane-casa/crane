@@ -65,12 +65,8 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSink: webidl.Opt(runtime
     // Step 7: Perform ? SetUpWritableStreamDefaultControllerFromUnderlyingSink(
     // this, underlyingSink, underlyingSinkDict, highWaterMark, sizeAlgorithm).
     const controller = try sw.newController(ctx, instance, sink.algorithms(), high_water_mark, size);
-    // start() may throw after the controller was handed to script: both are
-    // the wrapper cache's then - the setup traced the controller from its
-    // stream (which made the controller's wrapper) before start ran. One the
-    // engine could not wrap is nobody's, and freed here.
-    const controller_generation = runtime.SlabAllocator.generationOf(controller);
-    errdefer controller.releaseIfUnwrapped(controller_generation);
+    // The stream's from here: a start() that throws leaves the two to the
+    // stream's wrapper.
     try sw.setUpController(realm, instance, controller, maker);
     return instance;
 }
