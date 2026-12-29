@@ -447,9 +447,30 @@ pub const Doing = enum {
 
 /// `command`: of a shell; `path`: of a tool that reads or writes a file.
 fn doingOf(tool: []const u8, command: []const u8, path: []const u8) Doing {
-    _ = tool;
-    _ = command;
-    _ = path;
+    const any = struct {
+        fn any(text: []const u8, words: []const []const u8) bool {
+            for (words) |w| if (std.mem.find(u8, text, w) != null) return true;
+            return false;
+        }
+        fn isOne(text: []const u8, words: []const []const u8) bool {
+            for (words) |w| if (std.mem.eql(u8, text, w)) return true;
+            return false;
+        }
+    };
+    const logs = [_][]const u8{ ".log", "/tasks/", ".output", ".out" };
+    if (any.isOne(tool, &.{ "Edit", "Write", "NotebookEdit" })) return .edits;
+    if (any.isOne(tool, &.{ "SendMessage", "Agent" })) return .@"writes a message";
+    if (any.isOne(tool, &.{ "Monitor", "TaskOutput", "TaskStop", "ListAgents" })) return .@"asks for its end";
+    if (any.isOne(tool, &.{ "Read", "Grep", "Glob" })) return if (any.any(path, &logs)) .@"reads a log" else .reads;
+    if (!std.mem.eql(u8, tool, "Bash")) return .@"other tools";
+    const c = command;
+    // A job that a loop waits for was started by another call, unless the same one starts it.
+    if (any.any(c, &.{ "remote.sh", "pool.sh wpt", "pool.sh queue ", "loop.sh", "loop2.sh", "gatepart.sh", "zig build", "lander prove" })) return .@"starts a job";
+    if (any.any(c, &.{ "until ", "sleep ", "pool.sh status", "pool.sh queue-", "ps -", "pgrep" })) return .@"asks for its end";
+    if (any.any(c, &.{ "sed -i", "perl -pi", "perl -0pi", "cat > ", "cat >> ", ".write(", "git apply" })) return .edits;
+    if (any.any(c, &.{ "ssh ", "scp ", "rsync ", "pool.sh on", "pool.sh fetch" })) return .@"looks at a host";
+    if (any.any(c, &.{ "git add", "git commit", "git merge", "git rebase", "git checkout", "git switch", "git branch", "git worktree", "git push", "git reset", "git cherry-pick", "gh " })) return .git;
+    if (any.any(c, &.{ "grep ", "cat ", "sed -n", "head ", "tail ", "ls ", "find ", "wc ", "awk ", "git ", "rg " })) return if (any.any(c, &logs)) .@"reads a log" else .reads;
     return .@"other tools";
 }
 
@@ -526,20 +547,61 @@ pub const Works = std.array_hash_map.String(Work);
 /// What every transcript below `path` has that was written since `since`. An agent that another
 /// one started has a file beside its own that says its kind; one without is the first, `main`.
 pub fn agentWork(arena: Allocator, io: Io, path: []const u8, since: i64, until: i64) !Works {
-    _ = arena;
-    _ = io;
-    _ = path;
-    _ = since;
-    _ = until;
-    return .empty;
+    const gpa = std.heap.smp_allocator;
+    var works: Works = .empty;
+    var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(gpa);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".jsonl")) continue;
+        if ((try dir.statFile(io, entry.path, .{})).mtime.toSeconds() < since) continue;
+        var kind: []const u8 = "main";
+        const beside = try std.fmt.allocPrint(arena, "{s}.meta.json", .{entry.path[0 .. entry.path.len - ".jsonl".len]});
+        if (dir.readFileAlloc(io, beside, arena, .limited(1 << 20))) |text| {
+            const meta = std.json.parseFromSliceLeaky(struct { agentType: []const u8 = "?" }, arena, text, .{ .ignore_unknown_fields = true }) catch null;
+            kind = if (meta) |m| m.agentType else "?";
+        } else |_| {}
+        const text = try dir.readFileAlloc(io, entry.path, gpa, .unlimited);
+        defer gpa.free(text);
+        var work: Work = .{};
+        try work.add(gpa, text, since, until);
+        if (work.calls == 0) continue;
+        const known = try works.getOrPutValue(arena, kind, .{});
+        known.value_ptr.plus(work);
+    }
+    return works;
 }
 
 /// Who called a model how often, and for what.
 fn writeWork(arena: Allocator, w: *Io.Writer, works: *const Works, landed: usize) !void {
-    _ = arena;
-    _ = w;
-    _ = works;
-    _ = landed;
+    var all: Work = .{};
+    for (works.values()) |k| all.plus(k);
+    const n: f64 = @floatFromInt(@max(1, landed));
+    const each = struct {
+        fn million(tokens: u64, changes: f64) f64 {
+            return @as(f64, @floatFromInt(tokens)) / 1e6 / changes;
+        }
+    }.million;
+    try w.print("the agents called their model {d} times: {d:.0} calls, {d:.1} million tokens read and {d:.2} million written for each change that landed\n", .{ all.calls, @as(f64, @floatFromInt(all.calls)) / n, each(all.read, n), each(all.written, n) });
+    const order = try arena.alloc(usize, works.count());
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, works.values(), struct {
+        fn more(of: []const Work, a: usize, b: usize) bool {
+            return of[a].calls > of[b].calls;
+        }
+    }.more);
+    // The kinds with the most calls have a column each.
+    const shown = order[0..@min(4, order.len)];
+    try w.print("{s: <20}{s: >9}{s: >7}", .{ "calls for", "all", "" });
+    for (shown) |i| try w.print("{s: >14}", .{works.keys()[i][0..@min(13, works.keys()[i].len)]});
+    try w.writeByte('\n');
+    for (std.enums.values(Doing)) |d| {
+        if (all.doing.get(d) == 0) continue;
+        try w.print("{t: <20}{d: >9}{d: >5} %", .{ d, all.doing.get(d), (100 * all.doing.get(d) + all.calls / 2) / all.calls });
+        for (shown) |i| try w.print("{d: >14}", .{works.values()[i].doing.get(d)});
+        try w.writeByte('\n');
+    }
 }
 
 /// The waits of the changes that landed from `since` until `until`, and what is missing.

@@ -28,11 +28,18 @@ pub const Settings = struct {
 };
 
 pub fn read(arena: Allocator, io: Io, path: []const u8, why: *[]const u8) !?Settings {
-    _ = arena;
-    _ = io;
-    _ = path;
-    _ = why;
-    return null;
+    const text = Io.Dir.cwd().readFileAllocOptions(io, path, arena, .limited(1 << 20), .@"1", 0) catch |err| {
+        why.* = try std.fmt.allocPrint(arena, "the settings {s}: {t}", .{ path, err });
+        return null;
+    };
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    return std.zon.parse.fromSlice(Settings, .{ .gpa = arena, .arena = arena, .source = text, .diagnostics = &diagnostics }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseZon => {
+            why.* = try std.fmt.allocPrint(arena, "{f}", .{diagnostics.fmt(path)});
+            return null;
+        },
+    };
 }
 
 /// `words` with each `{name}` in them replaced by the value that stands behind it.

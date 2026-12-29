@@ -16,8 +16,10 @@ pub const parseJob = change_times.parseJob;
 /// The commit that the job says it had, or null when it never began: the machine was
 /// closed, or nobody reached it.
 pub fn beganAt(log: []const u8) ?[]const u8 {
-    _ = log;
-    return null;
+    const head = "\ncrane-remote: tree ";
+    const from = if (std.mem.startsWith(u8, log, head[1..])) head.len - 1 else (std.mem.findLast(u8, log, head) orelse return null) + head.len;
+    const end = std.mem.findAnyPos(u8, log, from, " \n") orelse log.len;
+    return log[from..end];
 }
 
 pub const Kind = enum {
@@ -46,10 +48,55 @@ const lines_of_a_test = 14;
 const lines_of_a_step = 24;
 
 pub fn failures(arena: Allocator, log: []const u8, exit: ?u8) ![]const Failure {
-    _ = arena;
-    _ = log;
-    _ = exit;
-    return &.{};
+    var out: std.ArrayList(Failure) = .empty;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var block: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const ends = std.mem.startsWith(u8, line, "failed command:") or std.mem.startsWith(u8, line, "Build Summary:");
+        if (!ends) {
+            if (!std.mem.startsWith(u8, line, "crane-remote:")) try block.append(arena, line);
+            continue;
+        }
+        if (try ofBlock(arena, block.items)) |f| {
+            // One mistake stops the compile of every program that has the file.
+            const key = try std.mem.join(arena, "\n", if (f.kind == .compile) f.lines else f.names);
+            if (key.len == 0 or !(try seen.getOrPut(arena, key)).found_existing) try out.append(arena, f);
+        }
+        block.clearRetainingCapacity();
+    }
+    if (out.items.len == 0 and exit != 0) try out.append(arena, try unexplained(arena, log));
+    return out.items;
+}
+
+/// A job that failed, and whose log has no block that says so: only a part of it was
+/// kept, or no `zig build` ran. The errors in it, or its last lines.
+fn unexplained(arena: Allocator, log: []const u8) !Failure {
+    var names: std.ArrayList([]const u8) = .empty;
+    var kept: std.ArrayList([]const u8) = .empty;
+    var kind: Kind = .unexplained;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| {
+        if (failingTest(line)) |name| {
+            kind = .@"test";
+            try addOnce(arena, &names, name);
+        } else if (fileOfError(line)) |file| {
+            if (kind == .unexplained) kind = .compile;
+            try addOnce(arena, &names, file);
+        } else if (!std.mem.startsWith(u8, line, "error: ")) continue;
+        if (kept.items.len < lines_of_a_step) try kept.append(arena, line);
+    }
+    if (kept.items.len == 0) {
+        var back = std.mem.splitBackwardsScalar(u8, log, '\n');
+        while (back.next()) |line| {
+            if (line.len == 0 or std.mem.startsWith(u8, line, "failed command:")) continue;
+            try kept.append(arena, line);
+            if (kept.items.len == lines_of_a_step) break;
+        }
+        std.mem.reverse([]const u8, kept.items);
+    }
+    return .{ .kind = kind, .step = "the job", .names = names.items, .lines = kept.items };
 }
 
 fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
@@ -83,6 +130,8 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
             try addOnce(arena, &names, name);
             of_test = 0;
         } else if (line.len == 0 or line[0] != ' ') of_test = null;
+        // The launcher's own words about a filtered run stand among those of the test.
+        if (std.mem.find(u8, line, "--slow names no test") != null) continue;
         if (of_test) |n| {
             if (n < lines_of_a_test) try kept.append(arena, line);
             of_test = n + 1;
@@ -119,8 +168,12 @@ fn failingTest(line: []const u8) ?[]const u8 {
 
 /// "src/dom/x.zig:181:26: error: ..." -> "src/dom/x.zig". The file of a note is not the one that is wrong.
 pub fn fileOfError(line: []const u8) ?[]const u8 {
-    _ = line;
-    return null;
+    const at = std.mem.find(u8, line, ": error: ") orelse return null;
+    var place = std.mem.splitScalar(u8, line[0..at], ':');
+    const file = place.next() orelse return null;
+    _ = std.fmt.parseInt(u32, place.next() orelse return null, 10) catch return null;
+    _ = std.fmt.parseInt(u32, place.next() orelse return null, 10) catch return null;
+    return inRepository(file);
 }
 
 /// The path in the repository of a file that a host names from its root.
@@ -162,9 +215,14 @@ pub fn write(w: *std.Io.Writer, found: []const Failure) !void {
 
 /// The tests that a log says passed in every one of their repetitions, by name (verify mode).
 pub fn verified(arena: Allocator, log: []const u8) ![]const []const u8 {
-    _ = arena;
-    _ = log;
-    return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "VERIFY PASS ")) continue;
+        const rest = line["VERIFY PASS ".len..];
+        try addOnce(arena, &out, rest[0 .. std.mem.findLast(u8, rest, ": batched ") orelse continue]);
+    }
+    return out.items;
 }
 
 const testing = std.testing;
@@ -290,6 +348,11 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try testing.expectEqual(1, found.len);
     try testing.expectEqual(.unexplained, found[0].kind);
     try testing.expectEqual(3, found[0].lines.len);
+    // Of this one somebody kept a part only.
+    const part = try failures(arena, "error: 'a_test.test.one' failed:\nsrc/x.zig:3:4: error: no\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n", 1);
+    try testing.expectEqual(.@"test", part[0].kind);
+    try expectNames(&.{ "a_test.test.one", "src/x.zig" }, part[0].names);
+    try testing.expectEqual(2, part[0].lines.len);
     try testing.expectEqual(0, (try failures(arena, "Build Summary: 9/9 steps succeeded\ncrane-remote: exit 0 at 3:51 PM ET 2026-12-28\n", 0)).len);
     try testing.expectEqual(null, beganAt("crane-pool: x's home is CLOSED for a timed window\n"));
     try testing.expectEqualStrings("9da9", beganAt("placed\ncrane-remote: tree 9da9 clean\nx\n").?);

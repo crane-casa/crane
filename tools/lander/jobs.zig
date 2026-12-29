@@ -97,10 +97,12 @@ pub const Local = struct {
     }
 
     fn state(context: *anyopaque, arena: Allocator, ask: Ask) anyerror!State {
-        _ = context;
-        _ = arena;
-        _ = ask;
-        return .absent;
+        const self: *Local = @ptrCast(@alignCast(context));
+        const path = try self.logPath(arena, ask);
+        if (try self.ended(arena, path)) |code| return .{ .ended = code };
+        if (try self.isRunning(arena, path)) return .running;
+        // It may have ended between the two looks.
+        return if (try self.ended(arena, path)) |code| .{ .ended = code } else .absent;
     }
 
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
@@ -200,8 +202,8 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
         .place = "x-1",
         .system = .macos,
         .minutes = 7,
-        // It waits for a file that the test makes.
-        .command = "pwd; while [ ! -e go ]; do sleep 0.01; done; echo ended; exit 3",
+        // It waits for a file that the test makes, and ends when a test that failed takes the directory away.
+        .command = "pwd; while [ ! -e go ]; do [ -e ../checkout ] || exit 9; sleep 0.01; done; echo ended; exit 3",
     };
     const program = [_][]const u8{ "/bin/sh", "-c", "echo $1 $2 $3; eval \"$4\"", "remote", "{system}", "{minutes}", "{place}", "{command}" };
     {
