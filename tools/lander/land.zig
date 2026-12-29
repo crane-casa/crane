@@ -796,6 +796,29 @@ test "main that moves meanwhile is checked again as it would become; a lander th
     try testing.expectEqualStrings("", try d.at("ready/two"));
 }
 
+test "a change on a tree that main does not have waits for it, or for the change that brings it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("tree", "main", "src/t.zig", "1", 6);
+    try d.handIn("on-it", "lane/tree", "src/a.zig", "1", 7);
+    const path = try std.fmt.allocPrint(arena, "{s}/on-it.json", .{d.settings.ready});
+    var paper = try std.json.parseFromSliceLeaky(prove.Paper, arena, try Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .unlimited), .{});
+    paper.base = try d.at("lane/tree");
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = try std.json.Stringify.valueAlloc(arena, paper, .{}) });
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.work();
+    try testing.expectEqualStrings("", try d.told());
+    // The tree is handed in by itself: both land, it first.
+    try d.paper(d.world.candidates.items[0], "Merge lane/tree @TIP@ (Fixes #6): t\n\nFixes #6\n", 9);
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded tree\nlanded on-it\n", try d.told());
+}
+
 test "a round begins when the integrator lets it, and why it does not is said once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

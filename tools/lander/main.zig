@@ -24,7 +24,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const usage =
-    \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--tests=<directory below tests/>]...
+    \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
     \\       lander lists [--update]
@@ -75,6 +75,8 @@ const Options = struct {
                 o.prove.message = value;
             } else if (std.mem.eql(u8, name, "--red")) {
                 o.prove.red = value;
+            } else if (std.mem.eql(u8, name, "--base")) {
+                o.prove.base = value;
             } else if (std.mem.eql(u8, name, "--no-red")) {
                 o.prove.no_red = value;
             } else if (std.mem.eql(u8, name, "--tests")) {
@@ -266,6 +268,7 @@ test "the command line: what is unknown is refused, and a red and its absence do
     const o = (try Options.parse(arena, &.{ "prove", "--red=1", "--tests=css", "--tests=dom", "--message=/m" })).?;
     try std.testing.expectEqualStrings("prove", o.words.items[0]);
     try std.testing.expectEqualStrings("1", o.prove.red.?);
+    try std.testing.expectEqualStrings("x", (try Options.parse(arena, &.{ "prove", "--base=x" })).?.prove.base.?);
     try std.testing.expectEqual(2, o.prove.tests.len);
     try std.testing.expect((try Options.parse(arena, &.{ "run", "--land", "--take-out" })).?.take_out);
     for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "run", "--push" }, &.{ "run", "--take-out" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);

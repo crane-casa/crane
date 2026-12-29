@@ -42,6 +42,8 @@ pub const Options = struct {
     red: ?[]const u8 = null,
     no_red: ?[]const u8 = null,
     tests: []const []const u8 = &.{},
+    /// What it is compared with, where that is not main.
+    base: ?[]const u8 = null,
 };
 
 // What a change needs, from its files alone.
@@ -412,6 +414,8 @@ pub const Paper = struct {
     red: ?struct { commit: []const u8, log: []const u8, tests: []const []const u8 } = null,
     no_red: ?[]const u8 = null,
     logs: []const []const u8 = &.{},
+    /// The commit that it was compared with, where main did not have that one yet.
+    base: ?[]const u8 = null,
     /// It takes another change out of main again.
     takes_out: bool = false,
 };
@@ -516,6 +520,12 @@ test "the tests that ran are held against those that the files have, both ways" 
     ;
     try testing.expectEqual(1440, countedIn(log, "tests-dom").?);
     try testing.expectEqual(null, countedIn(log, "tests-html"));
+    // The programs of the web tests' runner have a name for each of its files.
+    const runner =
+        \\test_launcher: wpt_runner-handle_gate: seed 0x7ac, batch 10: PASS 12 SKIP 0 FAIL 0; wall 1 s
+        \\test_launcher: wpt_runner-memory: seed 0x7ac, batch 10: PASS 4 SKIP 1 FAIL 0; wall 1 s
+    ;
+    try testing.expectEqual(17, countedIn(runner, "tests-wpt_runner").?);
 }
 
 /// A repository with a change that has its failing test in one commit and the repair in the next.
@@ -734,6 +744,46 @@ test "a test that stands beside the code in src/ is repeated and seen to fail as
     defer fake.deinit();
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = try lane.message() }));
     try lane.expectSaid("  it did not run: three");
+}
+
+test "a change on a tree that is about to land is compared with that tree, and waits until main has it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    lane.settings.about_to_land = &.{"refs/heads/lane/t*-try"};
+    const r = lane.repository;
+    // The tree has another change in it, and later this one too, as it was then.
+    try r.do(&.{ "switch", "-q", "-c", "lane/t1-try", "main" });
+    try r.do(&.{ "merge", "-q", "--no-ff", "-m", "Merge lane/x", "lane/x" });
+    const tree = (try r.git.commit(arena, "HEAD")).?;
+    try r.do(&.{ "switch", "-q", "-c", "lane/words" });
+    try lane.write("docs/a.md", "one");
+    _ = try r.commit("one", 1_700_000_400);
+    try r.do(&.{ "switch", "-q", "lane/t1-try" });
+    try r.do(&.{ "merge", "-q", "--no-ff", "-m", "Merge lane/words", "lane/words" });
+    try r.do(&.{ "switch", "-q", "lane/words" });
+    try lane.write("docs/a.md", "two");
+    _ = try r.commit("two", 1_700_000_500);
+
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+    defer fake.deinit();
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .message = try lane.message() }));
+    try lane.expectSaid("is handed in: 1 jobs passed, 0 tests repeated, compared with lane/t1-try");
+    try testing.expectEqual(1, fake.started.items.len);
+    try testing.expectEqualStrings("zig build lints -j4 --summary line", fake.started.items[0].command);
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ lane.settings.ready, "words.json" }), arena, .unlimited);
+    try testing.expectEqualStrings(tree, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).base.?);
+
+    // Told what to compare with, it takes that.
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .base = "main" }));
+    try lane.expectSaid("src/csp/a.zig changed, and no failing test is named");
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .base = "lane/t1-try" }));
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .base = "nowhere" }));
+    try lane.expectSaid("--base=nowhere is no commit here");
 }
 
 test "a job that never began is given again, to another place, and three times at most" {
