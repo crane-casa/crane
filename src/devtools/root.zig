@@ -74,6 +74,8 @@ pub const ServerOptions = @import("server.zig").Options;
 
 test {
     std.testing.refAllDecls(@This());
+    // A build that has every page in one process comes to it from nowhere (GitHub #2149).
+    _ = @import("said_by_a_page.zig");
     // Every handler compiles: the two dispatchers, instantiated.
     _ = &PageSession.handleMessage;
     _ = &struct {
