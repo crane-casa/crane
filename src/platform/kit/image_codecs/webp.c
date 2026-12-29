@@ -9,7 +9,7 @@
 #include <webp/demux.h>
 #include "image_codecs.h"
 
-int crane_webp_open(const unsigned char *data, size_t length, struct crane_webp *image) {
+int crane_webp_open(const unsigned char *data, size_t length, int which, struct crane_webp *image) {
     WebPData file;
     WebPDemuxState state;
     WebPIterator frame;
@@ -21,9 +21,15 @@ int crane_webp_open(const unsigned char *data, size_t length, struct crane_webp 
     if (!demuxer) return CRANE_CORRUPT;
     /* The size of an extended file is known before there is a frame; browsers
      * wait for one. */
-    if (state >= WEBP_DEMUX_PARSED_HEADER && WebPDemuxGetFrame(demuxer, 1, &frame)) {
+    if (state >= WEBP_DEMUX_PARSED_HEADER && WebPDemuxGetFrame(demuxer, which, &frame)) {
         image->width = WebPDemuxGetI(demuxer, WEBP_FF_CANVAS_WIDTH);
         image->height = WebPDemuxGetI(demuxer, WEBP_FF_CANVAS_HEIGHT);
+        image->count = WebPDemuxGetI(demuxer, WEBP_FF_FRAME_COUNT);
+        image->plays = WebPDemuxGetI(demuxer, WEBP_FF_LOOP_COUNT);
+        image->is_animation = (WebPDemuxGetI(demuxer, WEBP_FF_FORMAT_FLAGS) & ANIMATION_FLAG) != 0;
+        image->duration = frame.duration > 0 ? (uint32_t)frame.duration : 0;
+        image->leaves_nothing = frame.dispose_method == WEBP_MUX_DISPOSE_BACKGROUND;
+        image->blends = frame.blend_method == WEBP_MUX_BLEND;
         /* A frame of which nothing but the transparency came has no size of its
          * own yet. One that has it is inside the canvas. */
         if (frame.width > 0 && frame.height > 0) {

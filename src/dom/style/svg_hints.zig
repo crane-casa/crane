@@ -43,6 +43,7 @@ const css = @import("css");
 const infra = @import("infra");
 const interfaces = @import("interfaces");
 const element_style = @import("element_style.zig");
+const inline_style = @import("inline_style.zig");
 const resource_loading = @import("resource_loading.zig");
 const element_data = @import("../element_data.zig");
 
@@ -297,10 +298,12 @@ fn build(allocator: Allocator, element: *runtime.Instance, local: []const u8, ke
     errdefer block.deinit();
     var assignments: std.ArrayList(css.properties.Assignment) = .empty;
     defer assignments.deinit(allocator);
+    const in_quirks_page = inline_style.quirksOf(element);
     for (key.inputs) |input| {
         const property = css.svg_presentation.lookup(svg_namespace, local, input.name) orelse continue;
         var context = try resource_loading.inlineParseContext(element, allocator, false, input.value);
         defer context.deinit();
+        context.parse.quirks_in_references = in_quirks_page;
         assignments.clearRetainingCapacity();
         const parsed = try css.svg_presentation.parse(context.options(), svg_namespace, local, input.name, input.value, &assignments);
         // The parsed values are ours; the block retains what it keeps.

@@ -135,6 +135,8 @@ pub const Value = union(enum) {
     dimension: struct { value: f64, unit: []const u8 },
     ident: []const u8,
     ratio: struct { numerator: f64, denominator: f64 },
+    /// A ratio one of whose sides, or both, is a math function: each a `.number` or a `.math`.
+    ratio_of: *const [2]Value,
     /// A math function standing for a <number>, <length> or <resolution>
     /// (CSS Values 4 §10: math functions are allowed wherever those are).
     math: Math,
@@ -143,6 +145,7 @@ pub const Value = union(enum) {
     fn readsViewport(self: *const Value) bool {
         return switch (self.*) {
             .number, .ident, .ratio => false,
+            .ratio_of => |sides| sides[0].readsViewport() or sides[1].readsViewport(),
             // (Or it is of the font alone, and says the same again.)
             .math => |*math| math.simple == null,
             .dimension => |d| switch (math_values.Unit.parse(d.unit) orelse return false) {
@@ -528,7 +531,21 @@ fn compare(id: FeatureId, op: Op, value: *const Value, values: *const MediaValue
         .ratio => {
             // <ratio>: two non-negative numbers; a lone number is n/1.
             const v: f64 = switch (value.*) {
-                .ratio => |r| if (r.numerator < 0 or r.denominator < 0) return .u else ratioOf(r.numerator, r.denominator),
+                .ratio => |r| if (r.numerator < 0 or r.denominator < 0) return .u else saidRatio(r.numerator, r.denominator),
+                .ratio_of => |sides| said: {
+                    var both: [2]f64 = undefined;
+                    for (sides, &both) |*side, *to| {
+                        const number = switch (side.*) {
+                            .math => |*math| math.in(values) orelse return .u,
+                            else => side.*,
+                        };
+                        if (number != .number or std.math.isNan(number.number.value)) return .u;
+                        // (Values 4 10.12: what is over a range's end is that end.)
+                        to.* = if (side.* == .math) @max(0, number.number.value) else number.number.value;
+                        if (to.* < 0) return .u;
+                    }
+                    break :said saidRatio(both[0], both[1]);
+                },
                 .number => |n| if (n.value < 0) return .u else n.value,
                 else => return .u,
             };
@@ -619,6 +636,12 @@ fn integerFact(id: FeatureId, values: *const MediaValues) f64 {
 fn ratioOf(numerator: f64, denominator: f64) f64 {
     if (denominator == 0) return if (numerator == 0) std.math.nan(f64) else std.math.inf(f64);
     return numerator / denominator;
+}
+
+/// A <ratio> as a query says it: 0/0 "is treated as 1/0", so all are smaller (Values 4 5.7; WPT css/mediaqueries/aspect-ratio-004.html).
+fn saidRatio(numerator: f64, denominator: f64) f64 {
+    const said = ratioOf(numerator, denominator);
+    return if (std.math.isNan(said) and numerator == 0) std.math.inf(f64) else said;
 }
 
 /// Section 4.3: "the ratio of the value of the width media feature to the
@@ -800,7 +823,7 @@ const InitialFont = struct {
             .ex_height => 940.0 / 2048.0,
             .cap_height => 1341.0 / 2048.0,
             .ch_width => 1024.0 / 2048.0,
-            .ic_width, .ic_height => null,
+            .ic_width, .ic_height, .ch_height => null,
         };
     }
 
@@ -1348,7 +1371,7 @@ const Parser = struct {
                         i.* = j + 1;
                         return .{ .ratio = .{ .numerator = number, .denominator = denominator } };
                     }
-                    return null;
+                    return p.ratioOver(.{ .number = .{ .value = number, .is_integer = t.is_integer } }, i, j, end);
                 }
                 i.* += 1;
                 return .{ .number = .{ .value = number, .is_integer = t.is_integer } };
@@ -1365,10 +1388,31 @@ const Parser = struct {
             },
             .function => {
                 if (!math_values.isFunction(t)) return null;
-                return p.parseMath(i, end);
+                const first = (try p.parseMath(i, end)) orelse return null;
+                const j = p.skipWs(i.*, end);
+                if (j >= end or !p.isDelim(j, '/')) return first;
+                return p.ratioOver(first, i, p.skipWs(j + 1, end), end);
             },
             else => return null,
         }
+    }
+
+    /// The ratio of `first` and what is at `from`, behind the `/`: one of them is a math function.
+    fn ratioOver(p: *const Parser, first: Value, i: *usize, from: usize, end: usize) Error!?Value {
+        if (from >= end) return null;
+        var j = from;
+        const second: Value = switch (p.tt(from)) {
+            .number => number: {
+                j += 1;
+                break :number .{ .number = .{ .value = p.tokens[from].numeric_value orelse return null, .is_integer = p.tokens[from].is_integer } };
+            },
+            .function => if (math_values.isFunction(p.tokens[from])) (try p.parseMath(&j, end)) orelse return null else return null,
+            else => return null,
+        };
+        i.* = j;
+        const sides = try p.arena.create([2]Value);
+        sides.* = .{ first, second };
+        return .{ .ratio_of = sides };
     }
 
     /// A math function at `i.*` (the function token, its `(` the next
@@ -1621,6 +1665,14 @@ fn serializeValue(id: FeatureId, v: *const Value, w: *std.Io.Writer) std.Io.Writ
         .ident => |i| try w.writeAll(i),
         .ratio => |r| try w.print("{d} / {d}", .{ r.numerator, r.denominator }),
         .math => |m| try w.writeAll(m.text),
+        .ratio_of => |sides| for (sides, 0..) |*side, i| {
+            if (i != 0) try w.writeAll(" / ");
+            switch (side.*) {
+                .number => |n| try w.print("{d}", .{n.value}),
+                .math => |m| try w.writeAll(m.text),
+                else => {},
+            }
+        },
     }
     // A ratio of one number "is always serialized with both components" (CSS
     // Values 4 §5.7).
@@ -1890,6 +1942,9 @@ test "a math function of relative units compares as what it comes to (GitHub #15
     try expectT("(color >= calc(1rem / 16px))");
     try expectT("(resolution: calc(1dppx * (1rem / 16px)))");
     try expectT("(aspect-ratio > calc(1rem / 16px))");
+    try expectT("(aspect-ratio > calc(sign(17px - 1rem) * 59) / calc(79 * sign(17px - 1rem)))");
+    try expectF("(aspect-ratio > 59 / calc(sign(17px - 1rem) * 2))");
+    try expectT("(aspect-ratio > calc(sign(17px - 1rem) * 2) / 59)");
     try expectT("(-webkit-min-device-pixel-ratio: calc(1rem / 32px))");
     // CSS Values 4 10.9.2: what is no number is zero, and what has no end is larger than any window.
     try expectT("(width >= calc(1rem * NaN))");
@@ -1948,6 +2003,8 @@ test "aspect-ratio and device-aspect-ratio (sections 4.3, A)" {
     try expectT("(min-aspect-ratio: 4/3)");
     try expectF("(min-aspect-ratio: 16/9)");
     try expectT("(max-aspect-ratio: 16/9)");
+    try expectT("(max-aspect-ratio: 0/0)");
+    try expectF("(min-aspect-ratio: 0/0)");
     try expectF("(max-aspect-ratio: 5/4)");
     try expectT("(aspect-ratio > 1)");
     try expectT("(aspect-ratio >= 4/3)");
@@ -2478,6 +2535,7 @@ test "serialization (CSSOM 4.2)" {
     try expectSerialized("(aspect-ratio: 16/9)", "(aspect-ratio: 16 / 9)");
     try expectSerialized("(aspect-ratio:1.5)", "(aspect-ratio: 1.5 / 1)");
     try expectSerialized("(1 < aspect-ratio < calc(1 * 2))", "(1 / 1 < aspect-ratio < calc(2) / 1)");
+    try expectSerialized("(aspect-ratio < 3/calc(1 * 2))", "(aspect-ratio < 3 / calc(2))");
     try expectSerialized("(prefers-color-scheme:DARK)", "(prefers-color-scheme: dark)");
     try expectSerialized("((color) or (width))", "((color) or (width))");
     try expectSerialized("(not (color)) and (width)", "(not (color)) and (width)");

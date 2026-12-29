@@ -1,9 +1,9 @@
 //! The WebAuthn domain on page sessions: the tab's virtual authenticator
 //! environment (credentials.virtual), as Chromium's browser-side
 //! WebAuthnHandler drives its AuthenticatorEnvironment
-//! (content/browser/devtools/protocol/webauthn_handler.cc, chromium main,
-//! BSD-3-Clause; the algorithm and its error texts are reproduced, no code is
-//! copied). The environment is the tab's - the one the WebDriver extension
+//! (content/browser/devtools/protocol/webauthn_handler.cc at eee4adb4dbb6,
+//! BSD-3-Clause): each command follows the one there, with the texts of its
+//! errors (THIRD_PARTY_NOTICES.md). The environment is the tab's - the one the WebDriver extension
 //! commands and the WPT runner's test_driver reach too (virtual.zig's
 //! module comment) - so a client may add authenticators from one session and
 //! use them from another, and disabling the environment from any session

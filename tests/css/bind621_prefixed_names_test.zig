@@ -61,6 +61,7 @@ test "a declaration of a prefixed name is one of the property, and is written as
         .{ "-WEBKIT-Mask-Image: none", "mask-image: none;" },
         .{ "-webkit-mask-box-image-slice: 1", "mask-border-slice: 1;" },
         .{ "-webkit-text-size-adjust: 100%", "text-size-adjust: 100%;" },
+        .{ "-webkit-print-color-adjust: exact", "print-color-adjust: exact;" },
     }) |row| {
         errdefer std.debug.print("{s}\n", .{row[0]});
         var block = try DeclarationBlock.parse(.{ .allocator = testing.allocator }, row[0]);
@@ -76,6 +77,7 @@ test "the properties of the old flexible box have their own values, and are inhe
     const Longhand = properties.Longhand;
     for ([_]struct { []const u8, []const u8, []const []const u8, []const []const u8 }{
         .{ "-webkit-box-align", "stretch", &.{ "stretch", "start", "end", "center", "baseline" }, &.{ "flex-start", "justify", "1", "start end" } },
+        .{ "-webkit-box-direction", "normal", &.{ "normal", "reverse" }, &.{ "row-reverse", "0" } },
         .{ "-webkit-box-pack", "start", &.{ "start", "end", "center", "justify" }, &.{ "stretch", "space-between", "baseline", "0" } },
         .{ "-webkit-box-flex", "0", &.{ "0", "1", "2.5" }, &.{ "-1", "auto", "1px", "1 1" } },
         .{ "-webkit-box-ordinal-group", "1", &.{ "1", "12" }, &.{ "0", "-1", "1.5", "auto" } },

@@ -223,6 +223,9 @@ fn styleReadEnvironment(instance: *runtime.Instance) ?@import("dom").style.read_
 fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) @import("css").media_queries.MediaValues {
     const platform = @import("platform");
     var values: @import("css").media_queries.MediaValues = .{};
+    // (Both of a frame's window are of one question to its container.)
+    const size: @import("dom").frame_reads.Read = .begin(window);
+    defer size.end();
     values.width = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 1024);
     values.height = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 768);
     values.scripting = if (scripting) .enabled else .none;
@@ -302,6 +305,12 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
             .reduce => .reduce,
         };
     };
+    // Media Queries 5 12.5: "embedded documents such as iframes automatically match the color scheme of the parent document rather than the user's preference": the scheme that the frame's
+    // element is shown in (Chrome 160, Firefox 162 and Safari 27.3; css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred*.html).
+    if (@import("html").focus.containerOf(instance)) |container| if (@import("dom").style.computedStyle(container, null) catch null) |held| {
+        defer held.release();
+        values.prefers_color_scheme = if (held.style.flags.used_color_scheme == .dark) .dark else .light;
+    };
     // CSS Color Adjustment 1 section 5.1 "get emulated forced colors theme
     // data": the document's node navigable's top-level traversable's. Not
     // "none": forced colors mode is active with that theme's section 5.2
@@ -377,7 +386,7 @@ pub fn installHooks() void {
     @import("dom").teardown_sweeps.install(.documents, &sweepRemaining);
     // The style engine this document keeps, and the media environment its
     // elements are styled in (lane style1).
-    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .read_environment = &styleReadEnvironment, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision, .sheet_about_to_change = &@import("dom").style.engine.sheetAboutToChange });
+    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .read_environment = &styleReadEnvironment, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision, .sheet_about_to_change = &@import("dom").style.engine.sheetAboutToChange, .visit_feature_values = &@import("dom").style.engine.visitFeatureValues });
     @import("dom").template_contents.install(.{ .owner_document = &templateOwnerDocument, .existing_owner_document = &existingTemplateOwnerDocument });
     @import("dom").refcount.install(.{ .document_counts = &countsOf });
     // domindex1: its tree scope's ID and named-property maps.
@@ -6576,6 +6585,9 @@ fn completeLoading(document: *runtime.Instance) void {
     const load_event_had_engine = load_event_realm.hasEngine();
     const load_event_generation = runtime.SlabAllocator.generationOf(document);
     if (getInternal(document)) |loading| loading.in_load_event = true;
+    @import("dom").svg_load_event.fireAll(document);
+    // (Its listeners may have taken the document out of its navigable, as the window's may below.)
+    if (!isShownByItsWindow(document)) return endLoadEvent(document, load_event_realm, load_event_had_engine, load_event_generation);
     fireAtWindow(document, window, "load");
     // Step 9.8: the load event end time.
     @import("dom").performance_timeline.recordLoadTiming(document.ctx, .load_event_end);
@@ -6700,6 +6712,8 @@ fn runContainerLoadEventSteps(container: *runtime.Instance) void {
 
 fn containerLoadEventSteps(data: ?*anyopaque) void {
     const container: *runtime.Instance = @ptrCast(@alignCast(data.?));
+    // Its box may be as large as the document says (dom.layout_source `embeddedDrawing`).
+    @import("dom").layout_source.changed(container, .attribute);
     if (!@import("dom").content_navigables.runLoadEventSteps(container)) {
         fireEvent(container, container, "load", false);
     }

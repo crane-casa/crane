@@ -10,6 +10,8 @@ const Glyf = @import("glyf.zig").Table;
 const Cff = @import("cff.zig").Table;
 const variations = @import("variations.zig");
 const ligatures = @import("ligatures.zig");
+const marks = @import("marks.zig");
+const morx = @import("morx.zig");
 const substitutes = @import("substitutes.zig");
 pub const Feature = substitutes.Feature;
 const Map = @import("characters.zig").Map;
@@ -34,10 +36,21 @@ pub const Font = struct {
     substitutes: substitutes.Substitutes = .{},
     /// Where a variable font stands on its axes.
     place: variations.Place = .{},
+    /// Its letters are in colours: small pictures, or layers of others.
+    has_colours: bool = false,
+    /// How far below where the font says it the pictures of its letters stand, in em: macOS has its emoji an eighth lower (measured at 160 and 320 px in Safari 27.3), of which no table says a word.
+    sinks: f32 = 0,
     /// What that does to the widths, where a table says it.
     widths: ?struct { store: variations.Store, map: variations.Map } = null,
 
-    const Shapes = union(enum) { glyf: Glyf, cff: Cff };
+    /// (A font of pictures may be without any outline.)
+    const Shapes = union(enum) { glyf: Glyf, cff: Cff, none };
+
+    /// What a font has its letters in colours in (OpenType 1.9.1 5.6): small pictures (`CBDT`, `sbix`), or layers of its other letters.
+    pub const colour_tables = [_]*const [4]u8{ "CBDT", "sbix", "COLR" };
+
+    /// An emoji of several characters is one letter by this feature, which "should not be ... turned off" (`ccmp`).
+    const composes = [_]Feature{.{ .tag = "ccmp".*, .value = 1 }};
 
     /// The face `which` of `data`, a file or a collection of them; of a variable font as it is at `settings`.
     pub fn open(allocator: Allocator, data: []const u8, which: u32, settings: []const list.Axis) (error{BadFont} || Allocator.Error)!Font {
@@ -63,6 +76,10 @@ pub const Font = struct {
                 self.widths = widthsOf(hvar, self.place.count) catch null;
             } else |_| {}
         } else |_| {}
+        for (colour_tables) |tag| if (tableOf(data, face, tag)) |_| {
+            self.has_colours = true;
+        } else |_| {};
+        if (self.has_colours and (@import("facts.zig").isNamed(data, which, "AppleColorEmoji") or @import("facts.zig").isNamed(data, which, ".AppleColorEmojiUI"))) self.sinks = 0.125;
         self.shapes = if (tableOf(data, face, "glyf")) |glyf| .{ .glyf = .{
             .glyf = glyf,
             .loca = try tableOf(data, face, "loca"),
@@ -71,9 +88,9 @@ pub const Font = struct {
             .hmtx = self.hmtx,
             .metrics = self.metrics,
             .gvar = tableOf(data, face, "gvar") catch none,
-        } } else |_| .{ .cff = try .of(tableOf(data, face, "CFF2") catch try tableOf(data, face, "CFF "), self.units_per_em, self.place.count) };
+        } } else |_| if (tableOf(data, face, "CFF2") catch tableOf(data, face, "CFF ")) |cff| .{ .cff = try .of(cff, self.units_per_em, self.place.count) } else |err| if (self.has_colours) .none else return err;
         if (tableOf(data, face, "GSUB")) |gsub| {
-            self.ligatures = ligatures.Ligatures.of(allocator, gsub, &.{}) catch |err| switch (err) {
+            self.ligatures = ligatures.Ligatures.of(allocator, gsub, if (self.has_colours) &composes else &.{}) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.BadFont => .{},
             };
@@ -89,15 +106,27 @@ pub const Font = struct {
 
     /// Has the letters from here on that `features` ask for.
     pub fn ask(self: *Font, allocator: Allocator, features: []const Feature) Allocator.Error!void {
-        if (features.len == 0) return;
         const gsub = tableOf(self.data, self.face, "GSUB") catch return;
-        const joined = ligatures.Ligatures.of(allocator, gsub, features) catch |err| switch (err) {
+        const all = if (self.has_colours) try std.mem.concat(allocator, Feature, &.{ &composes, features }) else features;
+        defer if (self.has_colours) allocator.free(all);
+        const joined = ligatures.Ligatures.of(allocator, gsub, all) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => return,
         };
         self.ligatures.deinit(allocator);
         self.ligatures = joined;
+        self.substitutes.deinit(allocator);
+        self.substitutes = .{};
         self.substitutes = substitutes.Substitutes.of(allocator, gsub, features) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => .{},
+        };
+    }
+
+    /// The letters that stand in the place of others on a line that goes down (`GSUB` `vert`: a bracket that lies, a full stop in the corner on the right), which the caller frees.
+    pub fn standing(self: *const Font, allocator: Allocator) Allocator.Error!substitutes.Substitutes {
+        const gsub = tableOf(self.data, self.face, "GSUB") catch return .{};
+        return substitutes.Substitutes.ofFeature(allocator, gsub, "vert") catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => .{},
         };
@@ -119,6 +148,11 @@ pub const Font = struct {
     pub fn ligatureOf(self: *const Font, letters: []const u16) ?ligatures.Ligature {
         const found = self.ligatures.begins(letters) orelse return null;
         return if (found.glyph < self.glyph_count) found else null;
+    }
+
+    /// The letters that `letters` are shown by in a font of Apple's (morx.zig), into the front of them: how many they are. All of them in another font.
+    pub fn shownAs(self: *const Font, letters: []u16) usize {
+        return if (self.table("morx")) |table_| morx.applied(table_, letters) else |_| letters.len;
     }
 
     /// Whether it is a variable font with this axis.
@@ -160,9 +194,44 @@ pub const Font = struct {
         };
     }
 
+    /// What its axes add to a number that it has once for all letters, one of `MVAR` ("undo": how far below the baseline the line under them is), in its units.
+    pub fn metricDelta(self: *const Font, tag: *const [4]u8) f32 {
+        return if (self.place.isOwn()) 0 else self.metricDeltaIn(tag) catch 0;
+    }
+
+    fn metricDeltaIn(self: *const Font, tag: *const [4]u8) bytes.Error!f32 {
+        const mvar = try self.table("MVAR");
+        const size: usize = try bytes.u16At(mvar, 6);
+        if (size < 8) return error.BadFont;
+        for (0..try bytes.u16At(mvar, 8)) |i| {
+            const row = try bytes.some(mvar, 12 + size * i, 8);
+            if (!std.mem.eql(u8, row[0..4], tag)) continue;
+            const store: variations.Store = try .of(mvar, try bytes.u16At(mvar, 10), self.place.count);
+            return @round(try store.delta(&self.place, try bytes.u16At(row, 4), try bytes.u16At(row, 6)));
+        }
+        return 0;
+    }
+
+    /// Where the points move that marks stand on; null where they do not.
+    pub fn movedMarks(self: *const Font) ?marks.Moved {
+        if (self.place.isOwn()) return null;
+        const gdef = self.table("GDEF") catch return null;
+        if ((bytes.u32At(gdef, 0) catch return null) < 0x10003) return null;
+        const at = bytes.u32At(gdef, 14) catch return null;
+        return if (at == 0) null else .{ .store = variations.Store.of(gdef, at, self.place.count) catch return null, .place = &self.place };
+    }
+
     /// The bytes of a table, for who puts the font into another file.
     pub fn table(self: *const Font, tag: *const [4]u8) bytes.Error![]const u8 {
         return tableOf(self.data, self.face, tag);
+    }
+
+    /// The rectangle that `letter` is, which is the outline of `glyph` at `size`, where it is nothing else and goes from the one side of its advance to the other, so that two of them
+    /// are one box (U+2588, every letter of Ahem). (A line that does so is none: a dash is as thin as the letters around it.)
+    pub fn blockOf(self: *const Font, glyph: u16, size: f32, letter: *const outlines.Outline) ?list.Rect {
+        const own = letter.box() orelse return null;
+        const near = size / 1000;
+        return if (own.x <= near and own.x + own.width >= self.advanceOf(glyph) * size - near and own.height >= size / 8) own else null;
     }
 
     /// Adds letter `glyph` to `out`, `size` to the em, with its origin at 0, 0 and y down. One that the file has no good outline of adds nothing.
@@ -176,6 +245,7 @@ pub const Font = struct {
         (switch (self.shapes) {
             .glyf => |*shapes| shapes.outline(first.allocator(), allocator, glyph, &self.place, &placing, out),
             .cff => |*shapes| shapes.outline(allocator, glyph, self.units_per_em, &self.place, &placing, out),
+            .none => {},
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => {
@@ -191,13 +261,13 @@ pub const Font = struct {
 };
 
 /// Where the table directory of a face begins.
-fn faceOf(data: []const u8, which: u32) bytes.Error!usize {
+pub fn faceOf(data: []const u8, which: u32) bytes.Error!usize {
     if (!std.mem.eql(u8, try bytes.some(data, 0, 4), "ttcf")) return if (which == 0) 0 else error.BadFont;
     if (which >= try bytes.u32At(data, 8)) return error.BadFont;
     return try bytes.u32At(data, 12 + 4 * @as(usize, which));
 }
 
-fn tableOf(data: []const u8, face: usize, tag: *const [4]u8) bytes.Error![]const u8 {
+pub fn tableOf(data: []const u8, face: usize, tag: *const [4]u8) bytes.Error![]const u8 {
     for (0..try bytes.u16At(data, face +| 4)) |i| {
         const record = try bytes.some(data, face + 12 + 16 * i, 16);
         if (std.mem.eql(u8, record[0..4], tag)) return bytes.some(data, try bytes.u32At(record, 8), try bytes.u32At(record, 12));

@@ -82,3 +82,11 @@ fn seen() !void {
 test "an svg element with `content-visibility: hidden` skips what is in it; nothing in a drawing skips anything, nor does an inline box or a table" {
     try helpers.onFreshThread(seen);
 }
+
+fn pseudos() !void {
+    try answers("pseudosSeen()", "inline 48, block 0, inline-block 0, table 48, flex 0, table-cell 48, inline 48");
+}
+
+test "a pseudo-element with `content-visibility: hidden` skips its text only where size containment can apply to its box (CSS Containment 2 4)" {
+    try helpers.onFreshThread(pseudos);
+}

@@ -34,6 +34,16 @@ pub fn declare(allocator: Allocator, out: *LayoutStyle, name: []const u8, value:
         while (words.next()) |word| {
             if (eql(u8, word, "column")) grid.by_columns = true else if (eql(u8, word, "dense")) grid.dense = true else if (!eql(u8, word, "row")) return error.UnknownValue;
         }
+    } else if (eql(u8, name, "grid-lanes")) {
+        // (`display: grid-lanes` and `grid-lanes-direction` in one.)
+        const grid = try gridOf(allocator, out);
+        if (grid.lanes == .none) grid.tolerance = .fixed(0);
+        var words = std.mem.tokenizeScalar(u8, value, ' ');
+        while (words.next()) |word| {
+            if (eql(u8, word, "column")) grid.lanes = .columns else if (eql(u8, word, "row")) grid.lanes = .rows else if (eql(u8, word, "fill-reverse")) grid.fill_reverse = true else if (eql(u8, word, "track-reverse")) grid.track_reverse = true else if (eql(u8, word, "dense")) grid.packs = true else return error.UnknownValue;
+        }
+    } else if (eql(u8, name, "fit-tolerance")) {
+        (try gridOf(allocator, out)).tolerance = if (eql(u8, value, "infinite")) .{ .kind = .none } else .fixed(try std.fmt.parseFloat(f64, std.mem.trimEnd(u8, value, "px")));
     } else if (eql(u8, name, "grid-template-areas")) {
         try areas(allocator, try gridOf(allocator, out), value);
     } else if (eql(u8, name, "grid-row-start")) {
@@ -134,8 +144,25 @@ const Lists = struct {
 
 fn template(allocator: Allocator, out: *LayoutTracks, value: []const u8) !void {
     if (std.mem.eql(u8, value, "none")) return;
-    if (std.mem.eql(u8, value, "subgrid")) {
+    if (std.mem.startsWith(u8, value, "subgrid")) {
         out.subgrid = true;
+        var names: std.ArrayList(platform.LayoutLineName) = .empty;
+        var rest = value["subgrid".len..];
+        while (std.mem.indexOfAny(u8, rest, "[(")) |at| {
+            if (rest[at] == '(') {
+                out.repeat_first = out.subgrid_lines;
+                rest = rest[at + 1 ..];
+                continue;
+            }
+            const end = std.mem.indexOfScalar(u8, rest, ']').?;
+            const fills = std.mem.indexOfScalar(u8, rest[end..], ')') != null;
+            var words = std.mem.tokenizeScalar(u8, rest[at + 1 .. end], ' ');
+            while (words.next()) |word| try names.append(allocator, .{ .name = hash(word, ""), .line = out.subgrid_lines + out.repeat_count, .repeated = fills });
+            if (fills) out.repeat_count += 1 else out.subgrid_lines += 1;
+            rest = rest[end + 1 ..];
+        }
+        if (names.items.len != 0) out.names = names.items.ptr;
+        out.name_count = @intCast(names.items.len);
         return;
     }
     var lists: Lists = .{};

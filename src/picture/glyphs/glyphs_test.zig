@@ -99,3 +99,27 @@ test "the built-in faces open, and have the letters that a page's text has" {
         }
     }
 }
+
+test "a block is one as wide as its advance and as high as letters are; a dash, a full stop and an l of straight lines are none" {
+    const allocator = testing.allocator;
+    var letter: glyphs.Outline = .{};
+    defer letter.deinit(allocator);
+    for ([_]glyphs.builtin.Face{ .dejavu_sans, .sans }, [_][]const u21{ &.{0x2588}, &.{ 'l', 'I', '.', '-', '_', 0x2014, 'H', ' ' } }, [_]bool{ true, false }) |face, characters, is_block| {
+        const data = try glyphs.builtin.data(allocator, face);
+        defer allocator.free(data);
+        var font = try glyphs.Font.open(allocator, data, 0, &.{});
+        defer font.deinit(allocator);
+        for (characters) |character| {
+            const glyph = font.glyphOf(character);
+            // (Which the font has: else this says nothing.)
+            try testing.expect(glyph != 0);
+            for ([_]f32{ 10, 13.5, 40 }) |size| {
+                letter.clear();
+                try font.outline(allocator, glyph, size, .{}, &letter);
+                const own = font.blockOf(glyph, size, &letter);
+                try testing.expectEqual(is_block, own != null);
+                if (own) |box| try testing.expect(box.width >= font.advanceOf(glyph) * size - 0.05 and box.height > size / 2);
+            }
+        }
+    }
+}

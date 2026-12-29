@@ -1,8 +1,10 @@
 //! The CDP `CSS` domain on page sessions (lane cdp2a, GitHub #504; #47):
 //! Blink's InspectorCSSAgent (third_party/blink/renderer/core/inspector/
-//! inspector_css_agent.cc at Chrome 157.0.8103.78, BSD) over Crane's style
-//! engine, its answers and events compared step by step with Chrome for
-//! Testing 157's (tests/devtools/cdp2a_css_chrome_trace_test.zig).
+//! inspector_css_agent.cc at Chrome 157.0.8103.78, BSD-2-Clause) over Crane's
+//! style engine, its answers and events compared step by step with Chrome for
+//! Testing 157's (tests/devtools/cdp2a_css_chrome_trace_test.zig). The commands
+//! follow that file and inspector_style_sheet.cc beside it, and have the texts
+//! of their errors: THIRD_PARTY_NOTICES.md.
 //!
 //! The sheets a session has bound are css_sheets.Sheet (Blink's
 //! InspectorStyleSheet: a text and its source data); an element's inline
@@ -1093,6 +1095,8 @@ pub fn getMatchedStylesForNode(session: *PageSession, params: C.getMatchedStyles
         const is_there = switch (pseudo_type) {
             .marker => hasMarker(element),
             .backdrop => hasBackdrop(element),
+            // (The hint of a field is an element of the browser's own tree there, and no pseudo-element of the field.)
+            .placeholder => false,
             else => true,
         };
         const matches = if (is_there) pm.matches else try withoutBrowsers(arena, pm.matches);

@@ -11,8 +11,8 @@
 //! - `statusOf`, `statusAcrossDomains`, `anchorsOf`: macOS's trust settings,
 //!   evaluated as Chrome evaluates them (net/cert/internal/trust_store_mac.cc,
 //!   IsTrustSettingsTrustedForPolicy, IsTrustDictionaryTrustedForPolicy,
-//!   IsCertificateTrustedForPolicy; read at Chromium 9521cd97d3f3, BSD-3, the
-//!   algorithm reproduced) with the key-usage constraint Firefox
+//!   IsCertificateTrustedForPolicy, at Chromium 9521cd97d3f3, BSD-3-Clause:
+//!   followed here, THIRD_PARTY_NOTICES.md) with the key-usage constraint Firefox
 //!   (security/manager/ssl/EnterpriseRoots.cpp ProcessCertificateTrustSettings)
 //!   and Safari apply. darwin converts what Security.framework answers into
 //!   `TrustSetting`s (darwin/trust_anchors.zig); the testing platform's fake

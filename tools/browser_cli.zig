@@ -157,6 +157,8 @@ pub const Options = struct {
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
     check_leaks: bool = false,
+    /// `--no-system-fonts`: a character that neither the page's fonts nor Crane's own have is an empty frame, and no font of this machine is asked for it (GitHub #2048).
+    system_fonts: bool = true,
     help: bool = false,
 
     // Chrome DevTools Protocol.
@@ -1157,6 +1159,8 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.enable_automation = true;
         } else if (std.mem.eql(u8, arg, "--check-leaks")) {
             options.check_leaks = true;
+        } else if (std.mem.eql(u8, arg, "--no-system-fonts")) {
+            options.system_fonts = false;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             options.help = true;
         } else if (std.mem.startsWith(u8, arg, "-")) {
@@ -2241,7 +2245,7 @@ fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const server = devtools.Server.start(allocator, .{
-        .page_processes = .{ .started = options.page_process },
+        .page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .started = options.page_process },
         .context_config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile),
         .default_profile = default_profile,
         .renderer_limit = options.renderer_process_limit,
@@ -2593,7 +2597,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
         .default_host = own_host,
-        .page_processes = if (comptime !page_processes_built_in) null else if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
+        .page_processes = if (comptime !page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
         .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,

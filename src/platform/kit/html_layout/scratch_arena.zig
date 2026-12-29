@@ -11,8 +11,19 @@
 //! that keeps memory keeps it in one piece.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
+
+/// A list with nothing in it and room for `n`, in the memory of `allocator`, an arena.
+///
+/// (A list that asks for its room has each byte of it written first, in a release build too, for one that reads what nobody wrote to be seen by that: three thousand bytes for the lines of each
+/// paragraph. A Debug build, which is where that is looked for, has it here as well.)
+pub fn list(comptime T: type, allocator: Allocator, n: usize) Allocator.Error!std.ArrayList(T) {
+    if (builtin.mode == .debug) return .initCapacity(allocator, n);
+    const memory = allocator.rawAlloc(n * @sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
+    return .initBuffer(@as([*]T, @ptrCast(@alignCast(memory)))[0..n]);
+}
 
 pub const Arena = struct {
     /// Where its memory comes from.

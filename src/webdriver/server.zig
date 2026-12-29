@@ -33,6 +33,8 @@ pub const Config = struct {
     /// which passes its product's webdriver_args on this command line, as
     /// Chromium's passes --js-flags=--expose-gc to Chrome.
     enable_test_utils: bool = false,
+    /// `--no-system-fonts`: as `crane` has it (browser process.zig Options.system_fonts), for tests whose pictures are compared.
+    system_fonts: bool = true,
     /// `--process-per-tab` (Chrome's switch, GitHub #691): every window is a process of its own, so
     /// that one that ends takes no other window's with it, nor another session's.
     process_per_tab: bool = false,
@@ -70,6 +72,8 @@ pub const Config = struct {
                 // Verbose mode: would need build-time configuration in Zig 0.15+
             } else if (std.mem.eql(u8, arg, "--enable-test-utils")) {
                 config.enable_test_utils = true;
+            } else if (std.mem.eql(u8, arg, "--no-system-fonts")) {
+                config.system_fonts = false;
             } else if (platform.capabilities.page_processes != .unsupported and std.mem.eql(u8, arg, "--process-per-tab")) {
                 config.process_per_tab = true;
             } else if (std.mem.eql(u8, arg, "--help")) {
@@ -92,6 +96,7 @@ pub const Config = struct {
         \\                         Expose the TestUtils namespace (TestUtils.gc()) in
         \\                         every session's windows and workers, for running
         \\                         tests; off by default
+        \\      --no-system-fonts  Draw with the page's fonts and Crane's own only
         \\      --process-per-tab  Every window is a process of its own: one that ends takes
         \\                         no other window with it, nor another session
         \\      --help             Show this help message

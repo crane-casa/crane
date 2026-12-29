@@ -363,7 +363,7 @@ pub export fn crane_process_init(options: ?*const ProcessOptions) callconv(.c) S
     @import("platform").initializeBeforeThreadCreation();
     engine.initializeBeforeThreadCreation();
     const snapshot: ?[]const u8 = if (o.snapshot_path) |p| std.mem.span(p) else null;
-    Process.ensureStarted(.{ .snapshot_path = snapshot }) catch return .internal;
+    Process.ensureStarted(.{ .snapshot_path = snapshot, .system_fonts = !o.without_system_fonts }) catch return .internal;
     return .ok;
 }
 

@@ -73,15 +73,13 @@ fn guardedViews(allocator: std.mem.Allocator) !void {
     const guarded = child.selectors[0].combinators[0].compound.simple_selectors[0].PseudoClass.kind.Is;
     try std.testing.expect(guarded != actual);
     try std.testing.expect(guarded.shared_owner == parent);
-    try std.testing.expectEqual(@as(usize, 3), guarded.selectors[1].compound.simple_selectors.len);
-    const guard = guarded.selectors[1].compound.simple_selectors[2].PseudoClass.kind.Not;
-    try std.testing.expect(guard.selectors[0].compound.simple_selectors[0] == .Universal);
+    try std.testing.expectEqual(@as(usize, 1), guarded.selectors.len);
     var declarations = try selector.nesting.clone(allocator, actual);
     defer declarations.deinit();
     try std.testing.expectEqual(@as(usize, 2), declarations.selectors[1].compound.simple_selectors.len);
     try std.testing.expect(declarations.selectors[1].compound.hasPseudoElement());
     try std.testing.expect(parent.isUnchanged());
-    try std.testing.expectEqual(selector.Specificity{ .class = 2, .element = 1 }, child.selectors[0].calculateSpecificity());
+    try std.testing.expectEqual(selector.Specificity{ .class = 2 }, child.selectors[0].calculateSpecificity());
 }
 
 test "parsed selector lists default to unique ownership" {

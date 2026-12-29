@@ -56,6 +56,7 @@ const user_scroll = @import("user_scroll.zig");
 const caret_view = @import("caret_view.zig");
 const field_caret = @import("field_caret.zig");
 const field_press = @import("field_press.zig");
+const line_axes = @import("line_axes.zig");
 const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
@@ -3164,9 +3165,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent), whatever
         // is held with them and whichever the platform, as in Chrome 160 (Firefox 162 but for Meta).
         if ((isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and isNumberInput(target)) return stepNumber(target, isKey(key, "ArrowUp"));
+        const moves = alongLines(target, key);
         // Where a key takes the caret by lines, in a read-only field too (GitHub
         // #995).
-        if (caretMotion(target, key, modifiers)) |motion| return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
+        if (caretMotion(target, moves, modifiers)) |motion| return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
         // A page of a text area's lines on. Where its caret goes no further, and from a field of one
         // line, the page around it scrolls (GitHub #1036).
         const page_down = isKey(key, "PageDown");
@@ -3178,7 +3180,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // controls. The modifier follows navigator.platform, as WPT's
         // EditorTestUtils does; ordinary keys take no new string lookups.
         if ((modifiers.alt or modifiers.ctrl) and !modifiers.meta and kind == .selection and
-            (isKey(key, "ArrowLeft") or isKey(key, "ArrowRight")))
+            (isKey(moves, "ArrowLeft") or isKey(moves, "ArrowRight")))
         {
             if (form_associated.isDisabled(target)) return;
             const window = viewOf(target) orelse return;
@@ -3188,13 +3190,13 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             if (isWordModifier(platform.asSlice(), modifiers)) {
                 // Like Selection.modify, direction is logical; visual bidi/RTL
                 // word movement still requires the layout direction machinery.
-                moveTextControlByWord(target, isKey(key, "ArrowRight"), modifiers.shift);
+                moveTextControlByWord(target, isKey(moves, "ArrowRight"), modifiers.shift);
             }
             return;
         }
-        if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta and (isKey(key, "ArrowLeft") or isKey(key, "ArrowRight"))) {
+        if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta and (isKey(moves, "ArrowLeft") or isKey(moves, "ArrowRight"))) {
             if (form_associated.isDisabled(target)) return;
-            moveTextControlByCharacter(target, isKey(key, "ArrowRight"), modifiers.shift);
+            moveTextControlByCharacter(target, isKey(moves, "ArrowRight"), modifiers.shift);
             return;
         }
         if (!isMutable(target)) return;
@@ -3265,10 +3267,11 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // key bindings MoveToBeginningOfLine / MoveToEndOfLine, MoveUp / MoveDown
     // and their AndModifySelection forms, Selection.modify(...,
     // "lineboundary") and "line" (page_lines.zig).
+    const moves = alongLines(target, key);
     if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
         const is_end = isKey(key, "Home") or isKey(key, "End");
-        if ((is_end or isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and @import("execcommand/root.zig").isEditableTarget(target)) {
-            _ = moveSelectionByKey(target, isKey(key, "End") or isKey(key, "ArrowDown"), modifiers.shift, .{ .by = if (is_end) "lineboundary" else "line" });
+        if ((is_end or isKey(moves, "ArrowUp") or isKey(moves, "ArrowDown")) and @import("execcommand/root.zig").isEditableTarget(target)) {
+            _ = moveSelectionByKey(target, isKey(key, "End") or isKey(moves, "ArrowDown"), modifiers.shift, .{ .by = if (is_end) "lineboundary" else "line" });
             return;
         }
         // A page of its lines on. Where its caret goes no further the page
@@ -3286,7 +3289,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // MoveToEndOfDocument and their AndModifySelection forms, WebKit's the
     // same, Gecko's cmd_moveTop / cmd_moveBottom: Selection.modify(...,
     // "documentboundary").
-    if (documentBoundaryShortcut(target, key, modifiers)) |to_end| {
+    if (documentBoundaryShortcut(target, moves, modifiers)) |to_end| {
         if (@import("execcommand/root.zig").isEditableTarget(target)) {
             _ = moveSelectionByKey(target, to_end, modifiers.shift, .{ .by = "documentboundary" });
             return;
@@ -3301,10 +3304,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // that is not collapsed to its left or right edge (Blink's
     // SelectionModifier::ModifyMovingLeft / Right "if (selection_.IsRange())",
     // in Selection.modify; Gecko's nsFrameSelection::MoveCaret likewise).
-    if ((isKey(key, "ArrowLeft") or isKey(key, "ArrowRight")) and !modifiers.meta) {
+    if ((isKey(moves, "ArrowLeft") or isKey(moves, "ArrowRight")) and !modifiers.meta) {
         const execcommand = @import("execcommand/root.zig");
         if (execcommand.isEditableTarget(target)) {
-            const right = isKey(key, "ArrowRight");
+            const right = isKey(moves, "ArrowRight");
             var granularity: []const u8 = "character";
             if (modifiers.ctrl or modifiers.alt) {
                 const window = viewOf(target) orelse return;
@@ -3571,6 +3574,15 @@ fn selectWholeField(target: *Instance) void {
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     selectInField(target, .{ .start = 0, .end = form_associated.utf16Length(value.asSlice()), .backward = false });
+}
+
+/// `key` as it is for the text of `target` where its lines go across: in a vertical text an arrow points along the lines where it
+/// did from one to the next, and the caret goes where it points to.
+fn alongLines(target: *Instance, key: Key) Key {
+    if (!std.mem.startsWith(u8, key.key, "Arrow")) return key;
+    var out = key;
+    out.key = line_axes.LineAxes.of(target).arrow(key.key);
+    return out;
 }
 
 /// Where a key takes the caret of a field, or with Shift the end of the selection

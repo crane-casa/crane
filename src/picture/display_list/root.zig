@@ -27,6 +27,7 @@
 const std = @import("std");
 
 pub const Builder = @import("builder.zig").Builder;
+pub const BuildError = @import("builder.zig").Error;
 pub const Contour = @import("contour.zig").Contour;
 pub const halfCorner = @import("contour.zig").halfCorner;
 pub const Owned = @import("builder.zig").Owned;
@@ -348,6 +349,8 @@ pub const StepOp = enum(u32) {
 
 pub const FillRect = extern struct { rect: Rect, paint: Paint, edges: Edges = .snapped };
 pub const FillRoundRect = extern struct { shape: RoundRect, paint: Paint };
+/// What is between two of them. The hole is inside of `outer` where both are on whole pixels: each of its sides is at the nearest one, but where it is one of `outer` it is that,
+/// and it has no pixel at the least (`Edges.snapped`), since what is around it has all that there is.
 pub const FillRing = extern struct { outer: RoundRect, inner: RoundRect, paint: Paint };
 
 pub const FillRule = enum(u32) { nonzero, evenodd, _ };
@@ -419,7 +422,8 @@ pub const DrawImage = extern struct {
 /// word in a PDF, or copies it.
 ///
 /// Where the matrix leaves lines level, the baseline is put on the nearest whole pixel (half of one: down), and each letter stays where it is across: else one line would be
-/// sharp and the next one grey. So it is in every browser (Skia's `SkFont::setBaselineSnap`, Core Text's in WebKit, WebRender's `snap_glyph_offset`).
+/// sharp and the next one grey. So it is in every browser (Skia's `SkFont::setBaselineSnap`, Core Text's in WebKit, WebRender's `snap_glyph_offset`). And where it has them go straight down or up.
+/// There a letter that is a block as wide as its advance (U+2588, every letter of Ahem) is drawn as a box (`Edges.snapped`), so that two of them beside one another touch.
 pub const GlyphRun = extern struct {
     /// Of `fonts`.
     font: u32,

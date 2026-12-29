@@ -392,7 +392,7 @@ pub const Expression = struct {
     pub fn bytes(self: *const Expression) ?values.RgbaColor {
         if (self.data != .resolved) return null;
         const components = self.data.resolved.value;
-        const rgb = spaces.gamutMapSrgb(components);
+        const rgb = spaces.shownInSrgb(components);
         return .{ .r = byte(rgb[0]), .g = byte(rgb[1]), .b = byte(rgb[2]), .a = @floatCast(std.math.clamp(components.channel(3), 0, 1)) };
     }
 };

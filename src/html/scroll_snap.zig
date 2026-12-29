@@ -407,7 +407,7 @@ const Look = struct {
             if (rects.len == 0) continue;
             const around = self.aroundOf(id, resolved.node) orelse continue;
             if (around.id != box.id.id) continue;
-            const held = (dom.style.computedStyle(resolved.node, if (resolved.pseudo == .none) null else @tagName(resolved.pseudo)) catch return error.OutOfMemory) orelse continue;
+            const held = (dom.style.computedStyle(resolved.node, if (resolved.pseudo == .none) null else layout_source.pseudoName(resolved.pseudo)) catch return error.OutOfMemory) orelse continue;
             defer held.release();
             const kinds = held.style.get(.scroll_snap_align);
             if (kinds.isKeyword(.none)) continue;
@@ -415,7 +415,7 @@ const Look = struct {
             // 5.1: "the scroll snap area is the axis-aligned bounding box of the border box, transformed, in the coordinate space of the scroll container".
             const seen = dom.client_rects.boundingRect(rects);
             const rect: platform.Rect = if (box.is_page) .{ .x = seen.x, .y = seen.y, .width = seen.width, .height = seen.height } else platform.mapRect(self.browser, page, box.id, .{ .x = seen.x, .y = seen.y, .width = seen.width, .height = seen.height }, .into) orelse continue;
-            const margin = scrolling.sidesIn(held.style, self.allocator, .margin, .{}) orelse scrolling.Area{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+            const margin = scrolling.sidesIn(held.style, if (held.style.flags.zoomed) dom.zoom.ofStyle(resolved.node, held.style, resolved.pseudo != .none) else 1, self.allocator, .margin, .{}) orelse scrolling.Area{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
             var area: Area = .{
                 .id = number,
                 .node = resolved.node,
@@ -743,7 +743,6 @@ fn placeOfPair(box: *const Box, areas: []const Area, from: Pair, end: Pair, how:
     return end;
 }
 
-/// Whether `node` is `around`, or in it.
 /// Whether the box of `node` is in that of `around`, or is that: in the flat tree, where what a slot shows is in the slot.
 fn isIn(node: *Instance, around: *Instance) bool {
     const outer = dom.instance_bridge.getNodeBase(around) orelse return false;

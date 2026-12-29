@@ -591,7 +591,7 @@ const PrintReply = struct {
 
 /// Fire `event_type` at `document`'s relevant global and at each child
 /// navigable's active window, parents first.
-fn fireAtTree(document: *runtime.Instance, comptime event_type: []const u8) void {
+pub fn fireAtTree(document: *runtime.Instance, comptime event_type: []const u8) void {
     const allocator = runtime.allocatorOf(document);
     var documents = dom.navigables.inclusiveDescendantDocuments(document, allocator);
     defer documents.deinit(allocator);

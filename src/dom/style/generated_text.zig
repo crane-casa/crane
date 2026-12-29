@@ -43,7 +43,7 @@ const none = std.math.maxInt(u32);
 const read_longhands = [_]Longhand{
     .display,             .counter_reset, .counter_increment,  .counter_set, .content,        .quotes,
     .list_style_type,     .contain,       .content_visibility, .appearance,  .container_type, .list_style_image,
-    .list_style_position,
+    .list_style_position, .direction,     .writing_mode,
 };
 
 /// Whether a count may find something else where the style of an element, or of one of its pseudo-elements, is `new` and was `old`.
@@ -111,13 +111,22 @@ pub const Marker = union(enum) {
     }
 };
 
+/// Where the lines of `style` run.
+fn pointerOf(style: *const ComputedStyle) css.counter_representation.Styles.Pointer {
+    const is_rtl = style.keyword(.direction) == .rtl;
+    if (style.keyword(.writing_mode) == .horizontal_tb) return if (is_rtl) .left else .right;
+    return if (is_rtl != (style.keyword(.writing_mode) == .sideways_lr)) .up else .down;
+}
+
 fn isKeyword(value: css.style_values.Value, word: css.style_values.Keyword) bool {
     return value == .keyword and value.keyword == word;
 }
 
-/// Whether the marker of a list item is in its line (CSS Lists 3 3.5): of an inline one it always is.
+/// Whether the marker of a list item is in its line (CSS Lists 3 3.5): of an inline one it always is. One that is a block on a line (`inline flow-root list-item`) has it beside itself (Chrome 160
+/// and Firefox 162: WPT css/css-lists/inline-block-list.html).
 pub fn isInside(style: *const ComputedStyle) bool {
-    return style.keyword(.list_style_position) == .inside or style.display().outer == .inline_;
+    const display = style.display();
+    return style.keyword(.list_style_position) == .inside or (display.outer == .inline_ and display.inner == .flow);
 }
 
 /// The texts of one document, kept by its style engine from the first count on.
@@ -585,7 +594,7 @@ const Open = struct {
     /// It has a box.
     boxed: bool,
     /// It made a counter for list items.
-    numbers: bool = false,
+    resets: bool = false,
     /// Something in it or below it counts, or could not be asked.
     counts: bool,
     /// What is around it, where what counts in it stays in it (CSS Contain 2 3.4).
@@ -677,7 +686,7 @@ const Walk = struct {
                 return in.slot.assigned_nodes.items[in.at].get() orelse continue;
             },
             .summary => |summary| {
-                open.children = .{ .contents = .{ .next = open.node.firstChild(), .summary = summary, .shown = details_contents.isOpen(open.node) } };
+                open.children = .{ .contents = .{ .next = open.node.firstChild(), .summary = summary, .shown = details_contents.isShown(open.node) } };
                 return summary;
             },
             .contents => |*in| {
@@ -740,7 +749,7 @@ const Walk = struct {
         const numbered = self.kept.parts or isInside(style);
         const marked = boxed and display.list_item and (generated.marker or numbered and Marker.of(style) == .number);
         if (boxed) {
-            open.numbers = try self.change(style, display.list_item);
+            open.resets = try self.change(style, display.list_item);
             if (layout_source.containsStyle(style)) open.around = self.contain();
             self.depth += 1;
         }
@@ -758,7 +767,7 @@ const Walk = struct {
                 if (self.marks != .none) layout_source.readNow(parent);
                 if (parent != node or !details_contents.isDetails(node)) break :list .{ .listed = parent.firstChild() };
                 if (details_contents.firstSummary(node)) |first| break :list .{ .summary = first };
-                break :list .{ .contents = .{ .next = node.firstChild(), .shown = details_contents.isOpen(node) } };
+                break :list .{ .contents = .{ .next = node.firstChild(), .shown = details_contents.isShown(node) } };
             },
             .assigned_to => |slot| .{ .assigned = .{ .slot = slot, .at = 0 } },
             .nothing => .none,
@@ -782,15 +791,21 @@ const Walk = struct {
         self.depth -= 1;
         self.end();
         if (open.around) |around| self.endContained(around);
-        if (!open.numbers) return;
-        // By 4.4.1 a counter goes on in the siblings after the element that made it. A list in another one, and beside its items as many
-        // pages have it, would count those that come after it: the number of a list item is that of its own list (HTML 4.4.8), so the
-        // counter of an inner list ends with it. Firefox 162 does it for `list-item` alone too (Gecko's nsCounterList::SetScope), Chrome 160
-        // for every counter (https://github.com/w3c/csswg-drafts/issues/5477 and 9076).
-        const at = self.innermost.items[Words.list_item];
-        if (at == none) return;
-        const outer = self.counters.items[at].outer;
-        if (outer != none and outer >= self.floor) self.innermost.items[Words.list_item] = outer;
+        if (!open.resets) return;
+        self.settle();
+    }
+
+    /// The box that was met last is left, and the counters that it made go on in the siblings behind it where no box around has one of that name: "take from the parent first, and only take from the
+    /// sibling if it's a new counter" (CSS Lists 3, what changed for https://github.com/w3c/csswg-drafts/issues/5477). Firefox and Safari do so; 4.4.1 has the older steps still, by which
+    /// `<ol><li>a</li><ol><li>b</li></ol><li>c</li></ol>` numbers the last item as one of the inner list, and Chrome 160 ends every counter with its element that is in another one.
+    fn settle(self: *Walk) void {
+        var i = self.counters.items.len;
+        while (i != 0) {
+            i -= 1;
+            const counter = &self.counters.items[i];
+            if (counter.depth != self.depth) return;
+            if (self.innermost.items[counter.name] == i and counter.outer != none and counter.outer >= self.floor) self.innermost.items[counter.name] = counter.outer;
+        }
     }
 
     /// Something in the innermost of the elements that the walk is in counts.
@@ -809,9 +824,9 @@ const Walk = struct {
         }
     }
 
-    /// What a box of `style` does to the counters (4.4: new ones, then what is added, then what is set). Whether it made one for list items.
+    /// What a box of `style` does to the counters (4.4: new ones, then what is added, then what is set). Whether it made one.
     fn change(self: *Walk, style: *const ComputedStyle, list_item: bool) Error!bool {
-        var numbers = false;
+        var resets = false;
         const reset = style.get(.counter_reset);
         if (reset == .counters) for (reset.counters.entries, 0..) |entry, i| {
             // 4.1: of several of one name the last.
@@ -821,7 +836,7 @@ const Walk = struct {
             if (again) continue;
             const name = try self.nameOf(entry.name);
             try self.begin(name, if (entry.number) |number| integerOf(number) else null, entry.reversed);
-            if (name == Words.list_item) numbers = true;
+            resets = true;
         };
         const set = style.get(.counter_set);
         const increment = style.get(.counter_increment);
@@ -845,7 +860,7 @@ const Walk = struct {
             }
             counter.value = value;
         };
-        return numbers;
+        return resets;
     }
 
     fn sets(set: css.style_values.Value, name: []const u8) bool {
@@ -915,7 +930,9 @@ const Walk = struct {
             // (Step 3.3 leaves the element that sets it before it adds what that one counts.)
             if (!then_set) start.sum -= by;
         }
-        counter.value +|= by;
+        // One that would go over 32 bits is not counted ("the value must be clamped to that range" in Lists 3 4; Chrome 162, Firefox 164 and Safari 27.3 leave the counter as it is, and so does WPT
+        // css-lists/counter-reset-increment-overflow-underflow.html): the number that is shown is one that something had.
+        counter.value = std.math.add(Value, counter.value, by) catch counter.value;
     }
 
     /// The style of the pseudo-element `name` of `element`, whose own was read last; null for one without a box.
@@ -931,8 +948,19 @@ const Walk = struct {
     /// own rule says is met, which could open a quotation.
     fn marker(self: *Walk, element: *Instance, numbered: bool) Error!void {
         const style = (try self.styleOf(element, "marker")) orelse return;
+        return self.writeMarker(element, .marker, style, numbered);
+    }
+
+    /// The marker of the ::before or the ::after of `element`, whose style is `around`.
+    noinline fn nestedMarker(self: *Walk, element: *Instance, which: layout_source.Pseudo, around: *const ComputedStyle) Error!void {
+        const held = (try engine_mod.styleUnder(element, layout_source.pseudoName(which), around, true)) orelse return;
+        defer held.release();
+        return self.writeMarker(element, which, held.style, true);
+    }
+
+    fn writeMarker(self: *Walk, element: *Instance, which: layout_source.Pseudo, style: *const ComputedStyle, numbered: bool) Error!void {
         const content = style.get(.content);
-        if (content == .content) return self.write(element, .marker, style, content.content);
+        if (content == .content) return self.write(element, which, style, content.content);
         if (!numbered or isKeyword(content, .none)) return;
         const number = switch (Marker.of(style)) {
             .number => |number| number,
@@ -941,8 +969,9 @@ const Walk = struct {
         try self.reach(Words.list_item);
         const at = self.innermost.items[Words.list_item];
         const start = self.characters.items.len;
+        self.kept.styles.pointer = pointerOf(style);
         try self.kept.styles.writeMarker(&self.characters, self.kept.allocator, if (at == none) 0 else self.counters.items[at].value, number.style, number.scope);
-        try self.keep(element, .marker, start, self.ends.items.len);
+        try self.keep(element, which, start, self.ends.items.len);
     }
 
     /// The ::before or the ::after of `element`. Whether it counts, or shows what is counted.
@@ -953,8 +982,10 @@ const Walk = struct {
         if (content != .content) return false;
         const counts = takesPart(style);
         const display = style.display();
-        if (display.box != .contents) _ = try self.change(style, display.list_item);
+        const resets = display.box != .contents and try self.change(style, display.list_item);
+        if (display.list_item and display.box != .contents) try self.nestedMarker(element, if (which == .before) .before_marker else .after_marker, style);
         try self.write(element, which, style, content.content);
+        if (resets) self.settle();
         return counts;
     }
 
@@ -964,6 +995,7 @@ const Walk = struct {
         const start = self.characters.items.len;
         const ends = self.ends.items.len;
         const keeps_ends = self.kept.parts or hasPicture(content);
+        self.kept.styles.pointer = pointerOf(style);
         var counted = false;
         for (shownItems(content)) |item| {
             switch (item.kind) {

@@ -1061,6 +1061,10 @@ pub const Contents = struct {
     /// CSS Font Loading 3 §4.2: font faces in stylesheet order. Empty
     /// until a font rule is compiled; ordinary sheets allocate nothing.
     font_rules: std.ArrayList(FontRuleData) = .empty,
+    /// Its @page rules (page_rules.zig).
+    page_rules: std.ArrayList(FontRuleData) = .empty,
+    /// Its @font-feature-values rules (font_features.zig).
+    feature_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Properties and Values §2.1: registration order ignores layer rank.
     property_rules: std.ArrayList(PropertyRuleData) = .empty,
     /// CSS Animations 1 §3: the @keyframes rules, in order of appearance.
@@ -1141,6 +1145,8 @@ pub const Contents = struct {
         attribute: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
         universal: std.ArrayList(u32) = .empty,
         pseudo: std.ArrayList(u32) = .empty,
+        /// Those of them for the marker of a ::before or of an ::after (`styledPseudoElementOf`), which a request for one reads alone.
+        nested: std.ArrayList(u32) = .empty,
         /// Rules whose subject compound has ::slotted() (CSS Scoping 3.2.2),
         /// matched against the elements assigned to the sheet's slots.
         slotted: std.ArrayList(u32) = .empty,
@@ -1253,6 +1259,7 @@ pub const Contents = struct {
             self.folded_names.deinit(allocator);
             self.universal.deinit(allocator);
             self.pseudo.deinit(allocator);
+            self.nested.deinit(allocator);
             self.slotted.deinit(allocator);
             self.part.deinit(allocator);
             self.autofill.deinit(allocator);
@@ -1373,6 +1380,8 @@ pub const Contents = struct {
         const a = self.allocator;
         self.style_rules.deinit(a);
         self.font_rules.deinit(a);
+        self.page_rules.deinit(a);
+        self.feature_rules.deinit(a);
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
         self.counter_style_rules.deinit(a);
@@ -1430,7 +1439,7 @@ pub const Contents = struct {
     /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
     /// they are read when it has left, and its rules may be freed.
     pub const Facts = packed struct(u64) {
-        /// A rule styles ::before, ::after or ::marker.
+        /// A rule styles ::before, ::after or ::marker, a ::first-letter or a ::first-line.
         generated: bool = false,
         /// Another size of the viewport may choose other rules.
         viewport: bool = false,
@@ -1458,7 +1467,11 @@ pub const Contents = struct {
         /// A rule may give a pseudo-element beside ::before and ::after a
         /// picture (`Contents.pictured`).
         pictured: bool = false,
-        _: u31 = 0,
+        /// A rule may give a ::marker another text than its item's, or letters of another size (`declaresLetters`).
+        marker_letters: bool = false,
+        /// A rule is for a ::first-letter or a ::first-line, whose font may be another than its text has.
+        first_text: bool = false,
+        _: u29 = 0,
 
         pub fn both(a: Facts, b: Facts) Facts {
             return @bitCast(@as(u64, @bitCast(a)) | @as(u64, @bitCast(b)));
@@ -1489,6 +1502,8 @@ pub const Contents = struct {
             .of_slotted = self.generatedBy(self.buckets.slotted.items, .any),
             .of_part = self.generatedBy(self.buckets.part.items, .any),
             .pictured = self.pictured().count() != 0,
+            .marker_letters = self.givesMarkersLetters(),
+            .first_text = self.stylesPseudo("first-letter") or self.stylesPseudo("first-line"),
         };
         self.known_facts = known;
         return known;
@@ -1498,7 +1513,7 @@ pub const Contents = struct {
         const b = &self.buckets;
         for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
             const p = self.rules.items[index].pseudo orelse continue;
-            if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
+            if (Generated.of(p) != Generated{}) return true;
         };
         return false;
     }
@@ -1520,6 +1535,26 @@ pub const Contents = struct {
         return out;
     }
 
+    /// Whether a rule here is for the pseudo-element `name`.
+    pub fn stylesPseudo(self: *const Contents, name: []const u8) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            if (std.ascii.eqlIgnoreCase(self.rules.items[index].pseudo orelse continue, name)) return true;
+        };
+        return false;
+    }
+
+    fn givesMarkersLetters(self: *const Contents) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const rule = &self.rules.items[index];
+            if (!std.ascii.eqlIgnoreCase(rule.pseudo orelse continue, "marker")) continue;
+            // (Where there is no memory to read them, it may.)
+            if (declaresLetters(rule.declarations(self) catch return true)) return true;
+        };
+        return false;
+    }
+
     /// The pseudo-elements that the rules `indices` make a box for, of those that may match a shadow host, or of all.
     fn generatedBy(self: *const Contents, indices: []const u32, comptime of: enum { a_host, any }) Generated {
         var found: Generated = .{};
@@ -1529,7 +1564,7 @@ pub const Contents = struct {
             if (found.with(one) == found) continue;
             if (of == .a_host and !selector_matching.featurelessAllows(&rule.complex.compound)) continue;
             // (Where there is no memory to read its declarations, it may.)
-            if (one.marker or declaresContent(rule.declarations(self) catch return .all)) found = found.with(one);
+            if (one.needsNoContent() or declaresContent(rule.declarations(self) catch return .all)) found = found.with(one);
         }
         return found;
     }
@@ -1638,11 +1673,17 @@ pub const Contents = struct {
         return true;
     }
 
+    /// The rules that a request for the pseudo-element `name` reads, one that makes no box of its own wherever a rule says so (`isGenerated`), or is in one that
+    /// does. (A rule for any marker is none of the marker of a ::before: the matcher finds both names of a rule, and only one of them there.)
+    pub fn pseudoRules(self: *const Contents, name: []const u8) []const u32 {
+        return if (isNested(name)) self.buckets.nested.items else self.buckets.pseudo.items;
+    }
+
     pub fn collectCandidates(self: *const Contents, element: *const ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         const by_name = self.findsByName(element, quirks);
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, by_name, out, allocator);
-            return out.appendSlice(allocator, self.buckets.pseudo.items);
+            return out.appendSlice(allocator, self.pseudoRules(name));
         }
         try out.appendSlice(allocator, self.buckets.universal.items);
         // Dedicated pseudo-class buckets (Blink RuleSet::AddRule): :autofill
@@ -1985,8 +2026,17 @@ const Compiler = struct {
             .font_face => try self.contents.font_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
-            // Fonts4 §9.2: palette descriptors contribute no selector.
-            .page, .margin, .font_feature_values, .font_palette_values => self.contents.other_global_rules = true,
+            .margin => self.contents.other_global_rules = true,
+            // What it says is asked when the page is printed alone.
+            .page => {
+                self.contents.other_global_rules = true;
+                try self.contents.page_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition });
+            },
+            // Fonts4 §9.2: palette descriptors contribute no selector. (Both are asked for by who shows a text: hooks.zig `visitFeatureValues`.)
+            .font_feature_values, .font_palette_values => {
+                self.contents.other_global_rules = true;
+                try self.contents.feature_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // Counter Styles 3 2: for the texts of counters and of markers
             // (generated_text.zig).
             .counter_style => {
@@ -2171,6 +2221,7 @@ const Filing = struct {
             if (std.mem.eql(u8, name, "slotted")) return b.slotted.append(a, index);
             if (std.mem.eql(u8, name, "part")) return b.part.append(a, index);
             try b.pseudo.append(a, index);
+            if (isNested(rule.pseudo.?)) try b.nested.append(a, index);
             if (!isGenerated(name)) return;
             // The subject compound's most selective key, in the element
             // rules' order: ID, class, attribute name, type.
@@ -2645,10 +2696,25 @@ pub fn declaresContent(block: *const css.declarations.DeclarationBlock) bool {
     return false;
 }
 
+/// Whether `block`, a rule's for a ::marker, says more of it than its color, which most of those rules are for.
+fn declaresLetters(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| switch (entry.*) {
+        .typed => |d| if (d.longhand != .color) return true,
+        .unparsed => |u| if (!std.mem.eql(u8, u.name, "color")) return true,
+        .custom => {},
+    };
+    return false;
+}
+
 /// ::before, ::after and ::marker: the pseudo-elements that make a box of
 /// their own wherever a rule gives them one (CSS Pseudo 4).
 pub fn isGenerated(name: []const u8) bool {
-    return std.mem.eql(u8, name, "before") or std.mem.eql(u8, name, "after") or std.mem.eql(u8, name, "marker");
+    return Generated.of(name) != Generated{};
+}
+
+/// Whether a pseudo-element of a pseudo-element has the name.
+fn isNested(name: []const u8) bool {
+    return std.mem.endsWith(u8, name, "::marker");
 }
 
 fn pseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
@@ -2660,21 +2726,32 @@ fn pseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
 }
 
 /// The pseudo-element a rule styles: the compound's, or - after ::slotted()
-/// or ::part(), which select elements - the one that follows, if any.
+/// or ::part(), which select elements - the one that follows, if any. The marker
+/// of a ::before is `before::marker`: neither its rule nor any `::marker`'s is the
+/// other's (CSS Pseudo 4 4.1).
 fn styledPseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
     var found: ?[]const u8 = null;
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoElement => |p| {
             const selects_element = std.mem.eql(u8, p.name, "slotted") or std.mem.eql(u8, p.name, "part");
-            if (found == null and selects_element) {
+            if ((found == null or found.?.len == 0) and selects_element) {
                 found = "";
                 continue;
             }
-            return p.name;
+            const around = found orelse "";
+            if (around.len == 0) {
+                found = p.name;
+                continue;
+            }
+            const is_marker = std.mem.eql(u8, p.name, "marker");
+            if (is_marker and std.mem.eql(u8, around, "before")) return "before::marker";
+            if (is_marker and std.mem.eql(u8, around, "after")) return "after::marker";
+            return around;
         },
         else => {},
     };
-    return null;
+    const name = found orelse return null;
+    return if (name.len == 0) null else name;
 }
 
 // ============================================================================
@@ -2746,6 +2823,20 @@ test "::before, ::after and ::marker rules are filed by their subject's key; oth
     out.clearRetainingCapacity();
     try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "input", .attribute_names = &.{} }, "placeholder", false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 6), out.items.len);
+}
+
+test "a rule for the marker of a ::before is none of a ::marker's or of a ::before's, and theirs are none of its" {
+    const contents = try Contents.parse(testing.allocator,
+        \\li::marker { color: red }
+        \\li::before { content: "a"; display: list-item }
+        \\li::before::marker { color: red }
+        \\li::after::marker { color: red }
+    , .{});
+    defer contents.destroy();
+    try testing.expectEqualStrings("before::marker", contents.rules.items[2].pseudo.?);
+    try testing.expectEqualStrings("after::marker", contents.rules.items[3].pseudo.?);
+    try testing.expectEqualSlices(u32, &.{ 2, 3 }, contents.pseudoRules("before::marker"));
+    try testing.expectEqual(@as(usize, 4), contents.pseudoRules("placeholder").len);
 }
 
 test "::slotted() and ::part() rules are filed apart, with the pseudo-element they style" {

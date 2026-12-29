@@ -378,12 +378,9 @@ test "every face is made, once" {
 test "the faces' letters are as wide as the layout has them, and who has none finds it in another" {
     const allocator = std.testing.allocator;
     const Face = glyphs.builtin.Face;
-    // (The layout has no widths of the slanted ones yet: it measures those as if they stood upright.)
     const measured = .{
-        .{ Face.serif, "liberation_serif" },              .{ Face.serif_bold, "liberation_serif_bold" }, .{ Face.sans, "liberation_sans" },
-        .{ Face.sans_bold, "liberation_sans_bold" },      .{ Face.mono, "liberation_mono" },             .{ Face.dejavu_serif, "dejavu_serif" },
-        .{ Face.dejavu_serif_bold, "dejavu_serif_bold" }, .{ Face.dejavu_sans, "dejavu_sans" },          .{ Face.dejavu_sans_bold, "dejavu_sans_bold" },
-        .{ Face.dejavu_sans_mono, "dejavu_sans_mono" },
+        .{ Face.serif, "liberation_serif" },         .{ Face.serif_bold, "liberation_serif_bold" }, .{ Face.serif_italic, "liberation_serif_italic" }, .{ Face.serif_bold_italic, "liberation_serif_bold_italic" }, .{ Face.sans_italic, "liberation_sans_italic" }, .{ Face.sans_bold_italic, "liberation_sans_bold_italic" }, .{ Face.sans, "liberation_sans" },
+        .{ Face.sans_bold, "liberation_sans_bold" }, .{ Face.mono, "liberation_mono" },             .{ Face.dejavu_serif, "dejavu_serif" },            .{ Face.dejavu_serif_bold, "dejavu_serif_bold" },            .{ Face.dejavu_sans, "dejavu_sans" },            .{ Face.dejavu_sans_bold, "dejavu_sans_bold" },            .{ Face.dejavu_sans_mono, "dejavu_sans_mono" },
     };
     var data: [std.enums.values(Face).len][]u8 = @splat(&.{});
     defer for (data) |one| allocator.free(one);
@@ -410,7 +407,7 @@ test "the faces' letters are as wide as the layout has them, and who has none fi
             same += 1;
         };
     }
-    try std.testing.expect(same > 20_000);
+    try std.testing.expect(same > 31_000);
 }
 
 test "a font of the letters that are asked for has their outlines and widths, and others' that they are made of" {

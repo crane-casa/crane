@@ -96,13 +96,18 @@ fn pseudoParents(allocator: std.mem.Allocator) !void {
     var resolved = try selector.nesting.resolve(allocator, &list, &parent);
     defer resolved.deinit();
     const complex = &resolved.selectors[0];
-    try std.testing.expectEqual(selector.Specificity{ .class = 2, .element = 1 }, complex.calculateSpecificity());
+    try std.testing.expectEqual(selector.Specificity{ .class = 2 }, complex.calculateSpecificity());
     const parents = complex.combinators[0].compound.simple_selectors[0].PseudoClass.kind.Is;
+    try std.testing.expectEqual(@as(usize, 1), parents.selectors.len);
     try std.testing.expectEqual(@as(usize, 1), parents.selectors[0].compound.simple_selectors.len);
-    const guarded = parents.selectors[1].compound.simple_selectors;
-    try std.testing.expectEqual(@as(usize, 3), guarded.len);
-    const guard = guarded[2].PseudoClass.kind.Not;
-    try std.testing.expect(guard.selectors[0].compound.simple_selectors[0] == .Universal);
+    // With no other in the list there is one that matches nothing.
+    var alone = try selector.parse(allocator, ".b::before");
+    defer alone.deinit();
+    var none = try selector.nesting.resolve(allocator, &list, &alone);
+    defer none.deinit();
+    try std.testing.expectEqual(selector.Specificity{ .class = 1 }, none.selectors[0].calculateSpecificity());
+    const nothing = none.selectors[0].combinators[0].compound.simple_selectors[0].PseudoClass.kind.Is;
+    try std.testing.expect(nothing.selectors[0].compound.simple_selectors[0].PseudoClass.kind.Not.selectors[0].compound.simple_selectors[0] == .Universal);
     var direct = try selector.nesting.clone(allocator, &parent);
     defer direct.deinit();
     // CSSNestedDeclarations preserves the parent's actual pseudo-element;
@@ -111,9 +116,34 @@ fn pseudoParents(allocator: std.mem.Allocator) !void {
     try std.testing.expect(direct.selectors[1].compound.hasPseudoElement());
 }
 
-test "nesting pseudo-element parents cannot match but retain their specificity" {
+test "nesting pseudo-element parents cannot match and have no specificity" {
     if (comptime @hasDecl(selector, "nesting")) {
         try pseudoParents(a);
+    } else return error.MissingNesting;
+}
+
+/// `li:has(strong), .c { :has(> &) {} }`: a `:has()` holds no other one, so the parent's selector that has one matches nothing there.
+fn hasParents(allocator: std.mem.Allocator) !void {
+    const original = try selector.parser.parseCssomOwned(allocator, try allocator.dupe(u8, ":has(> &)"), .{ .nesting = .style });
+    var list = original.selectors;
+    defer list.deinit();
+    defer allocator.free(original.text);
+    inline for (.{ "li:has(strong), .c", "li:has(strong)", "li, .c" }, .{ 1, 1, 2 }, .{ false, true, false }) |text, count, is_nothing| {
+        var parent = try selector.parse(allocator, text);
+        defer parent.deinit();
+        var resolved = try selector.nesting.resolve(allocator, &list, &parent);
+        defer resolved.deinit();
+        const inner = resolved.selectors[0].compound.simple_selectors[0].PseudoClass.kind.Has;
+        const parents = inner.selectors[0].compound.simple_selectors[0].PseudoClass.kind.Is;
+        try std.testing.expectEqual(@as(usize, count), parents.selectors.len);
+        const first = parents.selectors[0].compound.simple_selectors[0];
+        try std.testing.expectEqual(is_nothing, first == .PseudoClass and first.PseudoClass.kind == .Not);
+    }
+}
+
+test "a parent with a :has() is nothing in the :has() of a rule in it" {
+    if (comptime @hasDecl(selector, "nesting")) {
+        try hasParents(a);
     } else return error.MissingNesting;
 }
 
@@ -148,5 +178,6 @@ test "nesting selectors unwind every allocation failure" {
         try std.testing.checkAllAllocationFailures(a, ownedResolution, .{});
         try std.testing.checkAllAllocationFailures(a, recursiveResolution, .{});
         try std.testing.checkAllAllocationFailures(a, pseudoParents, .{});
+        try std.testing.checkAllAllocationFailures(a, hasParents, .{});
     } else return error.MissingNesting;
 }

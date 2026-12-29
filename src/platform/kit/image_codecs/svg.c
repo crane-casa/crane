@@ -172,6 +172,9 @@ static double root_size(NSVGparser *p, const char **attr) {
     /* Percentages in child geometry use the viewport, never shape bounds. */
     if (p->viewWidth <= 0) p->viewWidth = p->image->width;
     if (p->viewHeight <= 0) p->viewHeight = p->image->height;
+    if (has_width != has_height && ratio <= 0) return has_width ? -2 : -3;
+    /* Two sizes one of which is 0 have no ratio, and the viewBox has (CSS Values 4, "degenerate ratio"). */
+    if (has_width && has_height && ratio > 0 && (p->image->width <= 0 || p->image->height <= 0)) return -4 - ratio;
     return has_width || has_height ? -1 : ratio;
 }
 

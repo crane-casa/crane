@@ -178,7 +178,19 @@ sup { vertical-align: super; }
 sub, sup { font-size: smaller; }
 
 ruby { display: ruby; }
+/* CSS Ruby 1 Appendix A, "Sample Style Sheet for Ruby". HTML has `display` alone;
+   in Chrome, Firefox and Safari a ruby text is half as large as what it is over
+   (docs/deviations.md). */
 rt { display: ruby-text; }
+/* The elements for several texts over one base, and for one over several (W3C HTML Ruby Markup Extensions, and the same style
+   sheet): HTML parses them, and has no style for them. Firefox has these rules too. */
+rb { display: ruby-base; white-space: nowrap; }
+rbc { display: ruby-base-container; }
+rtc { display: ruby-text-container; }
+rt, rtc { white-space: nowrap; font-size: 50%; font-variant-east-asian: ruby; text-emphasis: none; }
+rtc > rt { font-size: inherit; }
+/* What is over a base is no paragraph: so in Chrome, Firefox and Safari (WPT css-ruby/rt-text-indent-001). Nor has it the lines of one: they are as high as its own letters. */
+rt, rtc { text-indent: 0; line-height: normal; }
 
 /* Crane: the link colors as system colors, so that they follow the element
    color scheme. HTML gives #0000EE, #551A8B and #FF0000 - LinkText's,
@@ -412,15 +424,8 @@ textarea { white-space: pre-wrap; }
  * of all three browsers. */
 textarea { overflow-wrap: break-word; }
 
-input:not([type=file i], [type=range i], [type=checkbox i], [type=radio i]) {
- align-content: unsafe center;
-}
-
-button,
-::file-selector-button,
-input:is([type=color i], [type=reset i], [type=button i], [type=submit i]) {
- align-content: center;
-}
+/* 15.5 has `align-content: unsafe center` for fields and `center` for buttons here. Chrome, Firefox and Safari answer `normal` for all of them, and a <button> that is a grid container has its rows at
+ * its top in each: what is in a control is in its middle by the layout (docs/deviations.md). */
 
 /* What 15.5 leaves to the user agent: a control's font, padding, border,
  * colours and margins. In every browser it takes none of them from what is
@@ -441,8 +446,21 @@ input, button, textarea {
  font: 13.3333px Arial;
  color: FieldText;
 }
+/* The hint of an empty field is its text, half to be seen: as Firefox's sheet
+ * has it, by `opacity: 0.54`, so that it can be read on whatever the page puts
+ * the field on (Chrome and Safari have a grey, which is this one on white). A
+ * colour that the page gives it is all of its colour, as there. */
+input::placeholder, textarea::placeholder { color: color-mix(in srgb, currentColor 54%, transparent); }
+/* Its lines are those of the field, whatever a page says: so in Chrome, Firefox and
+ * Safari. */
+input::placeholder, textarea::placeholder {
+ direction: inherit !important;
+ text-orientation: inherit !important;
+ writing-mode: inherit !important;
+}
 input {
- padding: 1px 2px;
+ padding-block: 1px;
+ padding-inline: 2px;
  border: 2px inset light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
  background-color: Field;
  cursor: text;
@@ -464,7 +482,8 @@ textarea {
  overflow: auto;
 }
 button, input:is([type=reset i], [type=button i], [type=submit i]) {
- padding: 1px 6px;
+ padding-block: 1px;
+ padding-inline: 6px;
  border: 2px outset ButtonBorder;
  color: ButtonText;
  background-color: ButtonFace;
@@ -487,6 +506,21 @@ input[type=checkbox i] { margin: 3px 3px 3px 4px; }
 input[type=radio i] { margin: 3px 3px 0 5px; }
 input[type=range i] { margin: 2px; }
 input[type=file i] { color: inherit; white-space: pre; }
+/* CSS Pseudo-Elements 4 5.1 leaves its look to the browser: as that of any button, with a little room before the file's name. */
+input[type=file i]::file-selector-button {
+ appearance: auto;
+ display: inline-block;
+ box-sizing: border-box;
+ margin-inline-end: 4px;
+ border: 2px outset ButtonBorder;
+ padding-block: 1px;
+ padding-inline: 6px;
+ background-color: ButtonFace;
+ color: ButtonText;
+ text-align: center;
+ white-space: pre;
+ cursor: default;
+}
 input[type=image i] { cursor: pointer; }
 select {
  font: -internal-auto-base(13.3333px Arial, inherit);
@@ -505,7 +539,8 @@ select:-internal-list-box {
  background-color: Field;
  vertical-align: text-bottom;
  white-space: -internal-auto-base(nowrap, revert-rule);
- overflow: -internal-auto-base(hidden scroll, revert-rule);
+ overflow-inline: -internal-auto-base(hidden, revert-rule);
+ overflow-block: -internal-auto-base(scroll, revert-rule);
 }
 /* The rows of a list box, whose look is the user agent's: Chrome's values, which
  * the box's width and height are of too (GitHub #1050, #1403). Firefox has a
@@ -513,7 +548,8 @@ select:-internal-list-box {
  * a row is as high as a line, and four spaces are before an option in a group. */
 select:-internal-list-box option {
  min-block-size: -internal-auto-base(1.2em, revert-rule);
- padding: -internal-auto-base(0 2px 1px, revert-rule);
+ padding-block: -internal-auto-base(0 1px, revert-rule);
+ padding-inline: -internal-auto-base(2px, revert-rule);
 }
 select:-internal-list-box optgroup option {
  padding-inline-start: -internal-auto-base(20px, revert-rule);
@@ -526,7 +562,28 @@ select:-internal-list-box :is(option, optgroup) {
 /* Nor in the text: the button that a drop-down box may have as its first child is
  * none of a list box's rows. It is not there in any browser. */
 select:-internal-list-box > button:first-child { display: none; }
-:is(button, input, select, textarea):disabled { color: GrayText; }
+/* What is disabled looks so: its border and its face are pale, as Chrome, Firefox and
+ * Safari each have it in greys of their own (these are Chrome's). */
+:is(button, input, select, textarea):disabled {
+ color: GrayText;
+ border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(133, 133, 133, 0.3));
+ cursor: default;
+}
+:is(button, textarea, input:not([type=checkbox i], [type=radio i], [type=range i], [type=file i], [type=image i], [type=hidden i])):disabled {
+ background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
+}
+input[type=file i]:disabled::file-selector-button {
+ color: GrayText;
+ border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(133, 133, 133, 0.3));
+ background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
+}
+select:-internal-list-box option:disabled { color: GrayText; }
+/* What is chosen in the list box that has the focus looks so whatever colors the page
+ * gives its options, in Chrome, Firefox and Safari. */
+select:-internal-list-box:focus option:checked {
+ background-color: SelectedItem !important;
+ color: SelectedItemText !important;
+}
 /* Not in the text: a label has the pointer of the control that it is for, in Chrome
  * and Firefox. */
 label { cursor: default; }
@@ -616,6 +673,13 @@ details > summary:first-of-type {
 }
 details[open] > summary:first-of-type {
  list-style-type: disclosure-open;
+}
+details::details-content {
+ display: block;
+ content-visibility: hidden;
+}
+details[open]::details-content {
+ content-visibility: visible;
 }
 
 /* 15.5.13 The marquee element */

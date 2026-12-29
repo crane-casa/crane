@@ -40,8 +40,10 @@ const builtin = @import("builtin");
 const platform = @import("platform");
 const sfnt = @import("kit_sfnt");
 const posix = @import("kit_posix");
+const font_files = @import("kit_font_files");
 
 pub const decodeFont = sfnt.decodeFont;
+pub const openTypeFont = sfnt.openTypeFont;
 
 // ---------------------------------------------------------------------------
 // fontconfig, loaded at run time (fontconfig.h; every call is a function
@@ -251,4 +253,38 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
         .stretch = 100,
         .strings = .from(strings),
     };
+}
+
+// ---------------------------------------------------------------------------
+// The installed font fallback (GitHub #2048)
+// ---------------------------------------------------------------------------
+
+// page-allocator: of an arena that grows by whole pages: the names and the first tables of the machine's fonts, once in a process
+const pages = std.heap.page_allocator;
+
+// process-wide: the fonts of the machine, which are the same for every Browser and thread, and stay mapped for as long as the process (kit/font_files); behind its own lock
+var library: font_files.Library = .init(pages);
+
+// process-wide: `PlatformOptions.without_font_fallback`, written once at the process's start, before any Browser
+var without_fallback = false;
+
+pub fn setFallback(on: bool) void {
+    without_fallback = !on;
+}
+
+/// In the directories that fontconfig goes through where nobody has said others: so there are fonts where that library is not.
+pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+    if (without_fallback) return false;
+    var home_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var data_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const home: []const u8 = if (std.c.getenv("HOME")) |home| std.mem.span(home) else "";
+    const directories = [_][]const u8{
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        std.fmt.bufPrint(&home_buffer, "{s}/.fonts", .{home}) catch return false,
+        if (std.c.getenv("XDG_DATA_HOME")) |data| std.fmt.bufPrint(&data_buffer, "{s}/fonts", .{std.mem.span(data)}) catch return false else std.fmt.bufPrint(&data_buffer, "{s}/.local/share/fonts", .{home}) catch return false,
+    };
+    const face = (library.find(request, &.{ .directories = if (home.len == 0) directories[0..2] else &directories }) catch return false) orelse return false;
+    out.* = face.answer(request.character);
+    return true;
 }

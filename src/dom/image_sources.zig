@@ -373,14 +373,26 @@ pub const Picture = struct {
     height: f64,
     sizeless: bool = false,
     ratio: f64 = 0,
+    lacks: platform.ImageMetadata.Lacks = .nothing,
+    is_sideways: bool = false,
 
     pub fn of(image: *const available_images.Image) Picture {
-        return .{ .width = @floatFromInt(image.width), .height = @floatFromInt(image.height), .sizeless = image.sizeless, .ratio = image.ratio };
+        return ofSize(&image.sizeOf());
+    }
+
+    pub fn ofSize(size: *const available_images.Size) Picture {
+        const width, const height = size.seen();
+        const its = &size.metadata;
+        return .{ .width = width, .height = height, .sizeless = its.sizeless, .ratio = its.ratio, .lacks = its.lacks, .is_sideways = its.is_sideways };
     }
 
     /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
     pub fn natural(self: Picture) platform.NaturalSize {
-        if (!self.sizeless) return .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height };
+        if (!self.sizeless) return switch (self.lacks) {
+            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio, .is_sideways = self.is_sideways },
+            .width => .{ .has_height = true, .height = self.height },
+            .height => .{ .has_width = true, .width = self.width },
+        };
         return if (self.ratio > 0) .{ .ratio = self.ratio } else .{ .has_width = true, .width = self.width };
     }
 };
@@ -408,14 +420,17 @@ pub const Implementation = struct {
     /// HTMLImageElement: its dimension attribute source, where that is not the element itself.
     dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
-    svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
+    svg_picture: ?*const fn (image: *runtime.Instance) ?*const available_images.Image = null,
     /// ... and its usability as an image source.
     svg_usability: ?*const fn (image: *runtime.Instance, canvas_colors.Space, When) Usability = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
-    button_picture_size: ?*const fn (input: *runtime.Instance) ?Picture = null,
+    button_picture: ?*const fn (input: *runtime.Instance) ?*const available_images.Image = null,
     button_instead: ?*const fn (input: *runtime.Instance) Instead = null,
+    /// HTMLObjectElement and HTMLEmbedElement: the image that one of them represents (HTML 4.8.6, 4.8.7).
+    object_picture: ?*const fn (object: *runtime.Instance) ?*const available_images.Image = null,
+    embed_picture: ?*const fn (embed: *runtime.Instance) ?*const available_images.Image = null,
     /// HTMLVideoElement: the same of a poster frame (HTML 4.8.8).
-    poster_size: ?*const fn (video: *runtime.Instance) ?Picture = null,
+    poster: ?*const fn (video: *runtime.Instance) ?*const available_images.Image = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
     /// ... the size of its bitmap where that is not what its attributes say: it shows an OffscreenCanvas's (dom.canvas_frames).
@@ -524,37 +539,64 @@ pub fn dimensionSource(image: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// SVGImageElement's installHooks.
-pub fn installSvgImageElement(picture_size: *const fn (*runtime.Instance) ?[2]u32, usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability) void {
-    implementation.installField("svg_picture_size", picture_size);
+pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*const available_images.Image, usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability) void {
+    implementation.installField("svg_picture", picture);
     implementation.installField("svg_usability", usability);
 }
 
-/// The size of the picture of `image`, an SVG image element (dom.svg_geometry); null while it has none.
-pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
-    const step = implementation.read().svg_picture_size orelse return null;
+/// The picture of `image`, an SVG image element, BORROWED; null while it has none.
+pub fn svgPicture(image: *runtime.Instance) ?*const available_images.Image {
+    const step = implementation.read().svg_picture orelse return null;
     return step(image);
 }
 
+/// The size of that (dom.svg_geometry), from its header.
+pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
+    const picture = svgPicture(image) orelse return null;
+    return .{ picture.width, picture.height };
+}
+
 /// HTMLInputElement's installHooks.
-pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?Picture, instead: *const fn (*runtime.Instance) Instead) void {
+pub fn installImageButton(picture: *const fn (*runtime.Instance) ?*const available_images.Image, instead: *const fn (*runtime.Instance) Instead) void {
     implementation.installField("button_instead", instead);
-    implementation.installField("button_picture_size", picture_size);
+    implementation.installField("button_picture", picture);
 }
 
-pub fn installVideoElement(poster_size: *const fn (video: *runtime.Instance) ?Picture) void {
-    implementation.installField("poster_size", poster_size);
+/// HTMLObjectElement's installHooks, and HTMLEmbedElement's.
+pub fn installEmbedded(comptime which: enum { object_picture, embed_picture }, picture: *const fn (*runtime.Instance) ?*const available_images.Image) void {
+    implementation.installField(@tagName(which), picture);
 }
 
-/// The size of the poster frame of `video`; null while it has none.
-pub fn posterSize(video: *runtime.Instance) ?Picture {
-    const step = implementation.read().poster_size orelse return null;
+/// The image that `element`, an object or an embed element, represents, BORROWED; null for one that shows something else.
+pub fn embeddedPicture(element: *runtime.Instance, comptime which: enum { object, embed }) ?*const available_images.Image {
+    const step = (if (which == .object) implementation.read().object_picture else implementation.read().embed_picture) orelse return null;
+    return step(element);
+}
+
+pub fn installVideoElement(poster: *const fn (video: *runtime.Instance) ?*const available_images.Image) void {
+    implementation.installField("poster", poster);
+}
+
+/// The poster frame of `video`, BORROWED; null while it has none.
+pub fn posterOf(video: *runtime.Instance) ?*const available_images.Image {
+    const step = implementation.read().poster orelse return null;
     return step(video);
 }
 
-/// The size of the picture of `input`; null while it has none, and for an input that is no image button.
-pub fn buttonPictureSize(input: *runtime.Instance) ?Picture {
-    const step = implementation.read().button_picture_size orelse return null;
+/// The size of that.
+pub fn posterSize(video: *runtime.Instance) ?Picture {
+    return .of(posterOf(video) orelse return null);
+}
+
+/// The picture of `input`, BORROWED; null while it has none, and for an input that is no image button.
+pub fn buttonPicture(input: *runtime.Instance) ?*const available_images.Image {
+    const step = implementation.read().button_picture orelse return null;
     return step(input);
+}
+
+/// The size of that.
+pub fn buttonPictureSize(input: *runtime.Instance) ?Picture {
+    return .of(buttonPicture(input) orelse return null);
 }
 
 /// What stands in the place of the picture of `input` where `buttonPictureSize` is null.

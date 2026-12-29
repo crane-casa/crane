@@ -197,6 +197,8 @@ pub const usage =
     \\                                   (default: as many as a quarter of the memory
     \\                                   has room for)
     \\  --viewport=<WxH>                 Initial viewport in CSS px (e.g. 1280x720)
+    \\  --no-system-fonts                The page's fonts and Crane's own only: the same
+    \\                                   widths of letters on every machine
     \\  --accept-insecure-certs          Skip TLS certificate verification
     \\  --ca-bundle=<pem>                Additional trusted CA bundle PEM
     \\  --user-agent=<s>                 Override User-Agent string
@@ -613,7 +615,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
                 .default_host = own_host,
-                .page_processes = if (comptime !browser_cli.page_processes_built_in) null else if (processes) .{ .keeps_one_ready = true, .started = options.page_process } else null,
+                .page_processes = if (comptime !browser_cli.page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
                 .first_window = browser_cli.firstWindow(&options),
                 .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,
@@ -890,10 +892,10 @@ pub fn main(init: std.process.Init) !u8 {
     };
     // A page's process, which the browser's started (GitHub #691): this program again,
     // told nothing here. It ends with the browser, or with its page.
-    if (comptime browser_cli.page_processes_built_in) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
+    if (comptime browser_cli.page_processes_built_in) if (rest.len != 0 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument) and (rest.len == 1 or rest.len == 2 and std.mem.eql(u8, rest[1], devtools.renderer_process.without_system_fonts))) {
         crash_handler.setEntry(.page);
         browser_cli.setUpCrashLogOf(.page, init.arena.allocator(), logDirectoryName(channel), reports);
-        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted }) catch |err| {
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .started = pageProcessStarted, .system_fonts = rest.len == 1 }) catch |err| {
             try err_out.print("crane: {s} is for crane itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             try err_out.flush();
             return 2;
@@ -998,9 +1000,9 @@ pub fn main(init: std.process.Init) !u8 {
     // Where every page has a process of its own the first one's starts beside this one's, which
     // has no engine to start.
     if (comptime browser_cli.page_processes_built_in) if (options.process_per_tab) {
-        options.page_process = devtools.remote_renderer.Program.startProcess(.{}) catch null;
+        options.page_process = devtools.remote_renderer.Program.startProcess(.{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts) }) catch null;
     };
-    var process = try browser_mod.Process.init(.{ .runs_pages = !options.process_per_tab });
+    var process = try browser_mod.Process.init(.{ .system_fonts = options.system_fonts, .runs_pages = !options.process_per_tab });
     defer process.deinit();
     if (options.opensSecurePage()) process.expectSecureConnection();
 

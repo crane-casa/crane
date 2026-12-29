@@ -2004,6 +2004,15 @@ test "floats and positioned boxes in columns" {
             .browser = "c=0,0,220,60 | f=0,0,30,50 | a=0,0,100,60 + 120,0,100,40",
         },
         .{
+            // (WPT css/CSS2/floats-clear/floats-clear-multicol-000: so in all three.)
+            .what = "a line that is cleared of a float",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="width:220px;column-gap:20px;columns:2;height:60px;column-fill:auto"><div t=f style="height:90px;float:left;width:30px"></div><div t=a style="border-bottom:1px solid"><br style="clear:both"></div></div>
+            ,
+            .browser = "c=0,0,220,60 | f=0,0,30,60 + 120,0,30,30 | a=0,0,100,60 + 120,0,100,31",
+        },
+        .{
             .what = "a positioned box",
             .in = "line-height:20px",
             .page =
@@ -3090,6 +3099,84 @@ test "a box across the columns: they end above it, and others begin below it (CS
             \\<div t=c style="columns:2;column-gap:20px;width:220px"><div t=a style="float:left;width:40px"><div t=b style="height:20px;column-span:all"></div><div t=d style="height:30px"></div></div><div t=e style="height:20px"></div></div>
             ,
             .browser = "c=0,0,220,25 | a=0,0,40,25 + 120,0,40,25 | b=0,0,40,20 | d=0,20,40,5 + 120,0,40,25 | e=0,0,100,20",
+        },
+    });
+}
+
+// What `column-height` and `column-wrap` ask for. Chrome 160 has both; Firefox 162 and Safari 27.3 know neither.
+test "columns of a height, and lines of them below one another (css-multicol-2 3, 4.2, 4.4)" {
+    try test_page.expectPieces(&.{
+        .{
+            .what = "lines of two columns, below one another",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:100px;gap:0px;column-height:50px;column-wrap:wrap"><div t=a style="height:200px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,50 + 50,0,50,50 + 0,50,50,50 + 50,50,50,50",
+        },
+        .{
+            .what = "the gap between two lines",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:100px;row-gap:10px;column-gap:20px;column-height:45px;column-wrap:wrap"><div t=a style="height:180px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,40,45 + 60,0,40,45 + 0,55,40,45 + 60,55,40,45",
+        },
+        .{
+            .what = "no more than one column in each",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="width:100px;column-height:40px;column-wrap:wrap;gap:20px"><div t=a style="height:80px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,100,40 + 0,60,100,40",
+        },
+        .{
+            .what = "as high as the container, for want of another height",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:100px;height:30px;row-gap:5px;column-gap:0px;column-wrap:wrap"><div t=a style="height:180px"></div></div>
+            ,
+            .browser = "c=0,0,100,30 | a=0,0,50,30 + 50,0,50,30 + 0,35,50,30 + 50,35,50,30 + 0,70,50,30 + 50,70,50,30",
+        },
+        .{
+            .what = "the last line is as high as the others, and what is in it as high in each column",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;width:100px;gap:0px;column-height:25px;column-wrap:wrap"><div t=a style="height:160px"></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,25 + 50,0,50,25 + 0,25,50,25 + 50,25,50,25 + 0,50,50,25 + 50,50,50,25 + 0,75,50,5 + 50,75,50,5",
+        },
+        .{
+            .what = "boxes across them, one with no room in the line",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;width:100px;row-gap:10px;column-gap:0px;column-height:20px;column-wrap:wrap"><div t=a style="height:10px"></div><div t=s style="column-span:all;height:5px"></div><div t=b style="height:30px"></div><div t=u style="column-span:all;height:15px"></div><div t=v style="column-span:all;height:15px"></div><div t=d style="height:30px"></div></div>
+            ,
+            .browser = "c=0,0,100,110 | a=0,0,50,5 + 50,0,50,5 | s=0,5,100,5 | b=0,10,50,10 + 50,10,50,10 + 0,30,50,5 + 50,30,50,5 | u=0,35,100,15 | v=0,60,100,15 | d=0,75,50,5 + 50,75,50,5 + 0,90,50,10 + 50,90,50,10",
+        },
+        .{
+            .what = "a box across that is higher than a line goes over the gap",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;width:100px;row-gap:10px;column-gap:0px;column-height:20px;column-wrap:wrap"><div t=a style="height:20px"></div><div t=s style="column-span:all;height:25px"></div><div t=b style="height:60px"></div></div>
+            ,
+            .browser = "c=0,0,100,110 | a=0,0,50,10 + 50,0,50,10 | s=0,30,100,25 | b=0,60,50,20 + 50,60,50,20 + 0,90,50,10 + 50,90,50,10",
+        },
+        .{
+            .what = "columns that have a height, and no lines",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;width:50px;height:400px;gap:0px;column-height:100px;column-wrap:nowrap"><div t=a style="height:400px"></div></div>
+            ,
+            .browser = "c=0,0,50,400 | a=0,0,25,100 + 25,0,25,100 + 50,0,25,100 + 75,0,25,100",
+        },
+        .{
+            .what = "in the columns of another container: a line that has no room in one begins in the next, without the gap",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=o style="columns:2;column-fill:auto;width:100px;height:100px;gap:0px"><div t=c style="columns:2;column-fill:auto;column-height:25px;column-wrap:wrap;row-gap:10px;column-gap:0px"><div t=a style="height:300px"></div></div></div>
+            ,
+            .browser = "o=0,0,100,100 | c=0,0,50,100 + 50,0,50,95 | a=0,0,25,25 + 25,0,25,25 + 0,35,25,25 + 25,35,25,25 + 0,70,25,25 + 25,70,25,25 + 50,0,25,25 + 75,0,25,25 + 50,35,25,25 + 75,35,25,25 + 50,70,25,25 + 75,70,25,25",
         },
     });
 }
@@ -7825,6 +7912,54 @@ test "the rows of a table go on in the next column (CSS Tables 3 6.1)" {
     });
 }
 
+test "the header of a table is in each column that its rows go on in, and its footer in each but the last (CSS Tables 3 6.2)" {
+    // (Chrome 160; Safari 27.3 passes its reference tests too, css/css-break/table/repeated-section. Firefox 162 has them again on paper alone.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a header is in each column again",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,30 | a=0,20,100,50 | b=0,70,100,30 + 100,20,100,80 + 200,20,100,10",
+        },
+        .{
+            .what = "a footer, which is above the rows in the page",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><tfoot style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></tfoot><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,30 | a=0,0,100,50 | b=0,50,100,30 + 100,0,100,80 + 200,0,100,10",
+        },
+        .{
+            .what = "both, with spacing between the rows",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0 10px;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tfoot style="break-inside:avoid"><tr><td style="padding:0"><div style="height:10px"></div></td></tr></tfoot><tbody><tr><td t=a style="padding:0"><div style="height:30px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,100 + 300,0,100,80 | a=0,40,100,30 | b=100,30,100,50 + 200,30,100,50 + 300,30,100,20",
+        },
+        .{
+            .what = "one that is higher than a quarter of a column is there once",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:26px"></div></td></tr></thead><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,96 | a=0,26,100,50 | b=0,76,100,24 + 100,0,100,96",
+        },
+        .{
+            .what = "and one that does not say that it is not to be parted",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tbody><tr><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr><td t=b style="padding:0"><div style="height:120px"></div></td></tr></tbody></table></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,90 | a=0,20,100,50 | b=0,70,100,30 + 100,0,100,90",
+        },
+        .{
+            .what = "rows that are not to be parted, and a break that is asked for",
+            .page =
+            \\<div style="columns:4;column-fill:auto;column-gap:0;width:400px;height:100px"><table t=t style="border-spacing:0;width:100%"><thead style="break-inside:avoid"><tr><td style="padding:0"><div style="height:20px"></div></td></tr></thead><tbody><tr style="break-inside:avoid"><td t=a style="padding:0"><div style="height:50px"></div></td></tr><tr style="break-inside:avoid"><td t=b style="padding:0"><div style="height:50px"></div></td></tr><tr style="break-before:column"><td t=c style="padding:0"><div style="height:50px"></div></td></tr></tbody></table><div t=d style="height:5px"></div></div>
+            ,
+            .browser = "t=0,0,100,100 + 100,0,100,100 + 200,0,100,70 | a=0,20,100,50 | b=100,20,100,50 | c=200,20,100,50 | d=200,70,100,5",
+        },
+    });
+}
+
 test "what is in a cell that columns part stands at its top, and the cells beside it are as high as the row is there" {
     // Of 21 pages the three are alike on none; Chrome and Safari on 4 more.
     try test_page.expectPieces(&.{
@@ -9211,4 +9346,252 @@ test "what a box in several columns clips is cut off in each of them (CSS Overfl
         std.debug.print("{s}\n  is     {s}\n  wanted {s}\n", .{ row.what, is.items, row.at });
     }
     try testing.expectEqual(0, failed);
+}
+
+test "a container of columns that is as wide as its contents has room for its columns when it has none, and under size containment (GitHub #1372)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "no contents",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:60px 1"></div></div>
+            ,
+            .browser = "o=0,0,60,0 | a=0,0,60,0",
+        },
+        .{
+            .what = "two of no contents",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:2 50px;column-gap:0"></div></div>
+            ,
+            .browser = "o=0,0,100,0 | a=0,0,100,0",
+        },
+        .{
+            .what = "no box in it",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px"><b style="display:none">x</b></div></div>
+            ,
+            .browser = "o=0,0,170,0 | a=0,0,170,0",
+        },
+        .{
+            .what = "a number alone",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3;column-gap:10px"></div></div>
+            ,
+            .browser = "o=0,0,20,0 | a=0,0,20,0",
+        },
+        .{
+            .what = "a width alone",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:50px;column-gap:10px"></div></div>
+            ,
+            .browser = "o=0,0,50,0 | a=0,0,50,0",
+        },
+        .{
+            .what = "size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;contain:size">XXXXXXXXXXXX</div></div>
+            ,
+            .browser = "o=0,0,170,0 | a=0,0,170,0",
+        },
+        .{
+            .what = "inline-size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;contain:inline-size">XXXXXXXXXXXX</div></div>
+            ,
+            .browser = "o=0,0,170,10 | a=0,0,170,10",
+        },
+        .{
+            .what = "a number alone, size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3;column-gap:10px;contain:size">XXXXXXXXXXXX</div></div>
+            ,
+            .browser = "o=0,0,20,0 | a=0,0,20,0",
+        },
+        .{
+            .what = "a size said",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:60px 1;contain:size;contain-intrinsic-width:100px;contain-intrinsic-height:50px">X</div></div>
+            ,
+            .browser = "o=0,0,100,50 | a=0,0,100,50",
+        },
+        .{
+            .what = "a small size said",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;contain:size;contain-intrinsic-width:20px;contain-intrinsic-height:50px">X</div></div>
+            ,
+            .browser = "o=0,0,20,50 | a=0,0,20,50",
+        },
+        .{
+            .what = "an item",
+            .page =
+            \\<div t=o style="display:flex">
+            \\<div t=a style="columns:3;min-width:0;column-gap:50px;contain:size;height:100px">
+            \\<div style="width:1000px;height:1px"></div></div></div>
+            ,
+            .browser = "o=0,0,400,100 | a=0,0,100,100",
+        },
+        .{
+            .what = "in a track of the least",
+            .page =
+            \\<div t=o style="display:grid;grid-template-columns:min-content auto">
+            \\<div t=a style="columns:3 50px;column-gap:10px"></div>
+            \\<div t=b>X</div></div>
+            ,
+            .browser = "o=0,0,400,10 | a=0,0,0,10 | b=0,0,400,10",
+        },
+        .{
+            .what = "min-content, empty",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;width:min-content"></div></div>
+            ,
+            .browser = "o=0,0,0,0 | a=0,0,0,0",
+        },
+        .{
+            .what = "min-content, size containment",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;width:min-content;contain:size">XXX</div></div>
+            ,
+            .browser = "o=0,0,0,0 | a=0,0,0,0",
+        },
+        .{
+            .what = "a height",
+            .page =
+            \\<div t=o style="float:left">
+            \\<div t=a style="columns:3 50px;column-gap:10px;height:20px"></div></div>
+            ,
+            .browser = "o=0,0,170,20 | a=0,0,170,20",
+        },
+    });
+}
+
+test "a box whose decoration is cloned has its border and its padding in each of its columns (CSS Fragmentation 3 5.4)" {
+    // By the text; the web platform tests have the first, the second and the last as pictures (css-break, box-decoration-break-clone-001, -002, -015).
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a height that goes on",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:15px 0;box-decoration-break:clone"><div t=b style="height:140px"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,100 | b=0,15,50,70 + 50,15,50,70",
+        },
+        .{
+            .what = "a height of its own is that of its contents alone",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="height:100px;padding:15px 0;box-decoration-break:clone"><div t=b style="height:155px"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,60 | b=0,15,50,70 + 50,15,50,85",
+        },
+        .{
+            .what = "one in the other",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:5px 0;box-decoration-break:clone"><div t=b style="padding:10px 0;box-decoration-break:clone"><div t=d style="height:140px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,100 | b=0,5,50,90 + 50,5,50,90 | d=0,15,50,70 + 50,15,50,70",
+        },
+        .{
+            .what = "one that is not, in one that is",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:5px 0;box-decoration-break:clone"><div t=b style="padding:10px 0"><div t=d style="height:140px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,80 | b=0,5,50,90 + 50,5,50,70 | d=0,15,50,80 + 50,5,50,60",
+        },
+        .{
+            .what = "blocks that keep whole",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:10px 0;box-decoration-break:clone"><div style="height:30px;break-inside:avoid"></div><div style="height:30px;break-inside:avoid"></div><div t=b style="height:30px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,50 | b=50,10,50,30",
+        },
+        .{
+            .what = "balanced",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:100px"><div t=a style="padding:10px 0;box-decoration-break:clone"><div style="height:40px;break-inside:avoid"></div><div t=b style="height:40px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,100,60 | a=0,0,50,60 + 50,0,50,60 | b=50,10,50,40",
+        },
+        .{
+            .what = "a break that is asked for",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:100px"><div t=a style="padding:10px 0;box-decoration-break:clone"><div style="height:40px"></div><div t=b style="height:20px;break-before:column"></div></div></div>
+            ,
+            .browser = "c=0,0,100,60 | a=0,0,50,60 + 50,0,50,40 | b=50,10,50,20",
+        },
+        .{
+            .what = "the items of a flex container",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="display:flex;flex-direction:column;padding:10px 0;box-decoration-break:clone"><div t=b style="height:320px"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,25,100 + 25,0,25,100 + 50,0,25,100 + 75,0,25,100 | b=0,10,25,80 + 25,10,25,80 + 50,10,25,80 + 75,10,25,80",
+        },
+    });
+}
+
+test "the first line in each column is trimmed, and the last one there, of a container that is trimmed (CSS Inline 3 6.2)" {
+    // Lines of 20 px with 5 above and below the letters: three of them take 50.
+    const lines = "<span t=a>XXXXX</span> <span t=b>XXXXX</span> <span t=d>XXXXX</span> <span t=e>XXXXX</span> <span t=f>XXXXX</span></div>";
+    try test_page.expectPieces(&.{
+        .{
+            .what = "both",
+            .in = "line-height:20px",
+            .page = "<div t=c style=\"columns:2;column-gap:0;column-fill:auto;width:100px;height:50px;orphans:1;widows:1;text-box-trim:trim-both;text-box-edge:text\">" ++ lines,
+            .browser = "c=0,0,100,50 | a=0,0,50,10 | b=0,20,50,10 | d=0,40,50,10 | e=50,0,50,10 | f=50,20,50,10",
+        },
+        .{
+            .what = "none",
+            .in = "line-height:20px",
+            .page = "<div t=c style=\"columns:3;column-gap:0;column-fill:auto;width:150px;height:50px;orphans:1;widows:1\">" ++ lines,
+            .browser = "c=0,0,150,50 | a=0,5,50,10 | b=0,25,50,10 | d=50,5,50,10 | e=50,25,50,10 | f=100,5,50,10",
+        },
+        .{
+            .what = "a block in it that is a box of its own in each",
+            .in = "line-height:20px",
+            .page = "<div t=c style=\"columns:2;column-gap:0;column-fill:auto;width:100px;height:50px;orphans:1;widows:1\"><div style=\"text-box-trim:trim-both;text-box-edge:text;box-decoration-break:clone\">" ++ lines ++ "</div>",
+            .browser = "c=0,0,100,50 | a=0,0,50,10 | b=0,20,50,10 | d=0,40,50,10 | e=50,0,50,10 | f=50,20,50,10",
+        },
+    });
+}
+
+test "a column ends where it does before a box that clips what is below a float (GitHub #1431)" {
+    // `p` is Chrome 160, and `b` Firefox 162 and Safari 27.3. Firefox has a piece of `o` at the end of the first column too, and `p` as high as the second
+    // one; Safari one piece of each. Chrome has `b` beside the float that it is to be below.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "in it, and behind it",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=p><div t=f style="float:left;width:10px;height:250px"></div><div t=a style="height:100px"></div><div t=o style="overflow-y:clip;height:0"><div t=b style="clear:left;height:5px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,300,100 | p=0,0,100,100 + 100,0,100,0 + 200,0,100,0 | f=0,0,10,100 + 100,0,10,100 + 200,0,10,50 | a=0,0,100,100 | o=100,0,100,0 + 200,0,100,0 | b=200,50,100,5",
+        },
+    });
+}
+
+test "the margin above an item of a lane is gone where a column ends before it, and not where a break is asked for (CSS Fragmentation 3 5.2)" {
+    // (WPT css/css-break/grid/grid-lanes/column-forced-breaks-margins.html.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a column ends",
+            .page =
+            \\<div style="columns:2;column-gap:0;column-fill:auto;width:80px;height:100px"><div style="display:grid;grid-lanes:column;grid-template-columns:20px 20px"><div style="grid-column:1;height:90px"></div><div t=a style="grid-column:1;height:20px;margin-top:10px;break-inside:avoid"></div><div t=b style="grid-column:1;height:20px"></div></div></div>
+            ,
+            .browser = "a=40,0,20,20 | b=40,20,20,20",
+        },
+        .{
+            .what = "a break is asked for",
+            .page =
+            \\<div style="columns:2;column-gap:0;column-fill:auto;width:80px;height:100px"><div style="display:grid;grid-lanes:column;grid-template-columns:20px 20px"><div style="grid-column:1;height:20px"></div><div t=a style="grid-column:1;height:20px;margin-top:10px;break-before:column"></div><div t=b style="grid-column:1;height:20px"></div></div></div>
+            ,
+            .browser = "a=40,10,20,20 | b=40,30,20,20",
+        },
+    });
 }

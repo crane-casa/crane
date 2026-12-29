@@ -203,25 +203,48 @@ pub const Rendered = enum(u8) {
     yes,
 };
 
-/// ::before, ::after and ::marker, by whether a rule can match them.
+/// ::before, ::after, ::marker, ::first-letter, ::first-line and ::details-content, by whether a rule can match them.
 pub const Generated = packed struct(u8) {
     before: bool = false,
     after: bool = false,
     marker: bool = false,
-    _: u5 = 0,
+    first_letter: bool = false,
+    first_line: bool = false,
+    details_content: bool = false,
+    _: u2 = 0,
 
-    pub const all: Generated = .{ .before = true, .after = true, .marker = true };
+    pub const all: Generated = .{ .before = true, .after = true, .marker = true, .first_letter = true, .first_line = true, .details_content = true };
 
     pub fn has(self: Generated, name: []const u8) bool {
         if (std.mem.eql(u8, name, "before")) return self.before;
         if (std.mem.eql(u8, name, "after")) return self.after;
         if (std.mem.eql(u8, name, "marker")) return self.marker;
+        if (std.mem.eql(u8, name, "first-letter")) return self.first_letter;
+        if (std.mem.eql(u8, name, "first-line")) return self.first_line;
+        if (std.mem.eql(u8, name, "details-content")) return self.details_content;
         return false;
     }
 
-    /// `name` alone; none, where it is not one of the three.
+    /// `name` alone; none, where it is not one of the six.
     pub fn of(name: []const u8) Generated {
-        return .{ .before = std.mem.eql(u8, name, "before"), .after = std.mem.eql(u8, name, "after"), .marker = std.mem.eql(u8, name, "marker") };
+        return .{
+            .before = std.mem.eql(u8, name, "before"),
+            .after = std.mem.eql(u8, name, "after"),
+            .marker = std.mem.eql(u8, name, "marker"),
+            .first_letter = std.mem.eql(u8, name, "first-letter"),
+            .first_line = std.mem.eql(u8, name, "first-line"),
+            .details_content = std.mem.eql(u8, name, "details-content"),
+        };
+    }
+
+    /// Whether a rule makes it by itself, and none of those is asked for `content`: a ::marker, whose text its item says, what is of the block's own text, and what holds the element's own
+    /// children.
+    pub fn needsNoContent(self: Generated) bool {
+        return self.marker or self.details_content or self.ofText();
+    }
+
+    pub fn ofText(self: Generated) bool {
+        return self.first_letter or self.first_line;
     }
 
     pub fn with(self: Generated, other: Generated) Generated {

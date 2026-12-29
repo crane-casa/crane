@@ -3812,7 +3812,7 @@ const FirstWalk = struct {
 pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoElementSelector, originating: *NodeBase) bool {
     const open = std.mem.indexOfScalar(u8, wanted, '(');
     const wanted_name = if (open) |i| wanted[0..i] else wanted;
-    if (!std.ascii.eqlIgnoreCase(wanted_name, pseudo.name)) return false;
+    if (!std.ascii.eqlIgnoreCase(wanted_name, pseudo.name)) return isOfNested(wanted_name, pseudo.name);
     const named = pseudo.isNamedViewTransition() or std.mem.eql(u8, pseudo.name, "highlight");
     if (!named) return true;
     // A named pseudo-element is always resolved for a name.
@@ -3820,7 +3820,7 @@ pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoEle
     if (wanted.len < i + 2 or wanted[wanted.len - 1] != ')') return false;
     const argument = wanted[i + 1 .. wanted.len - 1];
     // View Transitions 1 §5.2.1: `*` matches every name, a <custom-ident>
-    // that name only; a highlight's name is always one.
+    // that name only, and `::highlight(*)` every highlight.
     if (pseudo.name_argument) |name| if (!std.mem.eql(u8, name, argument)) return false;
     // View Transitions 2 §10.4: the captured element's class list contains
     // every class - a list that exists only during a view transition.
@@ -3830,6 +3830,13 @@ pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoEle
         return @import("style/hooks.zig").viewTransitionClasses(element, argument, pseudo.class_arguments);
     }
     return true;
+}
+
+/// Whether `name` is one of the two pseudo-elements that a rule for the marker of a ::before or an ::after names, `wanted`: `before::marker` (CSS Pseudo 4 4.1).
+/// Which rules are asked is the sheet's to say (sheet.zig `styledPseudoElementOf`): one for `::marker` alone is none of them.
+noinline fn isOfNested(wanted: []const u8, name: []const u8) bool {
+    const at = std.mem.indexOf(u8, wanted, "::") orelse return false;
+    return std.mem.eql(u8, wanted[0..at], name) or std.mem.eql(u8, wanted[at + 2 ..], name);
 }
 
 fn instanceOf(node: *NodeBase) ?*runtime.Instance {

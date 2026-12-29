@@ -271,3 +271,30 @@ fn taints() !void {
 test "a custom property goes from no value to one and to none in a transition, and what an animation makes of an attribute's value loads nothing" {
     try helpers.onFreshThread(taints);
 }
+
+fn spaces() !void {
+    try answers("smallSpaces()", "3,3,3,3,3");
+    // (Chrome 160; Firefox 162 and Safari 27.3 pass css/css-text/text-autospace/text-autospace-break-001.html, which has the first three.)
+    try answers("autospaced()", "0,0,80+0,20,42.5 | 0,0,80+0,20,42.5 | 20,0,42.5+0,20,20 | 0,0,20+0,20,20 | 0,0,42.5 | 0,16,62.5 | 0,16,65 | 0,0,40");
+}
+
+test "two spaces with a letter of no width between them are both there" {
+    try helpers.onFreshThread(spaces);
+}
+
+fn tracks() !void {
+    // (Chrome 160, Firefox 162 and Safari 27.3 pass css/css-grid/subgrid/repeat-auto-fill-006.html, which has the second.)
+    try answers("turnedTracks()", "100px 20px / 30px 60px | 10px / subgrid [a] [x] [x] [x] [b]");
+}
+
+test "a grid whose lines go down answers for its tracks, and a subgrid whose lines do for its lines" {
+    try helpers.onFreshThread(tracks);
+}
+
+fn inherited() !void {
+    try answers("smallInherited()", "180");
+}
+
+test "an element that has its parent's scroll margin comes into view with it" {
+    try helpers.onFreshThread(inherited);
+}

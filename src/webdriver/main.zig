@@ -121,6 +121,9 @@ pub fn main(init: std.process.Init) !void {
         \\
     , .{ webdriver.crane_version, config.host, config.port });
 
+    // The process with what the command line says of it, before the first session's Browser starts one.
+    try @import("browser").Process.ensureStarted(.{ .system_fonts = config.system_fonts });
+
     // Start server
     var server = Server.init(allocator, config);
     defer server.deinit();

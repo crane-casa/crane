@@ -268,7 +268,9 @@ pub const svg_reflection = @import("svg_reflection.zig");
 pub const svg_values = @import("svg_values.zig");
 /// SVG 2 4.5.2: a length in user units, resolved without layout.
 pub const svg_lengths = @import("svg_lengths.zig");
+pub const svg_load_event = @import("svg_load_event.zig");
 pub const svg_fragments = @import("svg_fragments.zig");
+pub const svg_view = @import("svg_view.zig");
 pub const svg_geometry = @import("svg_geometry.zig");
 pub const svg_conditions = @import("svg_conditions.zig");
 pub const svg_text = @import("svg_text.zig");
@@ -542,6 +544,8 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+/// The rows of the shape that text goes around (CSS Shapes 1).
+pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.
 pub const option_list = @import("option_list.zig");
 pub const details_contents = @import("details_contents.zig");

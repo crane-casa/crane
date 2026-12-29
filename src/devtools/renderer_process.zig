@@ -58,14 +58,22 @@ const AtOnce = struct {
     pub const IO = @import("domains/io.zig");
 };
 
-/// The argument that a page's process is started with (remote_renderer.Program), its only one.
+/// The argument that a page's process is started with (remote_renderer.Program), its first one.
 pub const argument = "--type=page";
+/// Behind it, where no font of this machine is to be asked for a letter (browser process.zig Options.system_fonts): it is said to a process as it starts.
+pub const without_system_fonts = "--no-system-fonts";
+
+/// All of its arguments.
+pub fn argumentsOf(system_fonts: bool) []const []const u8 {
+    return if (system_fonts) &.{argument} else &.{ argument, without_system_fonts };
+}
 
 /// The program's part in a page's process.
 pub const Hooks = struct {
     /// `host` runs, and no page is there yet. `tells`: the browser writes what its pages log
     /// (ServerOptions.log), and is told it, as the program would write it.
     started: ?*const fn (host: *host_bridge.BrowserHost, tells: ?LogSink) void = null,
+    system_fonts: bool = true,
 };
 
 /// Where a page's process says what its pages log.
@@ -83,7 +91,7 @@ pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const copier: ?platform.PageChannel = if (inherited.copier.handle >= 0) inherited.copier else null;
     if (copier != null) @import("engine").holdThreads();
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{ .has_network = false, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
+    _ = try browser.Process.init(.{ .has_network = false, .system_fonts = hooks.system_fonts, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
     try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }

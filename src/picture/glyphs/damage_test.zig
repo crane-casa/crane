@@ -23,6 +23,41 @@ pub fn ask(allocator: std.mem.Allocator, data: []const u8, rand: std.Random, let
         const look: glyphs.Look = .{ .slant = if (rand.boolean()) 0.2 else 0, .embolden = if (rand.boolean()) 0.02 else 0 };
         _ = try masks.at(&font, 1, glyph, 1 + rand.float(f32) * 40, look, .{ .x = rand.float(f32) * 100, .y = 10 });
         _ = font.ligatureOf(&.{ glyph, glyph +% 1, glyph });
+        if (glyphs.coloured.pictureOf(&font, glyph, rand.float(f32) * 200)) |picture| {
+            for ([_]f32{ picture.left, picture.top, picture.width, picture.height }) |n| if (!std.math.isFinite(n)) return error.WidthIsNone;
+            std.mem.doNotOptimizeAway(std.hash.Wyhash.hash(0, picture.file));
+        }
+        if (glyphs.painted.has(&font, glyph)) {
+            var state: std.heap.ArenaAllocator = .init(allocator);
+            defer state.deinit();
+            var to: list.Builder = .init(allocator);
+            defer to.deinit();
+            const palettes = glyphs.coloured.Palettes.of(&font);
+            const Own = struct {
+                fn of(context: *const anyopaque, number: u16) ?list.Color {
+                    const own: *const ?glyphs.coloured.Palettes = @ptrCast(@alignCast(context));
+                    return if (own.*) |*its| its.colourOf(0, number) else null;
+                }
+            };
+            _ = glyphs.painted.write(state.allocator(), &font, glyph, rand.float(f32) * 100, .{ .x = 1, .y = 2 }, .{ .context = &palettes, .of = Own.of }, &to) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => return,
+            };
+            // (Whatever is in it, what is open is closed again.)
+            var owned = to.finish(.{ .x = 100, .y = 100 }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooLarge => return,
+            };
+            owned.deinit();
+        }
+        if (glyphs.coloured.layersOf(&font, glyph)) |found| {
+            var all = found;
+            const palettes = glyphs.coloured.Palettes.of(&font);
+            while (all.next()) |layer| if (palettes) |own| {
+                _ = own.colourOf(rand.int(u2), layer.colour);
+                _ = own.forGround(rand.boolean());
+            };
+        }
     }
 }
 
@@ -62,8 +97,16 @@ test "a font that is damaged at random ends nothing" {
             .local = &.{try made.program(arena, "hlineto 1 2 3 4 5 hvcurveto return")},
             .names = &.{34},
         }) }}),
+        try made.emoji(arena, &try made.bitmaps(arena, 1)),
+        try made.emoji(arena, &try made.bitmaps(arena, 2)),
+        try made.emoji(arena, &try made.bitmaps(arena, 3)),
+        try made.emoji(arena, &try made.bitmaps(arena, 4)),
+        try made.emoji(arena, &try made.bitmaps(arena, 5)),
+        try made.emoji(arena, &.{try made.strikes(arena, 15)}),
+        try made.emoji(arena, &try made.layers(arena)),
+        try made.emoji(arena, &try made.painted(arena)),
     };
-    for (0..300) |i| {
+    for (0..1200) |i| {
         const font = fonts[i % fonts.len];
         const copy = try testing.allocator.dupe(u8, font);
         defer testing.allocator.free(copy);

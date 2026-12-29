@@ -1432,13 +1432,6 @@ fn isShadowIncludingInclusiveAncestor(ancestor: *Instance, node_in: *Instance) b
 // :focus, :focus-within, :focus-visible
 // ============================================================================
 
-/// The shadow-including parent of `node`: its parent, or a shadow root's host.
-fn shadowIncludingParent(node: *Instance) ?*Instance {
-    if (form_associated.parentOf(node)) |parent| return parent;
-    if (isShadowRoot(node)) return interfaces.ShadowRoot.get_host(node) catch null;
-    return null;
-}
-
 /// HTML 4.16.3: "For the purposes of the CSS :focus pseudo-class, an element
 /// has the focus when: it is not itself a navigable container; and any of
 /// the following are true: it is one of the elements listed in the current
@@ -1467,8 +1460,8 @@ pub fn matchesFocus(element: *Instance) bool {
 }
 
 /// Selectors 4 :focus-within: the element matches :focus, or one of its
-/// shadow-including descendants does (the focused element's
-/// shadow-including ancestors, and the containers of the frames it is in).
+/// descendants in the flat tree does (the focused element's ancestors there,
+/// and the containers of the frames it is in).
 pub fn matchesFocusWithin(element: *Instance) bool {
     if (!isElement(element)) return false;
     const document = nodeDocument(element) orelse return false;
@@ -1479,7 +1472,7 @@ pub fn matchesFocusWithin(element: *Instance) bool {
         // for this synchronous walk, not the queried element's document.
         const top_layer = dom.top_layer.ofElement(entry, false) catch null;
         var node: ?*Instance = entry;
-        while (node) |n| : (node = shadowIncludingParent(n)) {
+        while (node) |n| : (node = dom.style.engine.flatTreeParentElement(n)) {
             if (n == element) return true;
             // Selectors 4 section 9: popover and modal boundaries are
             // inclusive. Non-modal dialogs remain ordinary ancestors. An open
@@ -1543,6 +1536,11 @@ fn takesTextInput(element: *Instance) bool {
     return true;
 }
 
+fn isInFocusChain(element: *Instance, document: *Instance) bool {
+    const chain = focusChain(currentlyFocusedArea(document) orelse return false);
+    return std.mem.indexOfScalar(*Instance, chain.items[0..chain.len], element) != null;
+}
+
 /// Selectors 4 :focus-visible, with the heuristic Blink applies (a stated
 /// heuristic, as the selector's definition allows): a focused element
 /// matches when it takes text input, or when the last user interaction in
@@ -1551,6 +1549,9 @@ fn takesTextInput(element: *Instance) bool {
 pub fn matchesFocusVisible(element: *Instance) bool {
     if (!matchesFocus(element)) return false;
     const document = nodeDocument(element) orelse return true;
+    // The host of a shadow tree has the focus of what is in that (`matchesFocus`), and there it is seen: the host has no ring of its own around it (Chrome 162, Firefox 164 and Safari 27.3: WPT
+    // shadow-dom/focus/focus-pseudo-on-shadow-host-1.html).
+    if (dom.instance_bridge.getNodeBase(element)) |node| if (node.is_shadow_host and !isInFocusChain(element, document)) return false;
     const top = topLevelDocumentOf(document);
     const traversable_or_null = traversableOf(top);
     // focus() with focusVisible given decided it for this element.

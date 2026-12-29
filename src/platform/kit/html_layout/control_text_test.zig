@@ -78,6 +78,8 @@ test "the scroll sizes of a control are those of its text, with the padding befo
     rtl.direction = .rtl;
     var collapsing = area(200, 60);
     collapsing.white_space_collapse = .collapse;
+    var on_one_line = collapsing;
+    on_one_line.text_wrap_mode = .nowrap;
     var padded_field = field(300, 40);
     padded_field.padding = padded.padding;
     var f = try open();
@@ -96,8 +98,9 @@ test "the scroll sizes of a control are those of its text, with the padding befo
         .{ .style = padded, .text = twenty, .width = 260, .height = 440 },
         .{ .style = pre, .text = comptime many("x", 60), .width = 640, .height = 100 },
         .{ .style = rtl, .text = comptime many("x", 60), .width = 620, .height = 100 },
-        // Line breaks that collapse end no line.
-        .{ .style = collapsing, .text = "a\nb\nc\nd\n" },
+        // White space never collapses in one, whatever its `white-space` says (WPT css-text/white-space/textarea-always-preserves-spaces-001.tentative.html).
+        .{ .style = collapsing, .text = "a\nb\nc\nd\n", .height = 100 },
+        .{ .style = on_one_line, .text = "a\nb\nc\nd    " ++ comptime many("x", 25), .width = 300, .height = 80 },
         .{ .name = "input", .style = field(300, 40), .text = comptime many("x", 60), .width = 600, .height = 40 },
         .{ .name = "input", .style = field(300, 40), .text = "x", .width = 300, .height = 40 },
         .{ .name = "input", .style = padded_field, .text = comptime many("x", 60), .width = 600, .height = 80 },
@@ -232,6 +235,30 @@ test "the caret of a field is on its one line, which stands in its middle" {
     const div = try f.tree.element(3, "div", test_tree.block());
     f.inserted(3, div);
     try testing.expectEqual(null, f.layout.textPlace(TestTree.document, .{ .id = div }, .{ .kind = .offset }));
+}
+
+test "a caret among lines that go down lies across them, beside its letter" {
+    const modes = [_]LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr };
+    // Of 24 pixels 7 are over a letter and 7 under it.
+    const wanted = [_][2]f64{ .{ 83, 10 }, .{ 31, 10 }, .{ 31, 70 } };
+    var f = try open();
+    defer f.deinit();
+    var ids: [modes.len]u64 = undefined;
+    for (modes, &ids) |mode, *id| {
+        var style = area(100, 80);
+        style.line_height.value = 24;
+        style.writing_mode = mode;
+        id.* = try control(&f, "textarea", style, "abc\ndef");
+    }
+    try f.start();
+    for (ids, wanted) |id, place| {
+        const from = try f.rect(id);
+        const first = (try ask(&f, id, .{ .kind = .offset, .offset = 1 })).caret;
+        const second = (try ask(&f, id, .{ .kind = .offset, .offset = 5 })).caret;
+        try testing.expectEqual([4]f64{ 10, 0, 10, 0 }, [4]f64{ first.width, first.height, second.width, second.height });
+        try testing.expectEqual(place, [2]f64{ @max(first.x, second.x) - from.x, second.y - from.y });
+        try testing.expectEqual(@as(f64, 24), @abs(second.x - first.x));
+    }
 }
 
 test "of a text of very many lines only how far it goes is kept" {

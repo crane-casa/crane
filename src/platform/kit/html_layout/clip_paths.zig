@@ -61,7 +61,8 @@ pub const ClipPaths = struct {
         const y = from_y - piece.y;
         const whole: Rect = .{ .width = piece.width, .height = piece.height };
         // (As the style has them: a block's that is not as wide as what it is in goes no further than it says.)
-        const margin = fragments.usedBox(self.tree, self.frame, index).margin;
+        const space = self.tree.spaceOf(index);
+        const margin = space.sidesIn(f64, fragments.usedBox(self.tree, self.frame, index).margin);
         const padding_box = within(whole, box.border());
         const boxes: platform.ClipBoxes = .{
             .width = piece.width,
@@ -73,7 +74,18 @@ pub const ClipPaths = struct {
         const answer = answer: {
             const outer = moves.ask();
             defer moves.asking = outer;
-            break :answer clipPathAt(source.context, box.node, &boxes, x, y);
+            if (space.isNone()) break :answer clipPathAt(source.context, box.node, &boxes, x, y);
+            const size: platform.Size = .{ .width = piece.width, .height = piece.height };
+            const there = space.size(size);
+            const point = space.rectIn(.{ .x = x, .y = y }, size);
+            const on_page: platform.ClipBoxes = .{
+                .width = there.width,
+                .height = there.height,
+                .margin = space.rectIn(boxes.margin, size),
+                .padding = space.rectIn(boxes.padding, size),
+                .content = space.rectIn(boxes.content, size),
+            };
+            break :answer clipPathAt(source.context, box.node, &on_page, point.x, point.y);
         };
         const edge = switch (answer) {
             .shown => return false,

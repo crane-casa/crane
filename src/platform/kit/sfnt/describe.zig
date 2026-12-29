@@ -39,6 +39,7 @@ pub fn metrics(face: tables.Checked) Error!platform.FontMetrics {
         .zero_vertical_advance = .{},
         .ideographic_advance = .{},
         .ideographic_vertical_advance = .{},
+        .has_colours = face.has_colours,
     };
     if (os2.selection & (1 << 7) != 0) {
         m.ascent = @floatFromInt(os2.typo_ascender);
@@ -78,6 +79,11 @@ pub fn metrics(face: tables.Checked) Error!platform.FontMetrics {
     if (face.base) |base| {
         if (tables.baseline(base, "hang")) |y| m.hanging_baseline = .of(@floatFromInt(y));
         if (tables.baseline(base, "ideo")) |y| m.ideographic_baseline = .of(@floatFromInt(y));
+        if (tables.baseline(base, "idtp")) |y| m.ideographic_over_baseline = .of(@floatFromInt(y));
+        if (tables.baseline(base, "icft")) |y| m.ideographic_ink_over = .of(@floatFromInt(y));
+        if (tables.baseline(base, "icfb")) |y| m.ideographic_ink_under = .of(@floatFromInt(y));
+        if (tables.baseline(base, "math")) |y| m.mathematical_baseline = .of(@floatFromInt(y));
+        if (tables.baseline(base, "romn")) |y| m.alphabetic_baseline = .of(@floatFromInt(y));
     }
     return m;
 }

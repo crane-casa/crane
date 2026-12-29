@@ -126,8 +126,11 @@ pub fn supportsCondition(allocator: std.mem.Allocator, condition_text: []const u
     return supportsConditionInMode(allocator, condition_text, false, selector_check, namespaces);
 }
 
-/// supportsCondition, its declarations parsed in `quirks` mode: an
-/// @supports rule's prelude in a quirks-mode style sheet. CSS Values 4
+/// An `@supports` rule's prelude, a <supports-condition>: a declaration
+/// without parentheses is none, which CSS.supports() alone wraps in them.
+///
+/// Its declarations are parsed in `quirks` mode in a quirks-mode style
+/// sheet. CSS Values 4
 /// Appendix C: "while <quirky-length> must be valid as a <length> when
 /// parsing the affected properties in the @supports rule, it is not valid
 /// for those properties when used in the CSS.supports() method" - and CSS
@@ -135,7 +138,14 @@ pub fn supportsCondition(allocator: std.mem.Allocator, condition_text: []const u
 /// (quirks/supports.html: Chrome, Firefox and Safari pass all six subtests
 /// on wpt.fyi 2358bd4835). CSS.supports() keeps supportsCondition, never
 /// quirks.
-pub fn supportsConditionInMode(allocator: std.mem.Allocator, condition_text: []const u8, quirks: bool, selector_check: ?SelectorCheck, namespaces: ?*const NamespaceMap) bool {
+pub fn supportsRule(allocator: std.mem.Allocator, condition_text: []const u8, quirks: bool, selector_check: ?SelectorCheck, namespaces: ?*const NamespaceMap) bool {
+    const text = std.mem.trim(u8, condition_text, " \t\n\r\x0C");
+    if (text.len != 0 and text[0] == '(') if (ofOneDeclaration(text, quirks)) |supported| return supported;
+    const evaluator: Evaluator = .{ .allocator = allocator, .selector_check = selector_check, .namespaces = namespaces, .quirks = quirks };
+    return evaluator.condition(text) orelse false;
+}
+
+fn supportsConditionInMode(allocator: std.mem.Allocator, condition_text: []const u8, quirks: bool, selector_check: ?SelectorCheck, namespaces: ?*const NamespaceMap) bool {
     if (ofOneDeclaration(condition_text, quirks)) |supported| return supported;
     const evaluator: Evaluator = .{ .allocator = allocator, .selector_check = selector_check, .namespaces = namespaces, .quirks = quirks };
     // (One that is a condition says the same in parentheses.)
@@ -272,6 +282,8 @@ const Evaluator = struct {
                 // Conditional5 §2: one font support identifier, not src() syntax.
                 if (tokenizer_mod.nameEql(open.value, "font-tech")) return @import("font_support.zig").evaluate(.tech, inner);
                 if (tokenizer_mod.nameEql(open.value, "font-format")) return @import("font_support.zig").evaluate(.format, inner);
+                // Conditional 5 2.1.2: "if it would accept an at-rule beginning with the specified at-keyword within any context".
+                if (tokenizer_mod.nameEql(open.value, "at-rule")) return atRule(inner);
                 return false;
             },
             else => return null,
@@ -299,6 +311,25 @@ const Evaluator = struct {
         };
     }
 };
+
+/// at-rule( <at-keyword-token> ): one that a style sheet's rules know. ("Because @charset is not a valid at-rule, it is not considered to be supported".)
+fn atRule(inner: []const u8) bool {
+    var tok = Tokenizer.init(inner);
+    tok.skipWhitespace();
+    const name = tok.next();
+    if (name.token_type != .at_keyword) return false;
+    tok.skipWhitespace();
+    if (!tok.peek().isEof()) return false;
+    if (@import("import_rules.zig").isKnown(name.value)) return true;
+    const others = [_][]const u8{
+        "import",           "namespace",   "stylistic",          "styleset",      "character-variant", "swash",
+        "ornaments",        "annotation",  "top-left-corner",    "top-left",      "top-center",        "top-right",
+        "top-right-corner", "bottom-left", "bottom-left-corner", "bottom-center", "bottom-right",      "left-top",
+        "left-middle",      "left-bottom", "right-top",          "right-middle",  "right-bottom",      "bottom-right-corner",
+    };
+    for (others) |known| if (tokenizer_mod.nameEql(name.value, known)) return true;
+    return false;
+}
 
 /// The text between a `(` (already consumed) and its matching `)`,
 /// consuming that too. Null if the block holds a bad string, a bad url
@@ -382,6 +413,20 @@ fn testSelectorCheck(allocator: std.mem.Allocator, text: []const u8, _: ?*const 
         if (std.mem.indexOf(u8, text, bad) != null) return false;
     }
     return true;
+}
+
+test "an @supports rule takes a <supports-condition>, and a declaration without parentheses is none" {
+    for ([_][]const u8{ "(margin: 0)", " ( margin: 0 ) ", "not (margin: 0 0 0 0 0)", "at-rule(@supports)", "at-rule(@support\\73)", "at-rule( @media ) and (margin: 0)", "at-rule(@TOP-LEFT)", "(at-rule(@import))" }) |text|
+        testing.expect(supportsRule(testing.allocator, text, false, null, null)) catch |err| return named(text, err);
+    for ([_][]const u8{ "margin: 0", "at-rule(supports)", "at-rule(@charset)", "at-rule(@unknown)", "at-rule(@media @supports)", "at-rule()", "" }) |text|
+        testing.expect(!supportsRule(testing.allocator, text, false, null, null)) catch |err| return named(text, err);
+    // (CSS.supports() puts the parentheses there itself.)
+    try testing.expect(supportsCondition(testing.allocator, "margin: 0", null, null));
+}
+
+fn named(text: []const u8, err: anyerror) anyerror {
+    std.log.err("{s}", .{text});
+    return err;
 }
 
 test "evaluateTest (if()'s supports()) answers selector() through the caller's check" {

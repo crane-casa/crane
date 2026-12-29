@@ -9,7 +9,8 @@ struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, ui
 /* The picture's rows as RGBA8, and how many of them there are: memory that a
  * row would fill is left as it was where the data ends before it. */
 int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
-unsigned char crane_jpeg_orientation(struct crane_jpeg *);
+/* The Exif data of the file, behind its "Exif" and two zeros, for as long as the codec; NULL where it has none. */
+const unsigned char *crane_jpeg_exif(const struct crane_jpeg *, size_t *);
 /* What a picture's scans need of its header, whose memory is the decoder's
  * (jpeg_scan.zig `Plan`, which says what each is). */
 struct crane_jpeg_huffman { const unsigned char *lengths, *symbols; };
@@ -29,7 +30,7 @@ void crane_jpeg_close(struct crane_jpeg *);
 struct crane_svg;
 struct crane_svg_styles;
 /* Read with its styles (svg_styles.h), of which there may be sheets, and in no more than so many steps. The size, and the ratio of a drawing that gives none: 0 with
- * no viewBox, and less than 0 for one that gives a size. */
+ * no viewBox, and less than 0 for one that gives a size (svg.zig `Drawing.ratio`). */
 struct crane_svg *crane_svg_open(struct crane_svg_styles *, int, const unsigned char *, size_t, double, double *, double *, double *, int *);
 /* Onto width x height x 4 bytes that are 0, and in no more than so many steps, those of the reading among them. What is there is no picture unless the answer is
  * CRANE_COMPLETE. */
@@ -42,8 +43,13 @@ struct crane_webp {
     uint32_t x, y, frame_width, frame_height;
     const unsigned char *frame;
     size_t frame_length;
+    /* How many frames came, how often they are played (0: without an end), and of this one how many milliseconds it is seen, whether it leaves its place empty then, and whether it is over what is
+     * there. */
+    uint32_t count, plays, duration;
+    int is_animation, leaves_nothing, blends;
 };
-int crane_webp_open(const unsigned char *, size_t, struct crane_webp *);
+/* The frame asked for is the first one, 1, or another one. */
+int crane_webp_open(const unsigned char *, size_t, int, struct crane_webp *);
 /* Onto a canvas of width x height x 4 bytes, of which it writes the frame's
  * place alone: whole when the answer is CRANE_COMPLETE, else some of it. */
 int crane_webp_decode(const struct crane_webp *, unsigned char *);
@@ -63,4 +69,13 @@ int crane_av1_open(void **, uint32_t, int, int);
 int crane_av1_decode(void *, const unsigned char *, size_t, int, struct crane_av1_picture *);
 void crane_av1_release(struct crane_av1_picture *);
 void crane_av1_close(void *);
+/* Rows of a picture from the y-th on, and how many: one at least, or none where there is no memory. They are there until the next are asked for. */
+struct crane_rows {
+    void *context;
+    const unsigned char *(*from)(void *context, uint32_t y, uint32_t *count);
+};
+/* A file of width x height RGBA8 pixels, with straight alpha: its bytes, a block of the call's own memory (codec_memory.h), where the answer is CRANE_COMPLETE. The
+ * JPEG's quality is 1 to 100, and the WebP's 0 to 100. */
+int crane_jpeg_encode(const struct crane_rows *, uint32_t, uint32_t, int, unsigned char **, size_t *);
+int crane_webp_encode(const unsigned char *, uint32_t, uint32_t, float, int, unsigned char **, size_t *);
 #endif

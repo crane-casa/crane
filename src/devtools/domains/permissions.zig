@@ -3,9 +3,9 @@
 //! `clearPermissions()`, and Puppeteer's `overridePermissions()`, `setPermission()` and
 //! `clearPermissionOverrides()` send on the browser session, naming their context.
 //!
-//! Chrome's BrowserHandler (content/browser/devtools/protocol/browser_handler.cc, Chrome
-//! 160.0.8195.19; BSD-3, reproduced, not copied): its checks, their order and its words. The
-//! answers were asked of it (wpt-results/lanes/cmds1/evidence/permissions/).
+//! This follows Chrome's BrowserHandler (content/browser/devtools/protocol/browser_handler.cc,
+//! Chrome 160.0.8195.19, BSD-3-Clause; THIRD_PARTY_NOTICES.md): its checks, their order and
+//! its words. The answers were asked of it (wpt-results/lanes/cmds1/evidence/permissions/).
 //!
 //! What they set are the overrides of the context's permission store, which
 //! `permissions.query` and the features ask before their default: every renderer of the

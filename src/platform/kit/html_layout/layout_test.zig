@@ -337,6 +337,45 @@ test "text wraps at spaces into line boxes of the font's height; an inline box h
     try expectRect(.{ .x = 0, .y = 20, .width = 60, .height = 10 }, rects[1]);
 }
 
+test "an inline box whose decoration is cloned has its edges on each of its lines, which have room for them (CSS Fragmentation 3 5.4)" {
+    const Rects = []const [4]f64;
+    const Case = struct { what: []const u8, text: []const u8, width: ?f64 = 100, rtl: bool = false, clones: bool = true, inner: ?[]const u8 = null, outer_rects: Rects, inner_rects: Rects = &.{} };
+    for ([_]Case{
+        .{ .what = "sliced", .text = "XXX XXXXX XX", .clones = false, .outer_rects = &.{ .{ 0, 0, 95, 10 }, .{ 0, 10, 30, 10 } } },
+        .{ .what = "cloned", .text = "XXX XXXXX XX", .outer_rects = &.{ .{ 0, 0, 45, 10 }, .{ 0, 10, 95, 10 } } },
+        .{ .what = "from right to left", .text = "XXX XXXXX XX", .rtl = true, .outer_rects = &.{ .{ 55, 0, 45, 10 }, .{ 5, 10, 95, 10 } } },
+        .{ .what = "as narrow as its longest word with them", .text = "XXX XXXX", .width = null, .outer_rects = &.{ .{ 0, 0, 45, 10 }, .{ 0, 10, 55, 10 } } },
+        .{ .what = "one in the other", .text = "XXX ", .inner = "XXXX XXX", .outer_rects = &.{ .{ 0, 0, 45, 10 }, .{ 0, 10, 70, 10 }, .{ 0, 20, 60, 10 } }, .inner_rects = &.{ .{ 5, 10, 55, 10 }, .{ 5, 20, 45, 10 } } },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.what});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var outer = sized(test_tree.block(), case.width, null);
+        if (case.width == null) outer.width = .{ .kind = .min_content };
+        if (case.rtl) outer.direction = .rtl;
+        const p = try f.tree.element(body, "p", outer);
+        var style = test_tree.inlineBox();
+        style.direction = outer.direction;
+        style.frames_each_piece = case.clones;
+        style.padding = .{ .{}, LayoutLength.fixed(10), .{}, LayoutLength.fixed(5) };
+        const span = try f.tree.element(p, "span", style);
+        _ = try f.tree.text(span, case.text);
+        var nodes = [2]u64{ span, span };
+        if (case.inner) |inner| {
+            nodes[1] = try f.tree.element(span, "b", style);
+            _ = try f.tree.text(nodes[1], inner);
+        }
+        f.start();
+        for (nodes, [2]Rects{ case.outer_rects, if (case.inner == null) case.outer_rects else case.inner_rects }) |node, expected| {
+            const rects = try f.layout.clientRects(TestTree.document, .{ .id = node }, testing.allocator);
+            defer testing.allocator.free(rects);
+            try testing.expectEqual(expected.len, rects.len);
+            for (expected, rects) |want, rect| try expectRect(.{ .x = want[0], .y = want[1], .width = want[2], .height = want[3] }, rect);
+        }
+    }
+}
+
 test "a <br> has a zero-width fragment where its line's content ends, as tall as its font's content area (CSS 2 10.8; Blink's LayoutBR)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -459,8 +498,8 @@ test "an indent is of the first line of a block, not of one after a block in it,
     try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
     try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
     try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
-    // On one line it would be 5 wide; no box of its contents is narrower than its longest word all the same (CSS Sizing 3 2.1; Chrome 160, not Firefox 162).
-    try testing.expectEqual(@as(f64, 10), (try f.rect(narrow)).width);
+    // What is still to be seen of its last word (Firefox 162 and Safari 27.3; Chrome 160 has all of that word, 10).
+    try testing.expectEqual(@as(f64, 5), (try f.rect(narrow)).width);
 }
 
 test "an inline-block shrinks to fit and sits on the baseline; an image takes its natural size (CSS 2 10.3.9, 10.8.1)" {
@@ -2441,9 +2480,9 @@ test "a right-to-left box is scrolled to what reaches out of it to the left, to 
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a direction is along the lines: a vertical box with a right-to-left one is scrolled to the right as ever (CSS Writing Modes 4 2.1; vertical writing modes are not laid out yet; GitHub #895)" {
+test "a direction is along the lines: a vertical box with a right-to-left one is scrolled to the left where its first line is at the right (CSS Writing Modes 4 2.1; GitHub #895, #1431)" {
     const Mode = platform.LayoutStyle.WritingMode;
-    for ([_]struct { Mode, f64 }{ .{ .horizontal_tb, 230 }, .{ .vertical_rl, 260 }, .{ .vertical_lr, 260 }, .{ .sideways_rl, 260 }, .{ .sideways_lr, 260 } }) |case| {
+    for ([_]struct { Mode, f64 }{ .{ .horizontal_tb, 230 }, .{ .vertical_rl, 230 }, .{ .vertical_lr, 260 }, .{ .sideways_rl, 230 }, .{ .sideways_lr, 260 } }) |case| {
         var f = try Fixture.init();
         defer f.deinit();
         _, const body = try test_tree.page(&f.tree);
@@ -2460,6 +2499,59 @@ test "a direction is along the lines: a vertical box with a right-to-left one is
         f.start();
         errdefer std.debug.print("{t}: ", .{case[0]});
         try expectScrollSize(&f, box, case[1], 100);
+    }
+}
+
+test "a text that is combined is one letter of a line that goes down, a square of an em, whatever is in it (CSS Writing Modes 4 9.1; GitHub #1431)" {
+    for ([_][]const u8{ "12", "1", "abcdef" }) |text| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var line = test_tree.block();
+        line.writing_mode = .vertical_rl;
+        line.letters = .mixed;
+        line.font_size = 20;
+        const p = try f.tree.element(body, "p", line);
+        _ = try f.tree.text(p, "x");
+        var one = test_tree.inlineBox();
+        one.writing_mode = .vertical_rl;
+        one.letters = .mixed;
+        one.font_size = 20;
+        one.combines = true;
+        const date = try f.tree.element(p, "b", one);
+        _ = try f.tree.text(date, text);
+        f.start();
+        const alone = f.layout.layoutBox(TestTree.document, .{ .id = date }).?;
+        errdefer std.debug.print("{s}: {any}\n", .{ text, alone.offset });
+        try testing.expectEqual(20, alone.offset.height);
+    }
+}
+
+test "a combined text is in the narrow letters that its font has for as many, where all of them stand in the square then (CSS Writing Modes 4 9.1.3; GitHub #1431)" {
+    const TestFonts = @import("page_fonts.zig").TestFonts;
+    // Two of an em, or of a half where two are combined; for three the font has none that are narrow enough, and for four it has.
+    var fonts: [4]TestFonts = undefined;
+    for (&fonts, [_]u16{ 2048, 1024, 900, 512 }) |*one, units| one.init(&.{.{ .units = units }});
+    defer for (&fonts) |*one| one.deinit();
+    for (&fonts[0].fonts.narrow, fonts[1..]) |*narrow, *one| narrow.* = &one.fonts;
+    for ([_]struct { []const u8, f64 }{ .{ "1", 20 }, .{ "12", 20 }, .{ " 12 ", 20 }, .{ "123", 60 }, .{ "1234", 20 }, .{ "12345", 100 }, .{ "1\u{301}2", 20 } }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var line = test_tree.block();
+        line.writing_mode = .vertical_rl;
+        line.font_size = 20;
+        line.fonts = &fonts[0].fonts;
+        const p = try f.tree.element(body, "p", line);
+        var one = test_tree.inlineBox();
+        one.writing_mode = .vertical_rl;
+        one.font_size = 20;
+        one.fonts = &fonts[0].fonts;
+        one.combines = true;
+        const text = try f.tree.text(try f.tree.element(p, "b", one), case[0]);
+        f.start();
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try testing.expectEqual(case[1], (try f.rect(text)).width);
     }
 }
 
@@ -2485,6 +2577,34 @@ test "a page scrolls to the left when its body is right-to-left, whatever its ht
         // The body is the viewport's width, its own scroll size its own.
         try testing.expectEqual(case[2], f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
     }
+}
+
+test "the lines of the root element begin where its body's do, whatever it says itself (CSS Writing Modes 4 8; GitHub #1431)" {
+    const Direction = platform.LayoutStyle.Direction;
+    for ([_]struct { Direction, Direction, bool, f64 }{ .{ .ltr, .rtl, false, 700 }, .{ .rtl, .ltr, false, 0 }, .{ .rtl, .rtl, false, 700 }, .{ .ltr, .rtl, true, 0 } }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.direction = case[0];
+        f.tree.at(html).style.contained = case[2];
+        // "If all of the above have a computed value other than 'auto', the values are said to be 'over-constrained'": one side of it is what it comes to, by the
+        // direction of what it is in (CSS 2 10.3.3).
+        f.tree.at(body).style = sized(test_tree.block(), 100, 20);
+        f.tree.at(body).style.direction = case[1];
+        f.start();
+        errdefer std.debug.print("html {t}, body {t}\n", .{ case[0], case[1] });
+        try testing.expectEqual(case[3], (try f.rect(body)).x);
+    }
+    // What the root element is in begins there too.
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    f.tree.at(html).style = sized(test_tree.block(), 900, 20);
+    f.tree.at(body).style.direction = .rtl;
+    f.start();
+    try testing.expectEqual(-100, (try f.rect(html)).x);
+    try testing.expectEqual(0, f.layout.scrollPosition(TestTree.document, TestTree.document).x);
+    try expectScrollSize(&f, html, 900, 600);
 }
 
 test "a right-to-left page's scroll positions run from 0 to the left, as far as it has something there; a left-to-right one's to the right (CSSOM View 6 `scroll an element`; GitHub #895)" {

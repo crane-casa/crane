@@ -57,12 +57,11 @@
 //! src/platform/ calls it yet - step 1 moves the first callers.
 
 const std = @import("std");
+/// What is seen of a page, as a list of commands (src/picture/display_list): `displayList` writes one.
+pub const display_list = @import("display_list");
 const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
-
-/// A picture as a list of commands (src/picture/display_list): `textGlyphs` writes into one.
-pub const display_list = @import("display_list");
 
 /// The bound implementation itself, for surfaces only one platform has (the
 /// testing platform's control surface, contract section 9). Code that uses it
@@ -389,6 +388,9 @@ pub const Capabilities = struct {
     /// fallbacks - and the system font keywords take CSS Fonts 4 2.7's
     /// initial values.
     font_decoding: Support,
+    /// A character that neither the page's own fonts nor the renderer's have is shown as an empty frame ("indicate by some means that a character is not being displayed", CSS Fonts 4 5.2 step 8),
+    /// and is as wide as a letter usually is.
+    font_fallback: Support,
     /// NotSupportedError.
     webcodecs: Support,
     media_capabilities: Support,
@@ -534,7 +536,8 @@ fn gateAny(comptime any: []const Capability, comptime operation: []const u8) voi
 
 /// What the process asks of `initializePlatform`.
 pub const PlatformOptions = extern struct {
-    reserved: u8 = 0,
+    /// The fonts of the machine are not asked (`fallbackFont` has none): a page has the same picture and the same widths on every machine.
+    without_font_fallback: bool = false,
 };
 
 /// The storage engine a platform uses by default (6.6).
@@ -1974,7 +1977,7 @@ pub const TextAt = extern struct {
     /// begins.
     upstream: bool = false,
     /// `.point`: in viewport coordinates. `.below` and `.above` ask for the place that is
-    /// nearest to its `x`.
+    /// nearest to its `x`, and where the lines go down or up to its `y`.
     point: Point = .{},
     /// `.below`, `.above`, `.line_start`, `.line_end`: in what this node holds; `.none`: in
     /// the document.
@@ -2105,7 +2108,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8, details_content = 9 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2193,6 +2196,7 @@ pub const LayoutGenericFamily = enum(u8) { none = 0, serif = 1, sans_serif = 2, 
 
 /// What `font-size-adjust` measures a font by: how high its small letters are, or its capitals; how wide its "0" is, or its U+6C34 (水), or how
 /// high that is.
+pub const LayoutAutospace = packed struct(u8) { alpha: bool = false, numeric: bool = false, _: u6 = 0 };
 pub const LayoutFontMeasure = enum(u8) { ex_height = 0, cap_height = 1, ch_width = 2, ic_width = 3, ic_height = 4 };
 
 /// `line-height` computed: normal, a number (times font-size), or a length.
@@ -2210,10 +2214,16 @@ pub const TextEdge = enum(u8) { text = 0, cap = 1, ex = 2, alphabetic = 3, ideog
 /// `vertical-align` computed (CSS 2 10.8.1; CSS Inline 3 4).
 pub const LayoutVerticalAlign = extern struct {
     kind: Kind = .baseline,
+    /// `alignment-baseline`, of one that stands on the baseline or so far beside it (`length`): which of its own is on the same one of the box around it. `auto`: the one that this has as its
+    /// `dominant-baseline`.
+    baseline: LayoutBaseline = .auto,
     length: LayoutLength = .{},
 
     pub const Kind = enum(u8) { baseline = 0, sub = 1, super = 2, text_top = 3, text_bottom = 4, middle = 5, top = 6, bottom = 7, length = 8 };
 };
+
+/// CSS Inline 3 3.2. `auto`: the alphabetic one, and the central one on lines that go down with letters that stand (CSS Writing Modes 4 4.2). `middle`: half-way up the small letters.
+pub const LayoutBaseline = enum(u8) { auto = 0, alphabetic = 1, ideographic = 2, middle = 3, central = 4, mathematical = 5, hanging = 6, text_top = 7, text_bottom = 8 };
 
 /// An alignment, computed (CSS Box Alignment 3 4, 5, 6): where a box, or all that a
 /// container has, stands in the room there is for it. `flex_start` and `flex_end`
@@ -2328,20 +2338,75 @@ pub const LayoutStyle = extern struct {
     /// Used: `normal` is 0.
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
+    /// How the letters stand on the lines: along them, or as `text-orientation` says where `writing_mode` is `vertical_rl` or `vertical_lr` and it is not
+    /// `sideways` (CSS Writing Modes 4 5.1). What is on such a line is aligned by its middle, the central baseline (4.2).
+    letters: Letters = .along_lines,
+    /// `writing_mode` is one of the two `sideways` ones: `sideways-rl` has the lines of `vertical-rl`, and is another mode all the same (3.2).
+    is_sideways: bool = false,
+    /// `text-combine-upright: all` where `writing_mode` is `vertical_rl` or `vertical_lr`: each text of the element is one upright letter, a square of an em with all of the text in it,
+    /// beside one another (9.1).
+    combines: bool = false,
+    /// A rule is for the ::first-letter of this block container (`LayoutSource.letterStyle`).
+    first_letter: FirstLetter = .as_it_is,
+    /// A rule is for its ::first-line (`LayoutSource.onFirstLine`).
+    has_first_line: bool = false,
     text_indent: LayoutLength = LayoutLength.fixed(0),
+    /// `hanging`: the lines have it that have none without the word, and the others none.
+    indent_hangs: bool = false,
+    /// `each-line`: a line behind a forced break has it as the first one.
+    indents_each: bool = false,
     text_align: TextAlign = .start,
+    /// Of the last line of a block, and of one that a line break ends.
+    text_align_last: TextAlignLast = .auto,
     /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
     /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
     aligns_blocks: bool = false,
     text_transform: TextTransform = .none,
+    /// `font-variant-caps`: which letters are shown as small capitals where a font has none of its own (`LayoutFace.has_small_capitals`), which are its capitals in a smaller size then (CSS Fonts 4
+    /// 6.6). `font-synthesis-small-caps: none` says that they stay as they are.
+    capitals: Capitals = .as_written,
+    /// `font-variant-emoji`: whether a character that is an emoji and a letter of a text is shown as the one or the other, where the text says nothing of it (UTS #51's variation selectors).
+    emojis: Emojis = .normal,
+    /// `font-kerning: none`: nothing stands between two letters of an installed font beside their advances. (Of a font of the page's own its `FontAdvances` say that already.)
+    without_kerning: bool = false,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
+    text_wrap_style: TextWrapStyle = .auto,
+    /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
+    /// (CSS Text Decoration 3 3.4). `emphasis_mark` is the character that they are, for it may be in another font than the letters.
+    emphasis: Emphasis = .none,
+    emphasis_mark: u32 = 0,
+    /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
+    ruby_under: bool = false,
+    /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
+    ruby_align: RubyAlign = .space_around,
+    /// `ruby-overhang` is `spaces`: a small text goes over the spaces beside its own alone, and not over letters (CSS Ruby 1 5.1). Inherited.
+    ruby_over_spaces: bool = false,
+    /// Between which letters a justified line has room (CSS Text 4 7.4).
+    text_justify: TextJustify = .auto,
+    /// For a layout alone, of the box around such a one: its letters stand apart, so that its line is full. A source leaves it.
+    spreads: bool = false,
+    /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
+    avoids_wrap: bool = false,
+    /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
+    trims_before: bool = false,
+    trims_behind: bool = false,
+    trims_inside: bool = false,
     word_break: WordBreak = .normal,
     line_break: LineBreak = .auto,
     /// The text is in a language that is written in Chinese or Japanese (CSS
     /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
     /// said with these two, and with no other.
     line_break_ideographic: bool = false,
+    /// `text-autospace` (CSS Text 4 8.4): between an ideograph and a letter of another script, or a digit, is an eighth of an em.
+    autospace: LayoutAutospace = .{},
+    /// `tab-size` (CSS Text 4 4.4): how far one tab stop of the lines of a block container is behind the other, in advances of its space, or in px where `tab_in_px`.
+    tab_size: f32 = 8,
+    tab_in_px: bool = false,
+    /// `hyphenate-character` (6.3.2): what a line shows behind a word that it breaks, in UTF-8; `auto_hyphen` for the font's hyphen. (One that is longer than this has room for is cut off
+    /// behind a letter.)
+    hyphen_text: [12]u8 = @splat(0),
+    hyphen_len: u8 = auto_hyphen,
     /// `none`: no line ends at a soft hyphen, U+00AD. With the other two one may,
     /// and shows a hyphen there (CSS Text 3 5.3); a renderer that has rules for the
     /// words of a language ends lines by them under `auto`.
@@ -2352,6 +2417,8 @@ pub const LayoutStyle = extern struct {
     /// stands for in the text that the Unicode Bidirectional Algorithm has.
     unicode_bidi: UnicodeBidi = .normal,
     writing_mode: WritingMode = .horizontal_tb,
+    /// For a layout alone, which may keep a style as it is seen from a box whose lines are not horizontal, and say here how it did. A source leaves it 0.
+    space: u8 = 0,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
     /// `list-style-type` is `none`, and `list-style-image` is too or its picture is not
@@ -2387,6 +2454,8 @@ pub const LayoutStyle = extern struct {
     /// Blink's LayoutBlock::HasLineIfEmpty, Gecko's and WebKit's editable
     /// blocks alike.
     line_if_empty: bool = false,
+    /// Of a flex and a grid container: there are lines in its gaps (`GapLines`), which its layout keeps something for.
+    has_rules: bool = false,
     /// A select with `appearance: base-select` (HTML's customizable select):
     /// not a replaced box but its own children's; `picker_open` while it
     /// matches :open (its picker shows its options), and until its picker has
@@ -2397,10 +2466,14 @@ pub const LayoutStyle = extern struct {
     /// controls do not have: one with it looks as its other properties say, and
     /// stands on a line as any replaced box does.
     appearance_none: bool = true,
+    /// A box to tick with a ::before or an ::after, which the page draws itself then (`appearance: none`): it is no replaced box, and these are what is in it.
+    holds_generated: bool = false,
     /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
     baseline_source: BaselineSource = .auto,
+    /// `dominant-baseline`: which baseline of its font what is in it stands on. Inherited.
+    dominant_baseline: LayoutBaseline = .auto,
     /// `text-box-trim` (CSS Inline 3 6.2): the first line of a block container begins at
     /// the edge of its letters that `text_box_over` names, and its last one ends at that
     /// which `text_box_under` names; an inline box reaches from the one to the other.
@@ -2428,30 +2501,45 @@ pub const LayoutStyle = extern struct {
     /// box.
     flex_direction: FlexDirection = .row,
     flex_wrap: FlexWrap = .nowrap,
+    /// How many lines there are at the least where they are balanced, and how many share what there is across them where they wrap (CSS Flexbox 2 6.1).
+    flex_line_count: u16 = 1,
     /// How a flex container places its items and its lines, and what is between
     /// them (CSS Box Alignment 3 5, 6 and 8; `normal` gaps are 0): the initial
     /// values for any other box.
     justify_content: LayoutAlign = .{},
     align_content: LayoutAlign = .{},
     align_items: LayoutAlign = .{},
-    /// What `justify_self: auto` is of a positioned child without insets.
+    /// What `justify_self: auto` is of a block in it, and of a positioned child without insets.
     justify_items: LayoutAlign = .{},
     column_gap: LayoutLength = LayoutLength.fixed(0),
     row_gap: LayoutLength = LayoutLength.fixed(0),
     /// What an item says to its container (CSS Flexbox 1 7.2, 8.3; CSS Display 4
     /// 4.1), whatever the box is in: who lays it out as anything else reads none of
     /// it. `flex_basis` alone may be `.content`. The first two are an absolutely
-    /// positioned box's too, in its containing block (CSS Position 3 4.3).
+    /// positioned box's too, in its containing block (CSS Position 3 4.3), and
+    /// `justify_self` is a block's, in the room beside it (CSS Align 3 6.1.1).
     align_self: LayoutAlign = .{ .position = .auto },
     justify_self: LayoutAlign = .{ .position = .auto },
     flex_grow: f32 = 0,
     flex_shrink: f32 = 1,
+    /// `-webkit-box-flex`: how much it grows and shrinks in a `-webkit-box`, where it does neither if nothing is said.
+    box_flex: f32 = 0,
     order: i32 = 0,
+    /// `-webkit-box-ordinal-group`: its `order` there.
+    box_order: i32 = 1,
     flex_basis: LayoutLength = .{},
     /// A multi-column container (CSS Multi-column Layout 1 3): how many columns it has at the most, and how wide each is at the least, in px. 0 and not a
     /// number are `auto`, which both are in any other box. Its `column_gap` is 1em where that is `normal`.
     column_count: u32 = 0,
     column_width: f64 = std.math.nan(f64),
+    /// How high each is (CSS Multi-column Layout 2 4.2), not a number where that is `auto`; and whether those that the container has no room for beside one
+    /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
+    column_height: f64 = std.math.nan(f64),
+    columns_wrap: bool = false,
+    /// `image-orientation: none`: its picture is as the file has it (`NaturalSize.is_sideways`).
+    pictures_as_stored: bool = false,
+    /// `display: -webkit-box`, whose items have no `align-self`: what they are aligned by is the container's alone.
+    is_webkit_box: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
     column_fill_auto: bool = false,
     /// `column-span: all`: the box stands across the columns that it is in.
@@ -2461,6 +2549,10 @@ pub const LayoutStyle = extern struct {
     break_before: ColumnBreak = .auto,
     break_after: ColumnBreak = .auto,
     avoids_break: bool = false,
+    /// The same of a break between two sheets of paper.
+    avoids_page_break: bool = false,
+    /// `box-decoration-break: clone`: each piece of the box, on a line or in a column, has its margin, its border and its padding on all sides (CSS Fragmentation 3 5.4).
+    frames_each_piece: bool = false,
     orphans: u16 = 2,
     widows: u16 = 2,
     /// `border-spacing` of a table, in px: between two columns, and between two rows.
@@ -2470,6 +2562,8 @@ pub const LayoutStyle = extern struct {
     /// as `content-visibility: hidden` does.
     details: bool = false,
     details_open: bool = false,
+    /// That block has a style of its own, of ::details-content (CSS Pseudo 4 4.4.1): `LayoutSource.children` has a node for it, behind ::before, which no other children are read of.
+    details_own: bool = false,
     /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
     /// style, size or inline-size - from `contain`, `content-visibility` or
     /// `container-type`). An `html` or `body` box with one keeps the body's
@@ -2505,6 +2599,8 @@ pub const LayoutStyle = extern struct {
     /// above what is in the flow (CSS 2 Appendix E, step 8). An inline box too. One
     /// that holds what is positioned in it (`holds`, containment) is another.
     stacks: bool = false,
+    /// It is mixed with what is under it in its stacking context, which is a picture of its own by that (Compositing 1 3.1).
+    blends: bool = false,
     /// The box, or what is in it, is somewhere else than the layout has it:
     /// `LayoutSource.transform` says where. A layout does not read more of it: the
     /// matrix is asked for by who asks where the box is.
@@ -2518,6 +2614,12 @@ pub const LayoutStyle = extern struct {
     /// It has a clip path: what that leaves out of the box, and of all that is in it,
     /// is neither seen nor hit (LayoutSource.clipPathAt). No layout reads it.
     clip_path: bool = false,
+    /// Of a float: another number for another shape that lines go around (LayoutSource.floatShape). 0: its margin box.
+    float_shape: u32 = 0,
+    /// Another number for another `object-view-box` (CSS Images 5 3.1), which LayoutSource.naturalSize goes by; 0 for none.
+    object_view: u32 = 0,
+    /// Of the control of a file: how far the box of its button goes above its letters and below them, with its margins, and how large these are; 0: as large as those of the control.
+    file_button: [3]f32 = .{ 3, 3, 0 },
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
@@ -2535,6 +2637,8 @@ pub const LayoutStyle = extern struct {
     /// The pictures among what is written in a pseudo-element's box (LayoutSource.text), in their order: `content: url()` and a `list-style-image`
     /// (CSS Content 3 2, CSS Lists 3 3.3; GitHub #1708). Only those that have come: another one comes as another style. The source's, as `steps` are.
     picture_count: u16 = 0,
+    /// The first of `pictures` is all that the element shows, in its own place: "replaces the element's contents" (CSS Content 3 2, `content: url()` on an element).
+    is_picture: bool = false,
     steps: ?[*]const LayoutStep = null,
     pictures: ?[*]const LayoutPicture = null,
     /// The page's own fonts that the style's list of families names and that are
@@ -2573,8 +2677,29 @@ pub const LayoutStyle = extern struct {
     pub const UnicodeBidi = enum(u8) { normal = 0, embed = 1, isolate = 2, bidi_override = 3, isolate_override = 4, plaintext = 5 };
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
-    pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
-    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
+    pub const FlexWrap = enum(u8) {
+        nowrap = 0,
+        wrap = 1,
+        wrap_reverse = 2,
+        balance = 3,
+        balance_reverse = 4,
+
+        /// Whether its lines are as long as one another, as far as that goes (CSS Flexbox 2 9.7).
+        pub fn balances(self: FlexWrap) bool {
+            return self == .balance or self == .balance_reverse;
+        }
+    };
+    /// `of_two`: it is in Dutch, whose "ij" is one letter.
+    pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
+
+    pub const TextJustify = enum(u8) { auto, none, inter_word, inter_character };
+
+    pub const RubyAlign = enum(u8) { space_around, start, center, space_between };
+
+    pub const Emphasis = enum(u8) { none, over, under };
+
+    /// `avoid` and `always` are of columns and of sheets of paper, `left` and `right` of the side that a sheet of a bound book is on.
+    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2, avoid_column = 3, column = 4, avoid_page = 5, page = 6, left = 7, right = 8 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Holds = enum(u8) {
@@ -2592,9 +2717,21 @@ pub const LayoutStyle = extern struct {
     pub const Clear = enum(u8) { none = 0, left = 1, right = 2, both = 3 };
     pub const BoxSizing = enum(u8) { content_box = 0, border_box = 1 };
     pub const ClipBox = enum(u8) { padding_box = 0, content_box = 1, border_box = 2 };
+    pub const auto_hyphen = 0xff;
+
     pub const Overflow = enum(u8) { visible = 0, hidden = 1, clip = 2, scroll = 3, auto = 4 };
     pub const BoxVisibility = enum(u8) { visible = 0, hidden = 1, collapse = 2 };
+    pub const Letters = enum(u8) { along_lines = 0, mixed = 1, upright = 2 };
+    /// `normal`: as the font has them. `text`, `emoji`: as if each had U+FE0E behind it, or U+FE0F. `unicode`: the one or the other, whichever Unicode says is its own look (CSS Fonts 4 6.12).
+    pub const Emojis = enum(u8) { normal = 0, text = 1, emoji = 2, unicode = 3 };
+    /// `small` are the small letters (`small-caps`, `petite-caps`), `all` those and the capitals (`all-small-caps`, `all-petite-caps`), `large` the capitals alone (`unicase`).
+    pub const Capitals = enum(u8) { as_written = 0, small = 1, all = 2, large = 3 };
     pub const TextAlign = enum(u8) { start = 0, end = 1, left = 2, right = 3, center = 4, justify = 5, match_parent = 6 };
+    /// `auto`: as `text_align` has the others, and at the start where that is `justify`.
+    pub const TextAlignLast = enum(u8) { auto = 0, start = 1, end = 2, left = 3, right = 4, center = 5, justify = 6, match_parent = 7 };
+    /// Which of the places a line may end at (CSS Text 4 5.3): `auto` the last one that has room, `balance` so that the lines are as long as one another, `pretty` so that the last
+    /// one is not a word alone.
+    pub const TextWrapStyle = enum(u8) { auto = 0, balance = 1, pretty = 2 };
     /// `other`: letters that none of the three says, `full-width` or `full-size-kana` among them (`LayoutSource.shownText`).
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
@@ -2604,7 +2741,9 @@ pub const LayoutStyle = extern struct {
     pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
-    pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };
+    /// The last five are no value of the property: a source says none of them. They are what a layout may have a mode for that is seen from a box whose own
+    /// lines are not horizontal, where a line may begin at the other end, and the first one be below the others.
+    pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4, horizontal_bt = 5, mirrored_tb = 6, mirrored_bt = 7, mirrored_vertical_rl = 8, other_tb = 9 };
     pub const ListStylePosition = enum(u8) { outside = 0, inside = 1 };
 
     /// The named families, comma-separated (empty when the list starts
@@ -2629,7 +2768,18 @@ pub const LayoutGrid = extern struct {
     /// `grid-auto-flow`: `column`, and `dense`.
     by_columns: bool = false,
     dense: bool = false,
+    /// `display: grid-lanes` (CSS Grid 3): on which axis it has tracks. On the other the items are one behind the other, each behind what its tracks have already.
+    lanes: Lanes = .none,
+    /// `grid-lanes-direction`: `fill-reverse`, the items begin at the far end of the tracks; `track-reverse`, the first track is the last one.
+    fill_reverse: bool = false,
+    track_reverse: bool = false,
+    /// `grid-lanes-pack: dense`.
+    packs: bool = false,
+    /// `fit-tolerance`, a part of how large the grid is on the axis that has the tracks; `.none`: infinite.
+    tolerance: LayoutLength = .{},
     areas: ?[*]const Area = null,
+
+    pub const Lanes = enum(u8) { none, columns, rows };
 
     pub const Area = extern struct {
         /// The names that its edges have (7.3.2): `<name>-start` and `<name>-end`.
@@ -2666,8 +2816,9 @@ pub const LayoutTracks = extern struct {
     /// `auto-fit`: a repeated track with nothing in it collapses.
     fits: bool = false,
     /// `subgrid`: the tracks are those of the grid around (9). It has names, and no
-    /// tracks.
+    /// tracks: `line` of a name is which of its lists it is in, `repeat_count` how many of these `repeat(auto-fill)` has, and `subgrid_lines` how many the others are.
     subgrid: bool = false,
+    subgrid_lines: u32 = 0,
 
     pub fn explicit(self: *const LayoutTracks) []const LayoutTrack {
         return if (self.tracks) |tracks| tracks[0..self.track_count] else &.{};
@@ -2746,6 +2897,8 @@ pub const NaturalSize = extern struct {
     /// `LayoutSource.text` answers for it, and its `style` is that of an
     /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
+    /// Its width is the file's height, and the other way round, by the file's own word (`ImageMetadata.is_sideways`): not in a box that shows it as it is in the file.
+    is_sideways: bool = false,
     /// The size is that of a sign where a picture did not come (HTML 15.4.2):
     /// its ratio counts only where the style gives none. So the box is as high
     /// for its width as the picture's would have been (GitHub #1505).
@@ -2795,6 +2948,9 @@ pub const LayoutFonts = struct {
     allocator: std.mem.Allocator,
     made: ?*anyopaque = null,
     free_made: ?*const fn (made: *anyopaque) void = null,
+    /// Where the style has a text combined (`LayoutStyle.combines`), the same faces with the narrow letters that each font has for two of them, for three and
+    /// for four in the room of one (`hwid`, `twid`, `qwid`). A font without them has the letters that it has. Held by these.
+    narrow: [3]?*LayoutFonts = @splat(null),
 
     pub const Functions = struct {
         retain: *const fn (fonts: *LayoutFonts) void,
@@ -2830,6 +2986,11 @@ pub const LayoutFace = struct {
     /// where it does not.
     hanging: ?f32 = null,
     ideographic: ?f32 = null,
+    ideographic_over: ?f32 = null,
+    ideographic_ink_over: ?f32 = null,
+    ideographic_ink_under: ?f32 = null,
+    mathematical: ?f32 = null,
+    alphabetic: f32 = 0,
     /// unicode-range.
     ranges: []const Range,
     /// How many names of `LayoutStyle.font_family` come before it.
@@ -2839,6 +3000,21 @@ pub const LayoutFace = struct {
     /// The style takes the ligatures of the font: letter-spacing, font-variant-ligatures
     /// and font-feature-settings say no (but to those that are required).
     ligatures: bool = true,
+    /// Where the style puts the axes of a variable font, which `advances` are of, and what
+    /// the style asks for that the font has not got: letters that are bolder, and that
+    /// lean to the right by so many degrees. For who draws them (`displayList`): as wide as
+    /// the font's own they are both.
+    axes: FontAxes = .{},
+    /// The features that the style asks for, which `advances` are of too.
+    features: []const FontFeature = &.{},
+    wants_bold: bool = false,
+    wants_lean: f32 = 0,
+    /// The font has the small capitals that the style asks for, and `advances` are of those.
+    has_small_capitals: bool = false,
+    /// As the style names it.
+    family: []const u8 = "",
+    /// `FontMetrics.has_colours`.
+    has_colours: bool = false,
 
     pub const Range = struct {
         first: u21,
@@ -2856,8 +3032,8 @@ pub const LayoutFace = struct {
 
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
-        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.ranges.len != b.ranges.len) return false;
-        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.has_small_capitals != b.has_small_capitals or a.ranges.len != b.ranges.len) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "ideographic_ink_over", "ideographic_ink_under", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
     }
@@ -3014,6 +3190,14 @@ pub const LayoutSource = extern struct {
     /// that is no box's, or whose box is in the page, may be among them.
     /// Optional: a renderer has them in the tree's order when null.
     topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The elements and pseudo-elements in `document` that are stacking contexts for
+    /// what is animated on them, whatever its value is now ("the user agent must act as
+    /// if the will-change property ... includes all the properties animated", CSS
+    /// Animations 1 3): the count, of which the first `capacity` are written to `out`,
+    /// one of them more than once if several animations say so. A renderer asks at each
+    /// read of what is above what: no box moves by it, and nothing reports it. One whose
+    /// style makes a stacking context may be among them (`LayoutStyle.stacks`). Optional.
+    animatedLayers: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
     /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
     /// `width` by `height` px now, which it was not when this was told last - 0 on
     /// an axis that `size_containment` does not hold -, or `node` has no such box
@@ -3045,7 +3229,15 @@ pub const LayoutSource = extern struct {
     /// of the source, as what `text` answers does. Optional: a renderer that finds null, or
     /// asks for no more than `text`, has the text as it stands in the document, and may map its
     /// letters by itself (GitHub #1512).
-    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutShownText = null,
+    /// `by`: the node whose style says it, where that is another than the text's own: a ::first-letter's (`letterStyle`).
+    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode, by: LayoutNode) callconv(.c) LayoutShownText = null,
+    /// The style of the ::first-letter of `block`, an element with `LayoutStyle.first_letter`, where the letter is in `around`, whose style it inherits from: the element that the letter's text is in, or a
+    /// pseudo-element of it (CSS Pseudo 4 2.2). The node of the letter's box: `style`, `paint` and all that is asked of a node answer for that from here on. None: it looks as what is around it.
+    letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
+    /// What is asked from here on is asked of what stands on the first line in element `holder`, which is the first formatted one of `blocks` too, elements with `LayoutStyle.has_first_line`, the outermost
+    /// first (CSS Pseudo 4 2.1). The style of `holder` is that of the line then: its own with what each of their ::first-line says, the backgrounds of the innermost one's among that, and nothing of its box.
+    /// That of a node in it inherits from this. With no blocks everything is asked as before.
+    onFirstLine: ?*const fn (context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither
@@ -3077,6 +3269,13 @@ pub const LayoutSource = extern struct {
     /// for a layout, and no report says that a path is another. Optional: nothing is
     /// clipped so.
     clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
+    /// What the lines beside the float `node`, one with a `LayoutStyle.float_shape`, go around (CSS Shapes 1 2): how far the shape reaches in each row of a
+    /// pixel, from the top of the margin box down, in pixels from that box's left edge, its `shape-margin` included and nothing outside of that box. The count of the
+    /// rows, as `children` has it. `width` is that of the containing block. Beside lines that go down or up, `lines` says so, a row is a column of the page: from the side where the first line is,
+    /// and counted from the end where a line begins.
+    ///
+    /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
+    floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -3089,9 +3288,325 @@ pub const LayoutSource = extern struct {
     /// is another: a change of anything that they are read from is reported of its
     /// element, which has no box. Optional: what is in one has no box.
     foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+    /// What is seen of the box of `node`, or of a piece of it, written into `to` where `what` has it (`displayList`; GitHub #717): its shadows, backgrounds and borders,
+    /// the picture that stands in it, its outline, or what all that is in it is seen through (an opacity, a filter, a clip path). What CSS says of those is the source's to know, as an SVG
+    /// drawing is: so a renderer that draws by itself, and one that writes a list, ask here where a box is, and neither learns what a gradient is.
+    ///
+    /// Asked when a picture is made, of each box that is in it, and never for a layout; nothing of the answer is kept. How many commands of `to` it left open, which the renderer closes
+    /// with as many `pop`: of `.group` alone. Less than 0: there was no memory for it. Optional: no box is seen.
+    paint: ?*const fn (context: ?*anyopaque, node: LayoutNode, what: *const BoxToPaint, to: *display_list.Builder) callconv(.c) i32 = null,
+    /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
+    textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
+    /// what `paint` has for it are asked as those of any node. Asked as `paint` is; and of a ::before or an ::after that is a list item when its box is made, for which `children`
+    /// has nothing. Optional.
+    markerOf: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode = null,
+    /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
+    /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
+    controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
+
+/// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
+pub const PrintSheet = extern struct {
+    width: f64,
+    height: f64,
+    gap: f64,
+    /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
+    most: f64 = 1,
+    /// How high that of the first sheet is, where that is another height; 0: it is as high as the others.
+    first: f64 = 0,
+
+    /// `times` as large.
+    pub fn larger(self: PrintSheet, times: f64) PrintSheet {
+        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times, .first = self.first * times };
+    }
+
+    pub fn heightOf(self: *const PrintSheet, n: u32) f64 {
+        return if (n == 0 and self.first > 0) self.first else self.height;
+    }
+
+    /// From the top of one to that of the next.
+    pub fn step(self: *const PrintSheet) f64 {
+        return @max(self.height, self.first) + self.gap;
+    }
+};
+
+/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`). `is_first_apart`: the second begins where a break is asked for, so that what is on
+/// the first one is the same whatever the others have.
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_first_apart: bool = false };
+
+/// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
+pub const BoxToPaint = extern struct {
+    part: Part,
+    /// Whether this piece has the box's left and its right side, where the box is on several lines, and its top and its bottom, in several columns.
+    begins: bool = true,
+    ends: bool = true,
+    /// Whether the pieces are beside one another, as on lines, or one below the other.
+    on_lines: bool = false,
+    /// The border box of the piece.
+    box: Rect,
+    /// How thick are its borders and its paddings, from the top one round: of all four sides, whichever this piece has.
+    border: [4]f64 = @splat(0),
+    padding: [4]f64 = @splat(0),
+    /// And its margins, as they were used.
+    margin: [4]f64 = @splat(0),
+    /// All pieces in one row, or in one column: what a background is placed in, and corners are of (`box-decoration-break: slice`). `box` where there is one alone.
+    whole: Rect,
+    /// The window, which a fixed background stays with.
+    viewport: Rect,
+    /// Of a `box` that is a scroll container: all that it scrolls, where that is now (`background-attachment: local`). Of no width for any other.
+    scrolled: Rect = .{},
+    /// Where nothing of the borders is seen: behind the legend of a fieldset (HTML 15.3.12). Of no width: nowhere.
+    gap: Rect = .{},
+    /// Of a row, a column or a group of them with a cell that goes on beyond it: all that its cells are in, which its background is behind; its images are placed in `whole`. Of no width: `box`.
+    cells: Rect = .{},
+    /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
+    picture: u32 = 0,
+    /// Of `rules`: the gaps between its items.
+    gaps: ?*const GapLines = null,
+    /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
+    letters: ?*const LetterWriter = null,
+    /// Of an `edge`: 0 the upper one, and on with the clock. Of a `marker`: 1 for one that stands at the right side of its item, and 0 at the left one.
+    side: u8 = 0,
+    /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
+    has_edges: bool = false,
+    /// Of a `box`: its outer shadows are there already (`shadow`).
+    shadow_apart: bool = false,
+    /// Of a `group_end`: the box is in several pieces, on lines or in columns, and each of them has a mask of its own (`mask`).
+    in_pieces: bool = false,
+
+    pub const Part = enum(u8) {
+        /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
+        canvas = 0,
+        /// Outer shadows, backgrounds, inner shadows, borders.
+        box = 1,
+        /// What stands in the content box of a replaced element.
+        contents = 2,
+        outline = 3,
+        /// What is in the box's stacking context is seen through: opened here.
+        group = 4,
+        /// The same, before it is closed: a mask. Of a box in pieces the answer is how many sheets are open for theirs.
+        group_end = 5,
+        /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
+        /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
+        marker = 6,
+        /// One border of the box's, side `side`, where it is between two cells of a table whose borders collapse: `box` is the strip that it fills.
+        edge = 7,
+        /// Whether it has an outline, which is seen when all else of its stacking context is: nothing is written, and the answer is 1 for yes.
+        has_outline = 8,
+        /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
+        rules = 9,
+        /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, `shadows` for one with outer shadows, and `hides` for a cell that
+        /// shows nothing where nothing is in it (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
+        /// 3.7.1.2).
+        look = 10,
+        /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
+        mask = 11,
+        /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
+        link = 12,
+        /// The outer shadows of a part of a table, which are around all of it, where the rest of it is seen behind its cells alone (`shadow_apart`).
+        shadow = 13,
+        /// The button of a file's control (`ControlLabel.button`): all of its box but the letters.
+        file_button = 14,
+
+        pub const background: i32 = 1;
+        pub const hides: i32 = 2;
+        pub const shadows: i32 = 4;
+        pub const ranks = 8;
+    };
+};
+
+/// The gaps between the items of a grid or a flex container, or between columns (`BoxToPaint.gaps`), on the page.
+pub const GapLines = extern struct {
+    kind: Kind,
+    lines: [*]const Line,
+    count: u32,
+    parts: [*]const Part,
+
+    pub const Kind = enum(u8) { grid, flex, lanes, columns };
+
+    pub const Line = extern struct {
+        /// It is a gap between columns, `column-rule` says what is in it; else between rows.
+        is_column: bool,
+        /// It goes down the page.
+        is_upright: bool,
+        /// Of lanes (CSS Grid 3): it is between two tracks, and not one before an item.
+        is_grid_axis: bool = false,
+        /// Which one of so many it is, from where the items are placed first.
+        index: u32,
+        count: u32,
+        /// Where it begins and ends on the other axis.
+        across: [2]f64,
+        /// What meets it before its first part and behind its last one; twice the same: nothing.
+        before: [2]f64 = .{ 0, 0 },
+        behind: [2]f64 = .{ 0, 0 },
+        first_part: u32,
+        part_count: u32,
+    };
+
+    /// A gap from its start to its end is as many parts as other gaps meet it between them.
+    pub const Part = extern struct {
+        /// (The end is before the start where the page goes that way.)
+        from: f64,
+        to: f64,
+        /// An item lies over it.
+        is_covered: bool = false,
+        /// Something is on its near side, and on its far one.
+        has_near: bool = true,
+        has_far: bool = true,
+        /// On both of its sides is an item that goes on beside the next part.
+        is_flanked: bool = false,
+    };
+};
+
+/// Writes letters that stand where somebody else says, into the list that is being made: the text of an SVG drawing (`BoxToPaint.letters`).
+pub const LetterWriter = extern struct {
+    context: *anyopaque,
+    /// `count` letters in the fonts of `style`. False: there was no memory for them.
+    write: *const fn (context: *anyopaque, style: *const LayoutStyle, letters: [*]const PlacedLetter, count: u32, ink: *const Ink) callconv(.c) bool,
+
+    pub const PlacedLetter = extern struct {
+        /// The letter with the marks that stand on it.
+        text: Str,
+        /// Where it begins on its baseline, and what it is turned by around that, in degrees.
+        x: f64,
+        y: f64,
+        turn: f64 = 0,
+        /// By how much it is wider than its font has it, and higher, from there.
+        wider: f64 = 1,
+        taller: f64 = 1,
+        /// It runs from right to left: it begins at its right end, which is where it is said to be then.
+        goes_left: bool = false,
+        /// The letters before it and behind it in its text, which it may be joined to; 0 for none.
+        before: u32 = 0,
+        behind: u32 = 0,
+    };
+
+    pub const Ink = extern struct {
+        /// A colour of no alpha: nothing is within the letters.
+        fill: display_list.Paint = .{},
+        /// A line around them, 0 wide for none.
+        stroke_width: f64 = 0,
+        stroke: display_list.Paint = .{},
+        /// `paint-order`: the line is under the letters.
+        stroke_first: bool = false,
+    };
+};
+
+/// Which colours a text has of a font with palettes (`CPAL`; CSS Fonts 4 9).
+pub const LayoutPalette = extern struct {
+    /// The fonts of this family of the page's (`LayoutFace.family`); empty: every font.
+    family: Str = .empty,
+    base: Base = .number,
+    /// Which palette of the font it is; the first one where that has none of the number.
+    number: u16 = 0,
+    colour_count: u32 = 0,
+    /// Those that are others than the font's.
+    colours: ?[*]const Colour = null,
+
+    /// `light` and `dark`: the first one that the font says is for such a ground.
+    pub const Base = enum(u8) { number, light, dark, _ };
+    pub const Colour = extern struct { number: u16, color: display_list.Color };
+};
+
+/// How letters look (LayoutSource.textLook). What it points to stands until the next read.
+pub const TextLook = extern struct {
+    color: display_list.Color = .black,
+    /// `-webkit-text-stroke`: how wide, 0 for none.
+    stroke: f64 = 0,
+    stroke_color: display_list.Color = .black,
+    /// The lines under, over and through it, of all elements that say so (CSS Text Decoration 3 2.1): the outermost first.
+    lines: ?[*]const TextLine = null,
+    line_count: u32 = 0,
+    shadow_count: u32 = 0,
+    /// The first is on top.
+    shadows: ?[*]const TextShadow = null,
+    /// `text-decoration-skip-ink`: the lines under and over it have gaps where a letter goes through them.
+    gaps: Gaps = .letters,
+    /// `font-synthesis-weight` and `-style`: letters are made bolder, or lean, where no font has them so.
+    may_embolden: bool = true,
+    may_lean: bool = true,
+    /// `text-emphasis`: a character that stands over each letter, half as large as they are, 0 for none; and whether it stands under them.
+    emphasis: u32 = 0,
+    emphasis_color: display_list.Color = .black,
+    emphasis_under: bool = false,
+    /// Of a block: what a line of it ends with that is longer than the block, which cuts it off (`text-overflow`), and the last line of those that it shows (`block-ellipsis`, `-webkit-line-clamp`):
+    /// "…", or words of the page's. Nothing: they end where they are cut. (A block that nobody sees says it as well.)
+    cut_end: Str = .empty,
+    clamp_end: Str = .empty,
+    /// That last line is cut off behind any letter, and not between two words (`-webkit-line-clamp`).
+    clamps_by_letter: bool = false,
+    part_count: u32 = 0,
+    /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
+    language: Str = .empty,
+    palette_count: u32 = 0,
+    /// `font-palette`.
+    palettes: ?[*]const LayoutPalette = null,
+    /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
+    parts: ?[*]const TextPart = null,
+
+    pub const Gaps = enum(u8) {
+        none,
+        /// But at ideographs and kana, most of which go through (`auto`).
+        letters,
+        all,
+        _,
+    };
+};
+
+/// A part of a text, from one of its bytes to another one, on a background of its own.
+pub const TextPart = extern struct { from: u32, to: u32, background: display_list.Color = display_list.Color.black.withAlpha(0), look: TextLook = .{} };
+
+pub const TextLine = extern struct {
+    where: Where,
+    style: Style = .solid,
+    color: display_list.Color = .black,
+    /// In px; NaN: the font's own.
+    thickness: f64 = std.math.nan(f64),
+    /// How far below the baseline (`text-underline-offset`), and NaN where that is the font's to say.
+    offset: f64 = std.math.nan(f64),
+    /// Of the element that has the line: it is as thick as that one's letters say, whatever is in it.
+    font_size: f64,
+    /// Below all of the letters, and not at the font's place (`text-underline-position: under`).
+    is_below: bool = false,
+    /// Where the font has its own line (`text-underline-position: from-font`), and as thick as that (`text-decoration-thickness: from-font`), where it says so.
+    place_by_font: bool = false,
+    thickness_by_font: bool = false,
+    /// A line under the text is on the other side of its letters, and one over it where that would be: beside a line that goes down, `text-underline-position` says which side is which.
+    is_across: bool = false,
+    /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.
+    inset: [2]f64 = @splat(0),
+    /// ... and so many percent of how long that is, on all of its lines; `clones`: each of them is as one of its own (`box-decoration-break: clone`).
+    inset_percent: [2]f64 = @splat(0),
+    clones: bool = false,
+    /// The element that says so, "the decorating box". (A pseudo-element's own lines have none.)
+    owner: LayoutNode = .none,
+    /// The renderer's: how far the baseline of the element is below that of the text, whose letters may be raised in it, and how far its font goes above and below that; NaN: as the text's own.
+    /// "The UA must use a single thickness and position on each line for the decorations deriving from a single decorating box" (CSS Text Decoration 4 2.9).
+    below: f64 = 0,
+    ascent: f64 = std.math.nan(f64),
+    descent: f64 = std.math.nan(f64),
+
+    pub const Where = enum(u8) { under, over, through, _ };
+    pub const Style = enum(u8) { solid, double, dotted, dashed, wavy, _ };
+};
+
+/// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
+pub const ControlLabel = struct {
+    text: Str = .empty,
+    look: TextLook = .{},
+    /// It is the hint of an empty field (`::placeholder`), laid out as the field's text would be, in this style of its own, which stands until the source is asked again.
+    hint: ?LayoutStyle = null,
+    /// The button that is before it, of a file's control (`::file-selector-button`): what is on it, in letters of its own, and how thick its margins, its borders and its paddings are, by the page's sides. The box
+    /// is painted as `file_button` of the control.
+    button: ?Button = null,
+
+    pub const Button = struct { text: Str = .empty, look: TextLook = .{}, style: LayoutStyle = .{}, margin: [4]f64 = @splat(0), border: [4]f64 = @splat(0), padding: [4]f64 = @splat(0) };
+};
+
+pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 
 /// A font's file (LayoutSource.fontFile).
 pub const FontFile = struct { data: []const u8, face: u32 = 0, key: u64 = 0 };
@@ -3122,6 +3637,19 @@ pub const ForeignBox = extern struct {
 /// `width` and `height` say (LayoutSource.clipPathAt).
 pub const ClipBoxes = extern struct { width: f64, height: f64, margin: Rect, padding: Rect, content: Rect };
 
+/// A row of a float's shape (LayoutSource.floatShape): from where to where it is. Nothing of it is in one whose `right` is not after its `left`.
+pub const ShapeRow = extern struct { left: f32, right: f32 };
+
+/// How the lines beside a float lie on the page (LayoutSource.floatShape).
+pub const ShapeLines = packed struct(u8) {
+    /// They go down the page, or up.
+    crosses: bool = false,
+    /// What they count from is at the right of the float, and not at its left; and at its bottom, not at its top.
+    from_right: bool = false,
+    from_below: bool = false,
+    rest: u5 = 0,
+};
+
 /// What a clip path has at a point (LayoutSource.clipPathAt). The last four: it is that
 /// edge of the box "including any corner shaping" (CSS Masking 1 5.1), which the
 /// renderer has (`corners`).
@@ -3143,7 +3671,17 @@ pub const BoxCorners = extern struct {
 /// The box that a transform is about and has its percentages of
 /// (LayoutSource.transform): its border box, and its content box from the corner of
 /// that.
-pub const TransformBox = extern struct { width: f64, height: f64, content: Rect };
+///
+/// `holder` is what it is in, its containing block, whose boxes are from the corner of this one's border box: of one that the viewport holds the viewport, and no node.
+pub const TransformBox = extern struct {
+    width: f64,
+    height: f64,
+    content: Rect,
+    holder: LayoutNode = .none,
+    holder_border: Rect = .{},
+    holder_padding: Rect = .{},
+    holder_content: Rect = .{},
+};
 
 /// What moves a box and what is in it (LayoutSource.transform). Column by column:
 /// the number of column c and row r is at c * 4 + r.
@@ -3417,6 +3955,23 @@ pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: L
     return impl.textBoxes(browser, document, node, allocator);
 }
 
+/// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the
+/// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that. True from a renderer that wrote it; false: it has no layout to say
+/// anything of, or nothing is written. The caller says how large the list is, and what is under it.
+pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
+    comptime gate(.layout, "displayList");
+    return impl.displayList(browser, document, canvas, to);
+}
+
+/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. What is printed on of sheet `n` is
+/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down, or all of that as many times larger as the answer says; a box that sticks out of that is in the gap, and what is seen on every sheet is in
+/// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
+/// that its media are those of paper.
+pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!PrintedSheets {
+    comptime gate(.layout, "printList");
+    return impl.printList(browser, document, sheet, to);
+}
+
 /// The metrics of the font that the renderer measures the text of a family
 /// with: of `family`, a name in any case of its letters, or, where that is
 /// empty, of `generic` (`none`: what it takes where a list has no family that it
@@ -3481,6 +4036,7 @@ pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text
     comptime gate(.layout, "textInk");
     return impl.textInk(browser, style, text);
 }
+
 /// The letters of `text` (UTF-8) in `style`, written into `to` as `GlyphRun`s (GitHub #717): what a canvas's fillText() and strokeText() draw (HTML 4.12.5.1.12). They stand on one line that begins at 0, 0
 /// on the alphabetic baseline, not rounded, each where `textInk` counts it, so that the last one ends at that `width`. `outline` is `GlyphRun.outline`: how wide the line around them is, 0 for the
 /// letters filled. Of `style` the font and the two spacings count. `font_file` has the files of the fonts that a page loaded (LayoutSource.fontFile). Of no document, and from the thread of any agent.
@@ -4016,6 +4572,10 @@ pub const ImageLimits = extern struct {
     /// Which colours the caller can take: a picture says which its numbers are
     /// (an ICC profile, a PNG's cICP), and they are converted (GitHub #2011).
     colors: Colors = .srgb,
+    /// How long an animated picture has been played, in ms: it is as it is then. 0, its first frame, is the "default image" that HTML has a canvas and everybody else read.
+    time: u64 = 0,
+    /// Whether the picture stands as its Exif data say that it is to be turned (CSS Images 3 5.1 `from-image`), and not as its rows are in the file.
+    is_turned: bool = true,
 
     pub const Colors = enum(u8) {
         /// The nearest that sRGB has.
@@ -4057,8 +4617,8 @@ pub const ImageDecodeStatus = enum(u8) {
 /// alpha, in `space`. What the file says of its colours has been looked at: a
 /// profile of three primaries and a curve for each, or H.273's numbers; whatever
 /// else one says counts as sRGB (GitHub #2011). Of an animated image, its default
-/// image (the first frame). `pixels` (width * height * 4 bytes) is OWNED,
-/// allocated with the allocator `decodeImage` was given.
+/// image (the first frame). `pixels` (width * height * 4 bytes)
+/// is OWNED, allocated with the allocator `decodeImage` was given.
 pub const DecodedImage = extern struct {
     width: u32,
     height: u32,
@@ -4139,8 +4699,21 @@ pub const ImageMetadata = extern struct {
     /// The file gives no size of its own - an SVG with neither a `width` nor a `height` (GitHub #1277) - and the two are the default ones,
     /// 300 by 150 CSS pixels held to `ratio`. A layout makes such a picture as wide as its place (CSS 2 10.3.2), and no density divides it.
     sizeless: bool = false,
-    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture.
+    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG one of whose two sizes is 0, which have none.
     ratio: f64 = 0,
+    /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
+    lacks: Lacks = .nothing,
+    /// The file may have several frames, one after the other: `ImageLimits.time` says which. (Its header says so, and no more is read.)
+    moves: bool = false,
+    /// It is turned by a quarter for its Exif data, so that its width and its height are those of the file the other way round; and whether it is turned at all, or seen as in a mirror.
+    is_sideways: bool = false,
+    is_turned: bool = false,
+    /// How large it is meant to be seen, in CSS pixels, where its Exif data says so by a resolution (HTML 4.8.4.3.12, "preferred density-corrected dimensions"): of the picture as it is given here,
+    /// turned or not. 0 and 0 where it does not, which is as large as its pixels.
+    seen_width: u32 = 0,
+    seen_height: u32 = 0,
+
+    pub const Lacks = enum(u8) { nothing, width, height };
 };
 
 /// The header of one image resource, without its pixels: what HTML's image
@@ -4170,14 +4743,29 @@ pub inline fn decodeImageMetadata(mime: Str, bytes: Bytes, limits: ImageLimits) 
 
 /// The pixels to encode: `width` x `height`, rows top to bottom, each pixel
 /// R, G, B, A as 8-bit samples with straight (not premultiplied) alpha, in
-/// `space` - a 2D context's bitmap, as Crane unpremultiplied it. `pixels`
-/// (width * height * 4 bytes) is BORROWED for the call.
+/// `space` - a 2D context's bitmap, as Crane unpremultiplied it. (Display P3 in a
+/// PNG alone, which says so: the others are given sRGB.) `pixels`
+/// (width * height * 4 bytes) is BORROWED for the call. A picture that is made
+/// as it goes has `rows` instead, and no `pixels`.
 pub const EncodeSource = extern struct {
     width: u32,
     height: u32,
-    pixels: Bytes,
-    /// Display P3 in a PNG alone, which says so: the others are given sRGB.
+    pixels: Bytes = .empty,
+    rows: ?*const RowSource = null,
     space: ImageSpace = .srgb,
+};
+
+/// The rows of a bitmap that is never there whole: a page's picture may be as
+/// long as the page is.
+pub const RowSource = extern struct {
+    context: *anyopaque,
+    /// Rows from `y` on, as many as there are for now and one at least, each of
+    /// width * 4 bytes as those of `EncodeSource.pixels`: BORROWED until the
+    /// next are asked for. They are asked for in order, on the thread and in the
+    /// call that encodes. Empty: there was no memory for them (OutOfMemory).
+    rowsFrom: *const fn (context: *anyopaque, y: u32) callconv(.c) Bytes,
+    /// Every pixel is known to be opaque.
+    is_opaque: bool = false,
 };
 
 /// Why an encode failed. Every one makes HTML's serialization null.
@@ -4268,7 +4856,13 @@ pub const FontLimits = extern struct {
     max_bytes: u64,
     /// The sfnt a WOFF or WOFF2 resource decompresses to.
     max_sfnt_bytes: u64,
+    /// What else its letters are read with (`DecodedFont.letters`): the features that a style asks for (CSS Fonts 4 7.2), the last one of a name. BORROWED.
+    features: ?[*]const FontFeature = null,
+    feature_count: u32 = 0,
 };
+
+/// A feature of a font: its four letters, big-endian, and 0 for off, 1 for on, or which of several forms it is to have.
+pub const FontFeature = extern struct { tag: u32, value: u32 };
 
 /// A face's slope, as the font reports it (OS/2 fsSelection ITALIC and
 /// OBLIQUE): CSS Fonts 4 2.4's font-style.
@@ -4326,6 +4920,16 @@ pub const FontMetrics = extern struct {
     /// Inline 3 A.2).
     hanging_baseline: FontUnits = .{},
     ideographic_baseline: FontUnits = .{},
+    /// The ideographic-over one, which is an em over that where the font has the one alone, and that of mathematics.
+    ideographic_over_baseline: FontUnits = .{},
+    /// How far the ink of its ideographs goes, over the alphabetic baseline both.
+    ideographic_ink_over: FontUnits = .{},
+    ideographic_ink_under: FontUnits = .{},
+    mathematical_baseline: FontUnits = .{},
+    /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
+    alphabetic_baseline: FontUnits = .{},
+    /// It has letters in colours of their own (`CBDT`, `sbix`, `COLR`): pictures, as those of emoji are.
+    has_colours: bool = false,
 };
 
 /// One face: what it says it is and its metrics. The four names are the
@@ -4381,6 +4985,8 @@ pub const FontLetters = struct {
     /// It has an axis of the optical size (`opsz`): its advances go by the font
     /// size too.
     has_sizes: bool = false,
+    /// It has letters of its own for each of the features of small capitals that were asked for (`smcp`, `c2sc`, `pcap`, `c2pc`, `unic`).
+    has_small_capitals: bool = false,
 
     pub const Functions = struct {
         at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,
@@ -4501,6 +5107,7 @@ pub const FontAdvances = struct {
     pages: []const [256]u16 = &.{},
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
+    joins: FontJoins = .{},
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;
@@ -4512,6 +5119,13 @@ pub const FontAdvances = struct {
         const units = self.pages[self.tops[top] - 1][character & 0xFF];
         return if (units == absent) null else units;
     }
+};
+
+/// By how much the letters of Arabic, Syriac and N'Ko in a face are wider where they are joined to those beside them, in 1/2048 em (src/picture/glyphs/joining.zig `Widths`): of each from U+0600 to
+/// U+08FF, or of none; and of a lam and an alef, which are one.
+pub const FontJoins = struct {
+    letters: []const [3]i16 = &.{},
+    lam_alef: [5][2]i16 = @splat(@splat(0)),
 };
 
 /// The kerning of a face: what is added to the advance of a character where a
@@ -4613,6 +5227,13 @@ pub const FontError = error{
 pub inline fn decodeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: FontLimits) FontError!DecodedFont {
     comptime gate(.font_decoding, "decodeFont");
     return impl.decodeFont(allocator, bytes, postscript_name, limits);
+}
+
+/// The face that `decodeFont` gives of the same bytes, as an OpenType file of its own: what its letters are drawn from (`LayoutSource.fontFile`; GitHub #717). It has been through
+/// the same checks. OWNED by the caller.
+pub inline fn openTypeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: FontLimits) FontError!Bytes {
+    comptime gate(.font_decoding, "openTypeFont");
+    return impl.openTypeFont(allocator, bytes, postscript_name, limits);
 }
 
 /// CSS Fonts 4 2.1.5's generic font families.
@@ -4727,6 +5348,49 @@ pub const SystemFont = extern struct {
 pub inline fn systemFont(allocator: std.mem.Allocator, keyword: SystemFontKeyword, language: Str) FontError!SystemFont {
     comptime gate(.font_decoding, "systemFont");
     return impl.systemFont(allocator, keyword, language);
+}
+
+// ----------------------------------------------------------------------------
+// The installed font fallback [font_fallback] (GitHub #2048)
+// ----------------------------------------------------------------------------
+
+/// A character that no other font has, and what its text is like.
+pub const FallbackRequest = extern struct {
+    character: u32,
+    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea and Taiwan. BORROWED for the call.
+    language: Str = .empty,
+    /// 1 to 1000.
+    weight: u16 = 400,
+    /// The letters around it have feet, as those of Times do.
+    has_serifs: bool = false,
+    /// ... and lean.
+    leans: bool = false,
+    /// An emoji is wanted as a picture (UTS #51 1.4.1): only a font whose letters have colours has it (`CBDT`, `sbix`, `COLR`). Else such a font is taken after all others.
+    in_colours: bool = false,
+};
+
+/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, or in colours.
+pub const FallbackFont = extern struct {
+    /// The file, mapped and not read. It stands for as long as the process runs.
+    data: Bytes = .{},
+    /// Which font of a collection.
+    which: u32 = 0,
+    /// The file's own, and of no other, as `FontFile.key`.
+    key: u64 = 0,
+    /// How far the character takes the line on, in em: the text is measured by this before anybody has drawn a letter of it.
+    advance: f32 = 0,
+    /// What the font is, which may not be what was asked for.
+    weight: u16 = 400,
+    leans: bool = false,
+};
+
+/// CSS Fonts 4 5.2 step 7: "the user agent performs an installed font fallback procedure to find the best match for the character to be rendered". It is asked only for a character that neither the
+/// page's own fonts nor the renderer's have: what a family is called by its measures (Arial, Times) is the renderer's, so that the widths of a page do not hang on the machine wherever it can draw
+/// the page itself. False where the machine has no usable font of the character, and where `PlatformOptions.without_font_fallback` said so. The answer to one question is the same for as long as the
+/// process runs. Synchronous, any thread. Guard font_fallback first.
+pub inline fn fallbackFont(request: *const FallbackRequest, out: *FallbackFont) bool {
+    comptime gate(.font_fallback, "fallbackFont");
+    return impl.fallbackFont(request, out);
 }
 
 /// A Media Capabilities decoding configuration.

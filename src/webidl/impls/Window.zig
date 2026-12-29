@@ -2387,7 +2387,8 @@ fn readContainer(container: *runtime.Instance) Viewport {
         // The memory for it was there this time.
         .box => layout_reads.contentBox(container) orelse return .unknown,
     };
-    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width), pixels(box.content.height) } };
+    const zoom = @import("dom").zoom.used(container);
+    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width / zoom), pixels(box.content.height / zoom) } };
 }
 
 /// A CSS px length as innerWidth/innerHeight report one: whole pixels, never
@@ -5354,7 +5355,7 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     const named = view_transition or std.mem.eql(u8, found, "highlight");
     if (!named) return lower;
     // `*` (a null name_argument) gives no pseudo-element.
-    if (view_transition and pseudo.?.name_argument == null) return null;
+    if (pseudo.?.name_argument == null) return null;
     const argument = pseudo.?.name_argument orelse "";
     const total = found.len + argument.len + 2;
     if (total > buffer.len) return null;

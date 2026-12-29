@@ -42,8 +42,11 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const turn_mod = @import("turn.zig");
+const turned = @import("turned.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
+const gaps_mod = @import("gaps.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const Allocator = std.mem.Allocator;
@@ -61,13 +64,11 @@ const left = style_mod.left;
 const nan = std.math.nan(f64);
 const inf = std.math.inf(f64);
 
-/// How a container's two axes lie on the page (CSS Flexbox 1 2, 5; CSS Writing
-/// Modes 4 6.4).
-const Axes = struct {
-    /// The main axis goes across the page, the cross axis down.
+/// How a container's two axes lie in the space that it is in, where its lines are
+/// horizontal whichever way they go on the page (turn.zig; CSS Flexbox 1 2, 5).
+pub const Axes = struct {
+    /// The main axis goes across, along the container's lines, and the cross axis down.
     across: bool,
-    /// The main axis is the inline axis of the container.
-    row: bool,
     /// Each begins at its far side: the right one, or the bottom.
     main_far: bool,
     cross_far: bool,
@@ -76,18 +77,14 @@ const Axes = struct {
     cross_start_far: bool,
 
     fn of(style: *const LayoutStyle) Axes {
-        const horizontal = style.writing_mode == .horizontal_tb;
         const row = style.flex_direction == .row or style.flex_direction == .row_reverse;
-        const inline_far = inlineStartFar(style);
-        const block_far = style.writing_mode == .vertical_rl or style.writing_mode == .sideways_rl;
-        const main_start_far = if (row) inline_far else block_far;
-        const cross_start_far = if (row) block_far else inline_far;
+        const main_start_far = row and style.direction == .rtl;
+        const cross_start_far = !row and style.direction == .rtl;
         const reversed = style.flex_direction == .row_reverse or style.flex_direction == .column_reverse;
         return .{
-            .across = horizontal == row,
-            .row = row,
+            .across = row,
             .main_far = main_start_far != reversed,
-            .cross_far = cross_start_far != (style.flex_wrap == .wrap_reverse),
+            .cross_far = cross_start_far != (style.flex_wrap == .wrap_reverse or style.flex_wrap == .balance_reverse),
             .main_start_far = main_start_far,
             .cross_start_far = cross_start_far,
         };
@@ -113,12 +110,6 @@ const Axes = struct {
 
 fn opposite(side: usize) usize {
     return side ^ 2;
-}
-
-/// Whether the inline axis of a box of `style` begins at its far side: the right
-/// one of horizontal lines, the bottom of vertical ones.
-pub fn inlineStartFar(style: *const LayoutStyle) bool {
-    return (style.direction == .rtl) != (style.writing_mode == .sideways_lr);
 }
 
 /// Where something stands in a room, from the start of the axis: `flex-start` is
@@ -165,6 +156,8 @@ const Item = struct {
     cross: f64 = 0,
     /// How far from the line's side its baseline is, its margin with it.
     baseline: f64 = 0,
+    /// That is from the start of the line, and it stands with those that share their first one.
+    by_first: bool = true,
     /// `visibility: collapse`: it takes no room on its line.
     collapsed: bool = false,
     /// How large across the line is at the least, for the collapsed ones after it
@@ -271,7 +264,8 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .height = box.height,
         // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
         .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
-        .baseline = box.baseline,
+        .baseline = ctx.tree.baselineOf(index),
+        .tracks = ctx.tree.subgridNumber(index),
     });
 }
 
@@ -323,10 +317,17 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // height and in one that had none. One may have answered already, to a box around
     // the container that asked for its widths.
     if (box.replaced != .no or box.style.visibility == .collapse or before.widths_by_height or before.measured_before or before.widths_moved or !std.math.isNan(before.across.height)) return false;
-    if (isMeasuredOtherwise(tree, index)) return false;
+    // (What a subgrid tells its grid is not in its own sizes.)
+    if (isMeasuredOtherwise(tree, index) or tree.subgridNumber(index) != 0) return false;
+    // (How long its lines want to be where they cross those of the container: `turned.linesOf`.)
+    const own = tree.turnedIn(index);
+    const lines: ?box_tree.Item = if (own != box_tree.none and block.crossesLines(box.style)) (tree.itemOf(own) orelse return false).* else null;
+    if (lines) |was| if (was.widths_by_height) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
-        ctx.known = .{ .box = index };
+        // (Lines that go down in it are as long as there is room in its container: `block.heightsOf`.)
+        const room = if (block.crossesLines(box.style)) block.definiteHeight(ctx, box.parent) else null;
+        ctx.known = .{ .box = index, .around = .{ null, room } };
         const now = try block.intrinsicContent(ctx, index);
         ctx.known = known;
         if (tree.itemOf(index).?.widths_by_height or now.min != before.least or now.max != before.most) return false;
@@ -350,14 +351,19 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         ctx.measuring = measuring;
         const now = &tree.itemOf(index).?.measured;
         if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents or !box_tree.Item.same(now.baseline, measured.baseline)) return false;
+        if (lines) |was| if (!std.math.isNan(was.least) and try turned.linesOf(ctx, index) != null) {
+            const asked = tree.itemOf(own).?;
+            if (asked.least != was.least or asked.most != was.most) return false;
+        };
     }
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
     offer.quirk_height = quirkHeight(across, offer.height);
     tree.itemOf(index).?.offered = before.given;
+    const baseline = tree.baselineOf(index);
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
-    if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline)) return false;
+    if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline) or !box_tree.Item.same(tree.baselineOf(index), baseline)) return false;
     if (tree.itemOf(index).?.lends_line != before.lends_line) return false;
     // The automatic ones are the container's to say.
     now.margin = box.margin;
@@ -399,7 +405,8 @@ pub fn isStretched(tree: *const Tree, index: Index) bool {
 /// 8.3: `align-self` of an item of `style`, and the container's `align-items` where
 /// that is `auto`.
 fn alignOf(container: *const LayoutStyle, style: *const LayoutStyle) platform.LayoutAlign {
-    return if (style.align_self.position == .auto) container.align_items else style.align_self;
+    // (In a `-webkit-box` none says it for itself: Chrome 160, Firefox 162 and Safari 27.3.)
+    return if (style.align_self.position == .auto or container.is_webkit_box) container.align_items else style.align_self;
 }
 
 /// The two widths, of the items so far, in the arena of the container's depth.
@@ -414,6 +421,8 @@ const Widths = struct {
     sizes: bool = false,
     /// How high a column may be before it goes on in another one beside it.
     highest: ?f64 = null,
+    /// What each item adds to `most`, where they are to be on several lines (`Flex.isBalanced`).
+    each: std.ArrayList(f64) = .empty,
 
     noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level) Allocator.Error!*Widths {
         const style = ctx.tree.get(index).style;
@@ -421,7 +430,8 @@ const Widths = struct {
         const flex = try Flex.begin(ctx, index, scratch, null, if (goes_on) block.definiteHeight(ctx, index) else null, .first);
         if (flex.collapses) flex.leaveOut();
         const self = try scratch.allocator().create(Widths);
-        self.* = .{ .flex = flex, .highest = if (goes_on) flex.height orelse flex.largestHeight(null) else null };
+        // (One that is as high as its contents has so many columns beside one another as it says.)
+        self.* = .{ .flex = flex, .highest = if (goes_on) flex.height orelse flex.largestHeight(null) orelse if (style.flex_wrap.balances() and style.flex_line_count > 1) inf else null else null };
         return self;
     }
 
@@ -472,6 +482,7 @@ const Widths = struct {
         const least = if (self.sizes and flex.isStuck(item, outer.min - margins)) item.hypothetical + item.frame_width + margins else outer.min;
         self.least = if (flex.wraps) (if (self.count == 0) outer.min else @max(self.least, outer.min)) else self.least + gap + least;
         self.most += gap + most;
+        if (flex.isBalanced()) try self.each.append(flex.allocator, most);
     }
 
     noinline fn finish(self: *Widths) Allocator.Error!block.Intrinsic {
@@ -479,6 +490,7 @@ const Widths = struct {
             try self.ofColumns(highest);
             layOutAfter(self.flex.ctx, self.flex.index);
         }
+        if (self.flex.axes.across and self.flex.isBalanced()) self.most = self.flex.narrowestOf(self.each.items);
         return .{ .min = @max(0, self.least), .max = @max(0, self.least, self.most) };
     }
 
@@ -576,8 +588,8 @@ const Flex = struct {
         // Gaps 1 2.3, "cyclic percentage sizes resolve against zero in all cases"
         // (docs/deviations.md): of a width that the contents made without the gap it is
         // a part, once the items are laid out in that (Chrome and Firefox).
-        const column_gap = @max(0, style_mod.resolveOr(style, style.column_gap, width, 0));
-        const row_gap = @max(0, style_mod.resolveOr(style, style.row_gap, height, 0));
+        const column_gap = style_mod.gapOf(style, style.column_gap, width);
+        const row_gap = style_mod.gapOf(style, style.row_gap, height);
         self.* = .{
             .ctx = ctx,
             .index = index,
@@ -588,8 +600,8 @@ const Flex = struct {
             .lines = .empty,
             .width = width,
             .height = height,
-            .gap = if (axes.row) column_gap else row_gap,
-            .line_gap = if (axes.row) row_gap else column_gap,
+            .gap = if (axes.across) column_gap else row_gap,
+            .line_gap = if (axes.across) row_gap else column_gap,
             .asked = asked,
             .known_before = ctx.known,
             .offer = .{ .width = width orelse 0, .height = height, .quirk_height = quirkHeight(axes.across, height) },
@@ -606,6 +618,10 @@ const Flex = struct {
             tree.showAll(child);
             if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
+            // (Its turned box is asked for the room along its lines before anything else is: `wholeOf`.)
+            if (tree.has_turned) if (tree.turnedIn(child) != box_tree.none) {
+                _ = try tree.keepItem(ctx.allocator, tree.turnedIn(child));
+            };
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;
             if (self.items[i].collapsed) self.collapses = true;
@@ -715,6 +731,7 @@ const Flex = struct {
                 self.ctx.measuring = self.measuring;
             },
             .across => {
+                const placed = !self.ctx.measuring;
                 self.ctx.measuring = self.measuring;
                 const tree = self.ctx.tree;
                 const record = tree.itemOf(item.box).?;
@@ -728,7 +745,10 @@ const Flex = struct {
                     .available_height = self.offer.height orelse nan,
                     .height = record.offered.height,
                     .definite = record.offered.definite,
+                    .placed = placed,
+                    .asked = self.offer.baseline,
                     .width = item.cross,
+                    .baseline = tree.baselineOf(item.box),
                 };
             },
             .place => self.place(&self.lines.items[self.at_line], item),
@@ -760,14 +780,15 @@ const Flex = struct {
     fn describe(self: *const Flex, index: Index) Item {
         const box = self.ctx.tree.get(index);
         const style = box.style;
+        const container = self.ctx.tree.get(self.index).style;
         const basis = self.width orelse 0;
         const pad = style_mod.paddings(style, basis);
         const border = box.border();
         var item: Item = .{
             .box = index,
-            .order = style.order,
-            .grow = style.flex_grow,
-            .shrink = style.flex_shrink,
+            .order = if (container.is_webkit_box) style.box_order else style.order,
+            .grow = if (container.is_webkit_box) style.box_flex else style.flex_grow,
+            .shrink = if (container.is_webkit_box) style.box_flex else style.flex_shrink,
             .margin = undefined,
             .auto = undefined,
             .frame_width = pad[left] + pad[right] + border[left] + border[right],
@@ -819,8 +840,7 @@ const Flex = struct {
             .end, .right => if (from_start) .end else .start,
             .self_start, .self_end => own_side: {
                 // The side is of the item's own writing mode.
-                const vertical = style.writing_mode != .horizontal_tb;
-                const far = if (axes.across == vertical) inlineStartFar(style) else vertical and style.writing_mode != .vertical_lr and style.writing_mode != .sideways_lr;
+                const far = block.beginsLast(style.writing_mode, style.direction, if (axes.across) .down else .across);
                 break :own_side if ((far == axes.cross_far) == (own.position == .self_start)) .start else .end;
             },
         };
@@ -856,6 +876,7 @@ const Flex = struct {
         if (self.axes.across) return false;
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
+        if (box.replaced == .no and style.width.kind == .auto and self.shareOfRoom() != null) return true;
         return box.replaced == .no and block.isHeldByContents(style) and (item.stretches or style.aspect_ratio > 0);
     }
 
@@ -902,7 +923,19 @@ const Flex = struct {
     fn definiteBase(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
         const basis = self.basisOf(style);
         if (basis.kind == .stretch) return self.filling(item);
-        return style_mod.contentSize(style, basis, self.definiteMain(), if (self.axes.across) item.extra_width else item.extra_height);
+        const base = style_mod.contentSize(style, basis, self.wholeOf(item, &.{basis}), if (self.axes.across) item.extra_width else item.extra_height) orelse return null;
+        // (A table or a fieldset with other lines has its borders and paddings inside, and its width and its height count them already: turn.zig `outside`.)
+        if (self.ctx.tree.has_turned and style.flex_basis.kind == .length and style.box_sizing == .content_box) return base + turned.frameInside(self.ctx.tree, item.box)[@intFromBool(!self.axes.across)];
+        return base;
+    }
+
+    /// What a percentage in one of `lengths` of `item` on the main axis is of: how large the container is there; and where nothing says that of a column, the room that there is for an item
+    /// whose lines go down ("an additional constraint is used as a fallback", CSS Writing Modes 4 7.3.1; Chrome 160 and Firefox 162).
+    fn wholeOf(self: *const Flex, item: *const Item, lengths: []const LayoutLength) ?f64 {
+        if (self.definiteMain()) |main| return main;
+        if (self.axes.across or !self.goesDown(item)) return null;
+        for (lengths) |length| if (length.has_percent) return turned.roomAlong(self.ctx, item.box);
+        return null;
     }
 
     /// The size on the main axis of the content box of an `item` that fills its container
@@ -920,7 +953,7 @@ const Flex = struct {
         item.by_contents = base == null;
         const min = if (across) style.min_width else style.min_height;
         const max = if (across) style.max_width else style.max_height;
-        item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.isTable(style) or
+        item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.isTable(style) or block.holdsTable(tree, item.box) or
             (self.hasAutomaticMinimum(box) and !self.staysAbove(box, item, base.?));
         if (!item.asks or box.replaced != .no) return .nothing;
         return if (across) .widths else .height;
@@ -956,7 +989,7 @@ const Flex = struct {
     fn specified(self: *const Flex, box: *const Box, item: *const Item) ?f64 {
         const across = self.axes.across;
         const style = box.style;
-        const basis = if (replaced.isControl(box.replaced)) 0 else self.definiteMain();
+        const basis = if (replaced.isControl(box.replaced)) 0 else self.wholeOf(item, &.{style.height});
         return style_mod.contentSize(style, if (across) style.width else style.height, basis, if (across) item.extra_width else item.extra_height);
     }
 
@@ -996,7 +1029,7 @@ const Flex = struct {
         const style = box.style;
         const across = self.axes.across;
         const extra = if (across) item.extra_width else item.extra_height;
-        const main = self.definiteMain();
+        const main = self.wholeOf(item, &.{ style.min_height, style.max_height });
         const contents: Contents = if (item.asks) try self.contentsOf(box, item) else .{};
         const basis = self.basisOf(style);
         // `fit-content`: of the room that the line has for it alone.
@@ -1004,22 +1037,26 @@ const Flex = struct {
         const room = filling_size orelse if (self.pressed) 0 else inf;
         // A, or C and E: "its used flex basis in place of its main size, treating a
         // value of content as max-content".
-        item.base = self.definiteBase(style, item) orelse switch (basis.kind) {
+        // (What says how high a table is says nothing of its captions, which its box has too: it is their wrapper, CSS Tables 3 2.)
+        const above, const below = if (across) .{ 0, 0 } else tree.captionsOf(item.box);
+        const captions: f64 = above + below;
+        item.base = if (self.definiteBase(style, item)) |base| base + captions else switch (basis.kind) {
             .min_content => contents.least,
             .fit_content => contents.named(.fit_content, room),
-            else => contents.most,
+            // (An item of a `-webkit-box` that says nothing begins no wider than there is room for it, and does not shrink where `-webkit-box-flex` does not say so: Chrome 160.)
+            else => if (across and tree.get(self.index).style.is_webkit_box) contents.named(.fit_content, room) else contents.most,
         };
         const max = if (across) style.max_width else style.max_height;
         const min = if (across) style.min_width else style.min_height;
         // (Asked how narrow it may be, one that is no wider than its contents is that:
         // Chrome and Firefox.)
-        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
+        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) + captions else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
-            (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
-        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
-        if (block.isTable(style)) item.least = @max(item.least, contents.least);
+            (if (item.asks) @min((self.specified(box, item) orelse inf) + captions, contents.suggested, item.most) else 0)
+        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) + captions else 0;
+        if (block.isTable(style) or block.holdsTable(tree, item.box)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));
         item.main = item.hypothetical;
@@ -1064,10 +1101,13 @@ const Flex = struct {
         const record = tree.itemOf(item.box).?;
         var out: Contents = undefined;
         if (across) {
-            out = .{ .least = record.least, .most = record.most, .suggested = record.least };
+            // (A table whose rows go across counts with what its ratio makes of its lines: turned.zig `widths`.)
+            const least_width = if (box.style.aspect_ratio > 0 and block.holdsTable(tree, item.box)) record.most else record.least;
+            out = .{ .least = least_width, .most = record.most, .suggested = least_width };
         } else {
             const height = record.measured.contents;
-            out = .{ .least = height, .most = height, .suggested = height };
+            const lines: block.Intrinsic = (if (block.crossesLines(box.style)) try turned.linesOf(self.ctx, item.box) else null) orelse block.evenly(height);
+            out = .{ .least = lines.min, .most = lines.max, .suggested = lines.min };
         }
         const style = box.style;
         const ratio = style.aspect_ratio;
@@ -1087,7 +1127,8 @@ const Flex = struct {
         }
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
-        const other = cross orelse if (across) return out else @max(record.measured.width - item.frame_width, least orelse 0);
+        // (Of one whose lines go down that nothing says a width of, the lines came first, and are in `out`.)
+        const other = cross orelse if (across or (least == null and self.goesDown(item))) return out else @max(record.measured.width - item.frame_width, least orelse 0);
         const size = if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?;
         return .{ .least = size, .most = size, .suggested = @max(size, out.suggested) };
     }
@@ -1103,8 +1144,24 @@ const Flex = struct {
         // Asked how wide its contents are, a column measures each item as wide as
         // that one's are (`intrinsic`).
         const width = self.width orelse return item.cross;
+        if (self.shareOfRoom()) |room| {
+            const box = self.ctx.tree.get(item.box);
+            if (box.replaced == .no and box.style.width.kind == .auto) if (item.widths) |*own| {
+                const its = @max(0, room - item.margin[left] - item.margin[right] - item.frame_width);
+                return item.frame_width + block.within(box.style, @min(own.max, @max(own.min, its)), self.width, item.extra_width, own.*, own.max);
+            };
+        }
         if (!item.stretches or self.wraps) return nan;
         return self.stretchedAcross(item, width);
+    }
+
+    /// How wide the room is that each column has of a container that goes on beside itself, where `flex-line-count` says that there are several (CSS Flexbox 2 6.1: "subtracting the size of N-1 gaps from
+    /// the normal available space, then dividing the leftover by N"). TODO: the same of the height of a row, for items whose lines go down.
+    fn shareOfRoom(self: *const Flex) ?f64 {
+        if (!self.wraps or self.axes.across) return null;
+        const count: f64 = @floatFromInt(self.ctx.tree.get(self.index).style.flex_line_count);
+        if (count <= 1) return null;
+        return @max(0, (self.width orelse return null) - (count - 1) * self.line_gap) / count;
     }
 
     /// The border box of an item of a column that is stretched to a line `room`
@@ -1188,7 +1245,12 @@ const Flex = struct {
     /// Whether the place of `item` across its line is by a line in it, which only a layout of
     /// all that is in it says. In a column it is by the item's edge (`baselineOf`).
     fn isByItsLine(self: *const Flex, item: *const Item) bool {
-        return self.axes.across and (item.place == .first_baseline or item.place == .last_baseline);
+        return (item.place == .first_baseline or item.place == .last_baseline) and (self.axes.across or self.goesDown(item));
+    }
+
+    /// Whether the lines of `item` lie along the items of a column.
+    fn goesDown(self: *const Flex, item: *const Item) bool {
+        return block.crossesLines(self.ctx.tree.get(item.box).style);
     }
 
     /// Whether it is known; if not, `offer` is what it is to be laid out in.
@@ -1214,7 +1276,7 @@ const Flex = struct {
     /// one that the container is asked for, which may be this item's. (Those of a
     /// column's lines are no part of its items' places.)
     fn baselineAsked(self: *const Flex, item: *const Item) box_tree.AskedBaseline {
-        return if (!self.axes.across) self.asked else switch (item.place) {
+        return if (!self.axes.across and !self.goesDown(item)) self.asked else switch (item.place) {
             .first_baseline => .first,
             .last_baseline => .last,
             else => self.asked,
@@ -1231,6 +1293,7 @@ const Flex = struct {
     /// them: three items of 33.34% are on one line in the browsers.
     fn breakLines(self: *Flex, room: f64) Allocator.Error!void {
         const limit = whole64ths(room);
+        if (self.ctx.tree.get(self.index).style.flex_wrap.balances() and try self.balanceLines(limit)) return;
         var first: usize = 0;
         var sum: f64 = 0;
         var counted: f64 = 0;
@@ -1248,6 +1311,132 @@ const Flex = struct {
             counted += whole64ths(gap) + whole64ths(outer);
         }
         if (first < self.items.len) try self.lines.append(self.allocator, .{ .first = first, .count = self.items.len - first, .sum = sum });
+    }
+
+    /// Whether the lines are to be as many as `flex-line-count` says at the least.
+    fn isBalanced(self: *const Flex) bool {
+        const style = self.ctx.tree.get(self.index).style;
+        return style.flex_line_count > 1 and style.flex_wrap.balances();
+    }
+
+    /// How narrow the container may be for items of `sizes` on so many lines as it says: its largest size then (CSS Flexbox 2 says nothing of that; Chrome 160, the only one that has balanced lines).
+    fn narrowestOf(self: *const Flex, sizes: []const f64) f64 {
+        const most: usize = self.ctx.tree.get(self.index).style.flex_line_count;
+        var least: f64 = 0;
+        var all: f64 = 0;
+        for (sizes, 0..) |size, i| {
+            least = @max(least, size);
+            all += @max(0, size) + if (i == 0) 0 else self.gap;
+        }
+        // (Of the places for the ends of the lines so many are tried as a length has digits.)
+        for (0..64) |_| {
+            if (all - least <= 1.0 / 128.0) break;
+            const room = (least + all) / 2;
+            var lines: usize = 1;
+            var sum: f64 = 0;
+            for (sizes, 0..) |given, i| {
+                const size = @max(0, given);
+                if (i != 0 and sum + self.gap + size > room) {
+                    lines += 1;
+                    sum = size;
+                } else sum += size + if (i == 0) 0 else self.gap;
+            }
+            if (lines <= most) all = room else least = room;
+        }
+        return @round(all * 64) / 64;
+    }
+
+    /// 9.7 of CSS Flexbox 2: the items on so many lines as they would take otherwise, or as `flex-line-count` says, and the squares of what is left of each come to the least. "If multiple possible sequence
+    /// assignments have equal minimum error, select the sequence that assigns the most items to the first line [...] the second line; etc." False where there are too many ways to try: they are
+    /// filled one after the other then.
+    ///
+    /// (As many lines have as much in them, whatever is on which: the least sum of the squares of their own lengths is the same.)
+    noinline fn balanceLines(self: *Flex, limit: f64) Allocator.Error!bool {
+        const items = self.items;
+        const count = items.len;
+        if (count < 2) return false;
+        const allocator = self.allocator;
+        const gap = whole64ths(self.gap);
+        // Where each item begins if all are on one line. "Floored at 0."
+        const starts = try allocator.alloc(f64, count + 1);
+        starts[0] = 0;
+        for (items, 0..) |*item, i| starts[i + 1] = starts[i] + whole64ths(@max(0, item.hypothetical + item.around(self.axes))) + gap;
+        const Ways = struct {
+            starts: []const f64,
+            gap: f64,
+            limit: f64,
+
+            fn length(ways: *const @This(), first: usize, last: usize) f64 {
+                return ways.starts[last] - ways.starts[first] - ways.gap;
+            }
+
+            fn fits(ways: *const @This(), first: usize, last: usize) bool {
+                return last == first + 1 or ways.length(first, last) <= ways.limit;
+            }
+        };
+        const ways: Ways = .{ .starts = starts, .gap = gap, .limit = limit };
+        var needed: usize = 1;
+        var first: usize = 0;
+        for (1..count) |i| if (!ways.fits(first, i + 1)) {
+            needed += 1;
+            first = i;
+        };
+        const lines = @min(count, @max(needed, self.ctx.tree.get(self.index).style.flex_line_count));
+        // The first and the last item that each line may begin with.
+        const from = try allocator.alloc(usize, lines + 1);
+        const to = try allocator.alloc(usize, lines + 1);
+        to[0] = 0;
+        for (1..lines) |k| {
+            var last = to[k - 1] + 1;
+            while (last < count - (lines - k) and ways.fits(to[k - 1], last + 1)) last += 1;
+            to[k] = last;
+        }
+        from[lines], to[lines] = .{ count, count };
+        var k = lines;
+        while (k > 0) {
+            k -= 1;
+            from[k] = from[k + 1] - 1;
+            while (from[k] > k and ways.fits(from[k] - 1, from[k + 1])) from[k] -= 1;
+        }
+        from[0] = 0;
+        var work: usize = 0;
+        for (from[0..lines], to[0..lines], from[1..], to[1..]) |a, b, c, d| work +|= (b - a + 1) *| (d - c + 1);
+        if (work > 1 << 24) return false;
+        // How little what begins with an item on line k comes to, and where that line ends.
+        const inf_ = std.math.inf(f64);
+        const ends = try allocator.alloc([]u32, lines);
+        var below: []f64 = try allocator.dupe(f64, &.{0});
+        k = lines;
+        while (k > 0) {
+            k -= 1;
+            const own = try allocator.alloc(f64, to[k] - from[k] + 1);
+            ends[k] = try allocator.alloc(u32, own.len);
+            for (own, ends[k], from[k]..) |*least, *end, i| {
+                least.* = inf_;
+                end.* = 0;
+                for (from[k + 1]..to[k + 1] + 1) |j| {
+                    if (j <= i) continue;
+                    if (!ways.fits(i, j)) break;
+                    const length = ways.length(i, j);
+                    const sum = length * length + below[j - from[k + 1]];
+                    if (sum <= least.*) {
+                        least.* = sum;
+                        end.* = @intCast(j);
+                    }
+                }
+            }
+            below = own;
+        }
+        if (below[0] == inf_) return false;
+        first = 0;
+        for (ends, from[0..lines]) |own, one| {
+            const end = own[first - one];
+            var sum: f64 = 0;
+            for (items[first..end], 0..) |*item, i| sum += item.hypothetical + item.around(self.axes) + if (i == 0) 0 else self.gap;
+            try self.lines.append(allocator, .{ .first = first, .count = end - first, .sum = sum });
+            first = end;
+        }
+        return true;
     }
 
     fn whole64ths(length: f64) f64 {
@@ -1364,7 +1553,7 @@ const Flex = struct {
         if (item.asks and self.ctx.tree.get(item.box).replaced == .no and !self.isWideByHeight(item)) return false;
         const record = self.ctx.tree.itemOf(item.box).?;
         const offered = self.givenTo(item, nan);
-        const question: box_tree.Item.Across = .{ .available_width = self.offer.width, .available_height = self.offer.height orelse nan, .height = offered.height, .definite = offered.definite };
+        const question: box_tree.Item.Across = .{ .available_width = self.offer.width, .available_height = self.offer.height orelse nan, .height = offered.height, .definite = offered.definite, .placed = self.isByItsLine(item), .asked = self.baselineAsked(item) };
         if (record.across.isOf(&question) or self.ctx.tree.recallAcross(item.box, &question)) {
             item.cross = record.across.width;
             item.across = .known;
@@ -1375,15 +1564,17 @@ const Flex = struct {
         record.offered = offered;
         self.offer.baseline = self.baselineAsked(item);
         self.measuring = self.ctx.measuring;
-        // What is stretched then is laid out again.
-        self.ctx.measuring = self.measuring or item.stretches;
+        // What is stretched then is laid out again; what is aligned by a line in it is laid out for good, as in `toMeasure`.
+        self.ctx.measuring = !question.placed and (self.measuring or item.stretches);
         return true;
     }
 
     fn isWideByHeight(self: *const Flex, item: *const Item) bool {
         const style = self.ctx.tree.get(item.box).style;
         if (style_mod.contentSize(style, style.width, self.width, item.extra_width) != null) return false;
-        return style.aspect_ratio > 0 or self.ctx.tree.itemOf(item.box).?.widths_by_height;
+        const record = self.ctx.tree.itemOf(item.box).?;
+        // (And one whose lines go down is as wide as they are many at the length that they have now.)
+        return style.aspect_ratio > 0 or record.widths_by_height or self.goesDown(item);
     }
 
     /// Whether the size of `item` across its line is asked: it makes that of the
@@ -1482,8 +1673,10 @@ const Flex = struct {
                 largest = @max(largest, outer);
                 continue;
             }
-            const from_start = self.baselineOf(item);
-            if (item.place == .first_baseline) {
+            const stand = self.baselineOf(item);
+            const from_start = stand.at;
+            item.by_first = (item.place == .first_baseline) != stand.is_opposite;
+            if (item.by_first) {
                 item.baseline = from_start;
                 first.add(from_start, outer - from_start);
             } else {
@@ -1561,20 +1754,20 @@ const Flex = struct {
     };
 
     /// How far the baseline of `item`, as it was measured, is from the margin edge that is
-    /// at the start of its line. One with no line in it has it on its bottom border edge; an item
-    /// of a column, whose lines run across that, on its left border edge, whichever way
-    /// they are written (Chrome and Firefox).
-    fn baselineOf(self: *const Flex, item: *const Item) f64 {
+    /// at the start of its line. An item of a column whose lines run across the page, as that of
+    /// its container do, has it on its left border edge (Chrome and Firefox).
+    fn baselineOf(self: *const Flex, item: *const Item) block.Stand {
         const axes = self.axes;
-        const start = item.margin[axes.crossStart()];
-        if (!axes.across) return start + if (if (axes.row) axes.cross_far != axes.cross_start_far else axes.cross_far) item.cross else 0;
         const tree = self.ctx.tree;
-        const measured = &tree.itemOf(item.box).?.measured;
-        // (The lines of a container that is written down go by their middles, CSS Writing
-        // Modes 4 4.2.)
-        const is_horizontal = tree.get(self.index).style.writing_mode == .horizontal_tb;
-        const own = alongLine(tree.get(item.box).style, measured.baseline, if (is_horizontal) measured.height else measured.height / 2);
-        return start + if (axes.cross_far) measured.height - own else own;
+        const start = item.margin[axes.crossStart()];
+        if (!axes.across and !self.goesDown(item) and !tree.spaceOf(self.index).crosses) return .{ .at = start + if (axes.cross_far) item.cross else 0 };
+        const record = tree.itemOf(item.box).?;
+        const size = if (axes.across) record.measured.height else item.cross;
+        const own = if (axes.across or item.across != .known) record.measured.baseline else record.across.baseline;
+        const stand = block.standOf(tree, self.index, item.box, if (axes.across) .down else .across, own, size);
+        // (Which side is the first one the container's direction says in a column, and the item's own lines for those that go down: grid.zig `beginsAtTheEnd`.)
+        const is_rtl = !axes.across and tree.get(self.index).style.direction == .rtl;
+        return .{ .at = start + if (axes.cross_far) size - stand.at else stand.at, .is_opposite = stand.is_opposite != is_rtl };
     }
 
     // ------------------------------------------------------------------
@@ -1607,21 +1800,23 @@ const Flex = struct {
 
     /// `justify-content` with `left` and `right` said as sides of the main axis:
     /// they are of the lines' two ends in a row, of the page's in a column that goes
-    /// across, and `start` in one that goes down (CSS Align 3 4.1).
+    /// across there (its lines go down), and `start` in one that goes down (CSS Align 3
+    /// 4.1).
     fn justification(self: *const Flex) platform.LayoutAlign {
-        const style = self.ctx.tree.get(self.index).style;
+        const tree = self.ctx.tree;
+        const style = tree.get(self.index).style;
         var own = style.justify_content;
         if (own.position != .left and own.position != .right) return own;
         const is_left = own.position == .left;
-        own.position = if (self.axes.row)
+        own.position = if (self.axes.across)
             (if (is_left == (style.direction == .ltr)) .start else .end)
-        else if (!self.axes.across) .start else if (is_left != self.axes.main_far) .flex_start else .flex_end;
+        else if (!tree.has_turned or !tree.spaceOf(self.index).crosses) .start else if (is_left != (tree.spaceOf(self.index).from_right != self.axes.main_far)) .flex_start else .flex_end;
         return own;
     }
 
     /// Step 11: what `item` of `line` is laid out in. Its height is definite in a row
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
-    /// was, and where it is of its width (cases 1 and 2).
+    /// was, and where it is of its width (cases 1 and 2); and where it is how long its lines are.
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
         self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
         self.offer.baseline = self.baselineAsked(item);
@@ -1632,7 +1827,7 @@ const Flex = struct {
         const main = item.main + item.frame(self.axes);
         if (self.axes.across) return .{ .width = main, .height = cross, .definite = true };
         const box = self.ctx.tree.get(item.box);
-        return .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 };
+        return .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 or self.goesDown(item) };
     }
 
     /// Steps 12, 13 and 14: `item`, laid out, has its place on `line`, where the one
@@ -1667,8 +1862,7 @@ const Flex = struct {
             .start => if (item.safe and space < 0) at_start else 0,
             .middle => if (item.safe and space < 0) at_start else space / 2,
             .end => if (item.safe and space < 0) at_start else space,
-            .first_baseline => line.first_baseline.? - item.baseline,
-            .last_baseline => space - (line.last_baseline.? - item.baseline),
+            .first_baseline, .last_baseline => if (item.by_first) line.first_baseline.? - item.baseline else space - (line.last_baseline.? - item.baseline),
         };
         const across_line = line.at + offset + margin[cross_start];
         const on_main = if (axes.main_far) self.main - from_start - main else from_start;
@@ -1718,7 +1912,29 @@ const Flex = struct {
     noinline fn finish(self: *Flex, level: *block.Midway) Allocator.Error!void {
         level.content_height = self.end;
         if (self.items.len != 0) level.flow.baseline = self.ownBaseline();
+        if (self.ctx.tree.get(self.index).style.has_rules) try self.keepLines();
         try self.standPositioned();
+    }
+
+    /// Where its lines are, for who draws something between them (gaps.zig).
+    fn keepLines(self: *const Flex) Allocator.Error!void {
+        const allocator = self.ctx.allocator;
+        const lines = try allocator.alloc(gaps_mod.Lines.One, self.lines.items.len);
+        errdefer allocator.free(lines);
+        for (lines, self.lines.items) |*to, *line| {
+            const from = if (self.axes.cross_far) self.cross - line.at - line.cross else line.at;
+            to.* = .{ .first = line.first, .count = line.count, .from = from, .to = from + line.cross };
+        }
+        const items = try allocator.alloc(Index, self.items.len);
+        errdefer allocator.free(items);
+        const beside = try allocator.alloc([2]f64, self.items.len);
+        errdefer allocator.free(beside);
+        for (items, self.items) |*to, *item| to.* = item.box;
+        for (lines) |*line| for (items[line.first..][0..line.count], beside[line.first..][0..line.count]) |item, *free| {
+            const box = self.ctx.tree.get(item);
+            free.* = .{ box.y - line.from, line.to - box.y - box.height };
+        };
+        try self.ctx.tree.keepFlexLines(allocator, self.index, .{ .axes = self.axes, .main = self.main, .lines = lines, .items = items, .beside = beside });
     }
 
     /// 8.5: the one that items of its first line share, else that of the first item
@@ -1743,7 +1959,7 @@ const Flex = struct {
         }
         const item = &self.items[line.first + if (first == (axes.main_far == axes.main_start_far)) 0 else line.count - 1];
         const box = self.ctx.tree.get(item.box);
-        return box.y + alongLine(box.style, box.baseline, box.height);
+        return box.y + alongLine(box.style, box.baseline, block.edgeBaseline(self.ctx.tree, self.index, box.height));
     }
 
     /// 4.1: "the static-position rectangle of an absolutely-positioned child" is the
@@ -1776,6 +1992,8 @@ const Flex = struct {
                 .last_baseline => edgeOf(.end, axes.cross_start_far),
                 else => edgeOf(item.place, axes.cross_far),
             };
+            const main_safe: ?box_tree.Static.Start = if (self.justification().safe) .{ .room = self.main, .edge = if (axes.main_start_far) .last else .first } else null;
+            const cross_safe: ?box_tree.Static.Start = if (item.safe) .{ .room = self.cross, .edge = if (axes.cross_start_far) .last else .first } else null;
             const x_edge = if (axes.across) main_edge else cross_edge;
             const y_edge = if (axes.across) cross_edge else main_edge;
             try block.recordStatic(self.ctx, child, .{
@@ -1784,6 +2002,7 @@ const Flex = struct {
                 .y = atEdge(y_edge, if (axes.across) self.cross else self.main),
                 .x_edge = x_edge,
                 .y_edge = y_edge,
+                .safe = if (axes.across) .{ main_safe, cross_safe } else .{ cross_safe, main_safe },
             });
         }
     }
@@ -1823,7 +2042,7 @@ pub const Shared = struct {
 /// at `own`, if it has one (`Box.baseline`). One that is written down has none that goes
 /// that way, but the edge that `none` is (CSS Align 3 9.1).
 pub fn alongLine(style: *const LayoutStyle, own: f64, none: f64) f64 {
-    return if (style.writing_mode != .horizontal_tb or std.math.isNan(own)) none else own;
+    return if (!turn_mod.liesAlike(style) or std.math.isNan(own)) none else own;
 }
 
 /// The edge of a box that a static position is of, for one that stands there.

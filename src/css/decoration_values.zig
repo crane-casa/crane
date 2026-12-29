@@ -42,6 +42,7 @@ pub const Keywords = struct {
         // specified value; all three omit it from the computed value.
         if (self.property == .text_emphasis_position and self.count == 2 and self.items[1] == .right)
             return init(self.property, &.{self.items[0]});
+        if (self.property == .grid_lanes_direction and self.count == 3) return init(self.property, &.{ self.items[0], .fill_reverse, .track_reverse });
         if (self.property != .text_emphasis_style) return self;
         // Decor4 §3.1: unspecified fill is filled; unspecified shape follows
         // typographic mode. Firefox+Safari choose circle horizontally (Q12).

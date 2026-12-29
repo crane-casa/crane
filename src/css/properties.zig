@@ -122,6 +122,8 @@ pub const Longhand = enum(u16) {
     grid_template_rows,
     grid_template_areas,
     fit_tolerance,
+    grid_lanes_direction,
+    grid_lanes_pack,
     accent_color,
     box_sizing,
     caret_animation,
@@ -316,6 +318,7 @@ pub const Longhand = enum(u16) {
     text_align,
     text_align_last,
     white_space_trim,
+    wrap_inside,
 
     // CSS Text Decoration3/4 (row124).
     text_decoration_line,
@@ -353,6 +356,7 @@ pub const Longhand = enum(u16) {
     column_count,
     column_width,
     column_height,
+    column_wrap,
     column_fill,
     column_span,
     column_rule_color,
@@ -415,6 +419,7 @@ pub const Longhand = enum(u16) {
     scroll_target_group,
     _webkit_box_orient,
     _webkit_box_align,
+    _webkit_box_direction,
     _webkit_box_flex,
     _webkit_box_ordinal_group,
     _webkit_box_pack,
@@ -850,6 +855,7 @@ pub const Grammar = enum {
     grid_areas,
     grid_flow,
     fit_tolerance,
+    lanes_direction,
     caret_color,
     auto_color,
     signed_length,
@@ -1001,6 +1007,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .text_align_last, .inherited = true, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .start, .end, .left, .right, .center, .justify, .match_parent } },
         // Text4 §4.2; independent longhand (WebKit cssWhiteSpaceTrimEnabled).
         .{ .longhand = .white_space_trim, .inherited = false, .initial = Value.kw(.none), .grammar = .text_value },
+        .{ .longhand = .wrap_inside, .inherited = false, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .avoid } },
         // Decor3/4; Q16 initializes emphasis position over right, computed over.
         .{ .longhand = .text_decoration_line, .inherited = false, .initial = Value.kw(.none), .grammar = .decoration_value },
         .{ .longhand = .text_decoration_style, .inherited = false, .initial = Value.kw(.solid), .grammar = .keywords, .keywords = &.{ .solid, .double, .dotted, .dashed, .wavy } },
@@ -1081,7 +1088,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .hyphenate_limit_lines, .inherited = true, .initial = Value.kw(.no_limit), .grammar = .text_value },
         // Text4 §7.6, WebKit's cssTextGroupAlignEnabled implementation.
         .{ .longhand = .text_group_align, .inherited = false, .initial = Value.kw(.none), .grammar = .keywords, .keywords = &.{ .none, .start, .end, .left, .right, .center } },
-        .{ .longhand = .text_autospace, .inherited = true, .initial = Value.kw(.normal), .grammar = .text_value },
+        .{ .longhand = .text_autospace, .inherited = true, .initial = Value.kw(.no_autospace), .grammar = .text_value },
         // Text4 §8.5: stable Chrome ships part; pinned WPT covers all seven.
         .{ .longhand = .text_spacing_trim, .inherited = true, .initial = Value.kw(.normal), .grammar = .keywords, .keywords = &.{ .space_all, .normal, .space_first, .trim_start, .trim_both, .trim_all, .auto } },
         .{ .longhand = .word_space_transform, .inherited = true, .initial = Value.kw(.none), .grammar = .text_value },
@@ -1123,6 +1130,7 @@ const infos: [Longhand.count]Info = blk: {
         // this is not what the web needs (whatwg/compat#87): in Chrome, Firefox and Safari each is a property of its own, with its own values
         // (docs/deviations.md).
         .{ .longhand = ._webkit_box_align, .inherited = false, .initial = Value.kw(.stretch), .grammar = .keywords, .keywords = &.{ .stretch, .start, .end, .center, .baseline } },
+        .{ .longhand = ._webkit_box_direction, .inherited = false, .initial = Value.kw(.normal), .grammar = .keywords, .keywords = &.{ .normal, .reverse } },
         .{ .longhand = ._webkit_box_flex, .inherited = false, .initial = .{ .number = 0 }, .grammar = .flex_factor },
         .{ .longhand = ._webkit_box_ordinal_group, .inherited = false, .initial = .{ .integer = 1 }, .grammar = .positive_integer },
         .{ .longhand = ._webkit_box_pack, .inherited = false, .initial = Value.kw(.start), .grammar = .keywords, .keywords = &.{ .start, .end, .center, .justify } },
@@ -1144,6 +1152,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .column_count, .inherited = false, .initial = Value.kw(.auto), .grammar = .column_count },
         .{ .longhand = .column_width, .inherited = false, .initial = Value.kw(.auto), .grammar = .column_size },
         .{ .longhand = .column_height, .inherited = false, .initial = Value.kw(.auto), .grammar = .column_size },
+        .{ .longhand = .column_wrap, .inherited = false, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .nowrap, .wrap } },
         .{ .longhand = .column_fill, .inherited = false, .initial = Value.kw(.balance), .grammar = .keywords, .keywords = &.{ .auto, .balance, .balance_all } },
         .{ .longhand = .column_span, .inherited = false, .initial = Value.kw(.none), .grammar = .keywords, .keywords = &.{ .none, .all } },
         // Gaps 1 §4 supersedes Multicol 1's column-rule-*: each is a list of
@@ -1224,6 +1233,8 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .grid_template_rows, .inherited = false, .initial = Value.kw(.none), .grammar = .grid_tracks },
         .{ .longhand = .grid_template_areas, .inherited = false, .initial = Value.kw(.none), .grammar = .grid_areas },
         .{ .longhand = .fit_tolerance, .inherited = false, .initial = Value.kw(.normal), .grammar = .fit_tolerance },
+        .{ .longhand = .grid_lanes_direction, .inherited = false, .initial = Value.kw(.normal), .grammar = .lanes_direction },
+        .{ .longhand = .grid_lanes_pack, .inherited = false, .initial = Value.kw(.normal), .grammar = .keywords, .keywords = &.{ .normal, .dense } },
         .{ .longhand = .accent_color, .inherited = true, .initial = Value.kw(.auto), .grammar = .auto_color },
         .{ .longhand = .box_sizing, .inherited = false, .initial = Value.kw(.content_box), .grammar = .keywords, .keywords = &.{ .content_box, .border_box } },
         .{ .longhand = .caret_animation, .inherited = true, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .manual } },
@@ -1813,7 +1824,7 @@ pub const Shorthand = enum(u8) {
             .flex => &.{ .flex_grow, .flex_shrink, .flex_basis },
             .line_clamp, ._webkit_line_clamp => &.{ .max_lines, .block_ellipsis, .@"continue" },
             .flex_flow => &.{ .flex_direction, .flex_wrap },
-            .columns => &.{ .column_width, .column_count, .column_height },
+            .columns => &.{ .column_width, .column_count, .column_height, .column_wrap },
             .block_step => &@import("rhythm_values.zig").longhands,
             .list_style => &@import("list_values.zig").longhands,
             .font_synthesis => &@import("font_synthesis_values.zig").longhands,
@@ -1926,6 +1937,7 @@ const legacy_aliases = .{
     .{ "-webkit-background-clip", Property{ .longhand = .background_clip } },
     .{ "-webkit-background-origin", Property{ .longhand = .background_origin } },
     .{ "-webkit-background-size", Property{ .longhand = .background_size } },
+    .{ "-webkit-box-decoration-break", Property{ .longhand = .box_decoration_break } },
     .{ "-webkit-box-shadow", Property{ .longhand = .box_shadow } },
     .{ "-webkit-box-sizing", Property{ .longhand = .box_sizing } },
     .{ "-webkit-mask", Property{ .shorthand = .mask } },
@@ -1934,6 +1946,8 @@ const legacy_aliases = .{
     .{ "-webkit-mask-image", Property{ .longhand = .mask_image } },
     .{ "-webkit-mask-origin", Property{ .longhand = .mask_origin } },
     .{ "-webkit-mask-position", Property{ .longhand = .mask_position } },
+    // (Of no text, and in Chrome 160, Firefox 162 and Safari 27.3.)
+    .{ "-webkit-clip-path", Property{ .longhand = .clip_path } },
     .{ "-webkit-mask-repeat", Property{ .longhand = .mask_repeat } },
     .{ "-webkit-mask-size", Property{ .longhand = .mask_size } },
     .{ "-webkit-mask-box-image", Property{ .shorthand = .mask_border } },
@@ -1943,6 +1957,9 @@ const legacy_aliases = .{
     .{ "-webkit-mask-box-image-source", Property{ .longhand = .mask_border_source } },
     .{ "-webkit-mask-box-image-width", Property{ .longhand = .mask_border_width } },
     .{ "-webkit-text-size-adjust", Property{ .longhand = .text_size_adjust } },
+    // The name of `print-color-adjust` before CSS Color Adjustment had one: most style sheets for paper that want their colours say this, and many say nothing else. Chrome 160 and Safari 27.3 have
+    // it, Firefox 162 does not.
+    .{ "-webkit-print-color-adjust", Property{ .longhand = .print_color_adjust } },
 };
 
 /// Names exposed by CSSStyleProperties as attributes, but not as separate
@@ -2050,6 +2067,7 @@ test "a legacy name alias is the property it names" {
     try std.testing.expectEqual(Property{ .longhand = .appearance }, lookup("-webkit-appearance").?);
     try std.testing.expectEqual(Property{ .longhand = .appearance }, lookup("-WEBKIT-APPEARANCE").?);
     try std.testing.expectEqual(Property{ .longhand = .filter }, lookup("-webkit-filter").?);
+    try std.testing.expectEqual(Property{ .longhand = .clip_path }, lookup("-webkit-clip-path").?);
     try std.testing.expectEqual(Property{ .shorthand = .transition }, lookup("-WEBKIT-TRANSITION").?);
     try std.testing.expectEqual(@as(?Property, null), lookup("-webkit-not-a-property"));
 }
@@ -2119,6 +2137,8 @@ pub const ParseOptions = struct {
     random_scope: ?*const @import("random_values.zig").ParseScope = null,
     /// SVG2 §4.2 presentation-attribute number-to-length parsing context.
     svg_presentation: bool = false,
+    /// The document of a presentation attribute is in quirks mode. The attribute's own text is not read so (`quirks`), but what `var()` puts into it is (pending_values.zig).
+    quirks_in_references: bool = false,
     /// Q138: background math belongs to typed grammars; retained opaque
     /// image leaves keep the pre-existing rejection for those properties.
     reject_opaque_image_math: bool = false,
@@ -2675,6 +2695,7 @@ pub fn parseLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Alloca
             if (takeKeyword(stream, &.{ .normal, .infinite })) |k| return Value.kw(k);
             return lengthPercentage(options, stream, .{ .negative = false, .quirky = false });
         },
+        .lanes_direction => return lanesDirection(stream),
         .caret_color => return @import("ui_values.zig").consumeCaretColor(options, stream),
         .auto_color => return @import("ui_values.zig").consumeAutoColor(options, stream),
         .signed_length => return lengthPercentage(options, stream, .{ .negative = true, .percent = false, .quirky = false }),
@@ -3363,6 +3384,7 @@ fn displayValue(stream: *Stream) ?Value {
         .{ "inline-table", Display{ .inner = .table } },
         .{ "inline-flex", Display{ .inner = .flex } },
         .{ "inline-grid", Display{ .inner = .grid } },
+        .{ "inline-grid-lanes", Display{ .inner = .grid, .lanes = true } },
         .{ "table-row-group", Display{ .box = .internal, .internal = .table_row_group } },
         .{ "table-header-group", Display{ .box = .internal, .internal = .table_header_group } },
         .{ "table-footer-group", Display{ .box = .internal, .internal = .table_footer_group } },
@@ -3384,6 +3406,7 @@ fn displayValue(stream: *Stream) ?Value {
     var outer: ?Display.Outer = null;
     var inner: ?Display.Inner = null;
     var list_item = false;
+    var lanes = false;
     var count: usize = 0;
     while (count < 3) : (count += 1) {
         const word = identKeywordText(stream.peek()) orelse break;
@@ -3392,6 +3415,7 @@ fn displayValue(stream: *Stream) ?Value {
             outer = if (std.mem.eql(u8, s, "block")) .block else if (std.mem.eql(u8, s, "inline")) .inline_ else .run_in;
         } else if (inner == null and innerKeyword(s) != null) {
             inner = innerKeyword(s);
+            lanes = std.mem.eql(u8, s, "grid-lanes");
         } else if (!list_item and std.mem.eql(u8, s, "list-item")) {
             list_item = true;
         } else break;
@@ -3410,7 +3434,20 @@ fn displayValue(stream: *Stream) ?Value {
     // ruby, which defaults to inline."
     const i = inner orelse .flow;
     const o = outer orelse (if (i == .ruby or i == .math) Display.Outer.inline_ else .block);
-    return .{ .display = .{ .outer = o, .inner = i } };
+    return .{ .display = .{ .outer = o, .inner = i, .lanes = lanes } };
+}
+
+/// Grid 3 2.3, as Chrome 160 has it: `normal | [ row | column ] [ fill-reverse || track-reverse ]?`.
+fn lanesDirection(stream: *Stream) ?Value {
+    if (takeKeyword(stream, &.{.normal})) |k| return Value.kw(k);
+    var words: [3]values.Keyword = undefined;
+    words[0] = takeKeyword(stream, &.{ .row, .column }) orelse return null;
+    var count: usize = 1;
+    while (takeKeyword(stream, &.{ .fill_reverse, .track_reverse })) |k| : (count += 1) {
+        if (count == 3 or count == 2 and words[1] == k) return null;
+        words[count] = k;
+    }
+    return if (count == 1) Value.kw(words[0]) else @import("decoration_values.zig").Keywords.init(.grid_lanes_direction, words[0..count]).value();
 }
 
 /// `none | [capitalize | uppercase | lowercase] || full-width ||
@@ -3451,7 +3488,7 @@ fn innerKeyword(s: []const u8) ?Display.Inner {
     const map = std.StaticStringMap(Display.Inner).initComptime(.{
         .{ "flow", .flow }, .{ "flow-root", .flow_root }, .{ "table", .table },
         .{ "flex", .flex }, .{ "grid", .grid },           .{ "ruby", .ruby },
-        .{ "math", .math },
+        .{ "math", .math }, .{ "grid-lanes", .grid },
     });
     return map.get(s);
 }
@@ -4694,7 +4731,7 @@ test "wordOf: a value's own word is what it is serialized to" {
         if (!try Check.of(&out, l, .{ .value = .kw(k) })) try std.testing.expect(k == .center);
     };
     for (std.enums.values(values.CssWide)) |k| try std.testing.expect(try Check.of(&out, .color, .{ .css_wide = k }));
-    for ([_][]const u8{ "none", "contents", "block", "inline", "run-in", "flow-root", "inline-block", "table", "inline-table", "flex", "inline-flex", "grid", "inline-grid", "ruby", "block ruby", "math", "block math", "run-in flow-root", "run-in table", "run-in flex", "run-in grid", "run-in ruby", "run-in math", "list-item", "inline list-item", "run-in list-item", "flow-root list-item", "inline flow-root list-item", "run-in flow-root list-item", "table-cell", "table-row-group", "ruby-text", "-webkit-box", "-webkit-inline-box" }) |text| {
+    for ([_][]const u8{ "none", "contents", "block", "inline", "run-in", "flow-root", "inline-block", "table", "inline-table", "flex", "inline-flex", "grid", "inline-grid", "grid-lanes", "inline-grid-lanes", "run-in grid-lanes", "ruby", "block ruby", "math", "block math", "run-in flow-root", "run-in table", "run-in flex", "run-in grid", "run-in ruby", "run-in math", "list-item", "inline list-item", "run-in list-item", "flow-root list-item", "inline flow-root list-item", "run-in flow-root list-item", "table-cell", "table-row-group", "ruby-text", "-webkit-box", "-webkit-inline-box" }) |text| {
         const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, .display, text)) orelse return error.NotADisplay;
         defer value.release();
         try std.testing.expect(try Check.of(&out, .display, value));

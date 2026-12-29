@@ -42,6 +42,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const sfnt = @import("kit_sfnt");
+const font_files = @import("kit_font_files");
 
 // ---------------------------------------------------------------------------
 // CoreFoundation and CoreText (CTFont.h, CTFontDescriptor.h,
@@ -95,6 +96,14 @@ extern "c" fn CTFontCopyFamilyName(font: CFTypeRef) CFTypeRef;
 extern "c" fn CTFontDescriptorCreateWithAttributes(attributes: CFTypeRef) CFTypeRef;
 extern "c" fn CTFontDescriptorCreateWithNameAndSize(name: CFTypeRef, size: f64) CFTypeRef;
 extern "c" fn CTFontDescriptorCreateMatchingFontDescriptors(descriptor: CFTypeRef, mandatory: ?CFTypeRef) ?CFTypeRef;
+extern "c" fn CTFontCopyDefaultCascadeListForLanguages(font: CFTypeRef, languages: ?CFTypeRef) ?CFTypeRef;
+extern "c" fn CTFontCreateForString(font: CFTypeRef, string: CFTypeRef, range: CFRange) ?CFTypeRef;
+extern "c" fn CTFontCopyAttribute(font: CFTypeRef, attribute: CFTypeRef) ?CFTypeRef;
+extern "c" fn CTFontDescriptorCopyAttribute(descriptor: CFTypeRef, attribute: CFTypeRef) ?CFTypeRef;
+extern "c" fn CFURLGetFileSystemRepresentation(url: CFTypeRef, resolve: u8, buffer: [*]u8, max: CFIndex) u8;
+extern "c" fn CFArrayCreate(allocator: ?CFTypeRef, values: [*]const CFTypeRef, count: CFIndex, callbacks: *const anyopaque) ?CFTypeRef;
+extern "c" const kCFTypeArrayCallBacks: u8;
+extern "c" const kCTFontURLAttribute: CFTypeRef;
 extern "c" const kCTFontFamilyNameAttribute: CFTypeRef;
 extern "c" const kCTFontNameAttribute: CFTypeRef;
 extern "c" const kCTFontFamilyNameKey: CFTypeRef;
@@ -195,6 +204,8 @@ fn metricsOf(font: CFTypeRef, presence: Presence) error{NoNumber}!platform.FontM
 // Web fonts
 // ---------------------------------------------------------------------------
 
+pub const openTypeFont = sfnt.openTypeFont;
+
 pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscript_name: platform.Str, limits: platform.FontLimits) platform.FontError!platform.DecodedFont {
     const decoded = try sfnt.decode(allocator, bytes.slice(), postscript_name.slice(), limits, .{ .standalone = true });
     var font = decoded.font;
@@ -217,6 +228,8 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscrip
         // kit/sfnt reports a vertical advance only from vhea/vmtx.
         .vertical = own.zero_vertical_advance.present or own.ideographic_vertical_advance.present or hasTable(ct_font, "vhea"),
     }) catch own;
+    // (CoreText says nothing of the other baselines, which the font may.)
+    inline for (.{ "hanging_baseline", "ideographic_baseline", "ideographic_over_baseline", "ideographic_ink_over", "ideographic_ink_under", "mathematical_baseline", "alphabetic_baseline", "has_colours" }) |name| @field(font.metrics, name) = @field(own, name);
     return font;
 }
 
@@ -401,4 +414,132 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
         .stretch = traits.stretch,
         .strings = .from(strings),
     };
+}
+
+// ---------------------------------------------------------------------------
+// The installed font fallback (GitHub #2048)
+// ---------------------------------------------------------------------------
+//
+// CoreText says which fonts come after which for a language (CTFontCopyDefaultCascadeListForLanguages), and which one it would take for a character that none of those has (CTFontCreateForString, which
+// Chrome 160 and Safari 27 take their answers from too). A font of its own that nobody else can read is passed over: PingFang's outlines are in `hvgl`, a table of Apple's, since macOS 15, and the
+// emoji are pictures; what comes after them in the list is taken, and at last whatever is in the directories.
+
+// page-allocator: of an arena that grows by whole pages: the names and the first tables of the machine's fonts, once in a process
+const pages = std.heap.page_allocator;
+
+// process-wide: the fonts of the machine, which are the same for every Browser and thread, and stay mapped for as long as the process (kit/font_files); behind its own lock
+var library: font_files.Library = .init(pages);
+
+// process-wide: CoreText's order for each kind of a text (`Order`), asked once; under `library`'s lock
+var orders: [Order.count]?[]const *const font_files.Face = @splat(null);
+
+// process-wide: `PlatformOptions.without_font_fallback`, written once at the process's start, before any Browser
+var without_fallback = false;
+
+pub fn setFallback(on: bool) void {
+    without_fallback = !on;
+}
+
+pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+    if (without_fallback) return false;
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const home: []const u8 = if (std.c.getenv("HOME")) |home| std.mem.span(home) else "/var/empty";
+    const own = std.fmt.bufPrint(&buffer, "{s}/Library/Fonts", .{home}) catch return false;
+    const face = (library.find(request, &.{ .directories = &.{ "/System/Library/Fonts", "/Library/Fonts", own }, .first = byCoreText }) catch return false) orelse return false;
+    out.* = face.answer(request.character);
+    return true;
+}
+
+/// What the list goes by.
+const Order = struct {
+    is_bold: bool,
+    has_serifs: bool,
+    country: font_files.Country,
+
+    const countries = std.enums.values(font_files.Country).len;
+    const count = 4 * countries;
+
+    fn number(self: Order) usize {
+        return @as(usize, @backingInt(self.country)) * 4 + @as(usize, @intFromBool(self.is_bold)) * 2 + @intFromBool(self.has_serifs);
+    }
+
+    /// The font that has the letters which the character stands among.
+    fn font(self: Order) ?CFTypeRef {
+        const name = cfString(if (self.has_serifs) (if (self.is_bold) "Times-Bold" else "Times-Roman") else if (self.is_bold) "Helvetica-Bold" else "Helvetica") orelse return null;
+        defer CFRelease(name);
+        const descriptor = CTFontDescriptorCreateWithNameAndSize(name, 16);
+        defer CFRelease(descriptor);
+        return CTFontCreateWithFontDescriptor(descriptor, 16, null);
+    }
+
+    fn language(self: Order) ?[]const u8 {
+        return switch (self.country) {
+            .none => null,
+            .japan => "ja",
+            .china => "zh-Hans",
+            .korea => "ko",
+            .taiwan => "zh-Hant",
+        };
+    }
+
+    /// The fonts of the list that can be drawn, the first one first.
+    fn list(self: Order) std.mem.Allocator.Error![]const *const font_files.Face {
+        const own = &orders[self.number()];
+        if (own.*) |known| return known;
+        const base = self.font() orelse return &.{};
+        defer CFRelease(base);
+        const languages = if (self.language()) |name| languages: {
+            const text = cfString(name) orelse return error.OutOfMemory;
+            defer CFRelease(text);
+            break :languages CFArrayCreate(null, &.{text}, 1, &kCFTypeArrayCallBacks) orelse return error.OutOfMemory;
+        } else null;
+        defer if (languages) |some| CFRelease(some);
+        const all = CTFontCopyDefaultCascadeListForLanguages(base, languages) orelse return &.{};
+        defer CFRelease(all);
+        const arena = library.arena.allocator();
+        var out: std.ArrayList(*const font_files.Face) = .empty;
+        var i: CFIndex = 0;
+        while (i < CFArrayGetCount(all)) : (i += 1) {
+            const descriptor = CFArrayGetValueAtIndex(all, i);
+            const url = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) orelse continue;
+            defer CFRelease(url);
+            const name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) orelse continue;
+            defer CFRelease(name);
+            if (try faceAt(url, name)) |face| try out.append(arena, face);
+        }
+        own.* = out.items;
+        return out.items;
+    }
+};
+
+/// The font of the file at `url` whose PostScript name is `name`; null where nobody but the system can draw it.
+fn faceAt(url: CFTypeRef, name: CFTypeRef) std.mem.Allocator.Error!?*const font_files.Face {
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    if (CFURLGetFileSystemRepresentation(url, 1, &path, path.len) == 0) return null;
+    const faces = try library.opened(std.mem.sliceTo(&path, 0));
+    if (faces.len <= 1) return if (faces.len == 1) &faces[0] else null;
+    var room: [256]u8 = undefined;
+    var few: std.heap.FixedBufferAllocator = .init(&room);
+    const wanted = utf8(few.allocator(), name) catch return null;
+    for (faces) |*face| if (font_files.isNamed(face, wanted)) return face;
+    return null;
+}
+
+/// `Library.Source.first`: under its lock.
+fn byCoreText(_: *font_files.Library, asked: *const font_files.Asked) std.mem.Allocator.Error!?*const font_files.Face {
+    const order: Order = .{ .is_bold = asked.is_bold, .has_serifs = asked.has_serifs, .country = asked.written };
+    for (try order.list()) |face| if (face.facts.has_colours == asked.in_colours and face.has(asked.character)) return face;
+    const base = order.font() orelse return null;
+    defer CFRelease(base);
+    var bytes: [4]u8 = undefined;
+    const string = cfString(bytes[0 .. std.unicode.utf8Encode(asked.character, &bytes) catch return null]) orelse return null;
+    defer CFRelease(string);
+    const font = CTFontCreateForString(base, string, .{ .location = 0, .length = CFStringGetLength(string) }) orelse return null;
+    defer CFRelease(font);
+    const url = CTFontCopyAttribute(font, kCTFontURLAttribute) orelse return null;
+    defer CFRelease(url);
+    const name = CTFontCopyAttribute(font, kCTFontNameAttribute) orelse return null;
+    defer CFRelease(name);
+    const face = (try faceAt(url, name)) orelse return null;
+    return if (face.has(asked.character) and (face.facts.has_colours or !asked.in_colours)) face else null;
 }

@@ -87,7 +87,7 @@ function change(root, lists) {
     case 6: one.classList.toggle(['n', 'k', 'c', 'i1', 'r0'][random(5)]); return;
   }
 }
-const itemsFirst = (name) => name == 'list-item';
+const itemsFirst = (name) => true;
 // What is wrong on the page: the first text that is not as wide as the model's.
 function wrong(root, unit, ancestorFirst) {
   const got = measured(root, unit), want = counted(root, ancestorFirst);

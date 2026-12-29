@@ -124,7 +124,7 @@ const Place = struct {
 
     /// "`element`'s flat tree parent".
     fn around(self: Place) ?Place {
-        if (self.pseudo != .none) return .{ .element = self.element };
+        if (self.pseudo != .none) return .{ .element = self.element, .pseudo = self.pseudo.itemOf() orelse .none };
         return .{ .element = style_engine.flatTreeParentElement(self.element) orelse return null };
     }
 
@@ -143,8 +143,12 @@ const Place = struct {
             .none => 0,
             .marker => 1,
             .before => 2,
-            .after => 3,
-            .backdrop => 4,
+            .before_marker => 3,
+            .first_letter => 4,
+            .details_content => 5,
+            .after => 6,
+            .after_marker => 7,
+            .backdrop => 8,
         };
     }
 };

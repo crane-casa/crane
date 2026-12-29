@@ -59,6 +59,11 @@ pub const Data = struct {
         return if (self.descriptors[@backingInt(descriptor)]) |parsed| parsed.text else "";
     }
 
+    /// What `descriptor` says, value by value; empty where the rule has none.
+    pub fn valuesOf(self: *const Data, descriptor: Descriptor) []const Value {
+        return if (self.descriptors[@backingInt(descriptor)]) |parsed| parsed.components else &.{};
+    }
+
     pub fn cssText(self: *const Data, allocator: Allocator) Allocator.Error![]u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);

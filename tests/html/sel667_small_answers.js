@@ -151,3 +151,31 @@ globalThis.smallTaints = () => {
   row('to a tainted number that is the same', `${number} i { --smallW: 42; transition: --smallW 100s steps(1, start); background-image: if(style(--smallW: 42): ${url}; else: none) } @starting-style { i { --smallW: 0 } } .go { --smallW: attr(data-n type(<number>)) }`, (i, running) => { const before = getComputedStyle(i).backgroundImage !== 'none'; i.className = 'go'; return `an image before ${before}, ${running ? 'in a transition' : 'no transition'}`; });
   return said.join('\n');
 };
+// How many letters the last one of `x <c> x` stands behind, where `c` has no width: both spaces are there (CSS Text 3 4.1.1).
+globalThis.smallSpaces = () => ['\u200b', '\u00ad', '\u200d', '\u2060', '\ufeff'].map((c) => {
+  const at = smallAt(`<span style="font: 20px/1 monospace; white-space: normal">x ${c} x</span>`), span = at.firstChild, text = span.firstChild, r = document.createRange();
+  r.setStart(text, 0); r.setEnd(text, 1); const wide = r.getBoundingClientRect().width;
+  r.setStart(text, text.length - 1); r.setEnd(text, text.length);
+  const said = Math.round((r.getBoundingClientRect().x - span.getBoundingClientRect().x) / wide * 10) / 10; at.remove(); return said;
+}).join();
+// Where the lines of a text end that has an eighth of an em between its ideographs and its letters: that is not there where a line ends between the two (`text-autospace`, CSS Text 4 8.4).
+globalThis.autospaced = () => ['82px|<span>国国国国X国</span>', '82px|<span>XXXX国X</span>', '82px|国<span>国X国</span>', 'min-content|<span>国X</span>', 'max-content|<span>国X</span>', 'max-content|<span>国<b style="font-size: 40px">X</b></span>', 'max-content|<span><b style="font-size: 40px">X</b>国</span>', 'max-content|<span>国<b style="text-autospace: no-autospace">X</b></span>'].map((row) => {
+  const [width, html] = row.split('|'), at = document.body.appendChild(document.createElement('div')); at.style.cssText = `position: absolute; left: 0; top: 0; width: ${width}; font: 20px/1 Ahem; text-autospace: normal`; at.innerHTML = html;
+  const said = [...at.querySelector('span').getClientRects()].map((r) => [r.x, r.y, r.width].map((v) => Math.round(v * 10) / 10).join()).join('+'); at.remove(); return said;
+}).join(' | ');
+// The tracks of a grid whose lines go down, and of a subgrid of one whose lines do not.
+globalThis.turnedTracks = () => {
+  const at = smallAt(`<div style="display: grid; writing-mode: vertical-rl; width: 90px; height: 120px; grid-template-columns: 1fr 20px; grid-template-rows: 30px 1fr"></div>
+    <div style="display: inline-grid; grid-auto-columns: 20px"><div style="display: grid; grid-column: 2 / span 4; writing-mode: vertical-lr; grid-template-rows: subgrid [a] repeat(auto-fill, [x]) [b]"><i style="grid-row: 1; height: 10px"></i></div></div>`);
+  const out = [at.firstChild, at.lastChild.firstChild].map((e) => { const s = getComputedStyle(e); return `${s.gridTemplateColumns} / ${s.gridTemplateRows}`; }).join(' | ');
+  at.remove();
+  return out;
+};
+// Where it takes a scroller to a box whose scroll margin is its parent's, which says it in its own `style` attribute.
+globalThis.smallInherited = () => {
+  const at = smallAt('<div style="width: 100px; height: 100px; overflow: hidden; scroll-margin-top: 20px"><div style="height: 200px"></div><p style="margin: 0; height: 10px; scroll-margin-top: inherit"></p><div style="height: 200px"></div></div>');
+  at.firstChild.children[1].scrollIntoView();
+  const said = at.firstChild.scrollTop;
+  at.remove();
+  return String(said);
+};
