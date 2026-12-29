@@ -168,6 +168,11 @@ pub const Options = struct {
     /// How many bytes that a client did not ask for may wait for it (outbound.zig):
     /// as many as Chrome keeps for a connection.
     unread_limit: usize = 256 * 1024 * 1024,
+    /// How long a tab that closes has for it: until its script is asked to stop, and then until its
+    /// process is ended. Chrome waits as long for a page's unload listeners
+    /// (content/browser/web_contents/web_contents_impl.cc kUnloadTimeout), and as long where a whole
+    /// context is disposed of (160: answered after 0.51 s, with a page that loops).
+    close_wait_ms: i64 = 500,
 
     pub const Pipe = struct {
         read_fd: i32 = 3,
@@ -294,6 +299,8 @@ pub const Server = struct {
     /// granted, and which a line of the log has named (domains/permissions.zig
     /// `sayUnused`).
     unused_permissions_told: std.EnumSet(protocol.Browser.PermissionType) = .empty,
+    /// What ends once its pages have closed (`sayFarewell`).
+    farewells: std.ArrayList(Farewell) = .empty,
     /// The answers to Target.disposeBrowserContext that wait for the end.
     disposals: std.ArrayList(Disposal) = .empty,
     /// Security.setIgnoreCertificateErrors' last value on the browser
@@ -544,6 +551,8 @@ pub const Server = struct {
         _ = self.letGoOfStopped();
         self.stopped.deinit(self.allocator);
         self.abort_watches.deinit(self.allocator);
+        for (self.farewells.items) |f| if (f.asked) |asked| asked.reply.drop();
+        self.farewells.deinit(self.allocator);
         for (self.disposals.items) |d| d.reply.drop();
         self.disposals.deinit(self.allocator);
         self.connections.deinit(self.allocator);
@@ -788,6 +797,7 @@ pub const Server = struct {
             for (tasks.items) |task| task.run(task.data);
             self.checkPageWatches();
             self.checkAbortWatches();
+            self.checkFarewells();
             self.checkDisposals(null);
         }
     }
@@ -817,11 +827,6 @@ pub const Server = struct {
     /// ends its process and the tab goes there in another (GitHub #691): as long again. Only
     /// a script that V8 cannot stop comes to that, or one that stands in a call of the system's.
     pub const end_after_ms: i64 = 1000;
-
-    /// How long a tab that closes has for it: until its script is asked to stop, and then until its
-    /// process is ended. Chrome waits as long for a page's unload listeners
-    /// (content/browser/web_contents/web_contents_impl.cc kUnloadTimeout).
-    pub const close_wait_ms: i64 = 500;
 
     /// Devtools thread: a navigation of `target`'s tab (`startsNavigation`) is on its way. A marker goes ahead of it to the Browser's thread; if the marker has
     /// not run by `navigate_hang_ms`, the thread is held, and the tab's
@@ -864,7 +869,7 @@ pub const Server = struct {
         reply.ok(.{});
         const marker = NavigateMarker.create(self.allocator) catch return;
         const side = target.context.side;
-        var watch: PageWatch = .{ .kind = .page_close, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + close_wait_ms, .marker = marker };
+        var watch: PageWatch = .{ .kind = .page_close, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + self.options.close_wait_ms, .marker = marker };
         if (side.remote) |remote| {
             marker.release();
             watch.number = remote.newMarker(&marker.started) catch return marker.release();
@@ -873,17 +878,42 @@ pub const Server = struct {
         self.addWatch(watch);
     }
 
-    /// Target.closeTarget has asked for all that lets the tab close (browser_target.closeTarget): where
-    /// that is not enough, its process is ended.
-    pub fn watchClosing(self: *Server, context: *targets.Context, tab: host_bridge.TabId) void {
-        if (context.side.remote == null) return;
-        self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = platform.monotonicMillis() + self.patience(context, tab, close_wait_ms), .asked = true });
+    /// `tab` was told to close and has been asked to stop the script that it runs (browser_target.closePage), or closes, whoever has closed it,
+    /// and its page's `pagehide` comes now. The page has `Options.close_wait_ms` for its `visibilitychange`, `pagehide` and `unload`; then its process
+    /// is ended, or, where it has none, the handler that runs is stopped, and each that comes behind it sooner, for as long as the tab is
+    /// there (GitHub #691, #1264, #1549).
+    /// `begun`: the page has said that it ends.
+    pub fn watchClosing(self: *Server, context: *targets.Context, tab: host_bridge.TabId, begun: bool) void {
+        const deadline = platform.monotonicMillis() + self.patience(context, tab, self.options.close_wait_ms);
+        var watched = false;
+        var i: usize = 0;
+        while (i < self.page_watches.items.len) {
+            const w = &self.page_watches.items[i];
+            i += 1;
+            if (w.context != context or w.tab != tab or w.ended) continue;
+            switch (w.kind) {
+                .navigation => {},
+                // It has been asked, and may go.
+                .page_close => {
+                    i -= 1;
+                    self.dropWatch(i);
+                },
+                .closing => {
+                    w.deadline_ms = deadline;
+                    w.begun = w.begun or begun;
+                    w.left = 100;
+                    watched = true;
+                },
+            }
+        }
+        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .asked = true, .begun = begun });
     }
 
     /// How long the process of `tab`'s page has once its script was asked to stop: `alone_ms`. Where other tabs would go with
     /// it - as many processes run as may, or a page opened them - its script has besides what an abort may take: one that hangs
-    /// in a microtask is stopped later than another.
+    /// in a microtask is stopped later than another. A page without a process of its own takes none with it.
     fn patience(self: *Server, context: *targets.Context, tab: host_bridge.TabId, alone_ms: i64) i64 {
+        if (context.side.remote == null) return alone_ms;
         for (self.target_list.items) |t| if (t.type == .page and t.context == context and t.tab != tab) return alone_ms + host_bridge.abort_takes_ms;
         return alone_ms;
     }
@@ -973,6 +1003,7 @@ pub const Server = struct {
     /// (null: none).
     fn nextWatchWaitNs(self: *Server) ?u64 {
         var nearest: i64 = std.math.maxInt(i64);
+        for (self.farewells.items) |f| nearest = @min(nearest, f.deadline_ms);
         for (self.disposals.items) |d| nearest = @min(nearest, d.deadline_ms);
         for (self.page_watches.items) |w| if (!w.ended) {
             nearest = @min(nearest, w.deadline_ms);
@@ -1011,17 +1042,26 @@ pub const Server = struct {
             }
             // Its user has been asked whether the page may go, and answers when they do.
             if (w.kind == .page_close and target.?.dialog != null) {
-                w.deadline_ms = now + close_wait_ms;
+                w.deadline_ms = now + self.options.close_wait_ms;
                 i += 1;
                 continue;
             }
             if (!w.asked) {
                 w.asked = true;
-                w.deadline_ms = now + self.patience(w.context, w.tab, if (w.kind == .navigation) end_after_ms else close_wait_ms);
+                w.deadline_ms = now + self.patience(w.context, w.tab, if (w.kind == .navigation) end_after_ms else self.options.close_wait_ms);
                 self.abortScript(w.context, w.tab);
                 self.watchAbort(w.context, w.tab);
                 // No thread can be ended from outside.
                 if (w.context.side.remote == null) self.dropWatch(i) else i += 1;
+                continue;
+            }
+            // (Of one that closes, for a page without a process: again and again.)
+            if (w.context.side.remote == null) {
+                if (w.begun) host_bridge.abortTabEnd(w.context.side.host, w.tab) else self.abortScript(w.context, w.tab);
+                self.watchAbort(w.context, w.tab);
+                w.deadline_ms = now + abort_renew_ms;
+                w.left -= 1;
+                if (w.left == 0) self.dropWatch(i) else i += 1;
                 continue;
             }
             w.ended = true;
@@ -1089,6 +1129,7 @@ pub const Server = struct {
         side.worker_door = door.retain();
         context.* = .{ .id = id, .host = host, .side = side, .owned = owned, .door = door, .primary = first };
         try self.contexts.append(self.allocator, context);
+        self.updateDiscovered();
         // The sessions already waiting for new workers hold this Browser's.
         self.updateWorkerHolds();
         switch (install) {
@@ -1292,7 +1333,7 @@ pub const Server = struct {
     /// renderer, which keeps the context's own state (targets.Context).
     pub fn findContext(self: *Server, id: ?[]const u8) ?*targets.Context {
         const wanted = id orelse return self.default_context;
-        for (self.contexts.items) |c| if (!c.disposed and c.primary == null and c.id.eql(wanted)) return c;
+        for (self.contexts.items) |c| if (!c.disposed and !c.leaves and c.primary == null and c.id.eql(wanted)) return c;
         return null;
     }
 
@@ -1389,6 +1430,8 @@ pub const Server = struct {
         if (context.workers != 0) return;
         if (context.group().profile == null) return;
         if (self.stopping.load(.acquire) or self.ending_pages.load(.acquire)) return;
+        // It ends with the browser, or with its context, in a moment.
+        if (self.leavesWith(context) != null) return;
         for (self.target_list.items) |t| if (t.context == context) return;
         for (self.cancelled_tabs.items) |c| if (c.context == context) return;
         // A download goes on when its tab has closed; its end asks again.
@@ -1450,6 +1493,98 @@ pub const Server = struct {
     fn contextOfDoor(self: *Server, door: *worker_relay.WorkerDoor) ?*targets.Context {
         for (self.contexts.items) |c| if (c.door == door) return c;
         return null;
+    }
+
+    /// The end of the browser, or of a context, that waits for its pages'.
+    const Farewell = struct {
+        /// The context's first renderer; null: the browser.
+        first: ?*targets.Context,
+        deadline_ms: i64,
+        asked: ?Asked,
+
+        /// Target.disposeBrowserContext, to be answered.
+        const Asked = struct {
+            reply: dispatch.Reply(protocol.Target.disposeBrowserContext),
+            /// The session that asked, where it goes with the context: it has its answer before that.
+            of: ?*targets.Session = null,
+        };
+    };
+
+    /// Devtools thread: every page of the context whose first renderer is `first` closes - of every context, where it is null - and then
+    /// the context is disposed of, or the embedder asked to end (Browser.close, the pipe's end). So each page has its `pagehide`, what it
+    /// sends in it goes out, and each client hears of its end (GitHub #1549; Chrome closes the windows of both). `asked` is answered
+    /// when the context has ended. No page holds that up for longer than `Options.close_wait_ms`.
+    pub fn sayFarewell(self: *Server, first: ?*targets.Context, asked: ?Farewell.Asked) void {
+        if (if (first) |context| context.leaves or context.disposed else self.leavesWith(null) != null) return if (asked) |a| a.reply.ok(.{});
+        if (first) |context| context.leaves = true;
+        const farewell: Farewell = .{ .first = first, .deadline_ms = platform.monotonicMillis() + self.options.close_wait_ms, .asked = asked };
+        self.farewells.append(self.allocator, farewell) catch return self.endFarewell(farewell);
+        // Those that are gone at once - a crashed page, one that is not made yet - and the browser with no page: at this task's end
+        // (`devtoolsMain`).
+        self.closePagesOf(first);
+    }
+
+    /// `session` ends: what it has asked of a context that it goes with is answered.
+    fn answerAsker(self: *Server, session: *const targets.Session) void {
+        for (self.farewells.items) |*f| if (f.asked) |asked| if (asked.of == session) {
+            f.asked = null;
+            asked.reply.ok(.{});
+        };
+    }
+
+    /// The farewell that `context` ends with, or, for null, the browser's.
+    fn leavesWith(self: *Server, context: ?*targets.Context) ?*const Farewell {
+        for (self.farewells.items) |*f| if (f.first == null or (context != null and context.?.group() == f.first)) return f;
+        return null;
+    }
+
+    /// Whether `target` is a page that goes with `first` (`Farewell.first`).
+    fn isPageOf(target: *const targets.Target, first: ?*targets.Context) bool {
+        return target.type == .page and (first == null or target.context.group() == first);
+    }
+
+    /// Each page that goes with `first`, and that has not been told to close, is.
+    fn closePagesOf(self: *Server, first: ?*targets.Context) void {
+        // Found afresh after each: one may go at once, with its partner.
+        while (for (self.target_list.items) |target| {
+            if (isPageOf(target, first) and !target.leaves) break target;
+        } else null) |target| {
+            target.leaves = true;
+            browser_target.closePage(self, target);
+        }
+    }
+
+    /// The farewells whose pages have closed, or that have waited long enough, are over; a page that somebody has opened meanwhile closes.
+    fn checkFarewells(self: *Server) void {
+        var i: usize = 0;
+        while (i < self.farewells.items.len) {
+            const farewell = self.farewells.items[i];
+            self.closePagesOf(farewell.first);
+            const waits = for (self.target_list.items) |target| {
+                if (isPageOf(target, farewell.first)) break true;
+            } else false;
+            if (waits and platform.monotonicMillis() < farewell.deadline_ms) {
+                i += 1;
+                continue;
+            }
+            _ = self.farewells.orderedRemove(i);
+            self.endFarewell(farewell);
+        }
+    }
+
+    fn endFarewell(self: *Server, farewell: Farewell) void {
+        if (farewell.first) |context| {
+            const asked = farewell.asked orelse return self.disposeContext(context);
+            if (asked.of != null) asked.reply.ok(.{});
+            self.disposeContext(context);
+            if (asked.of == null) self.answerWhenEnded(context, asked.reply);
+            return;
+        }
+        // A page that has not come back by now goes with the program, and its clients hear of it.
+        while (for (self.target_list.items) |target| {
+            if (target.type == .page) break target;
+        } else null) |target| self.removeTarget(target, true);
+        self.requestClose();
     }
 
     /// Devtools thread: dispose a context (Target.disposeBrowserContext, a
@@ -1612,6 +1747,17 @@ pub const Server = struct {
         while (i > 0) {
             i -= 1;
             if (self.target_list.items[i].context == context) return self.target_list.items[i];
+        }
+        return null;
+    }
+
+    /// The newest of the dedicated workers of the pages that `page`'s tab has, or null.
+    fn lastWorkerOf(self: *Server, page: *const targets.Target) ?*targets.Target {
+        var i = self.target_list.items.len;
+        while (i > 0) {
+            i -= 1;
+            const t = self.target_list.items[i];
+            if (t.type == .worker and t.context == page.context and t.tab == page.tab) return t;
         }
         return null;
     }
@@ -1901,10 +2047,14 @@ pub const Server = struct {
         if (with_partner) if (target.partner) |partner| {
             const page = if (target.type == .page) target else partner;
             const tab = if (target.type == .page) partner else target;
+            // With all that it belongs to (`sayFarewell`), its workers go first, the newest before the one that made it: their sessions'
+            // ends are told on the page's.
+            if (page.leaves) while (self.lastWorkerOf(page)) |worker| self.removeTarget(worker, false);
             self.removeTarget(page, false);
             self.removeTarget(tab, false);
             return;
         };
+        for (self.sessions.items) |s| if (s.target == target) self.answerAsker(s);
         // A connection whose own session is on this target (/devtools/page/
         // <id>) ends with it, before the session goes (GH #423).
         for (self.sessions.items) |s| {
@@ -1970,7 +2120,7 @@ pub const Server = struct {
     fn endTargetConnection(self: *Server, session: *targets.Session) void {
         const connection = self.connectionById(session.connection_id) orelse return;
         if (connection.implicit_session != session) return;
-        const renderer_gone = if (self.ending_renderer) |renderer| (if (session.target) |t| t.context == renderer and !t.crashed else false) else false;
+        const renderer_gone = if (session.target) |t| !t.crashed and (t.context == self.ending_renderer or t.context.group().leaves) else false;
         // Its own command ended its target: after that command's answer.
         if (session == self.running) {
             self.running_ends_connection = renderer_gone;
@@ -2000,6 +2150,14 @@ pub const Server = struct {
         self.allocator.free(target.title);
         target.waiting.deinit(self.allocator);
         self.allocator.destroy(target);
+    }
+
+    /// Whether some session hears of the targets may be another than each context's side has it.
+    pub fn updateDiscovered(self: *Server) void {
+        const discovered = for (self.sessions.items) |s| {
+            if (s.discover != null) break true;
+        } else false;
+        for (self.contexts.items) |c| c.side.is_discovered.store(discovered, .release);
     }
 
     /// A target's URL or title changed: targetInfoChanged to the
@@ -2092,7 +2250,14 @@ pub const Server = struct {
         for (self.sessions.items) |s| if (isHeldBy(s, target)) s.emit(document_watch.Held, .{ .by = by });
     }
 
-    /// Target.attachToBrowserTarget: another browser session on `parent`'s
+    /// The browser as a target (GitHub #1548): one, whoever asks. Chrome 160 has one for each client's connection, and one more for each
+    /// Target.attachToBrowserTarget, which are the same browser all.
+    pub fn browserInfo(self: *const Server) protocol.Target.TargetInfo {
+        return .{ .targetId = self.browser_id.slice(), .type = "browser", .title = "", .url = "", .attached = true, .canAccessOpener = false };
+    }
+
+    /// Target.attachToBrowserTarget, and
+    /// Target.attachToTarget with the browser's id: another browser session on `parent`'s
     /// connection, announced on `parent`.
     pub fn attachBrowserSession(self: *Server, parent: *targets.Session) !*targets.Session {
         const connection = self.connectionById(parent.connection_id) orelse return error.ConnectionGone;
@@ -2106,7 +2271,7 @@ pub const Server = struct {
         try self.sessions.append(self.allocator, session);
         parent.emit(protocol.Target.attachedToTarget, .{
             .sessionId = id.slice(),
-            .targetInfo = .{ .targetId = self.browser_id.slice(), .type = "browser", .title = "", .url = "", .attached = true, .canAccessOpener = false },
+            .targetInfo = self.browserInfo(),
             .waitingForDebugger = false,
         });
         return session;
@@ -2196,6 +2361,7 @@ pub const Server = struct {
     /// goes to its parent (`notify`), and the sessions it auto-attached
     /// detach with it.
     pub fn detach(self: *Server, session: *targets.Session, notify: bool) void {
+        self.answerAsker(session);
         // Its children first (each found afresh: a child's own children go
         // with it).
         while (self.lastSessionWhere(session, sessionChildOf)) |child| self.detach(child, false);
@@ -2214,6 +2380,7 @@ pub const Server = struct {
         // DevToolsSession ends on the UI thread with the detach, and a
         // renderer's reply that comes after it finds no session to carry it.
         if (session.page) |page| page.link.end();
+        if (session.target) |t| if (t.dialog != null) browser_side.DialogLeftTask.post(t.context.side, t.tab);
         if (notify) if (session.parent) |parent| {
             // A session on the browser (`attachBrowserSession`) has no target of the list.
             const target = if (session.target) |t| &t.id else &self.browser_id;
@@ -2226,6 +2393,7 @@ pub const Server = struct {
         if (session.target) |t| {
             if (session.waiting) self.doneWaiting(t, session.id);
         }
+        if (session.discover != null) self.updateDiscovered();
         const waited_for_workers = session.auto_attach.enabled and session.auto_attach.wait_for_debugger;
         self.releaseSession(session);
         // Ended by its own command: freed once that command is answered
@@ -2596,7 +2764,7 @@ pub const Server = struct {
         };
         // Chrome: the pipe's end ends the browser (DevToolsPipeHandler's
         // read thread reaching EOF shuts it down).
-        if (connection.transport == .pipe) self.requestClose();
+        if (connection.transport == .pipe) self.sayFarewell(null, null);
     }
 
     /// What `connection` has of the browser ends: its sessions, and with them
@@ -2606,7 +2774,7 @@ pub const Server = struct {
     fn letGoOf(self: *Server, connection: *Connection) void {
         while (self.lastSessionWhere(connection.id, sessionOfConnection)) |s| self.detach(s, false);
         for (self.contexts.items) |c| {
-            if (c.dispose_with == connection.id) self.disposeContext(c);
+            if (c.dispose_with == connection.id) self.sayFarewell(c, null);
         }
         connection.implicit_session = null;
         self.updatePopupHolds();
@@ -2973,6 +3141,14 @@ pub const Server = struct {
                 return reply.ok(.{});
             };
         }
+        // It hears of the page's dialogs until it says this, and not until the page comes to it.
+        if (session.page) |page| if (std.mem.eql(u8, command.method, protocol.Page.disable.method)) {
+            page.disables_page.store(true, .release);
+            if (session.target) |t| {
+                if (t.context.side.remote) |remote| if (page.line != 0) remote.tell(.{ .disables_page = page.line }) catch {};
+                if (t.dialog != null) browser_side.DialogLeftTask.post(t.context.side, t.tab);
+            }
+        };
         // Page.close: answered here, whatever the page's thread stands in, and before the question that
         // the page may have for its user (`closePage`; GitHub #1864).
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.close.method)) {
@@ -3007,6 +3183,8 @@ pub const Server = struct {
             browser_side.MessageTask.postUrgent(side, page, raw)
         else if (goesBesideDialogs(command))
             browser_side.MessageTask.postBesideDialogs(side, page, raw)
+        else if (held_commands.isInputOfADialog(command.method))
+            browser_side.MessageTask.postInput(side, page, raw)
         else
             browser_side.MessageTask.post(side, page, raw);
         posted catch pageIsGone(session, command.id);
@@ -3166,11 +3344,14 @@ pub const Server = struct {
             .dialog_opening => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = e.answer;
                 self.tellHeld(t);
+                // One of its sessions may have gone by now.
+                browser_side.DialogLeftTask.post(context.side, e.tab);
             },
             .dialog_closed => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = null;
                 self.tellHeld(t);
             },
+            .tab_closes => |e| if (self.pageTargetOf(context, e.tab) != null) self.watchClosing(context, e.tab, true),
             .download => |change| downloads_domain.changed(self, context, change),
             .crashed => |keep| self.rendererCrashed(context, keep),
             .run_if_waiting => |e| if (self.pageTargetOf(context, e.tab)) |t| {
@@ -3793,6 +3974,7 @@ pub const Server = struct {
         const old_host = context.host;
         const old_owned = context.owned;
         context.side = side;
+        self.updateDiscovered();
         context.host = host;
         context.owned = true;
         context.crashed = false;
@@ -3860,6 +4042,9 @@ pub const Server = struct {
             .destroyed => |relay| {
                 defer relay.release();
                 const target = self.workerTargetOf(relay) orelse return;
+                // Its page goes with all that it belongs to (`sayFarewell`), and takes it along (`removeTarget`): who has asked for that
+                // on a session of this worker has the answer when no page is left, as anybody else has.
+                if (target.type == .worker) if (self.pageTargetOf(target.context, target.tab)) |page| if (page.leaves) return;
                 // Target.closeTarget ended it: every session this thread
                 // reported attached hears Inspector.targetCrashed - one
                 // whose attach the worker never ran too (F3a 16b). Chrome's
@@ -5032,13 +5217,18 @@ const PageWatch = struct {
     asked: bool = false,
     /// The process was ended.
     ended: bool = false,
+    /// How often the script of a page that closes, and has no process, is asked to stop yet.
+    left: u32 = 100,
+    /// The page that closes has begun to end: what runs is a handler of that, which has had its time once the watch is over. Until then it is what
+    /// kept the page from it, and a page that begins at that very moment is not meant (BrowserHost.abortTabEnd).
+    begun: bool = false,
 
     const Kind = enum {
         /// Page.navigate, Page.reload, Page.navigateToHistoryEntry.
         navigation,
         /// Page.close, whose tab may stay for its user.
         page_close,
-        /// Target.closeTarget.
+        /// Target.closeTarget, and each page that closes (`watchClosing`).
         closing,
     };
 

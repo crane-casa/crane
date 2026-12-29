@@ -1020,6 +1020,7 @@ pub const RemoteRenderer = struct {
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
             .dialog_closed => |tab| self.post(.{ .dialog_closed = .{ .tab = tab } }),
+            .tab_closes => |tab| self.post(.{ .tab_closes = .{ .tab = tab } }),
             .hears_network => |h| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);

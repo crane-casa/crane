@@ -1578,6 +1578,12 @@ pub const BrowserHost = struct {
         self.requestAbort(tab);
     }
 
+    /// What `abortTabScript` was asked for `tab` until now is over: the scripts that run from here on are others. Any thread; the
+    /// Browser's, as the tab begins to close, whose `pagehide` is to run (GitHub #1549).
+    pub fn forgetTabAbort(self: *BrowserHost, tab: Browser.TabId) void {
+        self.script_abort.forget(tab);
+    }
+
     /// Stop whatever script runs now, whichever tab's: the Browser is about
     /// to go (CDP's disposeBrowserContext, the server's stop).
     pub fn abortAnyScript(self: *BrowserHost) void {
@@ -2019,6 +2025,13 @@ pub const ScriptAbort = struct {
         }
         engine.requestInterrupt(agent, callback, data);
         return true;
+    }
+
+    /// Any thread: nothing is asked for `tab` any more.
+    pub fn forget(self: *ScriptAbort, tab: u64) void {
+        self.acquire();
+        defer self.release();
+        for (0..self.count) |i| if (self.tabs[i] == tab) return self.remove(i);
     }
 
     /// Request `index` goes, the others in their order. Under `lock`.

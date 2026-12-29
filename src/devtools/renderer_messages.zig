@@ -280,6 +280,8 @@ pub const ToBrowser = union(enum) {
     download: struct { guid: [36]u8, navigable: u64, tab: TabId, url: []const u8, suggested_filename: []const u8, state: Download.State, received: u64, total: u64, refused: ?Download.Limit },
 
     tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
+    /// The tab closes, and its page's `pagehide` comes now (`Server.watchClosing`).
+    tab_closes: TabId,
     tab_destroyed: TabId,
     navigated: struct { navigable: u64, url: []const u8, cross_document: bool, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
     title_changed: struct { tab: TabId, title: []const u8 },

@@ -16,6 +16,8 @@ const Tab = tabs.Tab;
 
 const pages = [_]events.Page{
     .{ "/tells", "<!doctype html><title>tells</title><script>for (const name of ['visibilitychange', 'pagehide']) (name[0] == 'v' ? document : window).addEventListener(name, () => navigator.sendBeacon('/' + name + location.search))</script>", "" },
+    .{ "/stays", "<!doctype html><title>stays</title><script>onpagehide = () => { worker.postMessage(0); for (;;); }</script>", "" },
+    .{ "/goes.js", "onmessage = close; postMessage(0)", "" },
 };
 
 /// What a page is at when its end comes.
@@ -128,6 +130,29 @@ fn contextGoes(pages_in: PagesIn) !void {
         try toldOf(second, from, '2', state);
         testing.allocator.free(try fx.site.takeAsked(testing.allocator));
     }
+}
+
+test "who disposes of a context on a session of its page's worker is answered when the page has gone, and not when the worker has" {
+    for (all_ways) |pages_in| {
+        errdefer std.debug.print("the pages have {t}\n", .{pages_in});
+        try workerDisposes(pages_in);
+    }
+}
+
+fn workerDisposes(pages_in: PagesIn) !void {
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const browser: Tab = .browser(&fx);
+    const context = cdp.stringAt(try browser.ok("Target.createBrowserContext", .{}), "browserContextId").?;
+    const page = try browser.opened("/stays", context);
+    const from = fx.rec.log.items.len;
+    _ = try page.ok("Target.setAutoAttach", .{ .autoAttach = true, .waitForDebuggerOnStart = false, .flatten = true });
+    try page.expect("runs", "worker = new Worker('/goes.js'), new Promise(r => worker.onmessage = () => r('runs'))");
+    const attached = fx.rec.at(try page.hears("Target.attachedToTarget", from, &.{}));
+    const worker: Tab = .{ .fx = &fx, .session = cdp.stringAt(attached, "params.sessionId").? };
+    _ = try worker.ok("Target.disposeBrowserContext", .{ .browserContextId = context });
+    try page.refused("Runtime.evaluate", .{ .expression = "1" }, -32001, "Session with given id not found.");
 }
 
 test "a page that a client closes has the whole of its pagehide, and one whose handler never returns closes all the same" {

@@ -660,6 +660,7 @@ const RendererProcess = struct {
             .run_if_waiting => |e| self.tell(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
+            .tab_closes => |e| self.tell(.{ .tab_closes = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
             .tab_made, .log, .page_hears, .process_gone => invariant.fail(@src(), "these are the browser's own"),
             .download => |change| {
