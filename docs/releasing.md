@@ -435,29 +435,36 @@ Release-note: **Short bold lead** (#123): one plain sentence a user can read.
 A run has nine builds: the package check, and the program and the library of each of the four targets. None needs another one, and a release build is one thread for most of its time, so each host makes all of its own at once, as far as its memory goes ([`tools/release/phases.zig`](../tools/release/phases.zig); `tests/release/nightly_phases_test.zig` pins it). The two hosts work beside each other.
 
 - **Memory decides.** A build starts when what it takes at its peak is free (the last column below; `program_memory_gb` and `library_memory_gb`, [`tools/release/targets.zig`](../tools/release/targets.zig)). What is free is what the host says it has available, less what the builds under way have yet to take of theirs ([`tools/release/host_memory.zig`](../tools/release/host_memory.zig)). A build that does not fit waits, and the log says for what. The host is asked again when another build ends and every minute, because the lanes' builds give memory back too; a host that has room for none of them makes one at a time. The programs start before the libraries: a program is optimized as a whole after its compile, and takes longer.
-- **The figures are kept true by the log.** Each build's last line has its time and what its largest process held; a `WARNING` says when that is more than is kept free for it.
+- **What a build takes is what all of its processes hold together**, not the largest one: a program is made by several, some of them beside each other ([docs/building.md](building.md), "A release in five steps").
+- **The figures are kept true by the log.** The tool looks at each build's processes every second, and the build's last line has its time, the most that they held together and what the largest one held; a `WARNING` says when the first is more than is kept free for it.
 - **A target's two builds share its cache**, `/opt/crane/cache/<target>`: what both need - the generator of the startup snapshot, the C and C++ objects - is made by the one that comes first, and the other waits for it. Each target's files go to a directory of its own, `/opt/crane/src/zig-out/<target>`.
 - **A host is given back when its last build is over.** The checks, the smoke, the archives, the symbols and the upload come after, one target at a time, and hold no window up. The macOS host's part is one command over there, `crane_release build-target macos-arm64,macos-x86_64 --hold`, which gives that host's window queue back itself.
 - **A failure stops nothing else**: the other builds go on, and nothing is published.
+- **A landing can look at a part of it before the night**: `zig build check-lib-archives -Dtarget=<target> -Dcpu=<cpu>`, with the words of `tools/release/targets.zig`, compiles the C libraries that the release library has in it for one target and joins them as the library's build does. That is a minute or two the first time and nothing while none of them is another. On December 28, 2026, the library of one target could not be joined for want of a single byte, and no check for this machine's own target had seen it.
 - **The log** says in each line which target it is about. What a build writes is in a file of its own while it runs, `crane-<tag>-<target>-<program|library>.build.log` among the run's assets (`~/crane-release-assets/builds/<tag>.staging/`, on the Mac `~/crane-release-assets/dist/`); a failed build's stands in the nightly's log whole and in one piece, whichever host it was on.
 
-The nightly of 2026-12-26 (5789253c5), with 104 GB free on the Linux host when it began, 45 GB on the Mac, and no other build on the Linux host until 2:50 AM:
+The eight builds of 2026-12-28 (tree aad6ac54a), made with the nightly's own commands: the four for Linux at the same time on an x86_64 host with 98 GB free, the four for macOS on a 64 GB Mac with 42 GB free, two at a time:
 
-| Build | Minutes | The most that one process held | Kept free |
+| Build | Minutes | All its processes together | Kept free |
 | :--- | ---: | ---: | ---: |
-| Package check | 4 | 8,420 MB | 13 GB |
-| linux-arm64, program | 29 | 32,607 MB | 35 GB |
-| linux-arm64, library | 23 | 33,554 MB | 35 GB |
-| linux-x86_64, program | 26 | 26,281 MB | 31 GB |
-| linux-x86_64, library | 17 | 21,797 MB | 23 GB |
-| macos-arm64, program | 24 | 24,623 MB | 28 GB |
-| macos-arm64, library | 21 | 23,872 MB | 27 GB |
-| macos-x86_64, program | 24 | 13,574 MB | 16 GB |
-| macos-x86_64, library | 21 | 14,843 MB | 18 GB |
+| linux-arm64, program | 30 | 15,901 MB | 17 GB |
+| linux-arm64, library | 22 | 32,654 MB | 34 GB |
+| linux-x86_64, program | 29 | 15,135 MB | 16 GB |
+| linux-x86_64, library | 21 | 20,389 MB | 22 GB |
+| macos-arm64, program | 21 | 26,741 MB | 28 GB |
+| macos-arm64, library | 10 | 22,058 MB | 23 GB |
+| macos-x86_64, program | 19 | 15,833 MB | 17 GB |
+| macos-x86_64, library | 10 | 13,605 MB | 14 GB |
 
-It was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
+13 GB are kept free for the package check, whose two compiles run together. A library is the largest of these builds now: LLVM optimizes it and makes its machine code in one process.
 
-What is kept free is at least a twentieth more than the most that a build of its kind has held in any run (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: the macos-x86_64 library took 13,309 MB, 16,904 MB and 14,843 MB in three runs of 2026-12-25 and 12-26. The two Linux programs held 38,774 MB (x86_64) and 47,618 MB (arm64) in a dry run later on 2026-12-26, and the arm64 one 53,115 MB in a build on an arm64 host, so 42 and 55 GB are kept free for them now.
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run since the way it is made last changed (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: macos-arm64's program 27,019 MB and 26,741 MB on one evening. Until 2026-12-28 one process optimized a program and made its machine code, and held 38,774 MB for x86_64 Linux and 53,115 MB for arm64 (GitHub #2039).
+
+The nightly of 2026-12-26 was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
+
+### Which commit a nightly is made from
+
+The one that the branch `proven` of the repository names: the newest commit of main that has passed every check, those that run behind main too (`tools/lander/behind.zig`, GitHub #2180). `lander run` moves the branch. As long as there is none, a nightly is made from main (`sourceRef` in `tools/release/phases.zig`), and the log's first lines say which of the two it was.
 
 ### Dry runs keep their assets apart
 

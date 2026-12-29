@@ -81,23 +81,26 @@ pub const CertVerifyOptions = struct {
     client_key_path: ?[]const u8 = null,
 };
 
-/// How long a connection may take to be made - name resolution and the TCP
-/// connect - before the request fails: the browsers' limit, not one of Crane's
-/// own (GitHub #119 finish-line item 3, [ruling load119-1]). Chrome gives a
-/// connect job 4 minutes: "the per-connect timeout threshold varies greatly
-/// between systems (anywhere from 20 seconds to 190 seconds)", so the operating
-/// system's own TCP timeout ends each address's attempt first
-/// (net/socket/transport_connect_job.cc TransportConnectJob::
-/// ConnectionTimeout, chromium/chromium main at f1f088ebe4, the file last
-/// changed in afcdef3714). Firefox allows 90 s (modules/libpref/init/all.js
-/// network.http.connection-timeout, mozilla-firefox/firefox 3d5a8104be).
-/// Measured on one Mac (macOS 27; wpt-results/lanes/load119/repro/reduce, a
-/// frame's pixel to an address that drops SYNs): Chrome 158 75.6 s, Firefox 161
-/// 75.4 s, Safari 27 75.5 s - the kernel's own TCP connect timeout (curl to the
-/// same address: 75.0 s) - where Crane's 30 s cap ended it at 30.3 s. Golden
-/// rule 2: all three browsers leave it to the operating system, under Chrome's
-/// cap.
-pub const connect_cap_ms: u32 = 4 * std.time.ms_per_min;
+/// How long a connection may take to be made - the server's name, and the TCP
+/// connects to all of its addresses together, the next of which begins before
+/// the last has given up - before the request fails ([ruling sites2-36],
+/// GitHub #2190; docs/deviations.md).
+///
+/// It is Crane's own. A host that drops what comes holds back the `load` event
+/// of every page that asks it for a picture, and whoever waits for that. The
+/// operating system gives up after 130 seconds on Linux and after 75 on a Mac,
+/// having asked again after 1, 3, 7, 15 and 31 seconds: a host that has not
+/// answered the first five does not answer. `load` of a page with one picture
+/// at such an address came after 134 s in Chrome 160 and 30.5 s in Firefox 162
+/// (Linux), and after 75 s in Safari 27.3 (macOS); with a frame there after
+/// 134 s, 61 s and not within 200 s. Chrome leaves it to the system, under 4
+/// minutes of its own (net/socket/transport_connect_job.cc TransportConnectJob::
+/// ConnectionTimeout). Crane did the same from December 2026 on, when all three
+/// did (GitHub #119, [ruling load119-1]).
+///
+/// What is connected has no limit but its TLS handshake's (below), however long
+/// the server takes to answer.
+pub const connect_cap_ms: u32 = 30 * std.time.ms_per_s;
 
 /// How long a TLS handshake may take, from the moment the TCP connection is
 /// made, before the request fails: Chrome's own cap on that part of the connect
@@ -115,8 +118,8 @@ pub const connect_cap_ms: u32 = 4 * std.time.ms_per_min;
 /// majority, cap the handshake alone at 30 s. The curl backend times it from
 /// the moment kit/curl sees the handshake begin (kit_curl.options.Handshakes);
 /// a build whose kit cannot see that - a system libcurl, with no trust store of
-/// the kit's (kit_curl.options.handshakes_observed false) - has no TLS cap,
-/// only the connect cap (tests/fetch/load119_connect_caps_test.zig pins it).
+/// the kit's (kit_curl.options.handshakes_observed false) - has no TLS cap:
+/// its connect cap covers the handshake too (tests/fetch/load119_connect_caps_test.zig pins it).
 pub const tls_handshake_cap_ms: u32 = 30 * std.time.ms_per_s;
 
 /// RFC 9218's urgency (0 most urgent, 7 least) and incremental flag.
@@ -141,7 +144,7 @@ pub const NetworkRequest = struct {
     /// HTTP version preference
     http_version: HttpVersion = .http_1_1,
     /// How long making the connection may take, in milliseconds
-    /// (`connect_cap_ms`, the browsers' limit, unless a caller needs less).
+    /// (`connect_cap_ms`, unless a caller needs less).
     connect_timeout_ms: u32 = connect_cap_ms,
     /// How long a TLS handshake may take once the TCP connection is made, in
     /// milliseconds (`tls_handshake_cap_ms`); 0: no cap of its own.
@@ -215,19 +218,23 @@ pub const NetworkRequest = struct {
     /// By what the browser's process adds the request's cookies, and keeps those of
     /// its response, where the page's has none (algorithms/cookies.zig `Facts`):
     /// the value of the header `Cookie` in `headers`, which says where it goes, is
-    /// empty then. Null: in one process, where they are in `headers`; and for a
-    /// request without cookies. BORROWED.
+    /// empty then, unless it is a client's (`cookie_given`). Null: in one process,
+    /// where they are in `headers`; and for a request without cookies. BORROWED.
     cookies: ?@import("../algorithms/cookies.zig").Facts = null,
     /// Its `Cookie` header is a client's - that held it, or that gives one to
     /// every request of its page - and not the cookie jar's
     /// (FetchJob.overrideNetworkRequest).
     cookie_given: bool = false,
-    /// Somebody hears of its answer, and of the server's certificate with it
-    /// (`NetworkResponse.certificate`; Observer.hears_certificate).
-    tells_certificate: bool = false,
+    /// Somebody hears of its answer, and with it of the server's certificate and the head
+    /// as it came (`NetworkResponse.certificate`, `head_text`; Observer.hears_details).
+    tells_details: bool = false,
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
     /// may still answer it. In one process no such request is made.
     offline: bool = false,
+    /// No page and no worker says that it is theirs, and the process that sends it to the
+    /// browser's knows its own clients' rules alone: the browser's holds it to all that are in
+    /// force (rules_in_force.zig). In one process that is done already.
+    nobodys: bool = false,
     /// What the HTTP cache of the browser's process is asked for it, where the page's has
     /// none. Null: in one process, whose Fetch asks its own before there is any such
     /// request; and for one without a cache. BORROWED.
@@ -277,6 +284,9 @@ pub const NetworkRequest = struct {
         includes_credentials: bool,
         /// The use-CORS-preflight flag.
         is_always_needed: bool,
+        /// It goes out whatever is remembered: the page's process has asked for that already, and
+        /// a client has heard of it since (Observer.hears_preflight).
+        goes_out: bool = false,
     };
 
     /// What HTTP-network-or-cache fetch has decided of a request's use of the HTTP cache
@@ -396,6 +406,9 @@ pub const NetworkResponse = struct {
     /// The proxy that asks for a password by it (a 407), as the browser's process calls it to
     /// a page's, which hears nothing else of one.
     asked_by_proxy: u32 = 0,
+    /// A client that held the request answered it (observer.fulfilledResponse): the browser's
+    /// process has not heard of it.
+    is_clients: bool = false,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their
@@ -424,7 +437,10 @@ pub const NetworkResponse = struct {
     connection_id: i32 = -1,
     /// How many bytes its head was, status line and all.
     head_size: u32 = 0,
-    /// Who the server is, where the request `tells_certificate` and there is TLS. OWNED.
+    /// Its head byte for byte as it came, `head_size` of them, where the request
+    /// `tells_details` and it came over HTTP/1: HTTP/2 and 3 send a head packed. OWNED.
+    head_text: []const u8 = "",
+    /// Who the server is, where the request `tells_details` and there is TLS. OWNED.
     certificate: ?Certificate = null,
     /// How long the transfer waited for a connection slot before it started
     /// (network_context.max_connections_per_host), in milliseconds: the
@@ -451,6 +467,7 @@ pub const NetworkResponse = struct {
         }
 
         if (self.status_message.len > 0) self.allocator.free(self.status_message);
+        if (self.head_text.len > 0) self.allocator.free(self.head_text);
 
         // Free final URL
         if (self.final_url) |url| {

@@ -9,7 +9,11 @@
 //! design reproduced, no code copied) runs in the network service for CDP
 //! Network.emulateNetworkConditionsByRule's urlPattern, refuses regexp
 //! groups and ignoreCase, and matches with `test` only. Lane mcp4 batch F1
-//! ([ruling mcp4-16]).
+//! ([ruling mcp4-16]). Here ignoreCase is matched too: the components that have
+//! it - a pathname, a search, a hash - are percent-encoded, so the letters of
+//! ASCII are all the letters there are, and Canonicalize ("vi": simple case
+//! folding) of any other code point that an expression names is not asked for
+//! (`check` refuses it).
 //!
 //! The grammar those expressions use, and the only one accepted here:
 //! `^` and `$`; a literal code point, or one of `.+*?^${}()[]|\/` escaped
@@ -56,8 +60,9 @@ const Inst = union(enum) {
 };
 
 /// Whether `source` is in the grammar above: what RegExpCreate with no
-/// engine accepts. Allocates nothing.
-pub fn check(source: []const u8) Error!void {
+/// engine accepts, with `ignore_case` as well. Allocates nothing.
+pub fn check(source: []const u8, ignore_case: bool) Error!void {
+    if (ignore_case) for (source) |byte| if (!std.ascii.isAscii(byte)) return error.NotSupported;
     var p: Parser = .{ .source = source, .code = null, .allocator = undefined };
     try p.parseSequence();
     if (p.pos != source.len) return error.NotSupported;
@@ -66,14 +71,21 @@ pub fn check(source: []const u8) Error!void {
 /// Whether the regular expression `source` (in the grammar above) matches
 /// `input` (RegExpBuiltinExec's result is not null). Temporaries are made
 /// with `allocator` and freed.
-pub fn matches(allocator: Allocator, source: []const u8, input: []const u8) Error!bool {
+pub fn matches(allocator: Allocator, source: []const u8, ignore_case: bool, input: []const u8) Error!bool {
     var code: std.ArrayList(Inst) = .empty;
     defer code.deinit(allocator);
     var p: Parser = .{ .source = source, .code = &code, .allocator = allocator };
     try p.parseSequence();
     if (p.pos != source.len) return error.NotSupported;
     try code.append(allocator, .match);
-    return run(allocator, code.items, input);
+    if (ignore_case) for (code.items) |*inst| switch (inst.*) {
+        .char => |*c| c.* = folded(c.*),
+        .any_but => |*except| if (except.*) |*c| {
+            c.* = folded(c.*);
+        },
+        else => {},
+    };
+    return run(allocator, code.items, input, ignore_case);
 }
 
 const Parser = struct {
@@ -220,12 +232,17 @@ fn insertAt(allocator: Allocator, code: *std.ArrayList(Inst), at: u32) Error!voi
     }
 }
 
+fn folded(cp: u21) u21 {
+    return if (cp < 0x80) std.ascii.toLower(@intCast(cp)) else cp;
+}
+
 fn isLineTerminator(cp: u21) bool {
     return cp == '\n' or cp == '\r' or cp == 0x2028 or cp == 0x2029;
 }
 
 /// The Pike VM: the set of program counters alive before each code point.
-fn run(allocator: Allocator, code: []const Inst, input: []const u8) Error!bool {
+/// (With `ignore_case` the program's own are folded.)
+fn run(allocator: Allocator, code: []const Inst, input: []const u8, ignore_case: bool) Error!bool {
     const view = std.unicode.Utf8View.init(input) catch return false;
     var current: std.ArrayList(u32) = .empty;
     defer current.deinit(allocator);
@@ -241,7 +258,8 @@ fn run(allocator: Allocator, code: []const Inst, input: []const u8) Error!bool {
     var it = view.iterator();
     var offset: usize = 0;
     while (it.nextCodepointSlice()) |slice| {
-        const cp = std.unicode.utf8Decode(slice) catch return false;
+        const said = std.unicode.utf8Decode(slice) catch return false;
+        const cp = if (ignore_case) folded(said) else said;
         offset += slice.len;
         step += 1;
         next.clearRetainingCapacity();
@@ -285,32 +303,48 @@ fn addState(allocator: Allocator, code: []const Inst, list: *std.ArrayList(u32),
 
 test "the generated grammar: segment and full wildcards, groups, modifiers" {
     const A = std.testing.allocator;
-    try std.testing.expect(try matches(A, "^\\/a\\/([^\\/]+?)$", "/a/x"));
-    try std.testing.expect(!try matches(A, "^\\/a\\/([^\\/]+?)$", "/a/x/y"));
-    try std.testing.expect(!try matches(A, "^\\/a\\/([^\\/]+?)$", "/a/"));
-    try std.testing.expect(try matches(A, "^(.*)$", ""));
-    try std.testing.expect(try matches(A, "^((?:.*)*)$", "abc"));
-    try std.testing.expect(try matches(A, "^\\/files(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?$", "/files"));
-    try std.testing.expect(try matches(A, "^\\/files(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?$", "/files/a/b"));
-    try std.testing.expect(!try matches(A, "^\\/files(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?$", "/filesx"));
-    try std.testing.expect(try matches(A, "^caf\u{e9}$", "caf\u{e9}"));
-    try std.testing.expect(!try matches(A, "^(.*)$", "a\nb"));
-    try std.testing.expect(try matches(A, "^([^]+?)$", "a\nb"));
-    try std.testing.expect(try matches(A, "^(?:a)?b$", "b"));
-    try std.testing.expect(!try matches(A, "^(?:a)?b$", "aab"));
+    try std.testing.expect(try matches(A, "^\\/a\\/([^\\/]+?)$", false, "/a/x"));
+    try std.testing.expect(!try matches(A, "^\\/a\\/([^\\/]+?)$", false, "/a/x/y"));
+    try std.testing.expect(!try matches(A, "^\\/a\\/([^\\/]+?)$", false, "/a/"));
+    try std.testing.expect(try matches(A, "^(.*)$", false, ""));
+    try std.testing.expect(try matches(A, "^((?:.*)*)$", false, "abc"));
+    try std.testing.expect(try matches(A, "^\\/files(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?$", false, "/files"));
+    try std.testing.expect(try matches(A, "^\\/files(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?$", false, "/files/a/b"));
+    try std.testing.expect(!try matches(A, "^\\/files(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?$", false, "/filesx"));
+    try std.testing.expect(try matches(A, "^caf\u{e9}$", false, "caf\u{e9}"));
+    try std.testing.expect(!try matches(A, "^(.*)$", false, "a\nb"));
+    try std.testing.expect(try matches(A, "^([^]+?)$", false, "a\nb"));
+    try std.testing.expect(try matches(A, "^(?:a)?b$", false, "b"));
+    try std.testing.expect(!try matches(A, "^(?:a)?b$", false, "aab"));
     // A quantified item right after another: the first one's exit is the
     // second one's split.
-    for ([_][]const u8{ "c", "ac", "abbc", "bc" }) |s| try std.testing.expect(try matches(A, "^(?:a)?(?:b)*c$", s));
-    try std.testing.expect(!try matches(A, "^(?:a)?(?:b)*c$", "aac"));
-    try std.testing.expect(try matches(A, "^((?:(?:x)+)*)$", "xxx"));
+    for ([_][]const u8{ "c", "ac", "abbc", "bc" }) |s| try std.testing.expect(try matches(A, "^(?:a)?(?:b)*c$", false, s));
+    try std.testing.expect(!try matches(A, "^(?:a)?(?:b)*c$", false, "aac"));
+    try std.testing.expect(try matches(A, "^((?:(?:x)+)*)$", false, "xxx"));
 }
 
 test "a custom regexp group's text is not the generated grammar" {
-    try std.testing.expectError(error.NotSupported, check("^(a|b)$"));
-    try std.testing.expectError(error.NotSupported, check("^(\\d+)$"));
-    try std.testing.expectError(error.NotSupported, check("^([a-z]+)$"));
-    try std.testing.expectError(error.NotSupported, check("^(a{2})$"));
-    try std.testing.expectError(error.NotSupported, check("^(?=a)$"));
-    try check("^\\/a\\/([^\\/]+?)$");
-    try check("^([^\\.]+?)\\.example\\.com$");
+    try std.testing.expectError(error.NotSupported, check("^(a|b)$", false));
+    try std.testing.expectError(error.NotSupported, check("^(\\d+)$", false));
+    try std.testing.expectError(error.NotSupported, check("^([a-z]+)$", false));
+    try std.testing.expectError(error.NotSupported, check("^(a{2})$", false));
+    try std.testing.expectError(error.NotSupported, check("^(?=a)$", false));
+    try check("^\\/a\\/([^\\/]+?)$", false);
+    try check("^([^\\.]+?)\\.example\\.com$", false);
+}
+
+test "with ignoreCase the letters of ASCII are of either case, and nothing else is" {
+    const A = std.testing.allocator;
+    const source = "^\\/a\\/([^\\/]+?)\\.html$";
+    for ([_][]const u8{ "/a/x.html", "/A/x.HTML", "/A/X.Html" }) |input| {
+        try std.testing.expect(try matches(A, source, true, input));
+        try std.testing.expectEqual(std.mem.eql(u8, input, "/a/x.html"), try matches(A, source, false, input));
+    }
+    try std.testing.expect(!try matches(A, source, true, "/a/x.htmk"));
+    // '[' is no '{', which stands as far from it as an 'A' from an 'a'.
+    try std.testing.expect(!try matches(A, "^\\[$", true, "{"));
+    try std.testing.expect(!try matches(A, "^([^d]+?)$", true, "D"));
+    try check(source, true);
+    try std.testing.expectError(error.NotSupported, check("^caf\u{e9}$", true));
+    try check("^caf\u{e9}$", false);
 }

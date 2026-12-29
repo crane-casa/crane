@@ -716,12 +716,17 @@ const QualifiedName = @import("attribute_names.zig").QualifiedName;
 const ValueId = @import("attribute_values.zig").ValueId;
 const ElementName = @import("element_name.zig").ElementName;
 
-/// The kind of a select among those that a layout reads (`DocumentCounts.boxed_kinds`).
-const select_kind: u64 = blk: {
-    @setEvalBranchQuota(10_000);
-    for (@import("element_name.zig").common_names, 0..) |name, place| if (name[0] == .html and std.mem.eql(u8, name[1], "select")) break :blk 1 << place;
-    @compileError("a select has no place of its own");
-};
+/// The kinds of a select and of an option among those that a layout reads (`DocumentCounts.boxed_kinds`).
+const select_kind = kindOf("select");
+const option_kind = kindOf("option");
+
+fn kindOf(comptime html_name: []const u8) u64 {
+    return comptime blk: {
+        @setEvalBranchQuota(10_000);
+        for (@import("element_name.zig").common_names, 0..) |name, place| if (name[0] == .html and std.mem.eql(u8, name[1], html_name)) break :blk 1 << place;
+        @compileError("no place of its own has " ++ html_name);
+    };
+}
 
 /// What moved a document's tree version: the node, whose document a
 /// rendering watch asks a frame of - `own`'s caller has the document's node.
@@ -753,26 +758,27 @@ const Told = union(enum) {
 };
 
 /// Whether a layout may still have boxes of `node`, which is in no document now, or of what is in it: only of an element whose style was asked
-/// for once (NodeBase.ChildFacts.styled), of what is in a select that was, and of the shadow tree of one. What a page makes and fills before it puts it
-/// in has none, whatever left the page before: five hundred new lists were told of one by one (GitHub #1125).
+/// for once (NodeBase.ChildFacts.styled), of what is in a select or an option that was, and of the shadow tree of one. What a page makes and fills before it
+/// puts it in has none, whatever left the page before: five hundred new lists were told of one by one (GitHub #1125).
 fn mayHaveBoxes(counts: *const DocumentCounts, node: *const NodeBase) bool {
     return switch (node.node_type) {
-        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.readsLabels() and styledSelectAround(node) != null),
+        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.readsLabels() and labelledAround(node) != null),
         NodeBase.DOCUMENT_FRAGMENT_NODE => if (!node.rc_flags.hosted) false else if (hostOf(@constCast(node))) |host| host.is_shadow_host and host.child_facts.styled else false,
         // A Text has no word that says so.
         else => true,
     };
 }
 
-/// The select that has a style and `node` in its own tree: the box of a select is as wide as the labels of its options, which have no style of
-/// their own (layout_source.labelsRead; GitHub #1270). Asked only where the layout has read the labels of some select
+/// The nearest select or option that has a style and `node` in its own tree: the box of a select is as wide as the labels of its options, which have no style
+/// of their own, and that of an option in a list box shows its label (layout_source.labelsRead; GitHub #1270). An option that left its list has its box until
+/// the next layout, and keeps it if it is back by then (GitHub #2198). Asked only where the layout has read the labels of some select
 /// (`DocumentCounts.readsLabels`): it goes up through all that the node is in.
-pub fn styledSelectAround(node: *const NodeBase) ?*NodeBase {
+pub fn labelledAround(node: *const NodeBase) ?*NodeBase {
     var at = node.parent_node;
     while (at) |above| : (at = above.parent_node) {
         if (above.node_type != NodeBase.ELEMENT_NODE) return null;
         const data = @import("element_data.zig").ofNode(above) orelse return null;
-        if (above.child_facts.styled and DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return above;
+        if (above.child_facts.styled and DocumentCounts.kindBit(data.name) & (select_kind | option_kind) != 0 and (data.name.is(.html, "select") or data.name.is(.html, "option"))) return above;
     }
     return null;
 }
@@ -1597,6 +1603,14 @@ pub fn liveNodeDocument(node: *NodeBase) ?*NodeBase {
 pub fn documentForeignHolds(document: *NodeBase) ?u32 {
     const counts = countsOfDocumentNode(document) orelse return null;
     return counts.foreign_holds;
+}
+
+/// About how much of its Browser's DOM memory the nodes hold that have `document` for their node document, its tree and its detached ones, each as
+/// much as the Browser's nodes do on average.
+pub fn documentHolds(document: *runtime.Instance) usize {
+    const counts = countsOfDocumentNode(instance_bridge.getNodeBase(document) orelse return 0) orelse return 0;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    return scope.dom_memory.live / @max(1, instance_bridge.entryCount(scope)) * counts.referencing_nodes;
 }
 
 /// Whether `document`, a garbage Document whose teardown slice has come,

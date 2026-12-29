@@ -35,7 +35,11 @@ and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and
 seed), **FLAKY** (the runs disagree). None of the three is a pass; each prints
-as `error: '<test>' failed:` with the verdict. A test whose process the
+as `error: '<test>' failed:` with the verdict. In front of a landing
+(`-Dlaunch-chance-runs=20`) a FLAKY test that did not crash or leak, and passed
+alone and after the tests before it, runs alone twenty times more; when all pass
+it is **CHANCE**: printed, counted, a bug with an issue the same day, and no
+failure of that run. A test whose process the
 launcher itself could not start (no slot, no spawn) is **LAUNCHER-ERROR**, never
 charged to the test: it is not re-run, the suite's step fails, and each cause
 prints once as `error: 'test <suite>' failed: LAUNCHER-ERROR, N tests not run
@@ -327,7 +331,7 @@ there). Both use the per-directory binaries; the per-file executables of
 `-Dtest-isolation=file` (1,592 of them, about four times the CPU) are retired
 (2026-11-01, lane v8order1, once tests-v8 passed both shapes).
 
-**Three variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
+**The variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
 tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
 `test-launch` (lane tsan1, 2026-11-02):
 
@@ -368,9 +372,23 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   It cannot show a test that waits to see that something does not happen: such a
   test passes when it sees less.
 
+- **`-Dpage-processes`** (GitHub #691): the remote end's tests (tests/devtools) have a process
+  for each page, as `crane --process-per-tab` has: those that make their
+  browser with one of the shared fixtures. One that looks into its own Browser
+  is skipped (`browserHost`), and `Fixture.inside` runs a function on plain data
+  in the page's process. A test that needs one way names it (`own_processes`,
+  `way`). Every plain run of tests/devtools has this one behind it, as
+  `tests-devtools-page-processes`; alone:
+  `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
+
+  The other way round, **`-Dplatform-without=page_processes`** builds a Crane that has every page in
+  its one process, as iOS has it and as a program does that Crane is built into (GitHub #2149): what
+  stands on a second process is skipped, where its test begins, by `ipc.built_in` or the
+  capability's `.unsupported`. A new test of that kind does the same, or it does not compile there.
+
 The variants combine (`-Dsanitize-thread -Dmany-browsers`: races between two
 instances). A variant's results go beside the suite's own:
-tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl.
+tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl, .page-processes.jsonl.
 
 Two kinds this codebase keeps needing:
 

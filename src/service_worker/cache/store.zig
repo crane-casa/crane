@@ -172,7 +172,7 @@ pub const Storage = struct {
     /// The Browser is a page's process's: the caches are the browser's process's, and
     /// every operation is asked for there (away.zig; `CacheChannel.serve`, before any
     /// realm). What is counted here is this process's own Cache objects.
-    away: ?*CacheChannel = null,
+    away: ?@import("ipc").Only(*CacheChannel) = null,
     /// Then: how often each cache that `handles` counts was opened.
     opens: std.AutoArrayHashMapUnmanaged(u64, u32) = .empty,
     /// The storage key that was asked for last, and the name under which the
@@ -249,7 +249,7 @@ pub const Storage = struct {
             _ = self.handles.remove(cache);
             break :opens (self.opens.fetchSwapRemove(cache) orelse return).value;
         };
-        self.away.?.letGo(cache, opens);
+        if (self.away) |away| away.letGo(cache, opens);
     }
 
     fn isHeld(self: *const Storage, cache: u64) bool {

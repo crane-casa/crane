@@ -1261,6 +1261,10 @@ pub const AsyncFetch = struct {
     /// `pump`: the service worker's answer, if it has come.
     fn askServiceWorker(self: *AsyncFetch) bool {
         const call = self.service_worker_call orelse return false;
+        if (call.beginsRace()) {
+            self.job.service_worker_race = true;
+            self.startRace();
+        }
         const answer = call.take() orelse return false;
         if (self.race.network != null or self.race.kept != null) return self.raceWorkerAnswered(answer);
         self.service_worker_call = null;

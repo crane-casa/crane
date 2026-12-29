@@ -478,7 +478,10 @@ const Painter = struct {
         return out;
     }
 
-    const Part = struct { points: []const P, closed: bool };
+    const Part = struct { points: []const P, closed: bool, in_curve: []const bool };
+
+    /// A place on a line, and whether it is between two pieces of one curve.
+    const Stop = struct { p: P, in_curve: bool = false };
 
     /// Its curves in so many `pieces`: more of them where it matters how long they are, to where a dash begins.
     fn openPath(self: *Painter, index: u32, pieces: usize) Allocator.Error![]const Part {
@@ -508,16 +511,21 @@ const Painter = struct {
         pieces: usize = 24,
         parts: std.ArrayList(Part) = .empty,
         points: std.ArrayList(P) = .empty,
+        in_curve: std.ArrayList(bool) = .empty,
 
         fn end(self: *Outline, closed: bool) Allocator.Error!void {
-            if (self.points.items.len != 0) try self.parts.append(self.arena, .{ .points = try self.points.toOwnedSlice(self.arena), .closed = closed });
+            if (self.points.items.len != 0) try self.parts.append(self.arena, .{ .points = try self.points.toOwnedSlice(self.arena), .closed = closed, .in_curve = try self.in_curve.toOwnedSlice(self.arena) });
+        }
+        fn put(self: *Outline, p: P, in_curve: bool) Allocator.Error!void {
+            try self.points.append(self.arena, p);
+            try self.in_curve.append(self.arena, in_curve);
         }
         pub fn move(self: *Outline, p: P) Allocator.Error!void {
             try self.end(false);
-            try self.points.append(self.arena, p);
+            try self.put(p, false);
         }
         pub fn line(self: *Outline, p: P) Allocator.Error!void {
-            try self.points.append(self.arena, p);
+            try self.put(p, false);
         }
         pub fn quad(self: *Outline, c: P, e: P) Allocator.Error!void {
             const s = self.points.getLast();
@@ -528,10 +536,10 @@ const Painter = struct {
             for (1..self.pieces + 1) |i| {
                 const t = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(self.pieces));
                 const u = 1 - t;
-                try self.points.append(self.arena, .{
+                try self.put(.{
                     .x = u * u * u * s.x + 3 * u * u * t * a.x + 3 * u * t * t * b.x + t * t * t * e.x,
                     .y = u * u * u * s.y + 3 * u * u * t * a.y + 3 * u * t * t * b.y + t * t * t * e.y,
-                });
+                }, i != self.pieces);
             }
         }
         pub fn close(self: *Outline) Allocator.Error!void {
@@ -667,7 +675,8 @@ const Painter = struct {
                 return .{ @as(f64, @floatFromInt(b[0])) / 255 * alpha, @as(f64, @floatFromInt(b[1])) / 255 * alpha, @as(f64, @floatFromInt(b[2])) / 255 * alpha, alpha };
             }
         }.pixel;
-        if (how == .nearest) return pixel(of, std.math.clamp(@ceil(q.x) - 1, left, right), std.math.clamp(@ceil(q.y) - 1, top, bottom));
+        // (Right between two of them the one before, and the last digits of a number do not say which.)
+        if (how == .nearest) return pixel(of, std.math.clamp(@ceil(q.x - 1e-6) - 1, left, right), std.math.clamp(@ceil(q.y - 1e-6) - 1, top, bottom));
         const x = @floor(q.x - 0.5);
         const y = @floor(q.y - 0.5);
         const x0 = std.math.clamp(x, left, right);
@@ -799,11 +808,11 @@ const Painter = struct {
         const half = line.width / 2;
         if (half <= 0) return out;
         for (parts) |part| {
-            var points: std.ArrayList(P) = .empty;
-            for (part.points) |p| if (points.getLastOrNull()) |last| {
-                if (last.x != p.x or last.y != p.y) try points.append(arena, p);
-            } else try points.append(arena, p);
-            if (part.closed and points.items.len > 1 and std.meta.eql(points.items[0], points.getLast())) _ = points.pop();
+            var points: std.ArrayList(Stop) = .empty;
+            for (part.points, part.in_curve) |p, in_curve| if (points.getLastOrNull()) |last| {
+                if (last.p.x != p.x or last.p.y != p.y) try points.append(arena, .{ .p = p, .in_curve = in_curve });
+            } else try points.append(arena, .{ .p = p, .in_curve = in_curve });
+            if (part.closed and points.items.len > 1 and std.meta.eql(points.items[0].p, points.getLast().p)) _ = points.pop();
             if (line.dashes.len == 0) {
                 try self.strokePart(&out, points.items, part.closed, half, line);
                 continue;
@@ -820,14 +829,16 @@ const Painter = struct {
                 into -= line.dashes[k];
             }
             left = line.dashes[k] - into;
-            var dash: std.ArrayList(P) = .empty;
+            var dash: std.ArrayList(Stop) = .empty;
             if (k % 2 == 0 and points.items.len != 0) try dash.append(arena, points.items[0]);
-            for (points.items[0 .. points.items.len - 1], points.items[1..]) |a, b| {
+            for (points.items[0 .. points.items.len - 1], points.items[1..]) |from, to| {
+                const a = from.p;
+                const b = to.p;
                 const length = std.math.hypot(b.x - a.x, b.y - a.y);
                 var done: f64 = 0;
                 while (length - done > left) {
                     done += left;
-                    const p: P = .{ .x = a.x + (b.x - a.x) * done / length, .y = a.y + (b.y - a.y) * done / length };
+                    const p: Stop = .{ .p = .{ .x = a.x + (b.x - a.x) * done / length, .y = a.y + (b.y - a.y) * done / length } };
                     if (k % 2 == 0) {
                         try dash.append(arena, p);
                         try self.strokePart(&out, dash.items, false, half, line);
@@ -840,26 +851,26 @@ const Painter = struct {
                     left = line.dashes[k];
                 }
                 left -= length - done;
-                if (k % 2 == 0) try dash.append(arena, b);
+                if (k % 2 == 0) try dash.append(arena, to);
             }
             if (k % 2 == 0 and dash.items.len > 1) try self.strokePart(&out, dash.items, false, half, line);
         }
         return out;
     }
 
-    fn strokePart(self: *Painter, out: *Shape, points: []const P, closed: bool, half: f64, line: Line) Allocator.Error!void {
+    fn strokePart(self: *Painter, out: *Shape, points: []const Stop, closed: bool, half: f64, line: Line) Allocator.Error!void {
         const n = points.len;
         if (n == 0) return;
-        const dot = n == 1 or (n == 2 and std.meta.eql(points[0], points[1]));
+        const dot = n == 1 or (n == 2 and std.meta.eql(points[0].p, points[1].p));
         if (dot) {
-            if (line.cap == .round) try self.disc(out, points[0], half);
-            if (line.cap == .square) try self.piece(out, &.{ .{ .x = points[0].x - half, .y = points[0].y - half }, .{ .x = points[0].x + half, .y = points[0].y - half }, .{ .x = points[0].x + half, .y = points[0].y + half }, .{ .x = points[0].x - half, .y = points[0].y + half } });
+            if (line.cap == .round) try self.disc(out, points[0].p, half);
+            if (line.cap == .square) try self.piece(out, &.{ .{ .x = points[0].p.x - half, .y = points[0].p.y - half }, .{ .x = points[0].p.x + half, .y = points[0].p.y - half }, .{ .x = points[0].p.x + half, .y = points[0].p.y + half }, .{ .x = points[0].p.x - half, .y = points[0].p.y + half } });
             return;
         }
         const segments = if (closed) n else n - 1;
         for (0..segments) |i| {
-            var a = points[i];
-            var b = points[(i + 1) % n];
+            var a = points[i].p;
+            var b = points[(i + 1) % n].p;
             const way = direction(a, b) orelse continue;
             if (!closed and line.cap == .square) {
                 if (i == 0) a = .{ .x = a.x - way.x * half, .y = a.y - way.y * half };
@@ -870,13 +881,13 @@ const Painter = struct {
             try self.piece(out, &.{ .{ .x = a.x + nx, .y = a.y + ny }, .{ .x = b.x + nx, .y = b.y + ny }, .{ .x = b.x - nx, .y = b.y - ny }, .{ .x = a.x - nx, .y = a.y - ny } });
         }
         if (!closed and line.cap == .round) {
-            try self.disc(out, points[0], half);
-            try self.disc(out, points[n - 1], half);
+            try self.disc(out, points[0].p, half);
+            try self.disc(out, points[n - 1].p, half);
         }
         for (if (closed) 0 else 1..if (closed) n else n - 1) |i| {
-            const at_ = points[i];
-            const in = direction(points[(i + n - 1) % n], at_) orelse continue;
-            const on = direction(at_, points[(i + 1) % n]) orelse continue;
+            const at_ = points[i].p;
+            const in = direction(points[(i + n - 1) % n].p, at_) orelse continue;
+            const on = direction(at_, points[(i + 1) % n].p) orelse continue;
             const turn = in.x * on.y - in.y * on.x;
             const cosine = in.x * on.x + in.y * on.y;
             if (line.join == .round) {
@@ -888,6 +899,8 @@ const Painter = struct {
             const side: f64 = if (turn > 0) -1 else 1;
             const a: P = .{ .x = at_.x - in.y * half * side, .y = at_.y + in.x * half * side };
             const b: P = .{ .x = at_.x - on.y * half * side, .y = at_.y + on.x * half * side };
+            // On the other side what comes and what goes lie on one another. But along a curve that turns around less than half the width each piece of it would leave a gap to the next one there.
+            if (points[i].in_curve) try self.piece(out, &.{ at_, .{ .x = 2 * at_.x - a.x, .y = 2 * at_.y - a.y }, .{ .x = 2 * at_.x - b.x, .y = 2 * at_.y - b.y } });
             // 1 / sin(half the angle between the two) is how far the tip is, against half the width.
             const sine = @sqrt(@max(0, (1 + cosine) / 2));
             if (line.join == .miter and sine > 0 and 1 / sine <= line.miter) {

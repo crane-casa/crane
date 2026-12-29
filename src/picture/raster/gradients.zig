@@ -32,6 +32,12 @@ pub const Gradient = struct {
     angle: f64,
     alpha: f32,
 
+    /// The middle of a pixel may lie right on a stop, and then it is behind that: at the middle of 25 px, or on the last one of a gradient that ends there. By its last digits it would be on either side, as they
+    /// are where the gradient is in the picture. So an offset is so much more than it comes to.
+    const hair = 1e-11;
+    /// Where one ends that is nothing beyond its last stop.
+    const last_seen = 1 + 2 * hair;
+
     /// The colour at t is `color + (t - from) * rate`.
     const Part = struct { from: f64, to: f64, color: Exact, rate: Exact };
 
@@ -81,7 +87,7 @@ pub const Gradient = struct {
             if (long == 0) return self.level(1, out);
             const p = self.back.apply(from);
             const t = (p.x * self.dx + p.y * self.dy) / long;
-            return self.along(t, (self.back.m[0] * self.dx + self.back.m[3] * self.dy) / long, out);
+            return self.along(t + hair, (self.back.m[0] * self.dx + self.back.m[3] * self.dy) / long, out);
         }
         // One pixel is mostly between the same two stops as the one before it.
         var near: Place = .{ .t = 0, .from = 1, .to = 0, .part = null };
@@ -101,11 +107,11 @@ pub const Gradient = struct {
             const t = if (is_round) blk: {
                 const px = start.x + more * self.back.m[0];
                 const py = start.y + more * self.back.m[3];
-                break :blk (@sqrt(px * px + py * py) - self.from_radius) / self.more_radius;
-            } else self.offsetAt(self.back.apply(.{ .x = from.x + more, .y = from.y })) orelse {
+                break :blk (@sqrt(px * px + py * py) - self.from_radius) / self.more_radius + hair;
+            } else hair + (self.offsetAt(self.back.apply(.{ .x = from.x + more, .y = from.y })) orelse {
                 to.* = 0;
                 continue;
-            };
+            });
             if (is_plain and t >= near.from and t < near.to) if (near.part) |part| if (self.is_multiplied) {
                 to.* = pixels.narrowed((part.color + part.rate * @as(Exact, @splat(@floatCast(t - part.from)))) * all);
                 continue;
@@ -146,7 +152,7 @@ pub const Gradient = struct {
             const t = start + step * @as(f64, @floatFromInt(i));
             const at = self.placeOf(t) orelse {
                 // Before it or after it, where there is nothing: until it begins, or to the end.
-                const until: f64 = if (step > 0 and t < 0) -t / step else if (step < 0 and t > 1) (1 - t) / step else std.math.inf(f64);
+                const until: f64 = if (step > 0 and t < 0) -t / step else if (step < 0 and t > 1) (last_seen - t) / step else std.math.inf(f64);
                 const n = countOf(until, out.len - i);
                 @memset(out[i..][0..n], 0);
                 i += n;
@@ -209,7 +215,7 @@ pub const Gradient = struct {
                     is_back = true;
                 }
             },
-            .none => if (t < 0 or t > 1) return null,
+            .none => if (t < 0 or t > last_seen) return null,
             else => {},
         }
         // (A period ends at 1, whatever is after the last stop.)

@@ -18,7 +18,9 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const address_space = @import("address_space.zig");
+const backend = @import("backend.zig");
 const messages = @import("messages.zig");
+const GivenHeaders = @import("given_headers.zig").GivenHeaders;
 const NetworkContext = @import("network_context.zig").NetworkContext;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
 const NetworkRelay = @import("relay.zig").NetworkRelay;
@@ -72,6 +74,8 @@ pub const FarSocket = struct {
     // -- The agent's ----------------------------------------------------------
     /// How much of the first chunk the agent has.
     at: usize = 0,
+    /// It has come to the connection's end (`over`), behind all that arrived.
+    knows_the_end: bool = false,
     /// What it has taken and not said.
     owed: usize = 0,
 
@@ -126,7 +130,10 @@ pub const FarSocket = struct {
         const count = count: {
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            if (self.over) |err| return err;
+            // Until the agent comes to the end what it sends is lost, as a socket takes it whose server has gone: it answers
+            // the server's Close, and the end behind that is a clean one (RFC 6455 7.1.4; Chrome's WebSocketChannel, which has
+            // the frames in the network's process, says so of every Close that the connection's end follows).
+            if (self.over) |err| return if (self.knows_the_end or err != error.ConnectionLost) err else @min(remaining.len, piece);
             const count = @min(remaining.len, self.room, piece);
             if (count == 0 and remaining.len != 0) return error.WouldBlock;
             self.room -= count;
@@ -142,7 +149,10 @@ pub const FarSocket = struct {
             lock(&self.mutex);
             defer unlock(&self.mutex);
             // (The bytes are nobody else's: the reading thread adds behind them.)
-            if (self.chunks.len == 0) return self.over orelse error.WouldBlock;
+            if (self.chunks.len == 0) {
+                self.knows_the_end = self.over != null;
+                return self.over orelse error.WouldBlock;
+            }
             break :chunk self.chunks.at(0);
         };
         const rest = chunk.bytes[self.at..];
@@ -432,6 +442,8 @@ pub const RelayedSocket = struct {
         self.socket = try platform.openWebSocket(self.allocator, &.{
             .url = .from(self.asked.url),
             .keeps_text = self.asked.keeps_text,
+            .connect_timeout_ms = backend.connect_cap_ms,
+            .tls_handshake_timeout_ms = backend.tls_handshake_cap_ms,
             .headers = .from(headers),
             .network = .{
                 .user_agent = .from(self.asked.user_agent),
@@ -549,7 +561,7 @@ pub const RelayedSocket = struct {
 };
 
 /// Why a socket that a page's process asks for is not opened, if it is not.
-pub fn refusal(asked: *const messages.Socket.Open) ?[]const u8 {
+pub fn refusal(asked: *const messages.Socket.Open, given: *GivenHeaders) ?[]const u8 {
     const url = asked.url;
     if (!std.ascii.startsWithIgnoreCase(url, "ws://") and !std.ascii.startsWithIgnoreCase(url, "wss://")) return "a URL that is no WS(S) one";
     for (url) |byte| if (byte <= 0x20 or byte >= 0x7F) return "a URL with a character that none has";
@@ -558,12 +570,13 @@ pub fn refusal(asked: *const messages.Socket.Open) ?[]const u8 {
         if (!messages.isToken(header.name)) return "a header's name that is none";
         if (!isValue(header.value)) return "a header's value that has another line";
         for (own_headers) |name| if (std.ascii.eqlIgnoreCase(header.name, name)) return "a header that is the handshake's own";
+        if (std.ascii.eqlIgnoreCase(header.name, "Host") and !given.has(header.name, header.value)) return "a host that no client gave";
     }
     return null;
 }
 
 /// RFC 6455 4.1: what the handshake says of itself.
-const own_headers = [_][]const u8{ "Host", "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions", "Content-Length", "Transfer-Encoding" };
+const own_headers = [_][]const u8{ "Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions", "Content-Length", "Transfer-Encoding" };
 
 fn isValue(text: []const u8) bool {
     return std.mem.indexOfAny(u8, text, "\r\n\x00") == null;

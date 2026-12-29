@@ -84,7 +84,7 @@ const Fixture = struct {
         errdefer if (host) |h| h.stop();
         var context_config = config;
         context_config.profile = null;
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = if (way == .processes) .{} else null, .default_profile = profile, .renderer_limit = 2, .context_config = context_config });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = page_ways.program(way == .processes, .{}), .default_profile = profile, .renderer_limit = 2, .context_config = context_config });
         errdefer server.stop();
         var path_buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()});

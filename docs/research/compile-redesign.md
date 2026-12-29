@@ -24,11 +24,11 @@ December 26, 2026, for [#1453](https://github.com/crane-casa/crane/issues/1453).
 | 5 | **LLVM's work in four parts,** each a process of its own. | A Debug `crane` on arm64 Linux 11.0 to 4.9 GB, all processes together, and its largest process 2.8 GB; with debug information on macOS 12.2 to 6.5 GB (measured); a thread-checked test program on x86-64 Linux 14 to 8.7 GB (measured) | made for every Debug program with the browser in it |
 | 6 | **The code between V8 and Crane as tables** in place of a copy for each member ([#960](https://github.com/crane-casa/crane/issues/960)). | 15 to 25 % of every build on every system (estimated) | to do |
 | 7 | **Unchanged parts are not compiled again:** 64 parts, each with tables of its own. | A Debug `crane` after one changed function on arm64 Linux 79 to 57 seconds (measured) | made |
-| 8 | **The release in steps, each a process of its own:** its analysis, LLVM's two optimizations of the whole, and the machine code in eight parts. | The release from 33 to 56 GB down to 10.3 on Linux and 5.6 on macOS (measured) | made |
+| 8 | **The release in steps, each a process of its own:** its analysis, LLVM's two optimizations of the whole, and the machine code in eight parts. | The release from 33 to 56 GB down to 11.5 on Linux and 6.9 on macOS (measured) | made |
 
 **What it reaches.**
 
-- **Memory:** every documented Debug build, and every build of the tests with `-j2`, stays under 12 GB (measured, the table below). So does a release: 10.3 GB on x86-64 Linux, 10.2 on arm64 Linux and 5.6 on macOS (measured). The library for arm64 Linux does not, 19.3 GB: one process of LLVM's makes it. The web tests' runner is built like a release, and was not measured.
+- **Memory:** every documented Debug build, and every build of the tests with `-j2`, stays under 12 GB (measured, the table below). So does a release: 11.5 GB on x86-64 Linux, 11.1 on arm64 Linux and 6.9 on macOS (measured). The library for arm64 Linux does not, 20.7 GB: one process of LLVM's makes it. The web tests' runner is built like a release, and was not measured.
 - **Half of the instructions, one changed line:** reached on every system (measured).
 - **Half, Debug from nothing:** reached on arm64 Linux and on macOS (measured). On x86-64 Linux the C libraries alone are more than half of the build, so it is not reached unless they are fetched ready made.
 - **Half, a release from nothing:** reached on arm64 Linux and on macOS, 10.2 and 10.3 trillion (measured). On x86-64 Linux it takes 11.7 of an allowed 11.2: the C libraries again, and there NASM as well, which assembles the AV1 decoder ([#2042](https://github.com/crane-casa/crane/issues/2042)).

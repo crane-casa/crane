@@ -18,14 +18,23 @@
 //! - A response is read from the store when the memory cache misses and the
 //!   index has it, and kept in memory from then on.
 //! - What the memory cache stores, and what it invalidates, is queued and
-//!   handed over as one batch as soon as the Browser's loop runs a task, and
-//!   at the Browser's end; the Browser's storage sequence writes it in one
-//!   transaction (storage.StorageSequence; lane prof2): Chromium writes its
-//!   disk cache off the requesting path, on the cache's own sequence
-//!   (net/disk_cache/simple/simple_backend_impl.cc), never on the thread
-//!   that stored the response. Not before the batch that went before it is
-//!   written: a transaction waits for the disk, and a page that stores
-//!   faster than that puts all that came meanwhile into the next one.
+//!   handed over as one batch a second after the first of it, or as soon as
+//!   `at_once_bytes` wait, and at the Browser's end; the Browser's storage
+//!   sequence writes it in one transaction (storage.StorageSequence; lane
+//!   prof2): Chromium writes its disk cache off the requesting path, on the
+//!   cache's own sequence (net/disk_cache/simple/simple_backend_impl.cc),
+//!   never on the thread that stored the response. Not before the batch that
+//!   went before it is written: a transaction waits for the disk, and a page
+//!   that stores faster than that puts all that came meanwhile into the next
+//!   one. The second is WebKit's: "Delay the start of writes a bit to avoid
+//!   affecting early page load" (NetworkCacheStorage.cpp, Storage::store);
+//!   Firefox writes an entry's metadata five seconds after its last change
+//!   (CacheFileIOManager.cpp, kMetadataWriteDelay), Chrome each entry at once, into
+//!   a file of its own. A transaction for each page of a crawl was a
+//!   fourteenth of all its instructions, most of it their beginnings and ends.
+//!   So a browser that is killed loses the second before of this cache, and
+//!   nothing else: cookies, localStorage, IndexedDB and the Cache API have
+//!   writers of their own, whose moments are as they were.
 //! - A batch handed over and not yet written is kept IN FLIGHT: a read finds
 //!   a response there before it looks in the store, so a read never waits
 //!   for the sequence and never misses a write it has not yet made (Chrome's
@@ -71,6 +80,9 @@ const log = std.log.scoped(.http_cache_persistence);
 pub const store_name = "http_cache";
 
 const mib: u64 = 1024 * 1024;
+/// How long what is stored waits for more, and how much of it does not wait.
+const commit_delay_ms: u64 = 1000;
+const at_once_bytes: u64 = 4 * mib;
 /// cache_util.cc kDefaultCacheSize.
 pub const default_cache_size: u64 = 80 * mib;
 /// cache_util.cc PreferredCacheSize: an HTTP disk cache's
@@ -147,7 +159,12 @@ pub const Persistence = struct {
     disk_bytes: u64 = 0,
     /// By cache key (OWNED keys).
     pending: std.StringHashMapUnmanaged(Pending) = .empty,
-    commit_posted: bool = false,
+    /// The bodies in it.
+    pending_bytes: u64 = 0,
+    /// The commit that comes `commit_delay_ms` after the first of the queue, and
+    /// the one that comes with the loop's next task: each posted once at a time.
+    commit_waits: bool = false,
+    commit_comes: bool = false,
     /// The batches handed to the storage sequence and not yet written,
     /// oldest first: a read looks in them, newest first, after `pending`.
     /// One, and at the Browser's end two (`commitFired`, `flush`).
@@ -338,18 +355,28 @@ pub const Persistence = struct {
         if (slot.found_existing) {
             self.allocator.free(owned);
             if (what == .touch and slot.value_ptr.* == .put) return;
-            if (slot.value_ptr.* == .put) slot.value_ptr.put.release();
+            if (slot.value_ptr.* == .put) {
+                self.pending_bytes -= slot.value_ptr.put.body.bytes.len;
+                slot.value_ptr.put.release();
+            }
         }
         slot.value_ptr.* = what;
+        if (what == .put) self.pending_bytes += what.put.body.bytes.len;
         self.postCommit();
     }
 
-    /// Under the lock: the queue is handed over with the loop's next task.
+    /// Under the lock: the queue is handed over in a while, or with the loop's
+    /// next task when much waits in it.
     fn postCommit(self: *Persistence) void {
-        if (self.commit_posted) return;
         const timer = self.timer orelse return;
-        self.commit_posted = true;
-        timer.post(timer.context, 0, commitFired, self, commitDropped);
+        if (self.pending_bytes >= at_once_bytes) {
+            if (self.commit_comes) return;
+            self.commit_comes = true;
+            return timer.post(timer.context, 0, commitCame, self, commitDropped);
+        }
+        if (self.commit_waits) return;
+        self.commit_waits = true;
+        timer.post(timer.context, commit_delay_ms, commitFired, self, commitDropped);
     }
 
     /// Under the lock: SimpleIndex::StartEvictionIfNeeded.
@@ -484,17 +511,26 @@ pub const Persistence = struct {
 
     // -------------------------------------------------------------- commits
 
-    /// The loop's task. While a batch is on its way the queue waits: the
+    /// The loop's tasks. While a batch is on its way the queue waits: the
     /// sequence asks for it when that one is written (`Batch.run`). Each
     /// batch waits for the disk once, and a crawl of small pages had one for
     /// each response: they came sooner than the disk took them, hundreds
     /// were on their way, and each fetch looked for its response in all.
     fn commitFired(data: ?*anyopaque) void {
         const self: *Persistence = @ptrCast(@alignCast(data orelse return));
+        self.commitUnlessOneIsUnderWay(&self.commit_waits);
+    }
+
+    fn commitCame(data: ?*anyopaque) void {
+        const self: *Persistence = @ptrCast(@alignCast(data orelse return));
+        self.commitUnlessOneIsUnderWay(&self.commit_comes);
+    }
+
+    fn commitUnlessOneIsUnderWay(self: *Persistence, posted: *bool) void {
         {
             self.lock();
             defer self.unlock();
-            self.commit_posted = false;
+            posted.* = false;
             if (self.in_flight.items.len != 0) return;
         }
         self.commit();
@@ -516,7 +552,6 @@ pub const Persistence = struct {
         {
             self.lock();
             defer self.unlock();
-            self.commit_posted = false;
             if (self.pending.count() == 0) {
                 self.allocator.destroy(batch);
                 return;
@@ -534,6 +569,7 @@ pub const Persistence = struct {
             };
             batch.taken = self.pending;
             self.pending = .empty;
+            self.pending_bytes = 0;
             var keys = batch.taken.keyIterator();
             while (keys.next()) |key| batch.index_now.appendAssumeCapacity(.{ .key = key.*, .entry = self.index.get(key.*) });
             self.in_flight.appendAssumeCapacity(batch);
@@ -1022,6 +1058,8 @@ test "a batch handed to the storage sequence answers reads from memory until it 
 /// The Browser's loop, as far as a commit needs one: what is posted waits until the test turns it.
 const Turns = struct {
     posted: std.atomic.Value(usize) = .init(0),
+    /// How long the last post is to wait.
+    after_ms: u64 = 0,
     run: *const fn (?*anyopaque) void = undefined,
     data: ?*anyopaque = null,
 
@@ -1029,8 +1067,9 @@ const Turns = struct {
         return .{ .context = self, .arm = arm, .cancel = cancel, .post = post };
     }
 
-    fn post(context: *anyopaque, _: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque, _: *const fn (?*anyopaque) void) void {
+    fn post(context: *anyopaque, ms: u64, run: *const fn (?*anyopaque) void, data: ?*anyopaque, _: *const fn (?*anyopaque) void) void {
         const self: *Turns = @ptrCast(@alignCast(context));
+        self.after_ms = ms;
         self.run = run;
         self.data = data;
         _ = self.posted.fetchAdd(1, .release);
@@ -1103,4 +1142,63 @@ test "a page that stores faster than the disk writes has one batch on its way, a
     try testing.expectEqual(@as(usize, 2 * responses), try countRecords(browser));
     try testing.expectEqual(@as(usize, 0), persistence.in_flight.items.len);
     try testing.expect(!loop.turn());
+}
+
+test "what a page stores waits a second for more, and four megabytes of it do not wait" {
+    const testing = std.testing;
+    const HttpCache = @import("http_cache.zig").HttpCache;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    const directory = try std.fs.path.join(testing.allocator, &.{ base, "profile" });
+    defer testing.allocator.free(directory);
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{ .profile_dir = platform.Str.from(directory) }, .{ .context = null, .post = ignoreEvent });
+    defer platform.destroyBrowserPlatform(browser);
+    const cache = try HttpCache.create(testing.allocator, .{});
+    defer cache.close();
+    var sequence = storage.StorageSequence.init(testing.allocator);
+    defer sequence.deinit();
+    try sequence.start();
+    var loop: Turns = .{};
+    try cache.attachProfile(browser, loop.timer(), &sequence, null);
+    const persistence = cache.persistence.?;
+    const large = try testing.allocator.alloc(u8, mib);
+    defer testing.allocator.free(large);
+    @memset(large, 'x');
+
+    const Store = struct {
+        fn one(into: *HttpCache, number: usize, body: []const u8) !void {
+            const url = try std.fmt.allocPrint(testing.allocator, "https://a.test/{d}", .{number});
+            defer testing.allocator.free(url);
+            into.publish(try StoredResponse.create(testing.allocator, .{
+                .partition = "https://top.test",
+                .url = url,
+                .status = 200,
+                .headers = &.{.{ .name = "Cache-Control", .value = "max-age=600" }},
+                .body = body,
+                .request_time = 1,
+                .response_time = 2,
+            }));
+        }
+    };
+    // Eighty small pages: one commit is asked for, a second after the first, and one transaction has them all.
+    for (0..80) |i| try Store.one(cache, i, "small");
+    try testing.expectEqual(@as(usize, 1), loop.posted.load(.acquire));
+    try testing.expectEqual(@as(u64, 1000), loop.after_ms);
+    try testing.expectEqual(@as(usize, 0), persistence.in_flight.items.len);
+    try testing.expect(loop.turn());
+    sequence.barrier();
+    try testing.expectEqual(@as(usize, 2 * 80), try countRecords(browser));
+
+    // The fourth megabyte asks for the loop's next task.
+    for (0..3) |i| try Store.one(cache, 100 + i, large);
+    try testing.expectEqual(@as(u64, 1000), loop.after_ms);
+    try Store.one(cache, 200, large);
+    try testing.expectEqual(@as(u64, 0), loop.after_ms);
+    for (0..4) |i| try Store.one(cache, 300 + i, "small");
+    try testing.expectEqual(@as(usize, 2), loop.posted.load(.acquire));
+    try testing.expect(loop.turn());
+    sequence.barrier();
+    try testing.expectEqual(@as(usize, 2 * (80 + 8)), try countRecords(browser));
 }

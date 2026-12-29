@@ -67,6 +67,7 @@ const CURLM_OK: c_int = 0;
 /// driver gives up (CURLE_ABORTED_BY_CALLBACK).
 pub const code_ok: c_uint = 0;
 pub const code_out_of_memory: c_uint = 27;
+pub const code_timed_out: c_uint = 28;
 pub const code_aborted: c_uint = 42;
 const CURLMSG_DONE: c_uint = 1;
 /// CURLMoption CURLMOPT_MAXCONNECTS (CURLOPTTYPE_LONG + 6).

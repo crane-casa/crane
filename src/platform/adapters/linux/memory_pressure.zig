@@ -23,7 +23,10 @@
 //! darwin platform's dispatch source reports one - where WebKit notifies
 //! again at every poll and relies on its handler's hold-off; the first
 //! reading is compared with the normal level, so a Browser made on a machine
-//! already short of memory is told. `stop` wakes the thread at once and
+//! already short of memory is told. It comes a quarter of a second after the
+//! start: a reading opens twelve files, and a Browser that is there for one
+//! page - a command's, or a context that a client takes for each page - is
+//! gone before that. `stop` wakes the thread at once and
 //! joins it: no post is made after it returns.
 //!
 //! The thread is compiled in only for Linux: the conformance test builds
@@ -34,6 +37,8 @@ const builtin = @import("builtin");
 const platform = @import("platform");
 const posix = @import("kit_posix");
 
+/// When the first reading comes.
+pub const first_after_ns: u64 = std.time.ns_per_s / 4;
 /// The poll's period at the normal level.
 pub const normal_period_ns: u64 = 5 * std.time.ns_per_s;
 /// The poll's period at warning or critical.
@@ -69,6 +74,7 @@ pub const Observer = struct {
     fn run(context: ?*anyopaque) callconv(.c) void {
         const self: *Observer = @ptrCast(@alignCast(context.?));
         var last: platform.MemoryPressureLevel = .normal;
+        self.sleep(first_after_ns);
         while (self.stopping.load(.acquire) == 0) {
             var period = normal_period_ns;
             if (posix.meminfo.readLevel()) |level| {
@@ -79,13 +85,17 @@ pub const Observer = struct {
                 }
                 if (level != .normal) period = pressure_period_ns;
             }
-            // Returns at once when `stop` already stored 1; a spurious
-            // return only reads the file early.
-            futexIo().futexWaitTimeout(u32, &self.stopping.raw, 0, .{ .duration = .{
-                .raw = .fromNanoseconds(period),
-                .clock = .awake,
-            } }) catch {};
+            self.sleep(period);
         }
+    }
+
+    /// Returns at once when `stop` already stored 1; a spurious return only
+    /// reads the files early.
+    fn sleep(self: *Observer, period_ns: u64) void {
+        futexIo().futexWaitTimeout(u32, &self.stopping.raw, 0, .{ .duration = .{
+            .raw = .fromNanoseconds(period_ns),
+            .clock = .awake,
+        } }) catch {};
     }
 };
 

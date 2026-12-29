@@ -22,7 +22,7 @@ pub const Store = struct {
     allocator: Allocator,
     /// In a page's process (GitHub #691): who has the folder. None of what follows is
     /// used then. BORROWED for the store's life, and set before anything is downloaded.
-    away: ?*@import("away.zig").DownloadChannel = null,
+    away: ?@import("ipc").Only(*@import("away.zig").DownloadChannel) = null,
     lock: std.Io.Mutex = .init,
     /// What a client has said last.
     asked: ?Asked = null,

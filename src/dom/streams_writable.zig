@@ -80,7 +80,7 @@ pub const Stream = struct {
     pending_abort_request: ?PendingAbortRequest = null,
     /// [[pendingAbortRequest]]'s [[reason]], while the request waits and that is not undefined.
     pending_abort_reason: js.Kept = .{},
-    write_requests: streams_queue.Fifo(Request) = .empty,
+    write_requests: streams_queue.FifoWithRoom(Request) = .empty,
     backpressure: bool = false,
     /// HTML [[Detached]] (a transferable object's): set once the stream is
     /// transferred (StructuredSerializeWithTransfer step 5.6); its transfer
@@ -381,7 +381,7 @@ pub const Controller = struct {
     script: UnderlyingSink = .{},
     size_algorithm: SizeAlgorithm = .one,
     strategy_hwm: f64,
-    queue: streams_queue.Fifo(QueueEntry) = .empty,
+    queue: streams_queue.FifoWithRoom(QueueEntry) = .empty,
     queue_total_size: f64 = 0,
     started: bool = false,
     /// [[abortController]], kept by a traced edge (js.slot.abort_controller);

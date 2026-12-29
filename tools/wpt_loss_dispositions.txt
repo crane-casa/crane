@@ -2804,3 +2804,10 @@ kind = user-ruling
 why = 244 -> 242 in generation 261 (main 746cdf78c): "Underlying connection is closed when aborting after receiving response - no-cors" in two of the file's variants, lost in none of three re-runs: the race of the web tests' own server (web-platform-tests/wpt#67022, GitHub #738).
 date = 2026-12-27
 decision = main's ruling train-183 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fullscreen/api/historical.html]
+generation = 270
+kind = user-ruling
+why = 85 -> 74 (#2173): the test asks that the older webkit names of full screen are not there; they came in with the standard's members behind them, because 26 of 54 pages that go full screen name them and Twitch's player asks for nothing else. The eleven subtests say "must not be supported" of a webkit name. Chrome 160 and Safari have the names and fail them, Firefox 162 passes them (docs/deviations.md).
+date = 2026-12-28
+decision = the user, December 28, 2026, 10:03 PM ET, asked whether the names may cost these 11 subtests: "ok" ([ruling cmds1-65])

@@ -129,6 +129,8 @@ pub const Element = struct {
             .{ "clientHeight", "get_clientHeight", null },
             .{ "currentCSSZoom", "get_currentCSSZoom", null },
             .{ "elementTiming", "get_elementTiming", "set_elementTiming" },
+            .{ "onwebkitfullscreenchange", "get_onwebkitfullscreenchange", "set_onwebkitfullscreenchange" },
+            .{ "onwebkitfullscreenerror", "get_onwebkitfullscreenerror", "set_onwebkitfullscreenerror" },
             .{ "onfullscreenchange", "get_onfullscreenchange", "set_onfullscreenchange" },
             .{ "onfullscreenerror", "get_onfullscreenerror", "set_onfullscreenerror" },
             .{ "innerHTML", "get_innerHTML", "set_innerHTML" },
@@ -264,6 +266,8 @@ pub const Element = struct {
             .{ "scroll", "call_scroll", 0 },
             .{ "scrollTo", "call_scrollTo", 0 },
             .{ "scrollBy", "call_scrollBy", 0 },
+            .{ "webkitRequestFullscreen", "call_webkitRequestFullscreen", 0 },
+            .{ "webkitRequestFullScreen", "call_webkitRequestFullScreen", 0 },
             .{ "requestFullscreen", "call_requestFullscreen", 0 },
             .{ "streamHTML", "call_streamHTML", 0 },
             .{ "streamAppendHTML", "call_streamAppendHTML", 0 },
@@ -356,6 +360,8 @@ pub const Element = struct {
             "scroll",
             "scrollTo",
             "scrollBy",
+            "webkitRequestFullscreen",
+            "webkitRequestFullScreen",
             "requestFullscreen",
             "streamHTML",
             "streamAppendHTML",
@@ -456,6 +462,8 @@ pub const Element = struct {
             .{ "clientHeight", "get_clientHeight", null },
             .{ "currentCSSZoom", "get_currentCSSZoom", null },
             .{ "elementTiming", "get_elementTiming", "set_elementTiming" },
+            .{ "onwebkitfullscreenchange", "get_onwebkitfullscreenchange", "set_onwebkitfullscreenchange" },
+            .{ "onwebkitfullscreenerror", "get_onwebkitfullscreenerror", "set_onwebkitfullscreenerror" },
             .{ "onfullscreenchange", "get_onfullscreenchange", "set_onfullscreenchange" },
             .{ "onfullscreenerror", "get_onfullscreenerror", "set_onfullscreenerror" },
             .{ "innerHTML", "get_innerHTML", "set_innerHTML" },
@@ -623,6 +631,8 @@ pub const Element = struct {
         .get_nextElementSibling = if (implemented.get_nextElementSibling) &get_nextElementSibling else null,
         .get_onfullscreenchange = if (implemented.get_onfullscreenchange) &get_onfullscreenchange else null,
         .get_onfullscreenerror = if (implemented.get_onfullscreenerror) &get_onfullscreenerror else null,
+        .get_onwebkitfullscreenchange = if (implemented.get_onwebkitfullscreenchange) &get_onwebkitfullscreenchange else null,
+        .get_onwebkitfullscreenerror = if (implemented.get_onwebkitfullscreenerror) &get_onwebkitfullscreenerror else null,
         .get_outerHTML = if (implemented.get_outerHTML) &get_outerHTML else null,
         .get_part = if (implemented.get_part) &get_part else null,
         .get_prefix = if (implemented.get_prefix) &get_prefix else null,
@@ -695,6 +705,8 @@ pub const Element = struct {
         .set_innerHTML = if (implemented.set_innerHTML) &set_innerHTML else null,
         .set_onfullscreenchange = if (implemented.set_onfullscreenchange) &set_onfullscreenchange else null,
         .set_onfullscreenerror = if (implemented.set_onfullscreenerror) &set_onfullscreenerror else null,
+        .set_onwebkitfullscreenchange = if (implemented.set_onwebkitfullscreenchange) &set_onwebkitfullscreenchange else null,
+        .set_onwebkitfullscreenerror = if (implemented.set_onwebkitfullscreenerror) &set_onwebkitfullscreenerror else null,
         .set_outerHTML = if (implemented.set_outerHTML) &set_outerHTML else null,
         .set_part = if (implemented.set_part) &set_part else null,
         .set_role = if (implemented.set_role) &set_role else null,
@@ -790,6 +802,8 @@ pub const Element = struct {
         .call_streamReplaceWithHTMLUnsafe = if (implemented.call_streamReplaceWithHTMLUnsafe) &call_streamReplaceWithHTMLUnsafe else null,
         .call_toggleAttribute = if (implemented.call_toggleAttribute) &call_toggleAttribute else null,
         .call_webkitMatchesSelector = if (implemented.call_webkitMatchesSelector) &call_webkitMatchesSelector else null,
+        .call_webkitRequestFullScreen = if (implemented.call_webkitRequestFullScreen) &call_webkitRequestFullScreen else null,
+        .call_webkitRequestFullscreen = if (implemented.call_webkitRequestFullscreen) &call_webkitRequestFullscreen else null,
 
         .deinit = &deinit,
     };
@@ -1091,6 +1105,26 @@ pub const Element = struct {
     }
 
     const event_handlers = @import("dom").event_handlers;
+
+    pub fn get_onwebkitfullscreenchange(instance: *runtime.Instance) anyerror!EventHandler {
+        if (comptime @hasDecl(ElementImpl, "get_onwebkitfullscreenchange")) return try ElementImpl.get_onwebkitfullscreenchange(instance);
+        return event_handlers.value(EventHandler, instance, "onwebkitfullscreenchange");
+    }
+
+    pub fn set_onwebkitfullscreenchange(instance: *runtime.Instance, value: EventHandler) anyerror!void {
+        if (comptime @hasDecl(ElementImpl, "set_onwebkitfullscreenchange")) return try ElementImpl.set_onwebkitfullscreenchange(instance, value);
+        try event_handlers.setValue(EventHandler, instance, "onwebkitfullscreenchange", value);
+    }
+
+    pub fn get_onwebkitfullscreenerror(instance: *runtime.Instance) anyerror!EventHandler {
+        if (comptime @hasDecl(ElementImpl, "get_onwebkitfullscreenerror")) return try ElementImpl.get_onwebkitfullscreenerror(instance);
+        return event_handlers.value(EventHandler, instance, "onwebkitfullscreenerror");
+    }
+
+    pub fn set_onwebkitfullscreenerror(instance: *runtime.Instance, value: EventHandler) anyerror!void {
+        if (comptime @hasDecl(ElementImpl, "set_onwebkitfullscreenerror")) return try ElementImpl.set_onwebkitfullscreenerror(instance, value);
+        try event_handlers.setValue(EventHandler, instance, "onwebkitfullscreenerror", value);
+    }
 
     pub fn get_onfullscreenchange(instance: *runtime.Instance) anyerror!EventHandler {
         if (comptime @hasDecl(ElementImpl, "get_onfullscreenchange")) return try ElementImpl.get_onfullscreenchange(instance);
@@ -1509,6 +1543,12 @@ pub const Element = struct {
         return try ElementImpl.call_hasPointerCapture(instance, pointerId);
     }
 
+    pub fn call_webkitRequestFullScreen(instance: *runtime.Instance, options: webidl.Opt(FullscreenOptions)) anyerror!void {
+        if (comptime !implemented.call_webkitRequestFullScreen) @compileError("ElementImpl declares no call_webkitRequestFullScreen: Element.webkitRequestFullScreen is not implemented");
+
+        return try ElementImpl.call_webkitRequestFullScreen(instance, options);
+    }
+
     pub fn call_focusableAreas(instance: *runtime.Instance, option: webidl.Opt(FocusableAreasOption)) anyerror!runtime.JSValue {
         if (comptime !implemented.call_focusableAreas) @compileError("ElementImpl declares no call_focusableAreas: Element.focusableAreas is not implemented");
 
@@ -1617,6 +1657,12 @@ pub const Element = struct {
     pub const call_replaceWithHTMLUnsafe = mixins.NonDocumentTypeChildNode.call_replaceWithHTMLUnsafe;
 
     pub const call_streamBeforeHTML = mixins.NonDocumentTypeChildNode.call_streamBeforeHTML;
+
+    pub fn call_webkitRequestFullscreen(instance: *runtime.Instance, options: webidl.Opt(FullscreenOptions)) anyerror!void {
+        if (comptime !implemented.call_webkitRequestFullscreen) @compileError("ElementImpl declares no call_webkitRequestFullscreen: Element.webkitRequestFullscreen is not implemented");
+
+        return try ElementImpl.call_webkitRequestFullscreen(instance, options);
+    }
 
     pub fn call_getAttributeNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, localName: runtime.DOMString) anyerror!?runtime.DOMString {
         if (comptime !implemented.call_getAttributeNS) @compileError("ElementImpl declares no call_getAttributeNS: Element.getAttributeNS is not implemented");
@@ -2098,6 +2144,8 @@ pub const Element = struct {
 
     /// The event handler setters as direct members (codegen writer.zig
     /// writeHandlerSetters).
+    pub const direct_set_onwebkitfullscreenchange = event_handlers.directSetter("onwebkitfullscreenchange", @hasDecl(ElementImpl, "set_onwebkitfullscreenchange"));
+    pub const direct_set_onwebkitfullscreenerror = event_handlers.directSetter("onwebkitfullscreenerror", @hasDecl(ElementImpl, "set_onwebkitfullscreenerror"));
     pub const direct_set_onfullscreenchange = event_handlers.directSetter("onfullscreenchange", @hasDecl(ElementImpl, "set_onfullscreenchange"));
     pub const direct_set_onfullscreenerror = event_handlers.directSetter("onfullscreenerror", @hasDecl(ElementImpl, "set_onfullscreenerror"));
 
@@ -2109,7 +2157,7 @@ pub const Element = struct {
     };
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
-    pub const legacy_treat_non_object_as_null = .{ "set_onfullscreenchange", "set_onfullscreenerror" };
+    pub const legacy_treat_non_object_as_null = .{ "set_onwebkitfullscreenchange", "set_onwebkitfullscreenerror", "set_onfullscreenchange", "set_onfullscreenerror" };
 
     /// WebIDL `object` arguments (or sequences of `object`): a value that is
     /// not an Object throws a TypeError (bit i = argument i).
@@ -2324,6 +2372,10 @@ pub const Element = struct {
         .get_currentCSSZoom = @hasDecl(ElementImpl, "get_currentCSSZoom"),
         .get_elementTiming = true,
         .set_elementTiming = true,
+        .get_onwebkitfullscreenchange = true,
+        .set_onwebkitfullscreenchange = true,
+        .get_onwebkitfullscreenerror = true,
+        .set_onwebkitfullscreenerror = true,
         .get_onfullscreenchange = true,
         .set_onfullscreenchange = true,
         .get_onfullscreenerror = true,
@@ -2460,6 +2512,7 @@ pub const Element = struct {
         .call_setPointerCapture = @hasDecl(ElementImpl, "call_setPointerCapture"),
         .call_hasAttributeNS = @hasDecl(ElementImpl, "call_hasAttributeNS"),
         .call_hasPointerCapture = @hasDecl(ElementImpl, "call_hasPointerCapture"),
+        .call_webkitRequestFullScreen = @hasDecl(ElementImpl, "call_webkitRequestFullScreen"),
         .call_focusableAreas = @hasDecl(ElementImpl, "call_focusableAreas"),
         .call_before = mixins.ChildNode.implemented.call_before,
         .call_setAttributeNS = @hasDecl(ElementImpl, "call_setAttributeNS"),
@@ -2477,6 +2530,7 @@ pub const Element = struct {
         .call_setAttributeNodeNS = @hasDecl(ElementImpl, "call_setAttributeNodeNS"),
         .call_replaceWithHTMLUnsafe = mixins.NonDocumentTypeChildNode.implemented.call_replaceWithHTMLUnsafe,
         .call_streamBeforeHTML = mixins.NonDocumentTypeChildNode.implemented.call_streamBeforeHTML,
+        .call_webkitRequestFullscreen = @hasDecl(ElementImpl, "call_webkitRequestFullscreen"),
         .call_getAttributeNS = @hasDecl(ElementImpl, "call_getAttributeNS"),
         .call_startViewTransition = false, // ElementImpl.call_startViewTransition is a NotImplemented stub
         .call_getAttribute = @hasDecl(ElementImpl, "call_getAttribute"),

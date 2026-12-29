@@ -45,13 +45,16 @@
 //!   RunMicrotasks with execution terminating) - the runaway chain is
 //!   never restarted inside the teardown.
 //!
-//! One case it cannot reach: script the debugger runs while it has the agent
-//! paused (Runtime.evaluate inside the pause's nested loop). V8 postpones
+//! Two cases it cannot reach: script the debugger runs while it has the agent
+//! paused (Runtime.evaluate inside the pause's nested loop), for V8 postpones
 //! every interrupt for as long as a pause lasts (15.7.112.43 src/debug/
 //! debug.h DebugScope: a PostponeInterruptsScope member), the termination
-//! with them, so such a script runs on past every raise and V8 ends the
-//! process - as Chrome's renderer would end. Any other runaway, a debugged
-//! agent's included, is killed.
+//! with them; and a loop that V8 has taken the check for interrupts out of, as
+//! one that keeps small arrays (GitHub #1612). Such a script runs on past
+//! every raise and V8 ends the process - as Chrome's renderer would end; a page's
+//! own process ends as soon as its page is killed (Browser.zig
+//! windowAgentExceededMemoryLimit), or a worker of it has had one raise
+//! (`mostRaises`). Any other runaway, a debugged agent's included, is killed.
 //!
 //! The limit is also the agent's share of the process's one
 //! pointer-compression cage (cage_budget.zig; GH #422): every agent's
@@ -120,8 +123,21 @@ pub const piece_room: usize = 1024 * 1024 * 1024;
 /// the engine's heap without an interrupt check (one long built-in) could
 /// still reach the raised limit again. Past this, the callback leaves the
 /// limit as it is and V8 ends the process, as without the callback - the
-/// last resort, never reached by any runaway the tests drive.
+/// last resort.
+///
+/// V8 takes the check for interrupts out of some loops, and a script in one of
+/// them never hears that it is over: small arrays without end go through all
+/// four, and then V8 ends the process at 4 GB (GitHub #1612). Where nothing
+/// but the agent's own page is lost with that, there is one raise and no more
+/// (`mostRaises`).
 pub const max_raises: u8 = 4;
+
+/// `max_raises`, or 1 in a process whose agents end together
+/// (engine.EngineOptions.agents_end_together): room for the piece that the agent
+/// asks for as it is killed, so that one that hears of it ends alone.
+fn mostRaises() u8 {
+    return if (cage_budget.process().agents_end_together.load(.monotonic)) 1 else max_raises;
+}
 
 /// An agent's memory-limit state, a field of its record.
 pub const State = struct {
@@ -480,7 +496,7 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
             // back to its script since, has had the first raise with it.
             if (state.unknown_piece) state.raises += 1;
             state.unknown_piece = false;
-            if (state.raises >= max_raises) return current_heap_limit;
+            if (state.raises >= mostRaises()) return current_heap_limit;
             state.raises += 1;
             return current_heap_limit +| (raise_step + piece_room);
         }

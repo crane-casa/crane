@@ -152,10 +152,9 @@ pub fn call_pipeThrough(instance: *runtime.Instance, transform: dictionaries.Rea
     if (sw.isLocked(dest)) return error.TypeError;
     // Steps 3-4
     const opts = if (options.was_passed) options.value else dictionaries.StreamPipeOptions{};
-    const promise = try srd.pipeTo(realm, instance, writable, opts.preventClose orelse false, opts.preventAbort orelse false, opts.preventCancel orelse false, opts.signal);
-    // Step 5: Set promise.[[PromiseIsHandled]] to true.
-    engine.markPromiseAsHandled(instance.ctx, js.toReturn(promise));
-    js.dispose(promise);
+    // Step 5, "set promise.[[PromiseIsHandled]] to true", is of a promise that
+    // nobody gets.
+    try srd.pipeUnseen(realm, instance, writable, opts.preventClose orelse false, opts.preventAbort orelse false, opts.preventCancel orelse false, opts.signal);
     // Step 6: Return transform["readable"].
     return readable;
 }
