@@ -81,23 +81,26 @@ pub const CertVerifyOptions = struct {
     client_key_path: ?[]const u8 = null,
 };
 
-/// How long a connection may take to be made - name resolution and the TCP
-/// connect - before the request fails: the browsers' limit, not one of Crane's
-/// own (GitHub #119 finish-line item 3, [ruling load119-1]). Chrome gives a
-/// connect job 4 minutes: "the per-connect timeout threshold varies greatly
-/// between systems (anywhere from 20 seconds to 190 seconds)", so the operating
-/// system's own TCP timeout ends each address's attempt first
-/// (net/socket/transport_connect_job.cc TransportConnectJob::
-/// ConnectionTimeout, chromium/chromium main at f1f088ebe4, the file last
-/// changed in afcdef3714). Firefox allows 90 s (modules/libpref/init/all.js
-/// network.http.connection-timeout, mozilla-firefox/firefox 3d5a8104be).
-/// Measured on one Mac (macOS 27; wpt-results/lanes/load119/repro/reduce, a
-/// frame's pixel to an address that drops SYNs): Chrome 158 75.6 s, Firefox 161
-/// 75.4 s, Safari 27 75.5 s - the kernel's own TCP connect timeout (curl to the
-/// same address: 75.0 s) - where Crane's 30 s cap ended it at 30.3 s. Golden
-/// rule 2: all three browsers leave it to the operating system, under Chrome's
-/// cap.
-pub const connect_cap_ms: u32 = 4 * std.time.ms_per_min;
+/// How long a connection may take to be made - the server's name, and the TCP
+/// connects to all of its addresses together, the next of which begins before
+/// the last has given up - before the request fails ([ruling sites2-36],
+/// GitHub #2190; docs/deviations.md).
+///
+/// It is Crane's own. A host that drops what comes holds back the `load` event
+/// of every page that asks it for a picture, and whoever waits for that. The
+/// operating system gives up after 130 seconds on Linux and after 75 on a Mac,
+/// having asked again after 1, 3, 7, 15 and 31 seconds: a host that has not
+/// answered the first five does not answer. `load` of a page with one picture
+/// at such an address came after 134 s in Chrome 160 and 30.5 s in Firefox 162
+/// (Linux), and after 75 s in Safari 27.3 (macOS); with a frame there after
+/// 134 s, 61 s and not within 200 s. Chrome leaves it to the system, under 4
+/// minutes of its own (net/socket/transport_connect_job.cc TransportConnectJob::
+/// ConnectionTimeout). Crane did the same from December 2026 on, when all three
+/// did (GitHub #119, [ruling load119-1]).
+///
+/// What is connected has no limit but its TLS handshake's (below), however long
+/// the server takes to answer.
+pub const connect_cap_ms: u32 = 30 * std.time.ms_per_s;
 
 /// How long a TLS handshake may take, from the moment the TCP connection is
 /// made, before the request fails: Chrome's own cap on that part of the connect
@@ -115,8 +118,8 @@ pub const connect_cap_ms: u32 = 4 * std.time.ms_per_min;
 /// majority, cap the handshake alone at 30 s. The curl backend times it from
 /// the moment kit/curl sees the handshake begin (kit_curl.options.Handshakes);
 /// a build whose kit cannot see that - a system libcurl, with no trust store of
-/// the kit's (kit_curl.options.handshakes_observed false) - has no TLS cap,
-/// only the connect cap (tests/fetch/load119_connect_caps_test.zig pins it).
+/// the kit's (kit_curl.options.handshakes_observed false) - has no TLS cap:
+/// its connect cap covers the handshake too (tests/fetch/load119_connect_caps_test.zig pins it).
 pub const tls_handshake_cap_ms: u32 = 30 * std.time.ms_per_s;
 
 /// RFC 9218's urgency (0 most urgent, 7 least) and incremental flag.
@@ -141,7 +144,7 @@ pub const NetworkRequest = struct {
     /// HTTP version preference
     http_version: HttpVersion = .http_1_1,
     /// How long making the connection may take, in milliseconds
-    /// (`connect_cap_ms`, the browsers' limit, unless a caller needs less).
+    /// (`connect_cap_ms`, unless a caller needs less).
     connect_timeout_ms: u32 = connect_cap_ms,
     /// How long a TLS handshake may take once the TCP connection is made, in
     /// milliseconds (`tls_handshake_cap_ms`); 0: no cap of its own.

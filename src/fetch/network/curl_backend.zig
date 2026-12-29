@@ -355,6 +355,9 @@ pub const LibcurlBackend = struct {
         /// a system libcurl) leaves every handshake uncapped but for the
         /// connect cap.
         tls_cap_ns: u64 = 0,
+        /// NetworkRequest.connect_timeout_ms: curl's limit until a TLS handshake
+        /// begins (kit_curl.options.limitConnecting).
+        connect_cap_ms: u32 = 0,
         handshakes: kit_curl.options.Handshakes = .{},
         /// How many of `handshakes.begun` the transfer has timed, and when
         /// the one under way began (the platform's monotonic clock; 0: none
@@ -789,9 +792,8 @@ pub const LibcurlBackend = struct {
         if (request.force_new_connection) kit_curl.options.freshConnect(handle);
 
         // Timeouts
-        if (request.connect_timeout_ms > 0) {
-            _ = curl.easy_setopt(handle, curl.CURLOPT_CONNECTTIMEOUT_MS, @as(c_long, @intCast(request.connect_timeout_ms)));
-        }
+        ctx.connect_cap_ms = request.connect_timeout_ms;
+        kit_curl.options.limitConnecting(handle, &ctx.handshakes, request.connect_timeout_ms, request.tls_handshake_timeout_ms);
         if (request.timeout_ms > 0) {
             _ = curl.easy_setopt(handle, curl.CURLOPT_TIMEOUT_MS, @as(c_long, @intCast(request.timeout_ms)));
         }
@@ -1117,6 +1119,15 @@ pub const Transfer = struct {
         self.ctx.sent_before = self.ctx.requests_sent;
         self.ctx.tls_seen = self.ctx.handshakes.begun;
         self.ctx.tls_started_ns = 0;
+        // The last connection's handshake moved it.
+        kit_curl.options.limitConnecting(self.handle, &self.ctx.handshakes, self.ctx.connect_cap_ms, @intCast(self.ctx.tls_cap_ns / std.time.ns_per_ms));
+    }
+
+    /// `ms` of its connection's limit are over before it is added: it waited so long for a host that has not
+    /// taken a connection meanwhile (scheduler.zig NetworkThread.attend). One with nothing left ends as soon as curl looks at it.
+    pub fn hasWaited(self: *Transfer, ms: u64) void {
+        if (self.ctx.connect_cap_ms == 0) return;
+        self.ctx.connect_cap_ms = @intCast(@max(1, self.ctx.connect_cap_ms -| ms));
     }
 
     /// Whether its request has gone out since then: one that a connection's end took back goes out

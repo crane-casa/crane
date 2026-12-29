@@ -1933,7 +1933,13 @@ pub const NetworkThread = struct {
                 if (traced) log.debug("{d} slot {x} after {d} ms", .{ now / std.time.ns_per_ms, @intFromPtr(ex), (now -| ex.slot_wait_since_ns) / std.time.ns_per_ms });
                 // Its wait goes with its measurements (Transfer.queue_wait_ms):
                 // Resource Timing shows it before domainLookupStart.
-                if (ex.transfer) |t| t.queue_wait_ms = @as(f64, @floatFromInt(now -| ex.slot_wait_since_ns)) / std.time.ns_per_ms;
+                if (ex.transfer) |t| {
+                    const waited_ns = now -| ex.slot_wait_since_ns;
+                    t.queue_wait_ms = @as(f64, @floatFromInt(waited_ns)) / std.time.ns_per_ms;
+                    // Ten pictures of a host that takes no connection would hold their page for two limits, the first six for one and the rest for the next
+                    // (270 s in Chrome 160, 110 to 120 s in Firefox 162, more than 330 s in Safari 27.3: GitHub #2190).
+                    if (ex.place.destination) |destination| if (destination.ran_out) t.hasWaited(waited_ns / std.time.ns_per_ms);
+                }
             }
             if (!ex.in_multi) {
                 if (ex.start_at_ns > now) {
@@ -2091,6 +2097,9 @@ pub const NetworkThread = struct {
             if (traced) log.debug("{d} curl ended {x} code={d}", .{ traceMs(), @intFromPtr(ex), done.result });
             self.multi.remove(done.easy);
             ex.in_multi = false;
+            if (done.result == kit_curl.multi.code_timed_out and (ex.place.stand == .connecting or ex.place.stand == .waiting) and !ex.transfer.?.requestIsOut()) {
+                if (ex.place.destination) |destination| destination.ran_out = true;
+            }
             ex.place.move(.out);
             self.setTimed(ex, .no);
             // Held back by its pre-request callback to join its
