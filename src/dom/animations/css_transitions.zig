@@ -1027,7 +1027,7 @@ fn make(
     // The transition, wrapped at once: its lifetime is its wrapper's, as for
     // every platform object script has not seen yet.
     const instance = interfaces.CSSTransition.init(allocator, realm) catch return false;
-    const owned = engine.retainValue(realm, .{ .instance = instance }) catch {
+    const owned = engine.ownByWrapper(instance) catch {
         instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
         return false;
     };

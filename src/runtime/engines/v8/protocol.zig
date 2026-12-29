@@ -1783,6 +1783,11 @@ pub fn instanceStorageChanged(instance: *Instance) void {
     @import("wrapper_cache.zig").storageChanged(instance);
 }
 
+/// engine.ownByWrapper in a realm that waits for its context.
+pub fn ownByWaitingRealm(instance: *Instance) Error!bool {
+    return @import("waiting_realm.zig").own(instance);
+}
+
 /// engine.keepPlatformObjectAliveChecked: a node's keep in its agent's keep
 /// table (node_wrappers.keepChecked); any other instance's on its realm's
 /// wrapper cache record, or in the table its wrapper takes it from

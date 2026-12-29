@@ -271,6 +271,14 @@ pub fn showing(document: *runtime.Instance) ?*BrowsingContext {
     return if (!bc.is_closed and documentOf(bc) == document) bc else null;
 }
 
+/// The navigable whose document has the realm `realm`; null for one that is shown
+/// nowhere.
+pub fn ofRealm(realm: runtime.Context) ?*BrowsingContext {
+    const window = @import("html").origin_domain.windowOfRealm(realm) orelse return null;
+    const bc = dom.browser_state.browsingContextOf(window) orelse return null;
+    return if (!bc.is_closed and mainRealmOf(bc) == realm) bc else null;
+}
+
 /// `bc`'s active document and Window.
 pub fn documentOf(bc: *BrowsingContext) ?*runtime.Instance {
     const document = bc.getActiveDocument() orelse return null;

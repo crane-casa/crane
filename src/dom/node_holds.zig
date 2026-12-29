@@ -529,29 +529,21 @@ pub const CountedRef = struct {
     }
 };
 
-/// A document that is kept while steps run that a script may end it in: by its
-/// wrapper, which the page may have put something on. Of a realm that waits for the
-/// engine (GitHub #1981) no script has seen anything, and there is no wrapper: its
-/// count keeps it, and its realm goes on waiting.
-pub const StepsHold = union(enum) {
-    wrapper: engine.Owned,
-    counted: struct { ref: CountedRef, document: *runtime.Instance },
+/// A document that is kept while steps run that a script may end it in, and its wrapper,
+/// which the page may have put something on. In a realm that waits for the engine (GitHub
+/// #1981) there is none, and one that comes meanwhile is kept with it.
+pub const StepsHold = struct {
+    hold: ReachableHold = .{},
 
-    pub fn take(document: *runtime.Instance) engine.Error!StepsHold {
-        if (!document.ctx.waitsForEngine()) return .{ .wrapper = try engine.retainValue(document.ctx, .{ .instance = document }) };
-        var ref: CountedRef = .{};
-        ref.take(document, instance_bridge.getNodeBase(document));
-        return .{ .counted = .{ .ref = ref, .document = document } };
+    pub fn take(document: *runtime.Instance) StepsHold {
+        var self: StepsHold = .{};
+        if (instance_bridge.getNodeBase(document)) |base| self.hold.take(document, base);
+        return self;
     }
 
     pub fn release(self: StepsHold) void {
-        switch (self) {
-            .wrapper => |held| held.release(),
-            .counted => |kept| {
-                var ref = kept.ref;
-                ref.release(kept.document);
-            },
-        }
+        var hold = self.hold;
+        hold.release();
     }
 };
 
@@ -617,7 +609,9 @@ pub const TaskHold = struct {
         // a wrapper only a world made - which engine.hasWrapper counts, as
         // it counts every world's - is not one, so the realm's own is asked
         // for (retainValue answers it when it exists).
-        const own_wrapper_known = self.other != null or (engine.hasWrapper(member) and !worldsActive(member));
+        // (In a realm that waits for the engine there is no wrapper, and no page that put
+        // something on one: the keep alone is there when it gets one.)
+        const own_wrapper_known = self.other != null or member.ctx.waitsForEngine() or (engine.hasWrapper(member) and !worldsActive(member));
         const made: ?engine.Owned = if (!own_wrapper_known)
             engine.retainValue(member.ctx, .{ .instance = member }) catch null
         else

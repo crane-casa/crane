@@ -2,6 +2,9 @@
 //!
 //! - Guarded: whoever asks for the context has it made, once, and the Window that was there before is its global object.
 //! - Guarded: what an object kept for a script before the context is there after it, through collections, and what it let go of is the collector's.
+//! - Guarded: what is on its way to an object before the context keeps it after it, as often as it was kept.
+//! - Guarded: an object that the host gave to its wrapper is the realm's until there is one, and the collector's then.
+//! - Guarded: a realm that keeps more than a few things gets its context, and all of them are there.
 //! - Guarded: a realm that ends without a context frees what was kept for a script.
 //! - Guarded: a context that cannot be made for want of memory leaves the realm as it was, and the next one who asks gets it.
 //! - Guarded: a realm that waits and cannot be made for want of memory leaves nothing, its Window either.
@@ -132,6 +135,104 @@ test "what was kept for a script before the context is there after it" {
     try testing.expect(page.realm.engine_ctx != null);
     try testing.expect(kept.isThere() and keeps.isThere());
     try testing.expect(!replaced.isThere() and !let_go.isThere());
+}
+
+test "what is on its way to an object before the context keeps it after it" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, testing.allocator);
+    defer page.close();
+    const kept: Watched = try .make(page);
+    const over: Watched = try .make(page);
+    for (0..3) |_| try engine.keepPlatformObjectAliveChecked(kept.instance);
+    engine.releasePlatformObject(kept.instance);
+    try engine.keepPlatformObjectAliveChecked(over.instance);
+    engine.releasePlatformObject(over.instance);
+    try testing.expect(page.realm.engine_ctx == null);
+    // A script has both, and lets go of them.
+    for ([_]Watched{ kept, over }) |one| (try engine.retainValue(page.realm, .{ .instance = one.instance })).release();
+    try page.collect();
+    try testing.expect(kept.isThere() and !over.isThere());
+    engine.releasePlatformObject(kept.instance);
+    try page.collect();
+    try testing.expect(kept.isThere());
+    engine.releasePlatformObject(kept.instance);
+    try page.collect();
+    try testing.expect(!kept.isThere());
+}
+
+test "an object that the host gave to its wrapper is the realm's until there is one" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const ended: Watched = blk: {
+        const page = try Page.open(agent, testing.allocator);
+        defer page.close();
+        const given: Watched = try .make(page);
+        (try engine.ownByWrapper(given.instance)).release();
+        try testing.expect(page.realm.engine_ctx == null and given.isThere());
+        break :blk given;
+    };
+    try testing.expect(!ended.isThere());
+
+    const page = try Page.open(agent, testing.allocator);
+    defer page.close();
+    const nobodys: Watched = try .make(page);
+    const kept: Watched = try .make(page);
+    const child: Watched = try .make(page);
+    for ([_]Watched{ nobodys, kept }) |one| (try engine.ownByWrapper(one.instance)).release();
+    try engine.keepPlatformObjectAliveChecked(kept.instance);
+    try engine.traceChildChecked(kept.instance, child.instance, .{ .name = "child" });
+    try testing.expect(page.realm.engine_ctx == null);
+    try testing.expect(page.realm.engineContext() != null);
+    try testing.expect(nobodys.isThere() and kept.isThere() and child.isThere());
+    try page.collect();
+    try testing.expect(!nobodys.isThere() and kept.isThere() and child.isThere());
+    engine.releasePlatformObject(kept.instance);
+    for (0..2) |_| try page.collect();
+    try testing.expect(!kept.isThere() and !child.isThere());
+}
+
+test "a realm that keeps more than a few things gets its context" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, testing.allocator);
+    defer page.close();
+    var kept: [100]Watched = undefined;
+    var names: [100][3]u8 = undefined;
+    for (&kept, &names, 0..) |*one, *name, n| {
+        one.* = try .make(page);
+        name.* = .{ 'k', '0' + @as(u8, @intCast(n / 10)), '0' + @as(u8, @intCast(n % 10)) };
+        try engine.traceChildChecked(page.window, one.instance, .{ .name = name });
+        // The same edge again is the same edge.
+        try engine.traceChildChecked(page.window, one.instance, .{ .name = name });
+        if (n < 32) try testing.expect(page.realm.engine_ctx == null);
+    }
+    try testing.expect(page.realm.engine_ctx != null);
+    try page.collect();
+    for (kept) |one| try testing.expect(one.isThere());
+}
+
+test "an owner that is gone gives its place to the next one that keeps the same object" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, testing.allocator);
+    defer page.close();
+    const kept: Watched = try .make(page);
+    // As a storage is kept by one event after the other that says that it changed.
+    for (0..200) |_| {
+        const owner: Watched = try .make(page);
+        try engine.traceChildChecked(owner.instance, kept.instance, .{ .name = "kept" });
+        owner.instance.releaseIfUnwrapped(owner.generation);
+        try testing.expect(!owner.isThere() and kept.isThere());
+    }
+    try testing.expect(page.realm.engine_ctx == null);
+    try engine.traceChildChecked(page.window, kept.instance, .{ .name = "kept" });
+    try page.expect("typeof Headers", "function");
+    try page.collect();
+    try testing.expect(kept.isThere());
+    engine.forgetTracedChild(page.window, .{ .name = "kept" });
+    try page.collect();
+    try testing.expect(!kept.isThere());
 }
 
 test "a realm that ends without a context frees what was kept for a script" {

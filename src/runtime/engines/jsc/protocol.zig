@@ -1013,6 +1013,11 @@ pub fn hasWrapper(_: *Instance) bool {
 /// objects: JSReportExtraMemoryCost would tell the collector, and it is not
 /// public API - the `external_memory` line of docs/engine-protocol.md.)
 pub fn instanceStorageChanged(_: *Instance) void {}
+/// No realm waits for its context here (engine.ownByWrapper).
+pub fn ownByWaitingRealm(_: *Instance) Error!bool {
+    return false;
+}
+
 /// Nothing is wrapped, so there is no wrapper to keep. Once the adapter wraps
 /// platform objects, a keep is a `JSValueProtect` of the wrapper, which is
 /// counted as the protocol is ("must be unprotected an equal number of times",

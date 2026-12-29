@@ -178,6 +178,7 @@ fn registerTreeLive(session: *const PageSession, bc: *frames.BrowsingContext) vo
     registerNavigable(session, bc);
     for (bc.children.items) |child| {
         if (child.is_closed or child.active_window == null) continue;
+        child.inspector_unheard = false;
         registerTree(session, child);
     }
 }
@@ -288,7 +289,7 @@ pub fn afterCommit(session: *const PageSession, bc: *frames.BrowsingContext) voi
     registerNavigable(session, bc);
 }
 
-/// Whether `main`, the realm of `bc`'s first document, waits for the engine, and so does
+/// Whether `main`, the realm of `bc`'s document, waits for the engine, and so does
 /// what the inspector is told of it: Blink tells its own of a context as it makes one
 /// (LocalWindowProxy::Initialize). What asks for the realm later makes it known
 /// (BrowsingContext.touchedByScript). A client that has Runtime enabled in the tab hears of
@@ -296,23 +297,27 @@ pub fn afterCommit(session: *const PageSession, bc: *frames.BrowsingContext) voi
 fn waits(side: *const BrowserSide, main: runtime.Context, bc: *frames.BrowsingContext) bool {
     if (!main.waitsForEngine()) {
         // The document of a page has come in its place.
-        if (bc.parent == null) bc.inspector_pending = false;
+        if (!bc.inspector_unheard) bc.inspector_pending = false;
         return false;
     }
     bc.inspector_pending = true;
-    if (comptime have_inspector) for (side.sessions.items) |session| if (session.tab == bc.id and session.states.Runtime.enabled) {
+    const tab = bc.getTop().id;
+    if (comptime have_inspector) for (side.sessions.items) |session| if (session.tab == tab and session.states.Runtime.enabled) {
         _ = told_contexts.tell(side, bc, engine.main_world);
         break;
     };
     return true;
 }
 
-/// `session` enables Runtime, or takes it up again: the context of its tab's document,
-/// which waits, is one that clients are told of. (`tellAll` does.)
+/// `session` enables Runtime, or takes it up again: the contexts of its tab's document
+/// `bc` and of the frames in it, where they wait, are such that clients are told of.
+/// (`tellAll` does.)
 pub fn tellWaiting(session: *const PageSession, bc: *frames.BrowsingContext) void {
     if (comptime !have_inspector) return;
-    const main = frames.mainRealmOf(bc) orelse return;
-    if (main.waitsForEngine()) _ = told_contexts.tell(session.side.?, bc, engine.main_world);
+    if (frames.mainRealmOf(bc)) |main| if (main.waitsForEngine()) {
+        _ = told_contexts.tell(session.side.?, bc, engine.main_world);
+    };
+    for (bc.children.items) |child| if (!child.is_closed and child.active_window != null) tellWaiting(session, child);
 }
 
 /// `session` hears of the contexts that wait in the page that its tab shows, once the
@@ -492,8 +497,9 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
         // A child's initial about:blank: made known when script reaches it
         // (`onServedTouch`), as page.zig marks it for a tab with sessions.
         bc.inspector_pending = true;
+        bc.inspector_unheard = true;
         return;
-    }
+    } else bc.inspector_unheard = false;
     const main = frames.mainRealmOf(bc) orelse return;
     if (waits(side, main, bc)) return;
     _ = registerWithToken(side.token, main, bc);
@@ -501,10 +507,9 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
 
 /// Every realm of the page in `bc`, its frames' and their worlds', made known.
 fn registerShown(side: *const BrowserSide, bc: *frames.BrowsingContext) void {
-    if (frames.mainRealmOf(bc)) |main| if (waits(side, main, bc)) return;
-    registerOne(side.token, bc);
+    if (if (frames.mainRealmOf(bc)) |main| !waits(side, main, bc) else false) registerOne(side.token, bc);
     for (bc.children.items) |child| {
-        if (child.is_closed or child.active_window == null or child.inspector_pending) continue;
+        if (child.is_closed or child.active_window == null or child.inspector_unheard) continue;
         registerShown(side, child);
     }
 }

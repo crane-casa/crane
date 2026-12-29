@@ -34,24 +34,12 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
         const internal = try allocator.create(InternalState);
         internal.* = fonts.Set.init(instance, null);
         instance.getState(StateType).own._internal = internal;
-        errdefer {
-            internal.deinit();
-            allocator.destroy(internal);
-            instance.getState(StateType).own._internal = null;
-        }
-        try internal.ready.ensure(instance);
         return;
     }
     const document: ?*runtime.Instance = if (@hasField(@TypeOf(args), "font_document")) args.font_document else null;
     const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
     internal.* = fonts.Set.init(instance, document);
     instance.getState(StateType).own._internal = internal;
-    errdefer {
-        internal.deinit();
-        Registry.remove(instance);
-        instance.getState(StateType).own._internal = null;
-    }
-    try internal.ready.ensure(instance);
     internal.environmentChanged();
 }
 
@@ -87,7 +75,7 @@ fn setOf(instance: *runtime.Instance) !*fonts.Set {
 pub fn get_ready(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const set = try setOf(instance);
     try fonts.flushSettledReady(set);
-    return (try set.ready.get(instance)).take();
+    return (try set.ready.getOwn(instance)).take();
 }
 
 pub fn get_status(instance: *runtime.Instance) anyerror!enums.FontFaceSetLoadStatus {

@@ -812,7 +812,7 @@ const Run = struct {
         // The animation, wrapped at once: its lifetime is its wrapper's, as
         // for every platform object script has not seen yet.
         const instance = interfaces.CSSAnimation.init(allocator, realm) catch return null;
-        const owned = engine.retainValue(realm, .{ .instance = instance }) catch {
+        const owned = engine.ownByWrapper(instance) catch {
             instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
             return null;
         };

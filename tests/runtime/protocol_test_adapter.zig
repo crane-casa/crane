@@ -893,6 +893,11 @@ pub fn hasWrapper(_: *Instance) bool {
 }
 /// No collector to tell (engine.instanceStorageChanged).
 pub fn instanceStorageChanged(_: *Instance) void {}
+/// No realm waits for its context here (engine.ownByWrapper).
+pub fn ownByWaitingRealm(_: *Instance) Error!bool {
+    return false;
+}
+
 /// Nothing to record, so nothing can fail (engine.keepPlatformObjectAliveChecked).
 pub fn keepPlatformObjectAliveChecked(_: *Instance) Error!void {}
 pub fn releasePlatformObject(_: *Instance) void {}

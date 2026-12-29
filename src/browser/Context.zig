@@ -1952,12 +1952,7 @@ pub const Context = struct {
         // The realm of the initial about:blank document (HTML "create a new
         // browsing context and document" step 10): its creation URL is
         // about:blank, whatever URL the page will navigate to.
-        // Most of these documents are gone before anything of theirs is asked for:
-        // a tab is opened to go somewhere.
-        var options = self.windowRealmOptions(.new_window_proxy, null, "about:blank");
-        options.waits = true;
-        options.engine_made = &firstRealmMade;
-        const realm = engine.createWindowRealm(&options) catch |err| {
+        const realm = engine.createWindowRealm(&self.windowRealmOptions(.new_window_proxy, null, "about:blank")) catch |err| {
             log.debug("the page's realm was not made: {}", .{err});
             return error.ContextCreateFailed;
         };
@@ -1970,10 +1965,10 @@ pub const Context = struct {
         self.initialized = true;
     }
 
-    /// Something has asked for the engine's half of the realm of the page's first
-    /// document: as when a script reaches a frame's, whose about:blank waits for that
-    /// too, the page's client hears of its context now.
-    fn firstRealmMade(realm: runtime.Context, host: ?*anyopaque) void {
+    /// Something has asked for the engine's half of the realm of the page's document: as
+    /// when a script reaches a frame's, whose about:blank waits for that too, the page's
+    /// client hears of its context now.
+    fn realmMade(realm: runtime.Context, host: ?*anyopaque) void {
         const self: *Context = @ptrCast(@alignCast(host orelse return));
         if (self.realm == realm) if (self.browsing_context) |bc| bc.touchedByScript();
     }
@@ -1995,6 +1990,10 @@ pub const Context = struct {
             // The realm's Browser, recorded before its Window is made.
             .browser_scope = self.browser_scope,
             .create_global_object = createWindow,
+            // Many a page has no script, and most first documents are gone before
+            // anything of theirs is asked for: a tab is opened to go somewhere.
+            .waits = true,
+            .engine_made = &realmMade,
             // HTML IsPlatformObjectSameOrigin, which the engine asks on every
             // access to this realm's WindowProxy or Locations from another
             // realm [cross_origin_objects]; without it, the Window's own
