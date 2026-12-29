@@ -576,6 +576,8 @@ pub const Session = struct {
         var answer = try self.unlessPrompted(window.session, "Page.navigate", params, wait.leftMs()) orelse return;
         defer answer.deinit();
         const result = answer.result() orelse return error.InvalidUrl;
+        // An address that is there to make the page crash: the navigation is over before the crash is told.
+        if (browser_mod.Browser.isCrashAddress(self.allocator, url)) return wait.untilCrashed();
         // It stayed in its document, or no document comes: a download, a 204, a javascript: address.
         if (textOf(result, "loaderId").len == 0 or std.mem.eql(u8, textOf(result, "errorText"), "net::ERR_ABORTED")) return;
         return wait.finish();
@@ -642,12 +644,21 @@ pub const Session = struct {
 
         /// The navigation is done, or a prompt has opened, which the next command finds.
         fn finish(self: *const Wait) Error!void {
+            return self.until(.is_there);
+        }
+
+        /// The page goes to an address that makes it crash: error.TabCrashed once the browser has said so.
+        fn untilCrashed(self: *const Wait) Error!void {
+            return self.until(.has_crashed);
+        }
+
+        fn until(self: *const Wait, goal: enum { is_there, has_crashed }) Error!void {
             // The page load strategy "none" (10.1, "wait for navigation to complete", step 1).
             if (self.session.wanted.page_load_strategy == .none) return;
             while (true) {
                 const window = self.session.windowById(self.window) orelse return error.NoSuchWindow;
                 if (window.has_crashed) return error.TabCrashed;
-                if (self.session.was_prompted or window.isThere(&self.before)) return;
+                if (goal == .is_there and (self.session.was_prompted or window.isThere(&self.before))) return;
                 const left = if (self.deadline) |deadline| deadline.leftNs() orelse return error.Timeout else std.time.ns_per_s;
                 _ = self.session.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
                 if (self.session.link.closed) return error.BrowserGone;

@@ -1586,6 +1586,14 @@ pub const Browser = struct {
         return if (asked == 0) null else @fromBackingInt(@intCast(asked - 1));
     }
 
+    /// Whether a page that its user or a client sends to `url` crashes there, however `url` is spelled
+    /// (navigate_steps.crashAddress): for who asks from outside and waits for the crash to be told.
+    pub fn isCrashAddress(allocator: std.mem.Allocator, url: []const u8) bool {
+        const serialized = serializedUrl(allocator, url) orelse return false;
+        defer allocator.free(serialized);
+        return html_mod.navigation.navigate_steps.crashAddress(serialized) != null;
+    }
+
     /// Whether its user or a client sends a page to `url` for it to crash (navigate_steps.crashAddress).
     /// Then the pages crash (`crashed` says how) and the Browser ends as at its memory limit: once what
     /// runs on its thread now is over, and no script of its runs before that. On that thread; from
