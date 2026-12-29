@@ -601,22 +601,35 @@ test "a round is green when every check in front passed; what stands behind runs
     try testing.expectEqualStrings("tests@words repeated@words web@words", try t.started(arena));
 }
 
-test "whose test or file fails goes back at once, and one failing test in two checks is one failure" {
+test "whose file does not compile goes back at once; whose test fails when it fails with his change and not before; one test in two checks is one failure" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var t: Trial = try .init(arena, &tmp.sub_path);
+    const snap = try aloneName(arena, "snap_test.test.snap");
     const red = (try t.verdict(arena, &.{
         try t.end(arena, "tests", "words", 1, failing("tests-html", "snap_test.test.snap", "fail")),
         try t.end(arena, "repeated", "words", 1, "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x"),
+        try t.end(arena, snap, "words", 1, failing("tests-html", "snap_test.test.snap", "fail")),
+        try t.end(arena, snap, "layout", 1, failing("tests-html", "snap_test.test.snap", "fail")),
     })).red;
     try testing.expectEqual(1, red.out.len);
     try testing.expectEqual(0, red.out[0].member);
     try testing.expectEqual(.its_file, red.out[0].why);
     try testing.expect(std.mem.endsWith(u8, red.out[0].log, "/tests.log"));
-    try testing.expectEqualStrings("tests@words repeated@words", try t.started(arena));
+    // Main has no such test: nobody asks there.
+    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@layout", try t.started(arena));
+    // The change of the DOM breaks the test that the layout brought: it is not the layout's.
+    const other = (try t.verdict(arena, &.{
+        try t.end(arena, "tests", "words", 1, failing("tests-html", "snap_test.test.snap", "fail")),
+        try t.end(arena, snap, "words", 1, failing("tests-html", "snap_test.test.snap", "fail")),
+    })).red;
+    try testing.expectEqual(1, other.out.len);
+    try testing.expectEqual(2, other.out[0].member);
+    try testing.expectEqual(.its_merge, other.out[0].why);
+    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@layout alone@network", try t.started(arena));
     const compile = (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, "test\n+- compile exe x debug native 1 errors\nsrc/dom/node.zig:1:1: error: no\nfailed command: x")})).red;
     try testing.expectEqual(2, compile.out[0].member);
 }
@@ -659,13 +672,22 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expectEqualStrings("tests@words repeated@words alone@words", try t.started(arena));
     try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=0x1 -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
 
-    const area = (try t.verdict(arena, &.{ fails, alone_fails })).red;
+    const network_fails = try t.end(arena, alone, "network", 1, failing("tests-fetch", name, "fail"));
+    const area = (try t.verdict(arena, &.{ fails, alone_fails, network_fails })).red;
     try testing.expectEqual(1, area.out[0].member);
     try testing.expectEqual(.its_area, area.out[0].why);
-    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main", try t.started(arena));
+    // Main's commit and the two trees around his change, side by side.
+    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main alone@layout alone@network", try t.started(arena));
+    // His files alone reach it, and it passes with them: the trees say whose it is.
+    const elsewhere = (try t.verdict(arena, &.{ fails, alone_fails })).red;
+    try testing.expectEqual(2, elsewhere.out[0].member);
+    try testing.expectEqual(.its_merge, elsewhere.out[0].why);
+    // It failed before his change came.
+    const earlier = (try t.verdict(arena, &.{ fails, alone_fails, network_fails, try t.end(arena, alone, "layout", 1, failing("tests-fetch", name, "fail")) })).red;
+    try testing.expectEqual(0, earlier.out[0].member);
 
     // A run in which no test had the name says nothing: it is not taken for a pass.
-    const empty = (try t.verdict(arena, &.{ fails, try t.end(arena, alone, "words", 0, "Build Summary: 3/3 steps succeeded") })).red;
+    const empty = (try t.verdict(arena, &.{ fails, try t.end(arena, alone, "words", 0, "Build Summary: 3/3 steps succeeded"), network_fails })).red;
     try testing.expectEqual(1, empty.out[0].member);
 
     // A crash that does not come again is no chance.
@@ -688,6 +710,7 @@ test "a failure is main's own only where main's commit says so in plain words" {
     const alone = try aloneName(arena, name);
     const fails = try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "fail"));
     const alone_fails = try t.end(arena, alone, "words", 1, failing("tests-fetch", name, "fail"));
+    const network_fails = try t.end(arena, alone, "network", 1, failing("tests-fetch", name, "fail"));
     // On December 29, 2026 the test passed at main's commit, and the build knew the two runs after the
     // first: one pass in the log, which was taken for a failure, and a wrong change landed.
     for ([_]struct { u8, []const u8 }{
@@ -697,7 +720,7 @@ test "a failure is main's own only where main's commit says so in plain words" {
         .{ 1, "Killed" },
         .{ 1, failing("tests-fetch", "other_test.test.y", "fail") },
     }) |main_says| {
-        const red = (try t.verdict(arena, &.{ fails, alone_fails, try t.end(arena, alone, "main", main_says[0], main_says[1]) })).red;
+        const red = (try t.verdict(arena, &.{ fails, alone_fails, network_fails, try t.end(arena, alone, "main", main_says[0], main_says[1]) })).red;
         try testing.expectEqual(1, red.out[0].member);
         try testing.expectEqual(0, red.notes.len);
     }
@@ -708,7 +731,7 @@ test "a failure is main's own only where main's commit says so in plain words" {
     try testing.expect(std.mem.startsWith(u8, both.stuck, "old_test.test.it isn't new fails at "));
     // An issue for a test that fails now and then is no word for one that fails every time.
     t.known = &.{name};
-    try testing.expectEqual(1, (try t.verdict(arena, &.{ fails, alone_fails })).red.out[0].member);
+    try testing.expectEqual(1, (try t.verdict(arena, &.{ fails, alone_fails, network_fails })).red.out[0].member);
     try testing.expectEqual(.chance, (try t.verdict(arena, &.{fails})).green[0].kind);
     t.known = &.{};
 
@@ -765,7 +788,7 @@ test "the failing tests of one suite are one question, and each has its own answ
         try t.end(arena, "tests", "words", 1, three),
         try t.end(arena, alone, "words", 1, comptime failing("tests-html", "a_test.test.1", "fail") ++ "\n" ++ failing("tests-html", "a_test.test.3", "fail") ++ ran ++ ran ++ ran),
     })).red;
-    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main alone@layout", try t.started(arena));
+    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main alone@layout alone@network", try t.started(arena));
     try testing.expectEqual(1, red.out.len);
     try testing.expectEqual(2, red.out[0].member);
     try testing.expectEqualStrings("a_test.test.1", red.out[0].failure.names[0]);
@@ -793,7 +816,7 @@ test "where several could have done it, the trees between them say who" {
     const second = (try t.verdict(arena, &.{ fails, alone_fails })).red;
     try testing.expectEqual(2, second.out[0].member);
     try testing.expectEqual(.its_merge, second.out[0].why);
-    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main alone@layout", try t.started(arena));
+    try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main alone@layout alone@network", try t.started(arena));
     const first = (try t.verdict(arena, &.{ fails, alone_fails, try t.end(arena, alone, "layout", 1, failing("tests-html", name, "fail")) })).red;
     try testing.expectEqual(0, first.out[0].member);
 
