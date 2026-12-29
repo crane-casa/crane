@@ -206,7 +206,7 @@ pub const InternalState = struct {
     pub const embedded_in_state = true;
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly) };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .insertion_when = &insertionStepsAreFor, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly) };
     /// An input that nobody wrote a value to, checked, edited or asked for an object is its attributes (`untouched`;
     /// dom.plain_teardown, dom.prepared_elements). `getInternal` makes the state for who writes it.
     pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
@@ -997,11 +997,20 @@ fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputT
 /// Radio group normalization after connection or joining a form owner.
 /// Form ownership also changes when inserted into a detached form; merely
 /// joining a detached tree without an owner does not trigger this rule.
+/// Two states have something to do where they come to, and most inputs are in neither of them.
+fn insertionStepsAreFor(node: *const NodeBase) bool {
+    return switch (typeIn(node)) {
+        .image, .radio => true,
+        else => false,
+    };
+}
+
 fn insertionStepsCallback(node: *NodeBase) bool {
     if (node.node_type != 1) return false;
     const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     if (!isInput(instance)) return false;
+    if (!insertionStepsAreFor(node)) return false;
     var acted = false;
     if (typeOf(instance) == .image and loaderOf(instance) == null) {
         updateImageResource(instance, borrowedAttribute(instance, "src"), false);

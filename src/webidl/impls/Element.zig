@@ -602,10 +602,19 @@ fn runNewAttributeSteps(element: *runtime.Instance, internal: *InternalState, co
     while (internal.data.storedAt(index)) |entry| : (index += 1) {
         const record = tables.name(entry.name);
         const own = if (type_steps) |*steps| steps.takes(.of(entry.name, record)) else false;
-        if (!own and !dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry)) continue;
+        const others = dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry);
+        if (!own and !others) continue;
         // Held: a step can change the list (handleSetAttributes).
         ElementData.retainEntry(scope, entry);
         defer ElementData.releaseEntry(scope, entry);
+        if (!others and internal.bits().customElementState() != .custom) {
+            // The type's own alone. No other step of "handle attribute changes" has anything to do for the element, and nobody has asked
+            // the document anything that it is in: no version moves, and no style is asked about (GitHub #2251). As `attributeChangeSteps`
+            // has it, the steps of an HTML type take no attribute in a namespace.
+            if (record.namespace_uri != null and internal.data.name.namespace != .svg) continue;
+            type_steps.?.run(element, .of(entry.name, record), record.local_name, null, tables.value(entry.value), record.namespace_uri);
+            continue;
+        }
         if (by_cloning) internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer if (by_cloning) {
             internal.bits().appending_clone = false;

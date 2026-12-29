@@ -308,6 +308,39 @@ fn expectFiguresOf(comptime attributes: Attributes) !void {
     try testing.expectEqual(start, Figures.of(&page));
 }
 
+// GitHub #2251: an input's type, value and checked have steps of its type, and nobody can have asked anything of a node that was just
+// made: the document's version, which says that what was asked of its tree may be another, stands until the list goes in.
+test "the attributes of a list's controls move the document's version no more than those of its other elements" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    var plain_rows: std.ArrayList(u8) = .empty;
+    defer plain_rows.deinit(testing.allocator);
+    var control_rows: std.ArrayList(u8) = .empty;
+    defer control_rows.deinit(testing.allocator);
+    for (0..20) |_| {
+        try plain_rows.appendSlice(testing.allocator, "<li><b></b></li>");
+        try control_rows.appendSlice(testing.allocator, "<li><input class=\"toggle\" type=\"checkbox\" checked><input class=\"edit\" value=\"milk\" required><input type=\"text\" value=\" a\nb \"></li>");
+    }
+    const host = try page.element("ul");
+    defer drop(host);
+    try set(host, plain_rows.items);
+    const start = dom.live_collections.treeVersion(page.document).?;
+    try set(host, plain_rows.items);
+    const plain = dom.live_collections.treeVersion(page.document).? - start;
+    // As many children go out and come.
+    try set(host, control_rows.items);
+    const with_controls = dom.live_collections.treeVersion(page.document).? - start - plain;
+    try testing.expectEqual(plain, with_controls);
+    // Their steps ran.
+    const toggle = base(host).firstChild().?.firstChild().?.instance();
+    try testing.expect(try interfaces.HTMLInputElement.get_checked(toggle));
+    const last = base(host).firstChild().?.lastChild().?.instance();
+    var value = try interfaces.HTMLInputElement.get_value(last);
+    defer value.deinit(testing.allocator);
+    try testing.expectEqualStrings(" ab ", value.asSlice());
+}
+
 const LangSteps = struct {
     var calls: usize = 0;
     var with_old: usize = 0;

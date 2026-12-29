@@ -79,6 +79,8 @@ pub const Counts = struct {
     names_numbered: u64 = 0,
     /// Elements that were held against the <scope-start> of an @scope rule (selector_matching.zig `StyleMatcher.scopeActivations`, `isScopeStart`).
     scope_starts: u64 = 0,
+    /// Insertions whose nodes were gone over again for those with post-connection steps (mutation.zig).
+    post_connection_walks: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };
