@@ -76,6 +76,8 @@ pub const Entry = struct {
         held,
         /// A test failed by chance (chance.zig).
         chance,
+        /// The tag of a nightly is made.
+        tagged,
         /// What a landing costs by itself (single.zig).
         alone,
         /// It lost something that the measurement which it shared did not show.
@@ -417,6 +419,28 @@ pub const Lander = struct {
         };
     }
 
+    /// Makes the tags that a nightly may not make itself (GitHub #2207): only those of a night,
+    /// at a commit that main has, and none that is there already. Asked for now and then.
+    pub fn makeNightTags(self: *Lander, arena: Allocator) !void {
+        const s = self.settings;
+        if (s.night_tags.len == 0 or !self.moves_main) return;
+        const Asked = struct { at: i64 };
+        if (try self.read(arena, Asked, "night-tags.json")) |a| if (self.now - a.at < 5 * std.time.s_per_min) return;
+        try self.write(arena, "night-tags.json", Asked{ .at = self.now });
+        const r = try std.process.run(arena, self.io, .{ .argv = s.night_tags });
+        if (!r.term.success()) return;
+        var lines = std.mem.tokenizeAny(u8, r.stdout, "\r\n");
+        while (lines.next()) |line| {
+            const tag, const commit = std.mem.cutScalar(u8, line, ' ') orelse continue;
+            if (!isOfANight(tag) or commit.len != 40 or !try self.git.isAncestor(arena, commit, s.main)) continue;
+            const ref = try std.fmt.allocPrint(arena, "refs/tags/{s}", .{tag});
+            const there = (try self.git.run(arena, &.{ "ls-remote", s.remote, ref })) orelse return error.RemoteNotReached;
+            if (there.len > 0) continue;
+            if ((try self.git.run(arena, &.{ "push", "-q", s.remote, try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, ref }) })) == null) return error.TagNotPushed;
+            try self.tell(arena, .{ .at = self.now, .what = .tagged, .commit = commit, .text = tag });
+        }
+    }
+
     /// Everything that follows the landing; what of it was done before is not done twice.
     fn finish(self: *Lander, arena: Allocator, state: State) !Step {
         const s = self.settings;
@@ -591,12 +615,21 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .went_back => "main went back",
         .held => "nothing begins",
         .chance => "by chance",
+        .tagged => "the nightly's tag is made",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
     }});
     if (e.change.len > 0) try w.print(": {s} {s}", .{ e.change, e.commit[0..@min(9, e.commit.len)] });
     if (e.text.len > 0) try w.print(": {s}", .{e.text});
     try w.writeByte('\n');
+}
+
+/// "nightly-2026-12-30" and "libcrane-nightly-2026-12-30".
+fn isOfANight(tag: []const u8) bool {
+    const date = std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, tag, "libcrane-") orelse tag, "nightly-") orelse return false;
+    if (date.len != "2026-12-30".len) return false;
+    for (date, "0000-00-00") |c, form| if (if (form == '-') c != '-' else !std.ascii.isDigit(c)) return false;
+    return true;
 }
 
 fn hasLine(text: []const u8, line: []const u8) bool {
@@ -940,6 +973,37 @@ test "a landing goes on over a test that failed by chance, and waits when the sa
     try testing.expect(try chance.explain(&d.lander, arena, "wait_test.test.a slot waits", "it reads the clock"));
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "stuck\nround_green\nlanded two\n"));
+}
+
+test "the tags that a nightly wants are pushed: a night's alone, at a commit of main, once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("other", "main", "src/a.zig", "1", 7);
+    const main = try d.at("main");
+    const other = try d.at("lane/other");
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    const text = try std.fmt.allocPrint(arena, "echo asked >> {s}/asked; echo 'nightly-2026-12-30 {s}\nlibcrane-nightly-2026-12-30 {s}\nv9.9.9 {s}\nnightly-2026-12-31 {s}\nnightly-2027-01-01 main'", .{ d.settings.ready, main, main, main, other });
+    d.settings.night_tags = try arena.dupe([]const u8, &.{ "sh", "-c", text });
+    try d.lander.makeNightTags(arena);
+    try testing.expectEqualStrings("tagged\ntagged\n", try d.told());
+    const there = (try d.world.repository.git.run(arena, &.{ "ls-remote", "--tags", d.settings.remote })).?;
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}\trefs/tags/libcrane-nightly-2026-12-30\n{s}\trefs/tags/nightly-2026-12-30", .{ main, main }), there);
+    // Not at every look: a nightly has an hour for it.
+    try d.lander.makeNightTags(arena);
+    d.lander.now += 10 * 60;
+    try d.lander.makeNightTags(arena);
+    try testing.expectEqualStrings("asked\nasked\n", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/asked", .{d.settings.ready}), arena, .unlimited));
+    try testing.expectEqualStrings("tagged\ntagged\n", try d.told());
+    // One that only says what it would do makes none.
+    d.lander.moves_main = false;
+    d.lander.now += 10 * 60;
+    try d.lander.makeNightTags(arena);
+    try testing.expectEqualStrings("tagged\ntagged\n", try d.told());
 }
 
 test "a round begins when the integrator lets it, and why it does not is said once" {
