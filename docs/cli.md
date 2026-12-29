@@ -87,6 +87,8 @@ page.on("crash", () => console.log("it has crashed"));
 await page.goto("chrome://crash").catch(() => {}); // the navigation itself is aborted
 ```
 
+Over WebDriver, Navigate To such an address answers `unknown error: tab crashed` once the page has crashed, and so does each command that asks something of that page. The next Navigate To brings the window back.
+
 ### What closes at once, and what a client waits for
 
 A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a browser context or ends the browser is not held up by the page: a script that loops, a breakpoint, a dialog, a request to a server that says nothing and a worker that waits all end at once, and an endless chain of promise jobs after a second. A client that takes a tab elsewhere (`Page.navigate`, `Page.reload`, a step in its history, which it may ask for before) is not held up by a dialog or by a script that loops either: the dialog is answered no at once, and the script is stopped after a second.
