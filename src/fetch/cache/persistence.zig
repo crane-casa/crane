@@ -32,6 +32,9 @@
 //!   (CacheFileIOManager.cpp, kMetadataWriteDelay), Chrome each entry at once, into
 //!   a file of its own. A transaction for each page of a crawl was a
 //!   fourteenth of all its instructions, most of it their beginnings and ends.
+//!   So a browser that is killed loses the second before of this cache, and
+//!   nothing else: cookies, localStorage, IndexedDB and the Cache API have
+//!   writers of their own, whose moments are as they were.
 //! - A batch handed over and not yet written is kept IN FLIGHT: a read finds
 //!   a response there before it looks in the store, so a read never waits
 //!   for the sequence and never misses a write it has not yet made (Chrome's
