@@ -116,6 +116,7 @@ const descendant_elements = @import("descendant_elements.zig");
 const following = descendant_elements.following;
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
+const work_counts = @import("work_counts.zig");
 const invariant = @import("invariant");
 const NameId = attribute_names.NameId;
 const ValueId = attribute_values.ValueId;
@@ -468,6 +469,7 @@ pub const Index = struct {
     /// with many keys. A page that stopped querying pays for one making at
     /// most.
     inline fn mayLook(self: *Index) bool {
+        work_counts.add(.query_looks);
         self.looks += 1 + self.entries.capacity() / 32;
         return self.looks <= @max(256, self.nodes / 8);
     }

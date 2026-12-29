@@ -68,3 +68,38 @@ fn rowsMoveOnce() !void {
 test "the rows of a list go from the parser's fragment to the list, and are nowhere in between" {
     try helpers.onFreshThread(rowsMoveOnce);
 }
+
+/// What a page that has asked a few questions, too few for a list of what they asked for, has its changes looked at for.
+fn noListNoLooks() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\globalThis.rows = '<li><b class="view">x</b></li>'.repeat(100);
+        \\document.body.innerHTML = '<p>x</p>'.repeat(2000) + '<ul id=list></ul>';
+        \\globalThis.list = document.getElementById('list'); list.innerHTML = rows;
+        \\if (list.querySelectorAll('.view').length !== 100) throw new Error('not found');
+    );
+    var counts: dom.work_counts.Counts = .{};
+    {
+        const counting = dom.work_counts.overrideForTest(&counts);
+        defer counting.restore();
+        try page.run("list.innerHTML = rows; list.lastChild.remove(); list.append(document.createElement('li'));");
+    }
+    errdefer std.debug.print("{d} looks\n", .{counts.query_looks});
+    try testing.expectEqual(0, counts.query_looks);
+    // The question is answered as ever, and once it has paid for a list the changes are looked at, and the answers are of now.
+    try page.run(
+        \\for (let i = 0; i < 40; i++) { if (list.querySelectorAll('.view').length !== 99 + i) throw new Error('found ' + list.querySelectorAll('.view').length); list.insertAdjacentHTML('beforeend', '<li><b class="view">y</b></li><li></li>'); }
+    );
+    {
+        const counting = dom.work_counts.overrideForTest(&counts);
+        defer counting.restore();
+        try page.run("list.lastChild.remove();");
+    }
+    try testing.expect(counts.query_looks > 0);
+}
+
+test "a change is looked at for the lists that queries made, and not where there is none" {
+    try helpers.onFreshThread(noListNoLooks);
+}

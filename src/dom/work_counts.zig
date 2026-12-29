@@ -67,6 +67,8 @@ pub const Counts = struct {
     languages_read: u64 = 0,
     /// Insertions whose nodes were gone over again for those with post-connection steps (mutation.zig).
     post_connection_walks: u64 = 0,
+    /// Changes of a document, and elements of what came or went, that its query lists looked at (query_index.zig `mayLook`).
+    query_looks: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };
