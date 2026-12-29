@@ -119,7 +119,9 @@ pub const Piece = struct {
         /// element that the word goes on from: a line that has no better place
         /// breaks after it (`Collector.splitLongWords`, `Collector.goesOn`).
         splits: bool = false,
-        _: u2 = 0,
+        /// Of a positioned box: white space stands before it in the same inline box, which collapsed (`Collector.collapsed_at`).
+        behind_space: bool = false,
+        _: u1 = 0,
     };
 };
 
@@ -182,6 +184,8 @@ pub const Collector = struct {
     /// Text 3 5.5: "inline box boundaries do not introduce a ... soft wrap
     /// opportunity").
     place: line_breaks.Before = .{},
+    /// How many pieces there were when white space collapsed last: it stands right before the next one if there are no more.
+    collapsed_at: usize = std.math.maxInt(usize),
     /// The last character that was shown before the text which comes next (segment_breaks.zig `lastOf`); null where a box or a line's end was.
     before: ?u21 = null,
     /// White space that begins the text which comes next is none: it goes on from the end of a source line that is none (`isNoSpace`).
@@ -311,6 +315,10 @@ pub const Collector = struct {
         };
     }
 
+    fn outOfFlow(self: *const Collector, child: Index) Piece {
+        return .{ .kind = .out_of_flow, .box = child, .rare = .{ .behind_space = self.collapsed_at == self.pieces.items.len } };
+    }
+
     /// Inline-level `child` comes next: its pieces, but for what is in an inline box
     /// and what an atomic inline's or a float's layout, in `inside`, says. (A float
     /// is laid out here, which has it in its cache when `Breaker` has a place for it.
@@ -322,7 +330,7 @@ pub const Collector = struct {
         tree.showAll(child);
         if (c.out_of_flow != .no) {
             if (c.out_of_flow == .legend) return .passed;
-            try self.emit(.{ .kind = .out_of_flow, .box = child });
+            try self.emit(self.outOfFlow(child));
             if (!c.out_of_flow.isFloat()) return .passed;
             inside.* = self.available;
             inside.width = self.container_width;
@@ -679,12 +687,15 @@ pub const Collector = struct {
                         try self.append(.{ .kind = .space, .box = index, .width = it.spaceWidth(), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = 1 });
                         self.stood(&it, ' ');
                         self.after_space = true;
-                    } else if (wrap and !it.stands) if (self.last) |at| {
-                        // It collapses into one that may be of another element, which wraps nothing: it "retains its soft wrap opportunity"
-                        // (CSS Text 3 4.1.1).
-                        const before = &self.pieces.items[at];
-                        if (before.kind == .space) before.break_after = true;
-                    };
+                    } else {
+                        self.collapsed_at = self.pieces.items.len;
+                        if (wrap and !it.stands) if (self.last) |at| {
+                            // It collapses into one that may be of another element, which wraps nothing: it "retains its soft wrap opportunity"
+                            // (CSS Text 3 4.1.1).
+                            const before = &self.pieces.items[at];
+                            if (before.kind == .space) before.break_after = true;
+                        };
+                    }
                     it.behind = .space;
                     i += 1;
                     continue;
@@ -2635,7 +2646,8 @@ const Breaker = struct {
     /// begins there and has content begins on the next line. A float is no content,
     /// but a positioned box is; one that stands there alone is on the line before it
     /// as an empty box is, in Chrome, and in Firefox where no letter follows.
-    /// (Behind a space that goes over the end of the line, `right_end`, it is on the next one in both.) Piece `next` is there in any case: a positioned box that
+    /// (Behind a space that goes over the end of the line, `right_end`, it is on the next one in both.) And an inline box begins on the line before it with a positioned
+    /// box in it that white space stands before, `B <a> <i></i> text</a>`, in all three: what is behind that space is behind the line's end. Piece `next` is there in any case: a positioned box that
     /// this line has no room for (`breakTo`).
     fn endOfBoxes(self: *const Breaker, pieces: []const Piece, at: usize, next: usize, right_end: f64) usize {
         const forced = pieces[at - 1].kind == .forced_break;
@@ -2653,7 +2665,9 @@ const Breaker = struct {
                 // (A float behind a forced break is on the next line, which begins at it, and so is what ends behind it.)
                 if (forced) break;
                 if (!self.ctx.tree.get(p.box).out_of_flow.isFloat()) {
-                    if (begun != 0 or (self.mayPart(p) and p.x > right_end + grain)) break;
+                    const behind_space = begun != 0 and p.rare.behind_space and self.mayPart(p);
+                    if (!behind_space and (begun != 0 or (self.mayPart(p) and p.x > right_end + grain))) break;
+                    begun = 0;
                     end = i + 1;
                 }
             },
@@ -3915,7 +3929,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
     const c = collector.ctx.tree.get(child);
     if (c.out_of_flow != .no) {
         if (c.out_of_flow.isFloat()) return .measured;
-        if (c.out_of_flow != .legend) try collector.emit(.{ .kind = .out_of_flow, .box = child });
+        if (c.out_of_flow != .legend) try collector.emit(collector.outOfFlow(child));
         return .passed;
     }
     switch (c.kind) {
