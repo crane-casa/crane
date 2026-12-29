@@ -42,7 +42,7 @@ const Pass = struct {
     /// Where it is now.
     at: ?[]const u8 = null,
     since: i64 = 0,
-    /// When its job said that something is wrong.
+    /// Since when something is known to be wrong with the tree.
     failed: ?i64 = null,
     /// The reverts that it waits for.
     waits_for: []const []const u8 = &.{},
@@ -121,17 +121,14 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
     const at = p.at.?;
     const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], at);
     const d = try l.desk(arena);
-    if (p.failed == null) switch (try l.jobs.state(arena, .{ .name = c.name, .commit = at, .checkout = "", .place = "", .command = "" })) {
-        .ended => |exit| if (exit != 0) {
-            p.failed = l.now;
-        },
-        else => {},
-    };
-    switch (try round_.judgeBy(&d, &range, &.{c})) {
+    var certain = false;
+    const verdict = try round_.judgeAsking(&d, &range, &.{c}, &certain);
+    // The hour runs from the first failure that is the tree's.
+    if (certain) p.failed = p.failed orelse l.now;
+    switch (verdict) {
         .wait => {},
         .stuck => |why| if (!std.mem.eql(u8, why, p.told)) {
             p.told = why;
-            p.failed = p.failed orelse l.now;
             try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = at, .text = try std.fmt.allocPrint(arena, "{s} behind main: {s}", .{ c.name, why }) });
         },
         .green => |notes| {
@@ -246,6 +243,21 @@ fn lastGood(chain: []const []const u8, passes: []const Pass) ?[]const u8 {
 pub fn good(l: *Lander, arena: Allocator) !?[]const u8 {
     const main = (try l.git.commit(arena, l.settings.main)) orelse return error.NoMain;
     return lastGood(try history(arena, l.git, main), (try l.read(arena, []const Pass, "passes.json")) orelse return null);
+}
+
+/// Has a check done anew whose failure somebody has removed the reason of, on a machine or in the
+/// network: what it said, and what was asked because of it, is forgotten. Answers how many jobs.
+pub fn askAgain(l: *Lander, arena: Allocator, local: *jobs_.Local, check: []const u8) !usize {
+    var commits: std.ArrayList([]const u8) = .empty;
+    if (try l.read(arena, struct { round: round_.Round }, "round.json")) |s| if (s.round.members.len > 0) try commits.appendSlice(arena, &.{ s.round.main, s.round.head() });
+    for ((try l.read(arena, []const Pass, "passes.json")) orelse &[_]Pass{}) |p| if (std.mem.eql(u8, p.check, check)) {
+        if (p.at) |at| try commits.appendSlice(arena, &.{ p.passed[p.passed.len - 1], at });
+    };
+    var n: usize = 0;
+    for (commits.items) |commit| for ([_][]const u8{ "", "again-", "whole-" }) |before| for ([_][]const u8{ "", "-2", "-3" }) |after| {
+        if (try local.forget(arena, commit, try std.mem.concat(arena, u8, &.{ before, check, after }))) n += 1;
+    };
+    return n;
 }
 
 /// What landed after `from` until `to`, each landing a member.
@@ -606,6 +618,67 @@ test "a failure that no change of the range is known for within an hour sends ma
     // The search went on, and ended as the first one did.
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/x.txt")).?, "it is one of 2 changes of which one is the cause") != null);
     try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+}
+
+test "a check behind main that fails for a reason outside of the tree takes nobody out, and main does not go back for it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const base = try d.at("main");
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try d.work();
+    const landed = try d.at("main");
+    const said = "crane-remote: tree {commit} clean\nno room on the disk\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n";
+    // Once: the same is asked again, and as long as that runs nobody counts the hour.
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = said }});
+    d.fake.slow = &.{"whole-web"};
+    for (0..3) |_| _ = try step(&d.lander, arena);
+    d.lander.now += 2 * 60 * 60;
+    for (0..3) |_| _ = try step(&d.lander, arena);
+    try testing.expectEqualStrings(landed, try d.at("main"));
+    try testing.expectEqualStrings("whole-web", d.fake.started.getLast().name);
+    d.fake.slow = &.{};
+    try t.work(arena);
+    try testing.expectEqualStrings(landed, try d.at("main"));
+    try testing.expectEqualStrings(landed, (try good(&d.lander, arena)).?);
+    const told = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .chance) break e.text;
+    } else return error.NotTold;
+    try testing.expect(std.mem.startsWith(u8, told, "the check web: its issue: "));
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, told["the check web: its issue: ".len..], arena, .unlimited);
+    try testing.expect(std.mem.startsWith(u8, text, "The check web fails now and then\n\n"));
+    try testing.expect(std.mem.find(u8, text, "no room on the disk") != null);
+
+    // Every time, and where it had passed as well: somebody has to look, and nothing else happens.
+    try d.handIn("two", "main", "src/b.zig", "2", 8);
+    try d.work();
+    const second = try d.at("main");
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
+        .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{second[0..12]}), .exit = 1, .log = said },
+        .{ .name = "whole-web", .exit = 1, .log = said },
+    });
+    try t.work(arena);
+    d.lander.now += 2 * 60 * 60;
+    try t.work(arena);
+    try testing.expectEqualStrings(second, try d.at("main"));
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "stuck\n"));
+    try testing.expect(std.mem.find(u8, (try d.lander.journal(arena))[(try d.lander.journal(arena)).len - 1].text, "web behind main: web fails at ") != null);
+    try testing.expect(!std.mem.eql(u8, second, (try good(&d.lander, arena)).?));
+    try testing.expect(!std.mem.eql(u8, base, (try good(&d.lander, arena)).?));
+
+    // Where it passes on what was there before, it is the change's, and it is taken out.
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
+        .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{second[0..12]}), .exit = 1, .log = said },
+        .{ .name = try std.fmt.allocPrint(arena, "whole-web@{s}", .{second[0..12]}), .exit = 1, .log = said },
+    });
+    try t.work(arena);
+    try testing.expect(std.mem.find(u8, try d.told(), "takes_out two") != null);
+    try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/b.zig" }));
 }
 
 test "the search goes on after main went back, and whoever it does not name comes again" {

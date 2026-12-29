@@ -7,6 +7,7 @@
 //!   lander run ...            the program that lands (land.zig)
 //!   lander status             what it does, what waits and what went back
 //!   lander good               the newest commit of main that has passed every check, before and behind it
+//!   lander again <check>      has a check done anew that failed for a reason which somebody has removed: a machine's, the network's
 //!   lander explain '<test>' '<why>'  why a test failed by chance twice in a week, for the landing that waits for it (chance.zig)
 //!   lander single ...         what ten landings of the week cost by themselves, on Sundays (single.zig)
 //!
@@ -35,6 +36,7 @@ const usage =
     \\       lander run [--land [--take-out]] [--once] [--only=<change>]
     \\       lander status
     \\       lander good
+    \\       lander again <check>
     \\       lander explain '<test>' '<why>'
     \\       lander single [--days=<n>] [--count=<n>] [--once]
     \\       each with [--settings=<file>]
@@ -190,6 +192,11 @@ pub fn main(init: std.process.Init) !u8 {
         const commit = (try behind.good(&lander, arena)) orelse return 1;
         try w.print("{s}\n", .{commit});
         return 0;
+    }
+    if (std.mem.eql(u8, command, "again") and words.len == 2) {
+        const n = try behind.askAgain(&lander, arena, &local, words[1]);
+        try w.print("lander: {d} jobs of {s} are done anew\n", .{ n, words[1] });
+        return if (n > 0) 0 else 1;
     }
     if (std.mem.eql(u8, command, "status") and words.len == 1) {
         try lander.writeStatus(arena, w);
