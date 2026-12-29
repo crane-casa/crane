@@ -240,6 +240,16 @@ test "a program that is optimized as one has the system's memcpy, and none of it
     try testing.expectEqualStrings("", try symbols.definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
 }
 
+test "of a table that is installed at the start a program has only whether it was" {
+    // What reads it has the table's functions and numbers themselves, whatever stands next to them.
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const file = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, program, arena, .limited(16 << 20), .@"8", null);
+    try testing.expectEqualStrings("counted_program.weighed ", try symbols.definedIn(arena, file, &.{ "counted_program.weighed", "counted_program.steps" }));
+}
+
 test "the machine code that a process makes of each part of a program is the linker's own of the whole (GitHub #2039)" {
     // Of a Mac's program the linker makes one part, and it is divided otherwise (kit_build.zig `linkTimeParts`).
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;

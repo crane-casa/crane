@@ -11609,12 +11609,14 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
         fn compile(owner: *std.Build, for_target: std.Build.ResolvedTarget, edited: bool) *std.Build.Step.Compile {
             const options = owner.addOptions();
             options.addOption(bool, "edited", edited);
+            const invariant = owner.createModule(.{ .root_source_file = owner.path("src/base/invariant.zig"), .imports = &.{.{ .name = "copied", .module = copiedModule(owner, true) }} });
+            const process = owner.createModule(.{ .root_source_file = owner.path("src/process/root.zig"), .imports = &.{.{ .name = "invariant", .module = invariant }} });
             const compiled = owner.addExecutable(.{ .name = "counted_program", .root_module = owner.createModule(.{
                 .root_source_file = owner.path("tests/release/counted_program.zig"),
                 .target = for_target,
                 .optimize = .ReleaseSafe,
                 .link_libc = true,
-                .imports = &.{.{ .name = "options", .module = options.createModule() }},
+                .imports = &.{ .{ .name = "options", .module = options.createModule() }, .{ .name = "process", .module = process } },
             }) });
             return compiled;
         }

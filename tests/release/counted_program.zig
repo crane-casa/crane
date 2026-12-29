@@ -10,6 +10,7 @@
 //!   counted_program mix                  a length that a check in a copied function refuses (`mix`)
 
 const std = @import("std");
+const process = @import("process");
 const edited = @import("options").edited;
 
 pub fn main(init: std.process.Init) !u8 {
@@ -45,6 +46,10 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len > 1) len += 1;
     if (args.len == 2 and std.mem.eql(u8, args[1], "mix")) return @intFromBool(mix(&numbers, len) == 0);
     if (walk(&numbers) == 1) return 4; // It is not.
+    if (!process.start.begin()) return 5;
+    steps.install(.{ .weigh = &weigh, .least = 3, .name = "weights" });
+    process.start.finish(false);
+    for (numbers) |number| std.mem.doNotOptimizeAway(weighed(number));
     var sum: u64 = 0;
     for (0..2000) |round| sum +%= sumOf(&numbers, len, round);
     try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d}\n", .{sum}));
@@ -95,6 +100,21 @@ noinline fn sumOf(numbers: []const u32, len: usize, round: usize) u64 {
         if (edited and i % 7 == 3) sum ^= round;
     }
     return sum;
+}
+
+/// A table of functions that is installed at the start, as Crane's are (src/process/hook.zig): two of them
+/// nothing gives, side by side.
+const Steps = struct { before: ?*const fn (u32) u32 = null, after: ?*const fn (u32) u32 = null, weigh: *const fn (u32) u32, least: usize, name: []const u8 };
+var steps: process.Hook(?Steps) = .init(null);
+
+fn weigh(number: u32) u32 {
+    return number / 7 + 1;
+}
+
+noinline fn weighed(number: u32) usize {
+    const known = steps.get() orelse return 0;
+    const first = if (known.before) |before| before(number) else number;
+    return @max(known.least, known.weigh(first));
 }
 
 /// It has a table of the addresses of its blocks, which stands in the part of the program's
