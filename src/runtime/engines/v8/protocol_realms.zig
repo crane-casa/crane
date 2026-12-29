@@ -584,25 +584,21 @@ pub fn makeContext(isolate: *ffi.Isolate, from_snapshot: bool, secure_context: b
 /// `fresh`, which is entered and registered: the global proxy, OWNED, with no
 /// Window in its field. The realm knows by now whether it is a secure context.
 pub fn dressGlobal(isolate: *ffi.Isolate, fresh: FreshContext, cross_origin_isolated: bool) ?*ffi.Object {
-    // WebIDL 3.7: the global's exposed constructs. Those every Window
-    // realm has are lazy data properties of Window's instance template, which
-    // this context was made from - restored from the snapshot, whose context
-    // the generator made from it, or afresh (windowTemplate): nothing to do
-    // per realm, and an interface object is built when script first reads it
-    // or a wrap first needs it (Blink: IDLMemberInstaller::
-    // InstallExposedConstructs on the instance template, V8PerContextData::
-    // ConstructorForType). Every Window realm, a page's as a frame's, takes
-    // this one path: until lane tmpl1 a restored realm deserialized every
-    // interface object of the snapshot and replaced them all - eagerly for a
-    // page - keeping both (tmp/plans/tmpl1-measure.md). Intl and the
-    // built-ins' toLocaleString are V8's own, from ICU, in every context
-    // (lane icu1): a fresh context needs nothing the snapshot's has beside
-    // the template's.
-    // The constructs only some Window realms expose: the [SecureContext]
-    // ones, in a realm that is a secure context (recorded already) - decided
-    // here, as the realm is made; never installed and then hidden. A context
-    // from the snapshot is the one of such a realm, or of one that is not.
-    if (!fresh.restored) interface_bindings.installConditionalConstructs(.Window, fresh.context);
+    // WebIDL 3.7: the global's exposed constructs, as lazy data properties of
+    // the global. A context from the snapshot has them: the generator made one
+    // for a secure context and one for a page that is none. One that is made
+    // afresh has those of every Window from its template, and the [SecureContext]
+    // ones are put on it here, in a realm that is a secure context (recorded
+    // already): never installed and then hidden. An interface object is built
+    // when script first reads it or a wrap first needs it (Blink:
+    // IDLMemberInstaller::InstallExposedConstructs, V8PerContextData::
+    // ConstructorForType), in a page's realm as in a frame's: until lane tmpl1
+    // a restored realm deserialized every interface object of the snapshot and
+    // replaced them all - eagerly for a page - keeping both
+    // (tmp/plans/tmpl1-measure.md). Intl and the built-ins' toLocaleString are
+    // V8's own, from ICU, in every context (lane icu1): a fresh context needs
+    // nothing the snapshot's has beside the template's and these.
+    if (!fresh.restored) interface_bindings.installFreshWindowConstructs(isolate, fresh.context);
     // The Console Standard's console over V8's own, and the testing APIs.
     interface_bindings.installNamespaces(isolate, fresh.context);
     // HTML "create a new realm" step 5: no SharedArrayBuffer global where the
@@ -710,12 +706,12 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
         context_manager.windowIndexedPropertyDefiner,
         null,
     );
-    // Every Window realm's exposed constructs and members, once per isolate, as
-    // the snapshot generator puts them on the snapshot's Window template, and in
-    // its order. It shows in `Object.getOwnPropertyNames(window)` alone: no
-    // standard says one, and no two browsers have the same (GitHub #1979).
-    interface_bindings.installExposedConstructs(.Window, instance_template);
+    // Every Window realm's members and exposed constructs, once per isolate, in
+    // the order that a global of the snapshot has them in. It shows in
+    // `Object.getOwnPropertyNames(window)` alone: no standard says one, and no
+    // two browsers have the same (GitHub #1979).
     interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
+    interface_bindings.installExposedConstructs(.Window, instance_template);
     return template;
 }
 
