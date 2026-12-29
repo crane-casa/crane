@@ -136,6 +136,34 @@ test "what a collection finds dead waits for the page's next nodes, and for no l
     try h.onFreshThread(waitsForTheNext);
 }
 
+/// A page that has had each element of its rows, as a library does that clears up after them, drops them: what waits
+/// is looked at after a step, and each look reads what nobody had for long (GitHub #1995). A tree that several wait for says
+/// nothing by itself, so a bound by the nodes that were weighed is none here.
+fn looksAreFew() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run(page_start);
+    var counts: dom.work_counts.Counts = .{};
+    {
+        const counting = dom.work_counts.overrideForTest(&counts);
+        defer counting.restore();
+        try page.run(
+            \\for (let i = 0; i < 60; i++) {
+            \\  place.innerHTML = '<li><div><b>a</b><i>b</i></div><p>c</p></li>'.repeat(100);
+            \\  for (const e of place.getElementsByTagName('*')) e.nodeType;
+            \\}
+            \\young(); copies(24); copies(24);
+        );
+    }
+    errdefer std.debug.print("{d} times {d} wrappers were looked at\n", .{ counts.waiting_weighed, counts.waiting_looks });
+    try testing.expect(counts.waiting_weighed != 0);
+    try testing.expect(counts.waiting_looks <= 64 * counts.waiting_weighed);
+}
+
+test "a look at the dead that wait for a step reads few of them" {
+    try h.onFreshThread(looksAreFew);
+}
+
 /// Each takes what waits, whole.
 const enders = [_]struct { what: []const u8, source: []const u8 }{
     .{ .what = "a collection that script asks for", .source = "TestUtils.gc();" },

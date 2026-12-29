@@ -42,6 +42,9 @@ pub const Counts = struct {
     /// Dead trees that were read once, in the order of their nodes, before those were freed (refcount_teardown.zig releaseDead): a node with
     /// nothing in it is none.
     dead_trees_read: u64 = 0,
+    /// Looks at dead wrappers that wait, for what goes with them (refcount_teardown.zig `weighEvenly`), and the wrappers that those looked at.
+    waiting_weighed: u64 = 0,
+    waiting_looks: u64 = 0,
     /// Elements that the walks for live lists came to (HTMLCollection.zig `Taken.came`).
     list_elements: u64 = 0,
     /// `use` elements that a change of the tree or of an attribute was held against: whether it is in what they show, or moved an ID they name

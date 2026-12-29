@@ -457,6 +457,8 @@ pub fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
     const golden = 0x9E3779B97F4A7C15;
     var measured: tree_teardown.Measure = .none;
     var looked: usize = 0;
+    @import("work_counts.zig").add(.waiting_weighed);
+    defer if (@import("builtin").is_test) for (0..looked) |_| @import("work_counts.zig").add(.waiting_looks);
     while (looked < @min(rest.len, 256) and measured.nodes < 2048) : (looked += 1) {
         const wrapper = rest[@intCast(@as(u128, looked *% golden) * rest.len >> 64)];
         if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) continue;
