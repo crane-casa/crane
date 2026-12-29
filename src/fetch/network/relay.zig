@@ -1041,14 +1041,16 @@ pub const NetworkRelay = struct {
     fn tellAnswer(self: *NetworkRelay, id: messages.Id, watched: ?NetworkRequest.Watched, response: *const NetworkResponse, is_wanted: bool) bool {
         const whose = watched orelse return false;
         const watcher = self.watcher orelse return false;
-        if (is_wanted and (response.status == 401 or response.status == 407)) if (messages.Head.of(response).toResponse(self.allocator)) |copy| {
+        if (is_wanted and (response.status == 401 or response.status == 407)) if (messages.Head.of(response).toResponse(self.allocator)) |head| {
+            var copy = head;
+            // This one stays here, for the watcher.
+            copy.head_text = self.allocator.dupe(u8, response.head_text) catch "";
             {
                 lock(&self.mutex);
                 defer unlock(&self.mutex);
                 if (self.port != null) if (self.untold.put(self.allocator, id, .{ .watched = whose, .response = copy })) |_| return true else |_| {};
             }
-            var unkept = copy;
-            unkept.deinit();
+            copy.deinit();
         } else |_| {};
         watcher.answered(watcher.context, whose, response);
         return false;

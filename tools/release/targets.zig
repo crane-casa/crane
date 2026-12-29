@@ -47,23 +47,18 @@ pub const Target = struct {
     cpu: []const u8,
     run: Run,
     /// The memory that is kept free for the program's build, from its start to
-    /// its end (tools/release/phases.zig): the most that a process of it held
-    /// and a twentieth more or a tenth, in whole GB. A GB too many has a library
-    /// wait for a program's end. What each holds is in the nightly's log ("its
-    /// largest process held"), which warns when it is more than this.
-    /// The most is the step that optimizes the program as a whole at its link,
-    /// with the counted profile (GitHub #790; docs/releasing.md). On the hosts
-    /// that make nightlies it held, by 2026-12-26, in MB: linux-x86_64 38,774,
-    /// linux-arm64 47,618 (53,115 where all eight parts were made at once),
-    /// macos-arm64 25,864, macos-x86_64 14,819. The two for Linux were 28,037 and
-    /// 33,788 in the runs before; all processes of the x86_64 one's build
-    /// together held 42,355. A Mac's
-    /// program is made in one part since GitHub #1394 (kit_build.zig
-    /// `linkTimeParts`), which takes longer and holds less than eight did.
+    /// its end (tools/release/phases.zig): the most that ALL of its processes
+    /// held together, and a twentieth more, in whole GB. Not the largest one's:
+    /// a release is made by several processes, some of them beside each other
+    /// (GitHub #2038, #2039). A GB too many has a library wait for a program's
+    /// end. What a build held is in the nightly's log ("its processes held"),
+    /// which warns when it is more than this.
+    /// With `-j2`, as the release tool builds, in MB, on 2026-12-28:
+    /// linux-x86_64 15,135, linux-arm64 15,901, macos-arm64 27,019 and
+    /// macos-x86_64 15,833 (docs/building.md "A release in five steps").
     program_memory_gb: u64,
-    /// The same for the library's build, which has no such step: its compile
-    /// writes the machine code itself. In that order: 21,902, 33,554, 25,456
-    /// and 16,904.
+    /// The same for the library's build, whose machine code LLVM makes in the
+    /// process that optimizes it. In that order: 20,634, 32,654, 22,058 and 13,605.
     library_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
     /// `<arch>-linux-gnu/` (the build runner's --libc-runtimes; qemu-aarch64
@@ -88,10 +83,10 @@ pub const Target = struct {
 };
 
 pub const all = [_]Target{
-    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 42, .library_memory_gb = 23 },
-    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 55, .library_memory_gb = 35, .libc_runtimes = "/usr" },
-    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 28, .library_memory_gb = 27 },
-    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 16, .library_memory_gb = 18 },
+    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 16, .library_memory_gb = 22 },
+    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 17, .library_memory_gb = 34, .libc_runtimes = "/usr" },
+    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 28, .library_memory_gb = 23 },
+    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 17, .library_memory_gb = 14 },
 };
 
 /// The same for the package check: its two consumers' Debug compiles, 7,056

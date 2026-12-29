@@ -21,7 +21,7 @@ test "a response that a client watches says who its server is" {
     var url_buffer: [64]u8 = undefined;
     const url = try std.fmt.bufPrint(&url_buffer, "https://localhost:{d}/", .{server.port});
     for ([_]bool{ true, false }) |tells| {
-        const request: network.NetworkRequest = .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .tells_certificate = tells };
+        const request: network.NetworkRequest = .{ .url = url, .method = "GET", .headers = &.{}, .body = null, .tells_details = tells };
         var response = try backend.getBackend().send(testing.allocator, &request, &.{ .cert_options = .{ .verify_peer = false, .verify_host = false } });
         defer response.deinit();
         try testing.expectEqual(200, response.status);

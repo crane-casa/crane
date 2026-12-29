@@ -198,3 +198,74 @@ pub fn resetClose(stream: std.Io.net.Stream) void {
     std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&linger)) catch {};
     stream.close(std.testing.io);
 }
+
+/// One connection to `port` made in a thread of its own: a connect to a
+/// listener whose queue is full blocks until the kernel gives up or the
+/// listener closes.
+const Filler = struct {
+    port: u16,
+    /// 0 connecting, 1 connected, 2 failed.
+    state: std.atomic.Value(u8) = .init(0),
+    stream: ?std.Io.net.Stream = null,
+    thread: ?std.Thread = null,
+
+    fn run(self: *Filler) void {
+        const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(self.port) };
+        if (address.connect(std.testing.io, .{ .mode = .stream })) |stream| {
+            self.stream = stream;
+            self.state.store(1, .release);
+        } else |_| self.state.store(2, .release);
+    }
+
+    /// Whether the connect completed within `ms`.
+    fn connectedWithin(self: *Filler, ms: u32) bool {
+        // counted wait: the time in which a connect that is taken would be, so that one that is not says that the queue is full.
+        for (0..ms / 5) |_| {
+            if (self.state.load(.acquire) != 0) break;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+        }
+        return self.state.load(.acquire) == 1;
+    }
+};
+
+/// A listener nobody accepts on, with its accept queue full (Linux only: load119_connect_caps_test.zig): connects to it
+/// are made until one does not complete within half a second - its SYNs are
+/// being dropped, and so will the next one's be.
+pub const FullQueue = struct {
+    server: std.Io.net.Server,
+    fillers: [16]Filler = undefined,
+    used: usize = 0,
+
+    pub fn open(self: *FullQueue) !void {
+        return self.openOn(.loopback(0));
+    }
+
+    /// On every address of the machine's with `.unspecified(0)`.
+    pub fn openOn(self: *FullQueue, on: std.Io.net.Ip4Address) !void {
+        const address: std.Io.net.IpAddress = .{ .ip4 = on };
+        self.* = .{ .server = try address.listen(std.testing.io, .{ .kernel_backlog = 0, .reuse_address = true }) };
+        const listening = self.server.socket.address.getPort();
+        while (self.used < self.fillers.len) {
+            const filler = &self.fillers[self.used];
+            filler.* = .{ .port = listening };
+            filler.thread = try std.Thread.spawn(.{}, Filler.run, .{filler});
+            self.used += 1;
+            if (!filler.connectedWithin(500)) return;
+        }
+        return error.QueueNeverFilled;
+    }
+
+    pub fn port(self: *const FullQueue) u16 {
+        return self.server.socket.address.getPort();
+    }
+
+    /// Close the listener - a connect still waiting is refused at its next
+    /// SYN - then join every filler and close what it holds.
+    pub fn close(self: *FullQueue) void {
+        self.server.deinit(std.testing.io);
+        for (self.fillers[0..self.used]) |*filler| {
+            if (filler.thread) |t| t.join();
+            if (filler.stream) |stream| resetClose(stream);
+        }
+    }
+};

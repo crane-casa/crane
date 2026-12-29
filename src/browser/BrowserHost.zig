@@ -1534,16 +1534,22 @@ pub const BrowserHost = struct {
         self.requestAbort(tab);
     }
 
-    /// `abortTabScript` for the handlers of a page that ends (`forgetTabAbort`), which that one passes by.
+    /// `abortTabScript` for the handlers of a page that ends (`tabBeginsToEnd`), which that one passes by.
     pub fn abortTabEnd(self: *BrowserHost, tab: Browser.TabId) void {
         const sink = self.sink orelse return;
         self.script_abort.requestEnd(tab, sink);
     }
 
     /// What `abortTabScript` was asked for `tab` until now is over: the scripts that run from here on are others. Any thread; the
-    /// Browser's, as the tab begins to close, whose `pagehide` is to run (GitHub #1549).
+    /// Browser's, as the tab's page is asked whether it may go, or begins to end (GitHub #1549).
     pub fn forgetTabAbort(self: *BrowserHost, tab: Browser.TabId) void {
         self.script_abort.forget(tab);
+    }
+
+    /// `tab` begins to end, and its page's `pagehide` is to run: `forgetTabAbort`, and `abortTabScript` passes by it from here on. A page that is
+    /// asked whether it may go has not begun to: its user may have it stay, and it goes on as before.
+    pub fn tabBeginsToEnd(self: *BrowserHost, tab: Browser.TabId) void {
+        self.script_abort.beginEnd(tab);
     }
 
     /// Stop whatever script runs now, whichever tab's: the Browser is about
@@ -1897,7 +1903,7 @@ pub const ScriptAbort = struct {
     /// in that task. Null: it has met none. Under `lock`.
     served: [max_requests]?u64 = undefined,
     count: usize = 0,
-    /// The tabs that have begun to end, the last of them (`forget`). No id comes again. Under `lock`.
+    /// The tabs that have begun to end, the last of them (`beginEnd`). No id comes again. Under `lock`.
     ending: [max_requests]u64 = @splat(any_tab),
     ending_next: usize = 0,
     /// How many tasks of the Browser's loop are over (EventLoop.tasks_ended),
@@ -2024,15 +2030,27 @@ pub const ScriptAbort = struct {
         return true;
     }
 
-    /// Any thread: `tab` begins to end, and nothing is asked for it any more. Whoever has not heard of that yet, and asks for the script that kept
-    /// it from it, asks for none of its handlers (`requestTab`).
+    /// Any thread: nothing is asked for `tab` any more.
     pub fn forget(self: *ScriptAbort, tab: u64) void {
+        self.acquire();
+        defer self.release();
+        self.removeOf(tab);
+    }
+
+    /// `forget`, as `tab` begins to end. Whoever has not heard of that yet, and asks for the script that kept it from it, asks for none of its
+    /// handlers (`requestTab`).
+    pub fn beginEnd(self: *ScriptAbort, tab: u64) void {
         self.acquire();
         defer self.release();
         if (!self.hasBegunToEnd(tab)) {
             self.ending[self.ending_next] = tab;
             self.ending_next = (self.ending_next + 1) % self.ending.len;
         }
+        self.removeOf(tab);
+    }
+
+    /// The request for `tab` goes, where there is one. Under `lock`.
+    fn removeOf(self: *ScriptAbort, tab: u64) void {
         for (0..self.count) |i| if (self.tabs[i] == tab) return self.remove(i);
     }
 

@@ -920,7 +920,7 @@ pub const CloseTabTask = struct {
         const prompt_unload = task.prompt_unload;
         var departs = task.departs;
         var after = task.after;
-        // What was asked to stop was a script before this.
+        // What was asked to stop was a script before this. (From where its page begins to end, none of its handlers is meant: `tabBeginsToEnd`.)
         host_bridge.forgetTabAbort(side.host, tab);
         side.allocator.destroy(task);
         defer side.release();

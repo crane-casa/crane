@@ -442,7 +442,7 @@ fn buildsOn(a: std.mem.Allocator, builder: targets.Builder) ![]const phases.Buil
     return phases.buildsOf(a, if (builder == .linux) targets.package_check_memory_gb * 1024 else null, memory_of.items);
 }
 
-test "what the four targets really take: the Linux host makes one program after the other beside the lanes' builds, and a Mac two builds at a time" {
+test "what the four targets really take: the Linux host makes all but one library at once beside the lanes' builds, and a Mac two builds at a time" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     // The Linux host had 89 GB free at 2:09 AM ET on 2026-12-24.
@@ -450,28 +450,19 @@ test "what the four targets really take: the Linux host makes one program after 
     var linux_host: Stage = .{ .builds = here, .free_mb = 89 << 10 };
     defer linux_host.deinit();
     try linux_host.begin();
-    // The package check and the larger program: the other one takes 42 GB.
-    try linux_host.expectUnderWay(&.{ 0, 1 });
-    // The smaller library has room after the check already, the other program
-    // and the larger library when the first program is over.
+    // The package check, both programs and the larger library, which takes as
+    // much as two programs. The other one has room when the check is over.
+    try linux_host.expectUnderWay(&.{ 0, 1, 2, 3 });
     linux_host.end(0, true);
-    try linux_host.expectUnderWay(&.{ 1, 4 });
-    linux_host.end(4, true);
-    try linux_host.expectUnderWay(&.{1});
-    linux_host.end(1, true);
-    try linux_host.expectUnderWay(&.{ 2, 3 });
+    try linux_host.expectUnderWay(&.{ 1, 2, 3, 4 });
+    for ([_]usize{ 4, 1, 2, 3 }) |i| linux_host.end(i, true);
     try testing.expectEqual(@as(usize, 0), linux_host.finished());
 
-    // With 104 GB, as on 2026-12-26, the larger library starts at once, and the
-    // other program as soon as that is over.
+    // With 104 GB, as on 2026-12-26, all five start at once.
     var roomier: Stage = .{ .builds = here, .free_mb = 104 << 10 };
     defer roomier.deinit();
     try roomier.begin();
-    try roomier.expectUnderWay(&.{ 0, 1, 3 });
-    roomier.end(0, true);
-    try roomier.expectUnderWay(&.{ 1, 3 });
-    roomier.end(3, true);
-    try roomier.expectUnderWay(&.{ 1, 2 });
+    try roomier.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
 
     // A 64 GB Mac, less the 8 GB that the pool keeps free there.
     const there = try buildsOn(arena.allocator(), .macos);

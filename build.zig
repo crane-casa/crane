@@ -279,6 +279,18 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step)
     }
 }
 
+/// Moves the test suites of tools/ and of tests/wpt_runner/, and `alone_check`, from `test_step`
+/// to `tools`, which `test_step` runs in their place unless `with` says that it leaves them out.
+fn partToolsTests(b: *std.Build, test_step: *std.Build.Step, tools: *std.Build.Step, alone_check: *std.Build.Step, with: bool) void {
+    var left: std.ArrayList(*std.Build.Step) = .empty;
+    for (test_step.dependencies.items) |step| {
+        const is_theirs = step == alone_check or std.mem.startsWith(u8, step.name, "test tools-") or std.mem.startsWith(u8, step.name, "test wpt_runner-");
+        if (is_theirs) tools.dependOn(step) else left.append(b.allocator, step) catch @panic("OOM");
+    }
+    if (with) left.append(b.allocator, tools) catch @panic("OOM");
+    test_step.dependencies = left;
+}
+
 /// The programs the Run steps among `steps` run - a named step stands for
 /// its dependencies - but for the launcher, whose runs are test suites. What
 /// a Run needs made first (a snapshot, a list of tests) is not looked at:
@@ -355,6 +367,9 @@ const TestLaunch = struct {
     own_tests: *std.Build.Step.Compile,
     /// -Dlaunch-batch: overrides every suite's batch size (`suite_configs`).
     batch: ?u32,
+    /// -Dlaunch-chance-runs: how often a test that failed once, and passes alone and
+    /// behind the tests before it, runs alone again before the run fails for it.
+    chance_runs: u32,
     /// -Dlaunch-jobs: test processes at once, for the whole build.
     jobs: ?u32,
     /// -Dlaunch-seed: "digest" (the default: a seed derived from the
@@ -655,6 +670,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--name={s}", .{name}));
     run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
+    if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
@@ -1924,8 +1940,9 @@ fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPa
 /// the link line file, and the system libraries and frameworks the line
 /// names, known here: a program the build links against the archive (the C
 /// API's own tests, tests/c_abi, GitHub #521) links what an embedder's
-/// `$(cat crane-link.txt)` does.
-fn libraryBundle(b: *std.Build, lib: *std.Build.Step.Compile) struct { archive: std.Build.LazyPath, link_line: std.Build.LazyPath, libs: []const []const u8, frameworks: []const []const u8 } {
+/// `$(cat crane-link.txt)` does. Without `lib`'s own archive (`has_own`) it is what the others are
+/// together, which no compile of Crane's own code stands before.
+fn libraryBundle(b: *std.Build, lib: *std.Build.Step.Compile, has_own: bool) struct { archive: std.Build.LazyPath, link_line: std.Build.LazyPath, libs: []const []const u8, frameworks: []const []const u8 } {
     const tool = b.addExecutable(.{
         .name = "bundle_archive",
         .root_module = b.createModule(.{
@@ -1942,7 +1959,7 @@ fn libraryBundle(b: *std.Build, lib: *std.Build.Step.Compile) struct { archive: 
     // library needs on the link line (GitHub #225); this file decides nothing.
     const lib_target = lib.rootModuleTarget();
     run.addArg(b.fmt("--target={s}", .{lib_target.zigTriple(b.allocator) catch @panic("OOM")}));
-    run.addArtifactArg(lib);
+    if (has_own) run.addArtifactArg(lib);
 
     var compiles: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen_compiles: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
@@ -3436,6 +3453,7 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     run.addArg(b.fmt("--name={s}-page-processes", .{name}));
     run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
+    if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
@@ -4512,6 +4530,10 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
 
     const test_step = b.step("test", "Run WHATWG spec tests (use -Dspec=<name> to filter)");
+    // The lander has these two in front of a change of tools/, tests/wpt_runner/ or a build file, and
+    // behind main for all others (tools/lander/checks.zon).
+    const test_tools_step = b.step("test-tools", "Run the tests of tools/ and of the web tests' runner, and check-test-file (a part of test)");
+    const with_tools_tests = b.option(bool, "tools-tests", "Whether `test` runs what `test-tools` does (default: true)") orelse true;
     // Every lint and generated-file check, and no test suite (GitHub #744):
     // `test` reaches them through this step alone, so what a lane runs in
     // minutes before a long gate is what the gate runs. Each adds itself
@@ -4770,6 +4792,7 @@ pub fn build(b: *std.Build) void {
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
+            .chance_runs = b.option(u32, "launch-chance-runs", "In front of a landing: a FLAKY test runs alone so many times more, several at once, and when all pass its verdict is CHANCE: printed for an issue, and no failure (default 0: FLAKY fails the run; never after a crash or a leak)") orelse 0,
             .jobs = b.option(u32, "launch-jobs", "Test processes at once for the whole build (default: the CPU count)"),
             .seed = b.option([]const u8, "launch-seed", "The launcher's seed: digest (default: from each test executable's bytes, printed; unchanged suites stay cached), random (fresh every run, never cached), or a value") orelse "digest",
             .timeout = b.option(u32, "launch-timeout", "Per-test timeout in seconds (default 300; tests build.zig lists as slow get 4x)") orelse 300,
@@ -6417,7 +6440,11 @@ pub fn build(b: *std.Build) void {
     // link inputs but does not absorb them: the nightly's libcrane.a left
     // the engine and the C libraries undefined.
     const crane_lib_release_step = b.step("crane-lib-release", "Build ReleaseSafe unstripped Crane C-ABI static library, self-contained (zig-out/lib/libcrane.a + zig-out/lib/crane-link.txt + zig-out/include/crane.h)");
-    const lib_bundle = libraryBundle(b, crane_lib_release);
+    const lib_bundle = libraryBundle(b, crane_lib_release, true);
+    // GitHub #2185: each night makes this library for four targets, and what its C libraries are
+    // compiled and joined as differs between them. This is that much of it, minutes the first time and
+    // nothing while no C file or flag of theirs is another.
+    libraryBundle(b, crane_lib_release, false).archive.addStepDependencies(b.step("check-lib-archives", "Compile the libraries that the release library has in it beside Crane's own code, for the target asked for (-Dtarget, -Dcpu: tools/release/targets.zig), and join them as it does"));
     crane_lib_release_step.dependOn(&b.addInstallFileWithDir(lib_bundle.archive, .lib, "libcrane.a").step);
     crane_lib_release_step.dependOn(&b.addInstallFileWithDir(lib_bundle.link_line, .lib, "crane-link.txt").step);
     crane_lib_release_step.dependOn(&b.addInstallFileWithDir(b.path("include/crane.h"), .header, "crane.h").step);
@@ -6541,7 +6568,7 @@ pub fn build(b: *std.Build) void {
         platform_build.linkArtifact(mod, target);
         break :made b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
     };
-    const crane_lib_bundle = libraryBundle(b, c_api_lib);
+    const crane_lib_bundle = libraryBundle(b, c_api_lib, true);
     // The suite's C files (its *_test.zig files each declare the cases of
     // one, so a file left out here fails the link). tests/c_abi/
     // crane_version.c is lib-exports'.
@@ -9382,6 +9409,24 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_lists_module }), "tools-lint_lists", null).step);
 
     // ========================================================================
+    // LINT: AGENTS.md is short
+    // ========================================================================
+    // Every agent has the whole of it in front of it at every call. tools/lint_agents_size.zig
+    // has the limit (GitHub #2178).
+    const lint_agents_size_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_agents_size.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_agents_size = b.addRunArtifact(b.addExecutable(.{ .name = "lint_agents_size", .root_module = lint_agents_size_module }));
+    // It reads a document, which the build graph does not track.
+    lint_agents_size.has_side_effects = true;
+    lint_agents_size.setCwd(b.path("."));
+    b.step("lint-agents-size", "Fail where AGENTS.md is longer than every agent should read at every call").dependOn(&lint_agents_size.step);
+    lints_step.dependOn(&lint_agents_size.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_agents_size_module }), "tools-lint_agents_size", null).step);
+
+    // ========================================================================
     // LINT: a string of script's is read with infra.wtf8, not with std.unicode
     // ========================================================================
     // Any 16-bit unit of a script's string may be half of a surrogate pair,
@@ -10667,6 +10712,8 @@ pub fn build(b: *std.Build) void {
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step);
+
+    partToolsTests(b, test_step, test_tools_step, test_selection.alone_check.?, with_tools_tests);
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
