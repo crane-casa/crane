@@ -155,6 +155,8 @@ LLVM works three times on a release, each time in processes of its own, so that 
 4. **The machine code** of that file, in eight parts, each by a process of its own, as many beside each other as the memory has room for.
 5. **The link,** which puts what runs together side by side.
 
+LLVM works in one thread in the second and the third step, and holds the most of the whole build there. On Linux it begins with one processor and gets the others when it works ([`tools/one_processor.zig`](../tools/one_processor.zig)). The memory allocator of Zig's published compiler has a room for each processor that a process may run on, and one thread alone would go round all of them and leave behind what it gave back: 0.9 GB of 9.5 in the second step on arm64, 0.6 of 8.6 in the third. The files that LLVM writes are the same.
+
 The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. A program for macOS is divided by the places of its functions, so that they stand in the program as before; the linker made it in one part, because Mach-O objects cannot say all that the parts have to know of each other, and the tool says it for them.
 
 The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
