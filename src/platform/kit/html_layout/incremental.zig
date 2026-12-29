@@ -1441,14 +1441,14 @@ const Pass = struct {
         if (tree.has_turned or value.writing_mode != .horizontal_tb) {
             const seated = try self.builder.seat(&value, @bitCast(tree.get(index).style.space), tree.get(index).html_role, tree.get(index).replaced);
             defer tree.styles.release(self.allocator, seated);
-            if (!style_mod.sameStyle(tree.nodeStyle(index), seated) and !self.attributesTold(index)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed, whose lines are turned", .{node_kind});
+            if (!style_mod.sameStyle(tree.nodeStyle(index), seated) and !self.attributesTold(index)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed, whose lines are turned ({s})", .{ node_kind, style_mod.firstDifference(tree.nodeStyle(index), seated) });
             value = tree.nodeStyle(index).*;
         }
         if (!style_mod.sameStyle(tree.nodeStyle(index), &value)) {
             // An element that shows its text in the place of its picture is laid out in another way, and its style says nothing of
             // that: a report of its own does, for which its box is made again (GitHub #1713).
             if (self.attributesTold(index)) return;
-            std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
+            std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed ({s})", .{ node_kind, style_mod.firstDifference(tree.nodeStyle(index), &value) });
         }
         switch (node_kind) {
             .element => {

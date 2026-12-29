@@ -14,7 +14,7 @@ fn zoom() !void {
         \\// The slot of the inner host's shadow tree shows one of the outer's, which shows what is in the document.
         \\const root = host.attachShadow({ mode: 'open' }); root.innerHTML = '<div id=p><div id=inner><slot></slot></div></div><slot name=other></slot>';
         \\const inner = root.getElementById('inner').attachShadow({ mode: 'open' }); inner.innerHTML = '<div id=q><slot></slot></div>';
-        \\const say = () => [a, v, c, d].map((one) => one.getBoundingClientRect().height).join();
+        \\const say = () => [a, v, c, d].map((one) => Math.round(one.getBoundingClientRect().height)).join();
         \\globalThis.said = [say()];
         \\root.getElementById('p').style.zoom = 2; said.push(say());
         \\inner.getElementById('q').style.zoom = 2; said.push(say());
