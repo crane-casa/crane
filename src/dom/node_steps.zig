@@ -85,6 +85,8 @@ pub const Contents = struct { source: *NodeBase, copy: *NodeBase };
 /// DOM adopting steps, given the node, which names its new node document, and the old one ("adopt" step 3.4). They
 /// schedule work, and run no script (dom.mutation adoptTree). Those that are no kind's: dom.adopting_steps.
 pub const Adopting = *const fn (node: *runtime.Instance, old_document: ?*runtime.Instance) void;
+/// Whether the declaring kind's insertion steps have something to do for the node, as its attributes are (`Steps.insertion_when`).
+pub const InsertionWhen = *const fn (node: *const NodeBase) bool;
 /// Insertion steps for a node whose PARENT is of the declaring kind (the parent's kind decides).
 pub const ChildInsertion = *const fn (child: *NodeBase, parent: *NodeBase) bool;
 /// Removing steps for the removal's subtree root, removed from a parent of the declaring kind.
@@ -99,6 +101,10 @@ pub const AttributeChanged = @import("attribute_change_steps.zig").TypeSteps;
 /// defines, and `compose` joins the levels' declarations base first.
 pub const Steps = struct {
     insertion: ?Insertion = null,
+    /// `insertion` is for some elements of the kind alone, and this says for which: for any other its insertion is one of a kind
+    /// without such steps. (An input's are a radio button's and an image button's, and a list of rows with a checkbox each was
+    /// listed for them; GitHub #2251.) Of the level that declares them, which is then the only one that does.
+    insertion_when: ?InsertionWhen = null,
     removing: ?Removing = null,
     children_changed: ?ChildrenChanged = null,
     /// How often `children_changed` runs for a parent "clone a node" gives its children: said by
@@ -151,6 +157,11 @@ pub const Steps = struct {
                 if (level.attribute_changed == null) @compileError("node_steps: a kind whose copies are born with what its attribute change steps would write has such steps (copies_are_born_changed)");
                 out.copies_are_born_changed = true;
             };
+            var inserting = 0;
+            for (levels) |level| {
+                if (level.insertion != null) inserting += 1 else if (level.insertion_when != null) @compileError("node_steps: insertion_when is of the level that declares the insertion steps");
+            }
+            if (inserting > 1) for (levels) |level| if (level.insertion_when != null) @compileError("node_steps: insertion_when speaks for one level's insertion steps, and two levels declare some");
             for (@typeInfo(Steps).@"struct".field_names) |name| {
                 if (std.mem.eql(u8, name, "children_changed_in_clone") or std.mem.eql(u8, name, "children_changed_reads_text") or std.mem.eql(u8, name, "copies_are_born_changed")) continue;
                 var list: []const @typeInfo(@FieldType(Steps, name)).optional.child = &.{};
@@ -160,7 +171,7 @@ pub const Steps = struct {
                 @field(out, name) = switch (list.len) {
                     0 => null,
                     1 => list[0],
-                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting") or std.mem.eql(u8, name, "cloning_contents"))
+                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting") or std.mem.eql(u8, name, "cloning_contents") or std.mem.eql(u8, name, "insertion_when"))
                         @compileError("node_steps: two levels of one type declare " ++ name)
                     else
                         &Composed(name, list[0..list.len].*).run,
@@ -168,6 +179,13 @@ pub const Steps = struct {
             }
             return out;
         }
+    }
+
+    /// Whether the kind's insertion or post-connection steps are for `node`, one of the kind.
+    pub fn insertsFor(self: *const Steps, node: *const NodeBase) callconv(hot) bool {
+        if (self.post_connection != null) return true;
+        if (self.insertion == null) return false;
+        return if (self.insertion_when) |when| when(node) else true;
     }
 };
 
@@ -856,7 +874,7 @@ pub fn Due(comptime which: SubtreeStep) type {
                 // A descendant's removal is no child step's (`runRemoving`).
                 if (inserting) {
                     if (steps.child_insertion != null) self.all = true;
-                    due = steps.insertion != null or steps.post_connection != null;
+                    due = steps.insertsFor(node);
                 } else {
                     due = steps.removing != null;
                 }
@@ -1014,7 +1032,7 @@ inline fn stepsAlone(
     if (parent) |p| if (of(p)) |steps| if (Due(which).childStep(steps)) return .telling;
     const instance = node.registeredInstance() orelse return .telling;
     if (ofInstance(instance)) |steps| {
-        if (if (inserting) steps.insertion != null or steps.post_connection != null else steps.removing != null) return .telling;
+        if (if (inserting) steps.insertsFor(node) else steps.removing != null) return .telling;
     }
     const lists = if (inserting) generic_insertion.read() else generic_removing.read();
     var facts: Facts.Set = Facts.ownOf(node, ofDocumentSeen(node, seen));

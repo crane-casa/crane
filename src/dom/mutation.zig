@@ -1472,6 +1472,9 @@ fn insertWithBuffer(
 
     // Whether steps 10-12 have a node to look for (node_steps.runInsertion).
     var post_connection_due = false;
+    // What parent has to say of its styles, asked once for all of several nodes, and again when something may have changed it.
+    const several = count > 1;
+    var styles: ?style_engine.ChildList = if (several) stylesOf(parent_node, &around) else null;
 
     // Step 7: For each node in nodes, in tree order:
     for (nodes[0..count]) |n| {
@@ -1502,10 +1505,11 @@ fn insertWithBuffer(
             }
             // A removal, and steps, that may have changed any of it.
             around = .of(parent_node);
+            if (several) styles = stylesOf(parent_node, &around);
         }
 
         // Step 7.2-3: Insert node into parent's children, before child or after the last child.
-        linkInserted(n, parent_node, child, &around, null);
+        linkInserted(n, parent_node, child, &around, if (styles) |*list| list else null);
         linked += 1;
         // A node is connected if its shadow-including root is a Document:
         // the parent is a Document, or its flag says so - exact in shadow
@@ -1524,6 +1528,7 @@ fn insertWithBuffer(
             post_connection_due = true;
             // A step may have acted.
             around = .of(parent_node);
+            if (several) styles = stylesOf(parent_node, &around);
         }
     }
 

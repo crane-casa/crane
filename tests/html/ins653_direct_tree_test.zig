@@ -349,8 +349,15 @@ const generic_changes = [_]Generic{
         .what = "an input, whose form owner is its ancestor's",
         .setup = "globalThis.form = doc.body.appendChild(doc.createElement('form'));",
         .change = "const n = doc.createElement('input'); form.appendChild(n); const there = n.form === form && form.elements.length === 1; n.remove(); if (there && n.form === null) k++;",
-        // One that goes has no step of its own: its form is looked for when it is asked for.
-        .direct = 1,
+        // It has no step of its own as it comes or goes: its form is looked for when it is asked for.
+        .direct = 2,
+    },
+    .{
+        .what = "a radio button, which unchecks the others of its group as it comes",
+        .setup = "globalThis.group = doc.body.appendChild(doc.createElement('form')); group.innerHTML = '<input type=radio name=g checked>'; globalThis.pressed = group.firstChild.cloneNode();",
+        .change = "const n = pressed.cloneNode(); group.firstChild.checked = true; group.appendChild(n); if (n.checked && !group.firstChild.checked) k++; n.remove();",
+        // The write of `checked`, and the button that goes.
+        .direct = 2,
     },
     // The parent.
     .{ .what = "an option that comes to a select", .setup = "globalThis.select = doc.createElement('select');", .change = "const n = doc.createElement('option'); n.value = 'v' + i; select.appendChild(n); const there = select.value === 'v' + i; n.remove(); if (there && select.value === '') k++;", .direct = 1 },
