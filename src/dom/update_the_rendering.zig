@@ -385,7 +385,7 @@ fn heardInFrames(document: *runtime.Instance) HeardAround {
     const node = @import("instance_bridge.zig").getNodeBase(document) orelse return .{};
     if (node.node_type != @import("node_base.zig").NodeBase.DOCUMENT_NODE) return .{};
     const bits = node.documentBits();
-    return .{ .viewport = bits.frame_viewports_heard, .animations = bits.frame_animations_heard };
+    return .{ .viewport = bits.frame_viewports_heard, .box = bits.frame_boxes_heard };
 }
 
 /// Whether something in `document`, a frame's, hears of the size of its
@@ -405,9 +405,15 @@ pub fn watchAround(document: *runtime.Instance) void {
     watchAroundFor(document, .{ .viewport = true });
 }
 
+/// `document` is in a frame that has no box, and something in it hears when it has one: every document around it is watched, for a
+/// change of its styles.
+pub fn watchForBox(document: *runtime.Instance) void {
+    watchAroundFor(document, .{ .box = true });
+}
+
 /// What a frame hears of the documents around it at a rendering opportunity: the size of its box, and whether it has one, which begins and
-/// ends its CSS animations and transitions.
-const HeardAround = struct { viewport: bool = false, animations: bool = false };
+/// ends its CSS animations and transitions, and has its images and fonts asked for.
+const HeardAround = struct { viewport: bool = false, box: bool = false };
 
 fn watchAroundFor(document: *runtime.Instance, heard: HeardAround) void {
     var inner = document;
@@ -416,7 +422,7 @@ fn watchAroundFor(document: *runtime.Instance, heard: HeardAround) void {
         const around = (@import("interfaces").Node.get_ownerDocument(container) catch null) orelse return;
         const node = @import("instance_bridge.zig").getNodeBase(around) orelse return;
         if (heard.viewport) node.documentBits().frame_viewports_heard = true;
-        if (heard.animations) node.documentBits().frame_animations_heard = true;
+        if (heard.box) node.documentBits().frame_boxes_heard = true;
         refcount.watchRendering(around, true);
         inner = around;
     }
@@ -428,7 +434,7 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // The lazy targets are read only of a live Document (its counts, which
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
-    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).animations or boxesAreWaitedFor(document) or
+    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).box or boxesAreWaitedFor(document) or
         @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document);
 }
 
@@ -504,7 +510,7 @@ pub fn look(document: *runtime.Instance) Look {
         if (!@import("html").layout_reads.isCurrent(document)) return .work;
     }
     // What hears of a style that moved: the frames, which may be shown now or hidden, and the focus.
-    const framed = heardInFrames(document).animations;
+    const framed = heardInFrames(document).box;
     const focused = @import("focused_area.zig").get(document) != null;
     if (framed or focused) {
         waits = true;
@@ -530,15 +536,15 @@ pub fn watch(document: *runtime.Instance) void {
     counts.boxes_asked = false;
     if (somebodyWaits(document)) counts.version.rendering_watch = true;
     if (@import("html").focus.containerOf(document) == null) return;
-    const heard: HeardAround = .{ .viewport = viewportIsHeard(document), .animations = style_engine.declaresAnimations(document) };
-    if (heard.viewport or heard.animations) watchAroundFor(document, heard);
+    const heard: HeardAround = .{ .viewport = viewportIsHeard(document), .box = style_engine.declaresAnimations(document) or style_engine.resource_loading.waitsForBox(document) };
+    if (heard.viewport or heard.box) watchAroundFor(document, heard);
 }
 
 /// What the frames of `document` hear of is found again (`watch`).
 pub fn forgetFrames(document: *runtime.Instance) void {
     const node = @import("instance_bridge.zig").getNodeBase(document) orelse return;
     node.documentBits().frame_viewports_heard = false;
-    node.documentBits().frame_animations_heard = false;
+    node.documentBits().frame_boxes_heard = false;
 }
 
 // ============================================================================

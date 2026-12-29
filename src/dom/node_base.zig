@@ -514,10 +514,11 @@ pub const NodeBase = extern struct {
         /// it: a change of the document's boxes is then looked at for it. About
         /// the document's own frames, so not carried on adopt.
         frame_viewports_heard: bool = false,
-        /// Whether what is in a frame of the document declares a CSS animation or a transition, which runs while the frame is shown
-        /// (dom.style.engine `observeFrame`), as the last update found it: a change of the document's styles is then looked at for it. Not
-        /// carried on adopt either.
-        frame_animations_heard: bool = false,
+        /// Whether something in a frame of the document hears whether the frame has a box, as the last update found it: a page that
+        /// declares a CSS animation or a transition, which runs while the frame is shown (dom.style.engine `observeFrame`), or one whose
+        /// images and fonts are asked for when it is (dom.style.resource_loading `State.unshown`). A change of the document's styles is then
+        /// looked at for it. Not carried on adopt either.
+        frame_boxes_heard: bool = false,
         /// Whether the document's layout read a style with a `zoom` in it or around it (dom.zoom `used`): until it has, a box's own px are those of the page.
         zoom_laid_out: bool = false,
         /// Whether a static list counts on a tree of the document to keep its nodes (node_holds.TreeLists, which sets the two and
