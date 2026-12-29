@@ -675,8 +675,9 @@ pub const Writer = struct {
         return .{ letter.x + box.least.x, letter.y + box.least.y, letter.x + box.most.x, letter.y + box.most.y };
     }
 
-    /// Puts `mark` over or under the middle of what is in `base`, which it is a part of then: for a font that says nothing of it, as HarfBuzz does it
-    /// (hb-ot-shape-fallback.cc `position_mark`, read for the rule: a sixteenth of an em between the two, and one that has more stays where it is).
+    /// Puts `mark` over or under the middle of what is in `base`, which it is a part of then: for a font that says nothing of it, by the rule of
+    /// HarfBuzz's `position_mark` (src/hb-ot-shape-fallback.cc at 58eaae731, under HarfBuzz's own notice, THIRD_PARTY_NOTICES.md): a sixteenth of an em between the two, and one that has more stays where
+    /// it is.
     fn standOn(self: *Writer, base: *[4]f64, mark: *Placed, stands: Stands) Error!void {
         const own = try self.boxOf(mark) orelse return;
         const across = (base[0] + base[2] - own[0] - own[2]) / 2;

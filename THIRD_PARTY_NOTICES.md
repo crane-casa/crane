@@ -193,6 +193,38 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how the outline of a small letter is moved up or down until its edges are on whole pixels: which heights of a font count, how a letter's level edges are found and paired, and where each goes. Translated into Zig, with changes.
 - License: MIT, text F below. Copyright line: Copyright (c) 2026 Context.dev and Blood Browser contributors.
 
+### `src/picture/glyphs/arabic_marks.zig`
+
+- Upstream project: HarfBuzz, https://github.com/harfbuzz/harfbuzz
+- Revision: commit `a51c496781d72d28e5c0960824a870980e918691`
+- Upstream file: `src/hb-ot-shaper-arabic.cc`: `reorder_marks_arabic`
+- What was derived: which marks of a letter are drawn first, those that UTR #53 calls modifier combining marks. The code is Crane's own.
+- License: HarfBuzz's own notice, text AU below. Copyright line: Copyright (C) 2010,2012 Google, Inc.
+
+### `src/platform/kit/html_layout/text_writer.zig`
+
+- Upstream project: HarfBuzz, https://github.com/harfbuzz/harfbuzz
+- Revision: commit `58eaae731ba63a1aa3218f32f044dc090bc55847`
+- Upstream file: `src/hb-ot-shape-fallback.cc`: `position_mark`
+- What was derived: where a mark stands over or under its letter in a font that says nothing of it, and the sixteenth of an em between the two (`Writer.standOn`). The code is Crane's own.
+- License: HarfBuzz's own notice, text AU below. Copyright line: Copyright (C) 2011,2012 Google, Inc.
+
+### `src/platform/kit/html_layout/page_text.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: commit `44c84fe2e2085e680fabe848e6d77968462b01a9`
+- Upstream file: `third_party/blink/renderer/core/layout/inline/line_truncator.cc`: `LineTruncator`
+- What was derived: which letters of a line that is too long stay beside its "…", and that an inline-block or a picture on it is seen as a whole or not at all (`Cuts`). The code is Crane's own.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2018 The Chromium Authors.
+
+### `src/platform/kit/html_layout/inline.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: commits `bb236b6ee6027fb444e21870720d9d317d389f2f` and `fbb04f146ee34b0ab5129e53b4c8574ecec33d0d`
+- Upstream files: `third_party/blink/renderer/core/layout/inline/paragraph_line_breaker.cc` (`ParagraphLineBreaker::AttemptParagraphBalancing`) and `score_line_breaker.cc` (`ScoreLineBreaker`)
+- What was derived: that balanced lines are those of the narrowest box with as many of them, which a search finds, and how many lines `text-wrap-style: pretty` looks at (`Breaker.choose`). The code is Crane's own.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line (both files): Copyright 2023 The Chromium Authors.
+
 ## Compiled into Crane
 
 Everything below is compiled into the `crane` program, into `libcrane.a`, or into both, and ships in every release archive only as this file: each entry names the project, the exact version Crane builds, its copyright lines and the license Crane takes it under, whose full text is under "License texts". Where a project offers a choice of licenses, the entry says which one Crane takes. `tools/release/notices.zig` lists the same entries and `tests/release/notices_test.zig` fails when a package `build.zig.zon` names, or a license text an entry points to, is missing here. What V8's archives bundle comes from V8's license manifest, `tools/release/engine_licenses.txt`, which `scripts/build-v8.sh licenses` writes (each component, its version, its license and the full text of its license files: GitHub #493): the test fails when a component it lists is claimed by no entry, when an entry does not state its version, or when its license files carry none of the entry's licenses.
@@ -4161,4 +4193,28 @@ Alliance for Open Media Patent License 1.0
 2.12. Specification. “Specification” means the specification designated by
       the Alliance for Open Media as a Final Deliverable for which this
       License was issued.
+```
+
+### AU. HarfBuzz's notice in its files
+
+Source: the head of `src/hb-ot-shaper-arabic.cc` and of `src/hb-ot-shape-fallback.cc` in HarfBuzz, the two revisions named above, without their copyright lines, which are named there.
+
+```
+Permission is hereby granted, without written agreement and without
+license or royalty fees, to use, copy, modify, and distribute this
+software and its documentation for any purpose, provided that the
+above copyright notice and the following two paragraphs appear in
+all copies of this software.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE TO ANY PARTY FOR
+DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES
+ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN
+IF THE COPYRIGHT HOLDER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+
+THE COPYRIGHT HOLDER SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING,
+BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ON AN "AS IS" BASIS, AND THE COPYRIGHT HOLDER HAS NO OBLIGATION TO
+PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 ```

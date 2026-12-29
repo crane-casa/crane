@@ -1371,7 +1371,7 @@ pub const Drawn = struct {
 };
 
 /// Where the lines of blocks are cut off for a "…": those that are longer than their block (CSS Overflow 4 5.1, `text-overflow`: "may change which characters are visible ... has no effect on
-/// layout"), and the last one of those that a block shows (`-webkit-line-clamp`). Which letters stay, and where the "…" is, is Blink's way (line_truncator.cc, read for the rule): those that end
+/// layout"), and the last one of those that a block shows (`-webkit-line-clamp`). Which letters stay, and where the "…" is, is Blink's way (core/layout/inline/line_truncator.cc at 44c84fe2e, BSD-3-Clause, THIRD_PARTY_NOTICES.md): those that end
 /// before the block does less the "…", but always the first one of the line; and of an inline-block or a picture all or nothing.
 pub const Cuts = struct {
     asked: Asked,
