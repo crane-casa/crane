@@ -101,6 +101,7 @@ pub const Local = struct {
             .{ "{system}", @tagName(ask.system) },
             .{ "{minutes}", try std.fmt.bufPrint(&minutes, "{d}", .{ask.minutes}) },
             .{ "{place}", ask.place },
+            .{ "{held}", if (ask.held) "1" else "0" },
             .{ "{command}", ask.command },
         }));
         // Its own group: what ends the tool's does not end the job.

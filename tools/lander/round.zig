@@ -131,7 +131,7 @@ const Judging = struct {
                     const log = try d.jobs.log(d.arena, ask);
                     const path = try std.fmt.allocPrint(d.arena, "{s}/{s}/{s}.log", .{ d.settings.runs, commit, ask.name });
                     const began = results.beganAt(log);
-                    if (began != null and std.mem.eql(u8, began.?, commit)) {
+                    if (began != null and std.mem.eql(u8, began.?, commit) and (ask.here or results.ranOn(log, @tagName(ask.system)))) {
                         // The machine's own ends: a limit, a kill, a lost line.
                         const of_machine = exit >= 124 and (try results.failures(d.arena, log, exit))[0].kind == .unexplained;
                         if (!of_machine) return .{ .exit = exit, .log = log, .path = path };

@@ -24,7 +24,15 @@ pub fn beganAt(log: []const u8) ?[]const u8 {
 
 /// Whether the machine that the job says it had is one of `system`. One that names none is not asked.
 pub fn ranOn(log: []const u8, system: []const u8) bool {
-    _ = .{ log, system };
+    const head = "crane-remote: host ";
+    var lines = std.mem.tokenizeScalar(u8, log, '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.find(u8, line, " os ") orelse continue;
+        if (!std.mem.startsWith(u8, line, head) or at < head.len) continue;
+        const says = line[at + " os ".len ..];
+        // Both kinds of Linux say the same.
+        return std.mem.startsWith(u8, system, says[0 .. std.mem.findScalar(u8, says, ' ') orelse says.len]);
+    }
     return true;
 }
 

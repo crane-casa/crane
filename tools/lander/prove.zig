@@ -313,13 +313,18 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     };
     for (checks, asked, 1..) |c, *a, n| {
         const at_red = c.kind == .red;
-        a.* = .{ .check = c, .ask = .{
-            .name = c.name,
-            .commit = if (at_red) red.? else tip,
-            .checkout = if (at_red) there else here,
-            .place = try placeOf(arena, place, n),
-            .command = c.command,
-        } };
+        a.* = .{
+            .check = c,
+            .ask = .{
+                .name = c.name,
+                .commit = if (at_red) red.? else tip,
+                .checkout = if (at_red) there else here,
+                .place = try placeOf(arena, place, n),
+                .command = c.command,
+                // It is a ticket: whichever machine has room.
+                .held = false,
+            },
+        };
     }
     try finish(r, asked);
 
