@@ -389,6 +389,56 @@ test "an emoji is as wide as the one letter that the machine's font has for all 
     try testing.expectEqual(1024 + 8 * 11 + 100, width(&apart, "\u{1F468}\u{200D}\u{1F469}"));
 }
 
+test "a line with a letter that only the machine has is as high as its font too, where nothing says how high it is (CSS 2 10.8.1)" {
+    const testing = std.testing;
+    const page_fonts = @import("page_fonts.zig");
+    forget();
+    defer end();
+    // At 100px: letters of Thai 150 over the baseline and 50 under it, ideographs 100 and 40, and Arabic lower than any built-in font.
+    machine.of_test = .{ .find = struct {
+        fn find(_: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+            out.* = switch (request.character) {
+                0xE00...0xE7F => .{ .key = 1, .advance = 0.5, .ascent = 1.5, .descent = 0.5 },
+                0x4E00 => .{ .key = 2, .advance = 1, .ascent = 1, .descent = 0.4 },
+                0x600...0x6FF => .{ .key = 3, .advance = 0.5, .ascent = 0.5, .descent = 0.1 },
+                0x1F44D => .{ .key = 4, .advance = 1, .ascent = 1.2, .descent = 0.4 },
+                else => return false,
+            };
+            return true;
+        }
+    }.find };
+    var page = try @import("test_page.zig").Page.init("<div t=latin>abc</div><div t=thai>\u{E01}</div><div t=han>\u{6F22}\u{5B57}</div><div t=arabic>\u{645}</div><div t=nobody>\u{915}</div>" ++
+        "<div t=emoji>\u{1F44D}</div><div t=mixed>abc \u{E01} \u{6F22}</div><div t=inner>abc <b t=b>\u{E01}</b></div><div t=said>\u{E01}</div><div t=own>ab \u{E01}</div>", "");
+    defer page.deinit();
+    var fonts: page_fonts.TestFonts = undefined;
+    // (The page's own has all of ASCII, 100 over the baseline and 25 under it.)
+    fonts.init(&.{.{ .units = 1000, .to = 0x7F }});
+    defer fonts.deinit();
+    for (page.names.items) |named| {
+        const style = &page.tree.at(named.node).style;
+        style.font_family_len = 0;
+        style.font_generic = .sans_serif;
+        style.font_size = 100;
+        style.line_height = if (std.mem.eql(u8, named.name, "said")) .{ .kind = .number, .value = 1 } else .{};
+        if (std.mem.eql(u8, named.name, "own")) style.fonts = &fonts.fonts;
+    }
+    const latin = (try page.rect(page.node("latin"))).height;
+    for ([_]struct { []const u8, f64 }{
+        .{ "thai", 200 },
+        .{ "han", 140 },
+        .{ "arabic", latin },
+        .{ "nobody", latin },
+        .{ "emoji", 160 },
+        .{ "mixed", 200 },
+        .{ "inner", 200 },
+        .{ "said", 100 },
+        .{ "own", 200 },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        try testing.expectApproxEqAbs(row[1], (try page.rect(page.node(row[0]))).height, 0.02);
+    }
+}
+
 test "each script has a name of its own" {
     const testing = std.testing;
     try testing.expectEqualStrings("Thai", scriptOf(0xE01).?[1]);

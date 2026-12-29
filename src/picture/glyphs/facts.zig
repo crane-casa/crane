@@ -17,6 +17,10 @@ pub const Facts = struct {
     is_fixed: bool = false,
     /// In which countries the shapes of its ideographs are usual, as `OS/2` ulCodePageRange has it.
     written: Written = .{},
+    /// How high its lines are over the baseline and under it, and what is between two of them, in em: as `hhea` has it, or `OS/2` where a bit of that says so (kit/sfnt/describe.zig goes by the same).
+    ascent: f32 = 0,
+    descent: f32 = 0,
+    line_gap: f32 = 0,
     units_per_em: u16,
     hmtx: []const u8,
     metrics: u16,
@@ -124,6 +128,8 @@ test "what a font says of itself" {
     os2[32..34].* = .{ 2, 4 };
     std.mem.writeInt(u16, os2[62..64], 1, .big);
     std.mem.writeInt(u32, os2[78..82], 1 << 17 | 1 << 21, .big);
+    // 800, -200 and 90, and those of `hhea`, which stand until fsSelection says so.
+    for ([_]i16{ 800, -200, 90 }, 0..) |number, i| std.mem.writeInt(i16, os2[68 + 2 * i ..][0..2], number, .big);
     // One name of the Mac, one of Windows.
     const names = [_]u8{ 0, 0, 0, 2, 0, 30, 0, 1, 0, 0, 0, 0, 0, 6, 0, 2, 0, 0, 0, 3, 0, 1, 4, 9, 0, 6, 0, 4, 0, 2 } ++ "Ab\x00A\x00c".*;
     const larger = try made.with(arena, &.{ .{ "OS/2", &os2 }, .{ "name", &names } });
@@ -131,6 +137,12 @@ test "what a font says of itself" {
     try testing.expectEqual(700, said.weight);
     try testing.expect(said.has_serifs and said.leans and !said.is_fixed);
     try testing.expectEqual(Facts.Written{ .japan = true, .korea = true }, said.written);
+    const em: f32 = @floatFromInt(said.units_per_em);
+    try testing.expectEqual([3]f32{ own.ascent, own.descent, own.line_gap }, [3]f32{ said.ascent, said.descent, said.line_gap });
+    os2[62] = 0;
+    os2[63] = 1 << 7;
+    const by_os2 = Facts.of(try made.with(arena, &.{.{ "OS/2", &os2 }}), 0).?;
+    try testing.expectEqual([3]f32{ 800 / em, 200 / em, 90 / em }, [3]f32{ by_os2.ascent, by_os2.descent, by_os2.line_gap });
     for ([_][]const u8{ "Ab", "Ac" }) |name| try testing.expect(isNamed(larger, 0, name));
     try testing.expect(!isNamed(larger, 0, "Ad"));
     // One whose letters are drawings is none, one of pictures says so, and no length of a file is too short to be asked.
