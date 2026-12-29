@@ -102,9 +102,11 @@ const Frame = struct {
             return err;
         };
         try engine.performMicrotaskCheckpoint(self.page.agent);
-        if (self.how == .ended) try testing.expect(!self.realm.hasEngine());
-        // (A frame's that is removed lives as long as script has something of it; its worlds went.)
-        if (self.world) |world| try testing.expect(!world.hasEngine());
+        // (A frame's that is removed lives as long as script has something of it, and so do its worlds: GitHub #2215.)
+        if (self.how == .ended) {
+            try testing.expect(!self.realm.hasEngine());
+            if (self.world) |world| try testing.expect(!world.hasEngine());
+        }
         ffi.v8_Isolate_RequestGarbageCollection(@ptrCast(@alignCast(self.page.agent)));
         try fixture.ok(self.page.realm, "globalThis.later = 0; Promise.resolve().then(() => { later = 1; }); 'ok'");
         try engine.performMicrotaskCheckpoint(self.page.agent);

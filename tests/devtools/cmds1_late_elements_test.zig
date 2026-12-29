@@ -138,3 +138,22 @@ test "what a client's world has put on such an element stays when the frame that
     try stage.collect();
     try stage.says("next 9", "document.body.textContent + ' ' + parent.document.getElementById('late').mark");
 }
+
+test "what a client's script in a frame listens to is not called any more when the frame is gone, and what its script in the page does is" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const stage: Stage = try .open(&fx);
+    const frames = cdp.at(try stage.page.ok("Page.getFrameTree", .{}), "frameTree.childFrames").?.array.items;
+    const in_frame: Stage = .{ .page = stage.page, .world = try Stage.worldOf(stage.page, cdp.stringAt(frames[0], "frame.id").?) };
+    try stage.page.run("globalThis.other = document.getElementById('other'); { const e = other.contentDocument.createElement('i'); e.id = 'late'; other.contentDocument.body.append(e); }");
+    try in_frame.run("document.getElementById('late').addEventListener('it', () => { parent.document.title += ' frame'; })");
+    try stage.page.run("document.title = 'heard:'; document.body.append(other.contentDocument.getElementById('late'))");
+    try stage.run("document.getElementById('late').addEventListener('it', () => { document.title += ' page'; })");
+    const say = "document.getElementById('late').dispatchEvent(new Event('it'))";
+    try stage.page.run(say);
+    try stage.page.expect("heard: frame page", "document.title");
+    try stage.page.run("other.remove()");
+    try stage.page.run(say);
+    try stage.page.expect("heard: frame page page", "document.title");
+}

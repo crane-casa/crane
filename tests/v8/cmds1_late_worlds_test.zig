@@ -9,8 +9,7 @@
 //! - the world finds the element, the same object at each read, with what the world has put on it;
 //! - also when nothing kept the frame's realm, and the collector has taken it: the element's realm is then its document's;
 //! - a world's realm of such a frame ends when nothing reaches it, and leaves no record of a wrapper behind; nobody is told of one that is
-//!   made after the frame went;
-//! - nothing that the world's script in the frame listens to is called any more.
+//!   made after the frame went.
 //!
 //! (tests/devtools/cmds1_late_elements_test.zig has the same through a client's commands, with frames of a document.)
 
@@ -77,25 +76,25 @@ const Stage = struct {
         if (order == .made_after_it_went) self.removeFrame();
         try ok(self.page.realm, "{ const e = maker.createElement('i'); e.id = 'late'; document.body.append(e); } delete globalThis.maker; 'ok'");
         if (order == .made_before_the_frame_went) self.removeFrame();
-        self.settle();
+        try self.settle();
     }
 
-    fn fullGC(self: *const Stage) void {
+    fn fullGC(self: *const Stage) !void {
         ffi.v8_test_Isolate_FinishConcurrentCompiles(self.isolate());
         for (0..2) |_| ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
-        self.settle();
+        try self.settle();
     }
 
-    fn minorGC(self: *const Stage) void {
+    fn minorGC(self: *const Stage) !void {
         ffi.v8_test_Isolate_FinishConcurrentCompiles(self.isolate());
         ffi.v8_test_Isolate_MinorGC(self.isolate(), 4);
-        self.settle();
+        try self.settle();
     }
 
     /// The end of a task: what is owed behind it, V8's own tasks and the trees that nothing holds.
-    fn settle(self: *const Stage) void {
+    fn settle(self: *const Stage) !void {
         while (ffi.v8_Platform_PumpMessageLoop(self.isolate())) {}
-        engine.performMicrotaskCheckpoint(self.page.agent);
+        try engine.performMicrotaskCheckpoint(self.page.agent);
         self.queue.drainAll();
     }
 
@@ -125,8 +124,8 @@ test "cmds1: a client's world finds an element that a frame's document has made,
         // What the world puts on it is the world's own, and stays there.
         try expect(stage.world, "document.getElementById('late').mark = 7; String(document.getElementById('late').mark)", "7");
         for (0..2) |_| {
-            stage.minorGC();
-            stage.fullGC();
+            try stage.minorGC();
+            try stage.fullGC();
             try expect(stage.world, "String(document.getElementById('late').mark)", "7");
             try expect(stage.page.realm, "String(document.getElementById('late').mark)", "undefined");
         }
@@ -147,14 +146,14 @@ test "cmds1: what a client's world has of a frame's element is the same object a
     const both = "[held === document.getElementById('late'), held.mark, held.localName, classes === held.classList, classes.contains('b')].join(' ')";
     try expect(stage.world, both, "true 5 i true true");
     for (0..2) |_| {
-        stage.minorGC();
-        stage.fullGC();
+        try stage.minorGC();
+        try stage.fullGC();
         try expect(stage.world, both, "true 5 i true true");
     }
     // Nobody holds it now but the document that it is in.
     try ok(stage.world, "delete globalThis.held; delete globalThis.classes; 'ok'");
-    stage.minorGC();
-    stage.fullGC();
+    try stage.minorGC();
+    try stage.fullGC();
     try expect(stage.world, "String(document.getElementById('late').mark)", "5");
 }
 
@@ -171,8 +170,8 @@ test "cmds1: a client's world finds an element of a frame whose realm the collec
         try ok(stage.page.realm, "document.body.append(made); delete globalThis.made; 'ok'");
         stage.removeFrame();
         for (0..6) |_| if (!stage.frame.engineGone()) {
-            stage.minorGC();
-            stage.fullGC();
+            try stage.minorGC();
+            try stage.fullGC();
         };
         // Nothing has asked for one of its objects since.
         try testing.expect(stage.frame.engineGone());
@@ -180,8 +179,8 @@ test "cmds1: a client's world finds an element of a frame whose realm the collec
         try expect(stage.world, "{ const e = document.getElementById('inner'); [String(e), e === document.querySelector('#inner'), e.firstChild.localName, e.parentNode.localName].join(' '); }", "[object HTMLElement] true u div");
         try expect(stage.world, "document.getElementById('inner').mark = 7; String(document.getElementById('inner').mark)", "7");
         for (0..2) |_| {
-            stage.minorGC();
-            stage.fullGC();
+            try stage.minorGC();
+            try stage.fullGC();
             try expect(stage.world, "String(document.getElementById('inner').mark)", "7");
         }
         // Its realm is its document's: the page's own object of it has the page's prototype.
@@ -200,16 +199,16 @@ test "cmds1: a client's world's realm of a frame that has gone ends with the las
         const with_frame = stage.contexts();
         try stage.makeLate(order);
         try ok(stage.world, "document.getElementById('late').mark = 7; 'ok'");
-        stage.fullGC();
+        try stage.fullGC();
         try testing.expectEqual(@as(usize, 1), stage.worldsOfFrame());
         const realm = engine.worldRealmFor(stage.frame, 1) orelse return error.NoRealm;
         const cache: *v8.WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return error.NoCache));
-        // The element's: the only one that the world has read.
-        try testing.expectEqual(@as(usize, 1), cache.size());
+        // The frame's Window and document, which each realm of a world has, and the element: all that the world has read.
+        try testing.expectEqual(@as(usize, 3), cache.size());
         try ok(stage.page.realm, "document.getElementById('late').remove(); 'ok'");
         for (0..3) |_| {
-            stage.minorGC();
-            stage.fullGC();
+            try stage.minorGC();
+            try stage.fullGC();
         }
         try testing.expectEqual(@as(usize, 0), stage.worldsOfFrame());
         try testing.expect(stage.frame.engineGone());
@@ -219,25 +218,34 @@ test "cmds1: a client's world's realm of a frame that has gone ends with the las
     }
 }
 
-test "cmds1: a page that keeps something of a frame that has gone keeps no realm that a client's world had of it" {
+test "cmds1: a page that keeps something of a frame that has gone keeps what a client's world has put on its document, and lets go of both" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var stage = try Stage.open(&queue);
     defer stage.close();
+    const with_frame = stage.contexts();
+    // A function of the frame's, which keeps the frame's realm, and that its document.
     try ok(stage.frame, "globalThis.clean = Array.prototype.map; 'ok'");
     try stage.handOver("clean");
-    const with_frame = stage.contexts();
     try stage.makeLate(.made_before_the_frame_went);
     try ok(stage.world, "document.getElementById('late').mark = 7; 'ok'");
-    try testing.expectEqual(with_frame + 1, stage.contexts());
+    const realm = engine.worldRealmFor(stage.frame, 1) orelse return error.NoRealm;
+    try ok(realm, "document.mark = 8; 'ok'");
     try ok(stage.page.realm, "document.getElementById('late').remove(); 'ok'");
     for (0..3) |_| {
-        stage.minorGC();
-        stage.fullGC();
+        try stage.minorGC();
+        try stage.fullGC();
     }
-    try testing.expectEqual(with_frame, stage.contexts());
-    try testing.expectEqual(@as(usize, 0), stage.worldsOfFrame());
+    try expect(realm, "String(document.mark)", "8");
+    try testing.expectEqual(with_frame + 1, stage.contexts());
     try expect(stage.page.realm, "String(clean.call([1, 2], (it) => it + 1))", "2,3");
+    try ok(stage.page.realm, "delete globalThis.clean; 'ok'");
+    for (0..3) |_| {
+        try stage.minorGC();
+        try stage.fullGC();
+    }
+    try testing.expectEqual(with_frame - 1, stage.contexts());
+    try testing.expectEqual(@as(usize, 0), stage.worldsOfFrame());
 }
 
 test "cmds1: nobody is told of a world's realm that is made for a frame that has gone, and of one that was there once" {
@@ -270,37 +278,14 @@ test "cmds1: nobody is told of a world's realm that is made for a frame that has
         try stage.makeLate(.made_before_the_frame_went);
         try testing.expectEqual(times, told.destroyed);
         try expect(stage.world, found, the_element);
-        stage.settle();
+        try stage.settle();
         try ok(stage.page.realm, "document.getElementById('late').remove(); 'ok'");
         for (0..3) |_| {
-            stage.minorGC();
-            stage.fullGC();
+            try stage.minorGC();
+            try stage.fullGC();
         }
         try testing.expectEqual(@as(usize, 0), stage.worldsOfFrame());
         try testing.expectEqual(times, told.created);
         try testing.expectEqual(times, told.destroyed);
     }
-}
-
-test "cmds1: what a client's script in a frame listens to is not called any more when the frame has gone, and what its script in the page does is" {
-    var queue = DeferredTeardown.init(testing.allocator);
-    defer queue.deinit();
-    var stage = try Stage.open(&queue);
-    defer stage.close();
-    const in_frame = try engine.createWorldRealm(stage.frame, &.{ .world = 1, .name = "__evt657_world__" });
-    try ok(stage.frame, "{ const e = document.createElement('i'); e.id = 'late'; document.append(e); globalThis.made = e; } 'ok'");
-    try ok(in_frame, "globalThis.heard = 0; document.getElementById('late').addEventListener('it', () => heard++); 'ok'");
-    try stage.handOver("made");
-    try ok(stage.page.realm, "document.body.append(made); delete globalThis.made; 'ok'");
-    try ok(stage.world, "globalThis.heard = 0; document.getElementById('late').addEventListener('it', () => heard++); 'ok'");
-    const say = "document.getElementById('late').dispatchEvent(new Event('it')); 'ok'";
-    try ok(stage.page.realm, say);
-    try expect(in_frame, "String(heard)", "1");
-    try expect(stage.world, "String(heard)", "1");
-    stage.removeFrame();
-    try ok(stage.page.realm, say);
-    try expect(stage.world, "String(heard)", "2");
-    // The realm is there still, for the world holds the element: its script has not run.
-    try testing.expect(in_frame.hasEngine());
-    try expect(in_frame, "String(heard)", "1");
 }
