@@ -266,6 +266,7 @@ test {
     // Pure color-value tests require both HTML sanitization and CSS parsing.
     _ = color_values;
     _ = textarea_value;
+    _ = form_state;
 }
 
 pub const select_picker = @import("select_picker.zig");

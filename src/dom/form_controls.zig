@@ -68,6 +68,18 @@ pub const Choosing = struct {
     };
 };
 
+/// Whether what a control holds is still what its attributes, its text or its options' attributes give it: the dirty value flag (HTML 4.10.5, 4.10.11), the
+/// dirty checkedness flag (4.10.5) and the dirtiness of an option (4.10.10).
+pub const Own = packed struct(u8) {
+    /// It is not: a user or a script gave it something of its own, which a reset takes away.
+    is_set: bool = false,
+    /// It was a user who did so last, or who has committed a change since the last reset (4.10.18.1).
+    by_user: bool = false,
+    /// It was a password once, whatever the control's type is now.
+    is_secret: bool = false,
+    _: u5 = 0,
+};
+
 /// One element type's reset algorithm.
 pub const Control = struct {
     /// Whether `element` is of this type.
@@ -80,6 +92,8 @@ pub const Control = struct {
     user_validity: ?*const fn (element: *runtime.Instance) bool = null,
     set_user_validity: ?*const fn (element: *runtime.Instance, value: bool) anyerror!void = null,
     user_edit: ?*const fn (element: *runtime.Instance, edit: UserEdit) anyerror!void = null,
+    /// For an input, a select and a textarea.
+    own: ?*const fn (element: *runtime.Instance) Own = null,
     /// For an input, to read and to write; null for want of memory.
     parts_caret: ?*const fn (element: *runtime.Instance) ?*PartsCaret = null,
     /// For an input: its number's text one step up or down, as `editor_text`'s; null where the
@@ -208,6 +222,14 @@ pub fn setUserValidity(element: *runtime.Instance, value: bool) !void {
     for (controls.read().slice()) |control| {
         if (control.set_user_validity) |set| if (control.is(element)) return set(element, value);
     }
+}
+
+/// What `element` holds of its own; nothing for what is no input, select or textarea.
+pub fn own(element: *runtime.Instance) Own {
+    for (controls.read().slice()) |control| {
+        if (control.own) |read| if (control.is(element)) return read(element);
+    }
+    return .{};
 }
 
 /// A non-IDL step: script's value/setRangeText writes have different
@@ -354,6 +376,8 @@ test "an element runs the reset algorithm whose brand check accepts it, installe
     };
     const override = controls.overrideForTest(.empty);
     defer override.restore();
+    // The count is the program's: a run before this one in the process has left its own.
+    Test.resets = 0;
     // Never dereferenced: nothing installed reads the element.
     var element: runtime.Instance = undefined;
     reset(&element);
@@ -383,6 +407,8 @@ test "installs that share a brand check keep their algorithms: a release build m
     };
     const override = controls.overrideForTest(.empty);
     defer override.restore();
+    // The count is the program's: a run before this one in the process has left its own.
+    Test.resets = 0;
     const Select = struct {
         fn flags(_: *runtime.Instance) ValidityFlags {
             return .{ .valueMissing = true };

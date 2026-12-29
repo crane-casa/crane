@@ -425,6 +425,15 @@ pub const InternalsSteps = struct {
     validation_state: *const fn (*runtime.Instance) ValidationState,
     disabled_state: *const fn (*runtime.Instance) ?bool,
     validation_anchor: *const fn (*runtime.Instance) ?*runtime.Instance,
+    restorable_state: *const fn (*runtime.Instance) RestorableState,
+};
+/// The state of a form-associated custom element (HTML 4.13.7.3), as far as it can be kept in bytes and given back: a File is none.
+pub const RestorableState = union(enum) {
+    none,
+    /// Both borrowed until the element's next setFormValue().
+    text: []const u8,
+    /// A FormData.
+    entries: *runtime.Instance,
 };
 pub const ValiditySteps = struct {
     set_internals: *const fn (*runtime.Instance, *runtime.Instance) anyerror!void,
@@ -523,6 +532,11 @@ pub fn validityFlags(internals: *runtime.Instance) ValidityFlags {
 pub fn validationAnchor(element: *runtime.Instance) ?*runtime.Instance {
     const internals = attachedInternals(element) orelse return null;
     return (implementation.read().internals orelse return null).validation_anchor(internals);
+}
+/// The state that `element`, a form-associated custom element, told of itself (`setFormValue()`).
+pub fn restorableState(element: *runtime.Instance) RestorableState {
+    const internals = attachedInternals(element) orelse return .none;
+    return (implementation.read().internals orelse return .none).restorable_state(internals);
 }
 pub fn validationState(element: *runtime.Instance) ValidationState {
     return (implementation.read().internals orelse return .inapplicable).validation_state(element);
