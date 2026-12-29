@@ -1614,6 +1614,12 @@ pub const BrowserHost = struct {
         self.requestAbort(tab);
     }
 
+    /// `abortTabScript` for the handlers of a page that ends (`forgetTabAbort`), which that one passes by.
+    pub fn abortTabEnd(self: *BrowserHost, tab: Browser.TabId) void {
+        const sink = self.sink orelse return;
+        self.script_abort.requestEnd(tab, sink);
+    }
+
     /// What `abortTabScript` was asked for `tab` until now is over: the scripts that run from here on are others. Any thread; the
     /// Browser's, as the tab begins to close, whose `pagehide` is to run (GitHub #1549).
     pub fn forgetTabAbort(self: *BrowserHost, tab: Browser.TabId) void {
@@ -1939,6 +1945,9 @@ pub const ScriptAbort = struct {
     /// in that task. Null: it has met none. Under `lock`.
     served: [max_requests]?u64 = undefined,
     count: usize = 0,
+    /// The tabs that have begun to end, the last of them (`forget`). No id comes again. Under `lock`.
+    ending: [max_requests]u64 = @splat(any_tab),
+    ending_next: usize = 0,
     /// How many tasks of the Browser's loop are over (EventLoop.tasks_ended),
     /// published with the agent and read on the Browser's thread.
     tasks: ?*const u64 = null,
@@ -2063,11 +2072,21 @@ pub const ScriptAbort = struct {
         return true;
     }
 
-    /// Any thread: nothing is asked for `tab` any more.
+    /// Any thread: `tab` begins to end, and nothing is asked for it any more. Whoever has not heard of that yet, and asks for the script that kept
+    /// it from it, asks for none of its handlers (`requestTab`).
     pub fn forget(self: *ScriptAbort, tab: u64) void {
         self.acquire();
         defer self.release();
+        if (!self.hasBegunToEnd(tab)) {
+            self.ending[self.ending_next] = tab;
+            self.ending_next = (self.ending_next + 1) % self.ending.len;
+        }
         for (0..self.count) |i| if (self.tabs[i] == tab) return self.remove(i);
+    }
+
+    /// Under `lock`.
+    fn hasBegunToEnd(self: *const ScriptAbort, tab: u64) bool {
+        return tab != any_tab and std.mem.indexOfScalar(u64, &self.ending, tab) != null;
     }
 
     /// Request `index` goes, the others in their order. Under `lock`.
@@ -2150,6 +2169,16 @@ pub const ScriptAbort = struct {
     /// Browser loop's: it decides the request once the thread is between
     /// tasks, with no script running. Nothing once the agent is retired.
     pub fn requestTab(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
+        const ends = ends: {
+            self.acquire();
+            defer self.release();
+            break :ends self.hasBegunToEnd(tab);
+        };
+        if (!ends) self.requestEnd(tab, sink);
+    }
+
+    /// `requestTab`, for the handlers of a page that ends too.
+    pub fn requestEnd(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
         if (!self.request(tab, interrupted, self)) return;
         self.blocking.wake();
         _ = sink.post(.{ .run = settleTask, .drop = ignoreSettle, .data = self, .source = .internal });

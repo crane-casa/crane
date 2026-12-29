@@ -580,7 +580,7 @@ pub const TargetDomain = struct {
         const limit = server.rendererLimit();
         // Its testing APIs are the console's (GitHub #601): the Profile's
         // workers serve the context's Browsers, made from the same config.
-        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils });
+        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils, .send_wait_ms = config.send_wait_ms });
         var profile_kept = false;
         defer if (!profile_kept) if (profile) |p| p.release();
         config.profile = profile;
@@ -1017,7 +1017,7 @@ pub fn closePage(server: *Server, target: *targets.Target) void {
     server.watchAbort(target.context, target.tab);
     browser_side.TabClosesTask.post(side, target.tab);
     CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-    server.watchClosing(target.context, target.tab);
+    server.watchClosing(target.context, target.tab, false);
 }
 
 /// Page.stopLoading: what the tab is on its way to, and what its page loads, ends

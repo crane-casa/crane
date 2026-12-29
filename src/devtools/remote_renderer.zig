@@ -364,7 +364,7 @@ pub const RemoteRenderer = struct {
 
         /// Whether it is a session on the page of `tab`.
         fn isOfPage(self: *const Waiting, tab: TabId) bool {
-            return self.tab == tab and self.worker == 0 and !self.once and self.holds == .no;
+            return self.whose == .tab and self.whose.tab == tab;
         }
 
         fn letGo(self: Waiting, allocator: Allocator) void {

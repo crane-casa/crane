@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const PagesIn = @import("page_ways.zig").Way;
@@ -27,13 +28,15 @@ const States = [_]struct {
     hears: ?[]const u8 = null,
     /// The events that the page has the time to send word of.
     tells: []const []const u8 = &.{ "/visibilitychange", "/pagehide" },
+    /// How long it has for them: longer than any machine takes, where its handlers return.
+    wait_ms: i64 = give_up.floor_ms,
 }{
     .{},
     .{ .script = "onbeforeunload = event => event.preventDefault(), 1" },
     .{ .script = "setTimeout(() => alert('?')), 1", .hears = "Page.javascriptDialogOpening" },
     .{ .script = "setTimeout(() => { debugger; }), 1", .hears = "Debugger.paused" },
     .{ .script = "setTimeout(() => { console.log('runs'); for (;;); }), 1", .hears = "Runtime.consoleAPICalled" },
-    .{ .script = "addEventListener('pagehide', () => { for (;;); }), 1", .tells = &.{"/pagehide"} },
+    .{ .script = "addEventListener('pagehide', () => { for (;;); }), 1", .tells = &.{"/pagehide"}, .wait_ms = 2_000 },
 };
 
 fn enter(page: Tab, state: @TypeOf(States[0])) !void {
@@ -69,7 +72,7 @@ test "Browser.close tells every page of its end, and every client of each page's
 fn browserCloses(pages_in: PagesIn) !void {
     for (States) |state| {
         errdefer std.debug.print("a page at: {s}\n", .{state.script});
-        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = state.wait_ms };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const browser: Tab = .browser(&fx);
@@ -102,13 +105,14 @@ test "Target.disposeBrowserContext tells the context's pages of their end, and i
 }
 
 fn contextGoes(pages_in: PagesIn) !void {
-    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
-    try fx.start(.{}, &pages);
-    defer fx.stop();
-    const browser: Tab = .browser(&fx);
-    _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
     for (States) |state| {
         errdefer std.debug.print("a page at: {s}\n", .{state.script});
+        // One for each page, and enough for what the browser keeps ready beside them.
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = state.wait_ms, .renderer_limit = 8 };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const browser: Tab = .browser(&fx);
+        _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
         const context = cdp.stringAt(try browser.ok("Target.createBrowserContext", .{}), "browserContextId").?;
         const first = try Tab.first(&fx).opened("/tells?1", context);
         const second = try Tab.first(&fx).opened("/tells?2", context);
@@ -128,8 +132,56 @@ fn contextGoes(pages_in: PagesIn) !void {
         }
         try toldOf(first, from, '1', state);
         try toldOf(second, from, '2', state);
+    }
+}
+
+test "what a page sends as its context goes, or its tab, arrives where the network is slow" {
+    for (all_ways) |pages_in| {
+        errdefer std.debug.print("the pages have {t}\n", .{pages_in});
+        try sentSlowly(pages_in);
+    }
+}
+
+fn sentSlowly(pages_in: PagesIn) !void {
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = give_up.floor_ms };
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const browser: Tab = .browser(&fx);
+    for ([_][]const u8{ "Target.disposeBrowserContext", "Target.closeTarget" }) |method| {
+        errdefer std.debug.print("{s}\n", .{method});
+        const context = if (std.mem.eql(u8, method, "Target.disposeBrowserContext")) cdp.stringAt(try browser.ok("Target.createBrowserContext", .{}), "browserContextId").? else null;
+        const page = try Tab.first(&fx).opened("/tells?2", context);
+        // No request of the page leaves sooner than this, and its Browser is through with its end long before.
+        _ = try page.ok("Network.enable", .{});
+        _ = try page.ok("Network.emulateNetworkConditions", .{ .offline = false, .latency = 1000, .downloadThroughput = -1, .uploadThroughput = -1 });
+        _ = if (context) |id| try browser.ok(method, .{ .browserContextId = id }) else try browser.ok(method, .{ .targetId = page.target });
+        for (States[0].tells) |name| {
+            if (!fx.site.awaitAsked(try page.format("{s}?2", .{name}))) return error.ThePageHeardNothing;
+        }
         testing.allocator.free(try fx.site.takeAsked(testing.allocator));
     }
+}
+
+test "who asks for the script that keeps a page from its end stops none of the handlers of that end" {
+    var fx: events.Fixture = .{ .close_wait_ms = give_up.floor_ms };
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/tells?1");
+    try page.run("onpagehide = () => { navigator.sendBeacon('/begun'); let n = 0; for (let i = 0; i < 1e9; i++) n = (n + i) | 0; navigator.sendBeacon('/over?' + n) }");
+    _ = try Tab.browser(&fx).ok("Target.closeTarget", .{ .targetId = page.target });
+    if (!fx.site.awaitAsked("/begun")) return error.ThePageHeardNothing;
+    // (Where the handler is over by now, this finds nothing: it is asked for in time on nearly every machine.)
+    fx.host.abortTabScript(fx.tab);
+    if (!fx.site.awaitAsked("/pagehide?1")) return error.ThePageHeardNothing;
+    const deadline: give_up.Deadline = .default();
+    while (deadline.on("the handler's end")) {
+        const asked = try fx.site.takeAsked(testing.allocator);
+        defer testing.allocator.free(asked);
+        if (std.mem.indexOf(u8, asked, "/over?") != null) return;
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    return error.TheHandlerWasStopped;
 }
 
 test "who disposes of a context on a session of its page's worker is answered when the page has gone, and not when the worker has" {
@@ -156,29 +208,36 @@ fn workerDisposes(pages_in: PagesIn) !void {
 }
 
 test "a page that a client closes has the whole of its pagehide, and one whose handler never returns closes all the same" {
-    var fx: events.Fixture = .{};
+    try closed(.with_handlers_that_return, States[0].wait_ms);
+    try closed(.with_one_that_does_not, States[5].wait_ms);
+}
+
+fn closed(what: enum { with_handlers_that_return, with_one_that_does_not }, wait_ms: i64) !void {
+    var fx: events.Fixture = .{ .close_wait_ms = wait_ms };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const browser: Tab = .browser(&fx);
     _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
     const first: Tab = .first(&fx);
     try first.go("/tells?1");
-    for (0..20) |_| {
-        const page = try first.opened("/tells?2", null);
-        const from = fx.rec.log.items.len;
-        _ = try browser.ok("Target.closeTarget", .{ .targetId = page.target });
-        _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
-        try toldOf(page, from, '2', States[0]);
-        testing.allocator.free(try fx.site.takeAsked(testing.allocator));
-    }
-    for ([_][]const u8{ "Target.closeTarget", "Page.close" }) |method| {
-        errdefer std.debug.print("{s}\n", .{method});
-        const page = try first.beside("/tells?2");
-        try enter(page, States[5]);
-        const from = fx.rec.log.items.len;
-        _ = if (method[0] == 'T') try browser.ok(method, .{ .targetId = page.target }) else try page.ok(method, .{});
-        _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
-        // They share a thread.
-        try first.expect("tells", "document.title");
+    switch (what) {
+        .with_handlers_that_return => for (0..20) |_| {
+            const page = try first.opened("/tells?2", null);
+            const from = fx.rec.log.items.len;
+            _ = try browser.ok("Target.closeTarget", .{ .targetId = page.target });
+            _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
+            try toldOf(page, from, '2', States[0]);
+            testing.allocator.free(try fx.site.takeAsked(testing.allocator));
+        },
+        .with_one_that_does_not => for ([_][]const u8{ "Target.closeTarget", "Page.close" }) |method| {
+            errdefer std.debug.print("{s}\n", .{method});
+            const page = try first.beside("/tells?2");
+            try enter(page, States[5]);
+            const from = fx.rec.log.items.len;
+            _ = if (method[0] == 'T') try browser.ok(method, .{ .targetId = page.target }) else try page.ok(method, .{});
+            _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
+            // They share a thread.
+            try first.expect("tells", "document.title");
+        },
     }
 }
