@@ -142,6 +142,11 @@ pub const InternalState = struct {
     /// The creator's mixed-content answer, captured by value at worker start.
     owner_prohibits_mixed_security_contexts: bool = false,
 
+    /// Whether the page of a dedicated worker began to load for a person who asks that their data
+    /// be not sold or shared (dom.privacy_control), read as the worker began. Null for a shared
+    /// worker, a service worker and a scope that no host started: the Browser's answer of now.
+    privacy_control: ?bool = null,
+
     /// The settings object's top-level site (Fetch "determine the network
     /// partition key"): a dedicated or shared worker's owner's, read on the
     /// owner's thread when it started (worker_host.ScopeSettings). OWNED;
@@ -256,6 +261,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
             // URL's (html.secure_context.ofWorker).
             internal.is_secure_context = try @import("html").secure_context.ofWorker(allocator, internal.url, settings.owner_is_secure_context);
             internal.owner_prohibits_mixed_security_contexts = settings.owner_prohibits_mixed_security_contexts;
+            internal.privacy_control = settings.privacy_control;
             // "Run a worker" onComplete steps 5-9: the capability the worker
             // host decided on the owner's thread.
             internal.cross_origin_isolated = settings.cross_origin_isolated;
@@ -306,6 +312,7 @@ pub fn installHooks() void {
         .origin = &settingsOrigin,
         .origin_record = &settingsOriginRecord,
         .prohibits_mixed_security_contexts = &settingsProhibitsMixedSecurityContexts,
+        .privacy_control = &settingsPrivacyControl,
         .is_secure_context = &settingsIsSecureContext,
         .cross_origin_isolated = &settingsCrossOriginIsolated,
         .objects = .{
@@ -448,6 +455,12 @@ fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{Out
         return internal.owner_prohibits_mixed_security_contexts;
     }
     return fetch.mixed_content.originRestrictsMixedContent(internal.origin);
+}
+
+/// Global Privacy Control 3.2, dom.privacy_control.
+fn settingsPrivacyControl(instance: *runtime.Instance) bool {
+    const internal = instance.getState(State).own._internal orelse return false;
+    return internal.privacy_control orelse @import("dom").privacy_control.preferenceOf(instance.ctx);
 }
 
 /// The settings object's origin as an object: the record this global scope

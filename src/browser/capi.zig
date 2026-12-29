@@ -417,6 +417,7 @@ pub export fn crane_browser_create(options: ?*const BrowserOptions, out: ?*?*CBr
         config.enable_test_utils = o.enable_test_utils;
         config.enable_automation = o.enable_automation;
         config.local_network = if (o.allow_local_network) .allow else .permission;
+        config.global_privacy_control = o.global_privacy_control;
         // Kept for the Browser's life, as every string the options borrow.
         config.profile_dir = self.keep(o.profile_dir) catch break :blk .out_of_memory;
         config.user_agent = self.keep(o.user_agent) catch break :blk .out_of_memory;
@@ -465,6 +466,25 @@ pub export fn crane_browser_destroy(browser: ?*CBrowser) callconv(.c) void {
     self.host.stop();
     freeBrowser(self);
 }
+
+/// The person asks from now on that their data be not sold or shared, or asks
+/// it no more (Browser.setGlobalPrivacyControl): for each page that is opened
+/// next. One that stands keeps what it began with.
+pub export fn crane_browser_set_global_privacy_control(browser: ?*CBrowser, asked: bool) callconv(.c) Status {
+    const self = browser orelse return .invalid_argument;
+    var saying: SayPrivacyControl = .{ .asked = asked };
+    self.host.call(&saying, SayPrivacyControl.run) catch |err| return statusOf(err);
+    return .ok;
+}
+
+const SayPrivacyControl = struct {
+    asked: bool,
+
+    fn run(context: ?*anyopaque, browser: *Browser) void {
+        const self: *SayPrivacyControl = @ptrCast(@alignCast(context.?));
+        browser.setGlobalPrivacyControl(self.asked);
+    }
+};
 
 // ============================================================================
 // Tabs

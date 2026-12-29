@@ -91,6 +91,12 @@ pub const InternalState = struct {
     /// This prevents double-free when iframe cleanup also frees the BC.
     owns_browsing_context: bool = true,
 
+    /// For the Window of a top-level page: whether the page began to load for a person who
+    /// asks that their data be not sold or shared. What its navigation said
+    /// (`beganWithPrivacyControl`), and before that what the Browser is asked for as this
+    /// Window is made: an initial about:blank, a popup's too, begins now.
+    privacy_control: bool = false,
+
     /// [window_agent_microtask_queues] The agent host and window agent key
     /// this Window holds the window agent's state of
     /// (html AgentHost.retainWindow), given back at its end
@@ -477,6 +483,8 @@ pub fn installHooks() void {
         .reporting = &settingsReporting,
         .fetch_group = &settingsFetchGroup,
         .prohibits_mixed_security_contexts = &settingsProhibitsMixedSecurityContexts,
+        .privacy_control = &settingsPrivacyControl,
+        .began_with_privacy_control = &beganWithPrivacyControl,
         .top_level_site = &settingsTopLevelSite,
         .top_level_origin = &settingsTopLevelOrigin,
         .storage_key = &settingsStorageKey,
@@ -506,6 +514,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // the time origin recorded on it, as performance.now() reads it.
     internal.browser_clock = @import("html").platform_state.browserClockOf(instance.ctx);
     if (!internal.browser_clock.isReal()) internal.time_origin_ns = @intCast(internal.browser_clock.monotonicNow().ns);
+    internal.privacy_control = @import("dom").privacy_control.preferenceOf(instance.ctx);
     state.own._internal = internal;
     carryWindowAgent(instance, internal);
 }
@@ -622,6 +631,19 @@ fn settingsOriginRecord(instance: *runtime.Instance) ?*@import("dom").origin_rec
 
 /// Mixed Content 4.3: any embedding document of an https origin prohibits
 /// mixed content, even when this document's own origin is opaque.
+/// Global Privacy Control 3.2's gpcAtNavigation: of the page that this Window is in, which is the
+/// top-level one's (dom.privacy_control).
+fn settingsPrivacyControl(instance: *runtime.Instance) bool {
+    const own = getInternal(instance) orelse return false;
+    const active = own.browsing_context.getTop().getActiveWindow() orelse return own.privacy_control;
+    const top = getInternal(@ptrCast(@alignCast(active))) orelse return own.privacy_control;
+    return top.privacy_control;
+}
+
+fn beganWithPrivacyControl(instance: *runtime.Instance, asked: bool) void {
+    if (getInternal(instance)) |internal| internal.privacy_control = asked;
+}
+
 fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{OutOfMemory}!bool {
     const internal = getInternal(instance) orelse return false;
     const mixed = @import("fetch").mixed_content;

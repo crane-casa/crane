@@ -16,8 +16,8 @@ const tells = "of = head => (head.match(/^sec-gpc:.*/gim) || ['none']).join('|')
 const page = "<!doctype html><title>page</title><body><script>" ++ tells ++
     "ask = (w, what) => new Promise(r => { const p = w.port || w; p.onmessage = e => r(e.data); p.postMessage(what) });" ++
     "framed = () => new Promise(r => { const f = document.createElement('iframe'); f.onload = () => r(f.contentWindow); f.src = '/said'; document.body.append(f) });" ++
-    "started = [framed(), new Worker('/worker.js'), new SharedWorker('/worker.js')];" ++
-    "all = async () => (await Promise.all([say(window), started[0].then(say), ask(started[1], ''), ask(started[1], 'nested'), ask(started[2], '')])).join(', ');</script>";
+    "started = [framed(), new Worker('/worker.js'), new Worker('/worker.js'), new SharedWorker('/worker.js')];" ++
+    "all = async () => (await Promise.all([say(window), started[0].then(say), ask(started[1], ''), ask(started[2], 'nested'), ask(started[3], '')])).join(', ');</script>";
 
 const pages = [_]events.Page{
     .{ "/page", page, "" },
@@ -105,7 +105,8 @@ test "a page that Back brings from the cache is the one that began then" {
         try scene.tab.expect("true", "navigator.globalPrivacyControl");
         const from = scene.fx.rec.log.items.len;
         try scene.tab.run("history.back()");
-        _ = try scene.fx.rec.awaitEvent("Page.loadEventFired", scene.tab.session, from, &.{});
+        // (It does not load.)
+        _ = try scene.fx.rec.awaitEvent("Page.frameNavigated", scene.tab.session, from, &.{});
         try scene.tab.expect("plain true false", "`${document.title} ${persisted} ${navigator.globalPrivacyControl}`");
     }
 }

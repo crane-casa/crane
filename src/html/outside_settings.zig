@@ -41,6 +41,8 @@ pub const OutsideSettings = struct {
     partition: Partition = .{},
     is_secure_context: bool = false,
     prohibits_mixed_security_contexts: bool = false,
+    /// Whether the request for the script says `Sec-GPC` (dom.privacy_control).
+    privacy_control: bool = false,
     /// Its frame, as DevTools names it: the number, and, of a page in another process, the half that its process has. The browser says that
     /// one, whatever the page's process does (shared_workers_away.zig).
     frame: u64 = 0,
@@ -95,6 +97,7 @@ pub const OutsideSettings = struct {
             .partition = .{ .top_level_site = partition.top_level_site, .has_cross_site_ancestor = partition.has_cross_site_ancestor, .top_level_nonce = partition.top_level_nonce, .origin_nonce = partition.origin_nonce },
             .is_secure_context = worker_host.ownerIsSecureContext(realm),
             .prohibits_mixed_security_contexts = try worker_host.ownerProhibitsMixedSecurityContexts(realm),
+            .privacy_control = dom.privacy_control.ofRealm(realm),
             .frame = worker_host.ownerDevtools(realm).frame,
         };
     }

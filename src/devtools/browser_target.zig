@@ -92,6 +92,14 @@ pub const BrowserDomain = struct {
         return .{};
     }
 
+    pub fn getGlobalPrivacyControl(session: *Session, _: B.getGlobalPrivacyControl.Params) !B.getGlobalPrivacyControl.Result {
+        return @import("domains/privacy_control.zig").get(session);
+    }
+
+    pub fn setGlobalPrivacyControl(session: *Session, params: B.setGlobalPrivacyControl.Params) !B.setGlobalPrivacyControl.Result {
+        return @import("domains/privacy_control.zig").set(session, params);
+    }
+
     /// Answered, then the embedder ends (browser_handler.cc Close: replies,
     /// then closes every window and exits).
     pub fn close(session: *Session, _: B.close.Params, reply: Reply(B.close)) !void {

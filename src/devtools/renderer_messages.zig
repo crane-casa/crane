@@ -221,6 +221,9 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// The person asks that their data be not sold or shared, or no more: for the page that is next
+    /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
+    privacy_control: bool,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
 

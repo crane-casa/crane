@@ -1748,6 +1748,9 @@ fn httpRequestHeaders(allocator: Allocator, request: *InternalRequest, added: *s
         try addHeader(allocator, added, "Sec-Fetch-Site", metadata.site);
         if (metadata.user) |user| try addHeader(allocator, added, "Sec-Fetch-User", user);
     }
+    // Global Privacy Control 3.3, whose place among these steps nothing says: no part of the
+    // request that a service worker sees, as the Fetch metadata is none.
+    if (saysPrivacyControl(request) and !list.contains(privacy_control_name) and !has(given, privacy_control_name)) try addHeader(allocator, added, privacy_control_name, "1");
     // 8.14. The prefetch purpose is added after the CORS header decision.
     if (request.initiator == .prefetch) try addHeader(allocator, added, "Sec-Purpose", "prefetch");
     // 8.15. If httpRequest's header list does not contain `User-Agent`,
@@ -1926,6 +1929,17 @@ pub fn userAgentOf(request: *const InternalRequest) []const u8 {
     if (userAgentOverrideOf(request).user_agent) |ua| return ua;
     const context = request.network orelse return default_user_agent;
     return context.userAgent();
+}
+
+/// Global Privacy Control 3.3's field, whose one value is "1".
+pub const privacy_control_name = "Sec-GPC";
+
+/// Whether `request` has it: what its page has, or for a request that no page makes what the
+/// Browser was asked for.
+pub fn saysPrivacyControl(request: *const InternalRequest) bool {
+    if (request.global_privacy_control) |said| return said;
+    const context = request.network orelse return false;
+    return context.privacyControl();
 }
 
 /// A tab's user agent override - a host's emulation of another browser
@@ -2729,6 +2743,8 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         try headers.append(allocator, .{ .name = "Sec-Fetch-Mode", .value = metadata.mode });
         try headers.append(allocator, .{ .name = "Sec-Fetch-Site", .value = metadata.site });
     }
+    // "For all HTTP requests" (Global Privacy Control 3.1), as in Firefox 162; Chrome 160's has none.
+    if (saysPrivacyControl(request)) try headers.append(allocator, .{ .name = privacy_control_name, .value = "1" });
     // 8.15 runs for the preflight too: its header list has no User-Agent.
     try headers.append(allocator, .{ .name = "User-Agent", .value = userAgentOf(request) });
     // And 8.20's browser-selected headers ([ruling net2-8] c): Connection, as
@@ -3459,6 +3475,36 @@ test "CORS-preflight fetch: an OPTIONS request with the method, the unsafe heade
         try std.testing.expectEqualStrings(want[1], got.value);
     }
     if (preflight.headers.len > expected.len) try std.testing.expectEqualStrings("Accept-Language", preflight.headers[expected.len].name);
+}
+
+test "Sec-GPC is what the request's page began with, or else what the Browser is asked for now, on a preflight too" {
+    const allocator = std.testing.allocator;
+    var context = network.NetworkContext.init(allocator);
+    defer context.deinit();
+    const request = try InternalRequest.init(allocator, "http://b.test/x");
+    defer request.deinit();
+    try request.setOrigin("http://a.test");
+    try request.setMethod("PUT");
+    // Whose Browser is not known, a request of a page's, and one that no page makes.
+    for ([_]struct { ?bool, ?bool, bool }{ .{ null, null, false }, .{ true, false, true }, .{ false, true, false }, .{ null, true, true }, .{ null, false, false } }) |row| {
+        request.global_privacy_control = row[0];
+        request.network = if (row[1]) |asked| asked: {
+            context.setPrivacyControl(asked);
+            break :asked &context;
+        } else null;
+        try std.testing.expectEqual(row[2], saysPrivacyControl(request));
+        const preflight = try corsPreflightFetchStart(allocator, request);
+        defer freeNetworkRequest(allocator, preflight);
+        var count: usize = 0;
+        for (preflight.headers) |header| if (std.mem.eql(u8, header.name, privacy_control_name)) {
+            count += 1;
+            try std.testing.expectEqualStrings("1", header.value);
+        };
+        try std.testing.expectEqual(@intFromBool(row[2]), count);
+        const copy = try request.clone();
+        defer copy.deinit();
+        try std.testing.expectEqual(row[0], copy.global_privacy_control);
+    }
 }
 
 fn preflightAnswer(status: u16, headers: []NetworkResponse.Header) NetworkResponse {
