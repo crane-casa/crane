@@ -155,6 +155,8 @@ pub const XMLDocument = struct {
             "caretPositionFromPoint",
             "measureElement",
             "measureText",
+            "webkitExitFullscreen",
+            "webkitCancelFullScreen",
             "exitFullscreen",
             "parseHTMLUnsafe",
             "parseHTML",

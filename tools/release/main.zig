@@ -544,11 +544,13 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
     if (std.mem.eql(u8, command, "nightly")) {
-        const ref = phases.sourceRef(c.dry_run, commit) catch |err| {
+        // Where origin does not answer the run says so at its fetch.
+        const listed = c.capture(null, &.{ "git", "ls-remote", repo_url, "refs/heads/" ++ phases.proven }) catch "";
+        const ref = phases.sourceRef(c.dry_run, commit, listed) catch |err| {
             log.line("crane_release: --commit=<full sha> builds that commit in a dry run only ({t})", .{err});
             return 2;
         };
-        const tool_ref = if (tool) |t| phases.sourceRef(c.dry_run, t) catch |err| {
+        const tool_ref = if (tool) |t| phases.sourceRef(c.dry_run, t, "") catch |err| {
             log.line("crane_release: --tool=<full sha> takes that commit's tool in a dry run only ({t})", .{err});
             return 2;
         } else null;
@@ -721,7 +723,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     const ended_note = try std.fmt.allocPrint(c.arena, "{s}: the run ended", .{tag});
     defer releaseQueues(c, &holds, ended_note);
 
-    // main, fetched into the neutral root's checkout.
+    // The source, fetched into the neutral root's checkout.
     try findRoot(c);
     if (Io.Dir.cwd().access(io, try std.fs.path.join(c.arena, &.{ c.paths.repo, ".git" }), .{})) |_| {} else |_| {
         try c.exec(null, &.{ "git", "clone", "--depth", "1", repo_url, c.paths.repo });
@@ -729,13 +731,14 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     try c.exec(c.paths.repo, &.{ "git", "fetch", "--depth", "1", "origin", ref });
     try c.exec(c.paths.repo, &.{ "git", "reset", "--hard", "FETCH_HEAD" });
     const full_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "HEAD" });
-    if (!std.mem.eql(u8, ref, "main") and !std.mem.eql(u8, ref, full_sha)) {
+    const is_branch = std.mem.eql(u8, ref, "main") or std.mem.eql(u8, ref, phases.proven);
+    if (!is_branch and !std.mem.eql(u8, ref, full_sha)) {
         c.log.line("crane_release: fetched {s}, not --commit={s}", .{ full_sha, ref });
         return 1;
     }
     try prepareRoot(c, c.paths.repo);
     const short_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "--short=9", "HEAD" });
-    c.log.line("{s} is {s} ({s})", .{ if (std.mem.eql(u8, ref, "main")) "main" else "--commit", short_sha, full_sha });
+    c.log.line("{s} is {s} ({s})", .{ if (is_branch) ref else "--commit", short_sha, full_sha });
     // Nothing waits for this answer, and none holds nothing up.
     if (engineAge(c)) |age| {
         c.log.line("{s}", .{age.text});

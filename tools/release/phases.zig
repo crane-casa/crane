@@ -245,14 +245,25 @@ fn partOf(other: Other, failed: *usize) void {
     failed.* = other.part(other.ctx);
 }
 
-/// What `nightly` fetches and builds: main, or with `--commit=<sha>` that
-/// commit - a dry run only (a lane's branch proven before it merges; the
-/// published nightly is always main). The commit is a full SHA, which the
-/// macOS host fetches by name too.
-pub fn sourceRef(dry_run: bool, commit: ?[]const u8) error{ CommitNeedsDryRun, NotACommit }![]const u8 {
-    const sha = commit orelse return "main";
+/// The branch of origin that names the newest commit of main that has passed every
+/// check, those that run behind main too (tools/lander/behind.zig, GitHub #2180).
+pub const proven = "proven";
+
+/// What `nightly` fetches and builds: the commit that the branch `proven` names, or main
+/// as long as there is no such branch; with `--commit=<sha>` that commit - a dry run only
+/// (a lane's branch proven before it merges). The commit is a full SHA, which the macOS
+/// host fetches by name too. `listed`: what `git ls-remote origin refs/heads/proven` said.
+pub fn sourceRef(dry_run: bool, commit: ?[]const u8, listed: []const u8) error{ CommitNeedsDryRun, NotACommit }![]const u8 {
+    const sha = commit orelse {
+        const named, const ref = std.mem.cutScalar(u8, std.mem.trimEnd(u8, listed, "\r\n"), '\t') orelse return "main";
+        return if (isCommit(named) and std.mem.eql(u8, ref, "refs/heads/" ++ proven)) proven else "main";
+    };
     if (!dry_run) return error.CommitNeedsDryRun;
-    if (sha.len != 40) return error.NotACommit;
-    for (sha) |ch| if (!std.ascii.isDigit(ch) and !(ch >= 'a' and ch <= 'f')) return error.NotACommit;
-    return sha;
+    return if (isCommit(sha)) sha else error.NotACommit;
+}
+
+fn isCommit(text: []const u8) bool {
+    if (text.len != 40) return false;
+    for (text) |ch| if (!std.ascii.isDigit(ch) and !(ch >= 'a' and ch <= 'f')) return false;
+    return true;
 }

@@ -9,8 +9,8 @@
 //! A condition's URL pattern is opaque here: the realm side compiled it (Parse
 //! URL Pattern, in the worker's realm) and owns its freeing (`PatternOps`),
 //! and matching it is asked of a `Matcher` the caller supplies - production
-//! runs the urlpattern module's match in a realm of the fetching thread
-//! (realm.zig), tests answer as they please. So the lists cross threads as
+//! runs the urlpattern module's match (add_routes.patternMatches), tests
+//! answer as they please. So the lists cross threads as
 //! plain data: a `Rules` is immutable once it is a worker's, and counted
 //! (atomically) by whoever evaluates it outside the manager's lock.
 //!
@@ -257,8 +257,8 @@ pub const RequestFacts = struct {
 };
 
 /// How a condition's URL pattern is matched against a URL: the urlpattern
-/// module's "match" in a realm of the calling thread (production), anything
-/// in a test. Null: no URL pattern matches.
+/// module's "match" (production: add_routes.patternMatches), anything in a
+/// test. Null: no URL pattern matches.
 pub const Matcher = struct {
     context: ?*anyopaque = null,
     matches: *const fn (context: ?*anyopaque, pattern: *anyopaque, url: []const u8) bool,

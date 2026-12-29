@@ -203,6 +203,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .served_from_cache = servedFromCache,
         .hears_certificate = hearsCertificate,
         .watches = watches,
+        .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -589,6 +590,11 @@ fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.
     return .{ .request = request.request_id, .tab = who.tab, .worker = 0 };
 }
 
+fn hearsPreflight(context: *anyopaque, request: *const InternalRequest) bool {
+    const side = sideOf(context) orelse return false;
+    return fetch_interception.mayHold(side) or watches(context, request) != null;
+}
+
 /// Whether the browser's process says what goes over the network (`watches`).
 pub fn isToldElsewhere(request: *const InternalRequest) bool {
     const network = request.network orelse return false;
@@ -664,10 +670,19 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
 /// told by the first alone. A reload past the cache tells it again.
 fn iconToldOf(side: *BrowserSide, request: *const InternalRequest, status: u16) bool {
     if (!request.is_favicon or !fetch.network.MissingIcons.notThere(status)) return false;
+    const again = request.cache_mode == .reload;
+    // (In a page's process the browser's asks `iconTold`: the client is that one's.)
+    if (request.network) |network| if (network.channel) |channel| return channel.askOfIcon(if (again) .tells_again else .tells, "", request.currentUrl());
+    return iconTold(side, request.currentUrl(), again);
+}
+
+/// Whether a client of `side`'s server has been told that the icon at `url` is not there; from now
+/// on one has. `again`: forget who was. Any thread.
+pub fn iconTold(side: *BrowserSide, url: []const u8, again: bool) bool {
     const door = side.worker_door orelse return false;
     const told = &door.browser_fetch.icons_told;
-    if (request.cache_mode == .reload) told.forget("", request.currentUrl());
-    return told.note("", request.currentUrl());
+    if (again) told.forget("", url);
+    return told.note("", url);
 }
 
 fn responseReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {

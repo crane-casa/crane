@@ -208,11 +208,6 @@ pub fn setCookieObserved(
     url_host: []const u8,
     options: SetCookieOptions,
 ) !void {
-    if (jar.away) |away| {
-        // An observer is a test's, beside a jar of its own.
-        invariant.assert(observer == null, @src());
-        return away.set(allocator, url_host, options);
-    }
     // Step 1-2: Normalize name and value
     const name = normalizeCookieNameOrValue(options.name);
     const value = normalizeCookieNameOrValue(options.value);
@@ -228,6 +223,16 @@ pub fn setCookieObserved(
     };
 
     // Steps 7-9: Size validation is in validateNameValue
+
+    if (jar.away) |away| {
+        // An observer is a test's, beside a jar of its own.
+        invariant.assert(observer == null, @src());
+        // (The browser's process has the jar, and looks at all of it. What is
+        // too long for any is not said: steps 11 and 15.)
+        if (options.domain) |domain| if (domain.len > validation.MAX_ATTRIBUTE_VALUE_SIZE) return CookieError.DomainError;
+        if (options.path.len > validation.MAX_ATTRIBUTE_VALUE_SIZE) return CookieError.PathError;
+        return away.set(allocator, url_host, options);
+    }
 
     // Step 10: Get host
     const host = url_host;

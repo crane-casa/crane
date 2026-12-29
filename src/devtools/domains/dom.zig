@@ -138,8 +138,7 @@ const WeakNode = struct {
     }
 
     fn get(self: WeakNode) ?*runtime.Instance {
-        if (runtime.SlabAllocator.generationOf(self.node) != self.generation) return null;
-        return self.node;
+        return if (dom.refcount.weakLinkLive(self.node, self.generation)) self.node else null;
     }
 };
 

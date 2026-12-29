@@ -271,6 +271,8 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
 
 fn beginsHook(raw: ?*anyopaque, collection: u32, full: bool, live: usize) callconv(.c) void {
     const storage: *isolate_templates.IsolateTemplates = @ptrCast(@alignCast(raw.?));
+    // (Is one due for those that wait still? The agent's next engine-task step says so: protocol_agents.payNavigationCollection.)
+    if (full and storage.let_go.collected()) if (storage.external_isolate) |isolate| ffi.v8_Isolate_OweNavigationCollection(@ptrCast(isolate));
     const memory = storage.external_memory;
     const grown = storage.young_others.* + if (memory) |m| m.grown() else 0;
     storage.young_pace.begins(collection, full, if (memory) |m| m.live else 0, live, grown);
@@ -301,10 +303,32 @@ pub fn betweenTasks(isolate: *ffi.Isolate) callconv(hot) void {
     if (!pace.asked(before)) if (memory) |m| m.countsFromHere();
 }
 
-/// Whether what the last collection found dead has gone: the safe point after it was here (external_memory.zig `collectionOver`). An agent
+/// Whether what the last collection found dead has gone: the safe point after it was here (external_memory.zig `collectionOver`), and if it
+/// was a full one nothing is left of the pages that it may have found, which go in slices (DeferredTeardown.left; GitHub #2121). An agent
 /// with no nodes has nothing to wait for.
 fn canBeJudged(storage: *const isolate_templates.IsolateTemplates) callconv(hot) bool {
-    return storage.external_memory == null or storage.external_collection == storage.young_pace.collection;
+    if (storage.external_memory == null) return true;
+    if (storage.external_collection != storage.young_pace.collection) return false;
+    const queue = storage.deferred_teardown orelse return true;
+    return !queue.leftWaits() or !storage.young_pace.last.?.full;
+}
+
+/// The collection that a navigation owed is over (protocol_agents.payNavigationCollection). It found the page that was left, whose nodes go
+/// after it, and says nothing of what the page that is there now keeps: that one has the young collections which it is due.
+pub fn navigationPaid(isolate: *ffi.Isolate) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    storage.young_pace.last = null;
+}
+
+/// The agent asks V8 to mark in steps, for pages that the back/forward cache let go (protocol_agents.collectWhatWasLetGo): between two tasks, a
+/// young collection of what there is goes before it. The wrapper of a node that script has looked at and dropped is gone behind a young one, and
+/// behind a full one it is old and stays with its node, for the walk of the tree keeps it: each page that the cache keeps would be marked with all
+/// that its script ever looked at, once for every page that goes after it.
+pub fn beforeSteps(isolate: *ffi.Isolate) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    if (!ffi.v8_Isolate_RunYoungCollection(isolate, if (storage.external_memory) |memory| memory.grown() else 0, 1)) return;
+    // It comes while a page loads, or has just loaded, and says nothing of what that one drops while it works.
+    storage.young_pace.last = null;
 }
 
 /// `betweenTasks` where the loop has waited, with something to look at: whether it waited for long enough, and a collection came of it.
@@ -332,7 +356,10 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
             if (storage.external_memory) |memory| memory.countsFromHere();
         },
         // V8 marks beside the page from here, and ends that in tasks of its own.
-        .all => ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate),
+        .all => {
+            storage.let_go.asked();
+            ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate);
+        },
         .lists => {
             if (node_wrappers.registryOf(isolate)) |registry| registry.giveRoomBack();
             return false;

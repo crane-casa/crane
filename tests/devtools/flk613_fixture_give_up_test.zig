@@ -15,12 +15,12 @@ test "a fixture opened with a give-up has it on its host, and one opened without
 
     var with = try fixture.Fixture.open(gpa.allocator(), .{ .give_up = stream_mod.host_give_up });
     defer with.close();
-    const set = with.host.test_give_up orelse return error.NoGiveUp;
+    const set = (try with.browserHost()).test_give_up orelse return error.NoGiveUp;
     try testing.expect(set.read == stream_mod.host_give_up.read);
     try testing.expectEqual(stream_mod.host_give_up.quiet_ms, set.quiet_ms);
     try testing.expectEqual(stream_mod.host_give_up.limit_ms, set.limit_ms);
 
     var without = try fixture.Fixture.open(gpa.allocator(), .{});
     defer without.close();
-    try testing.expect(without.host.test_give_up == null);
+    try testing.expect((try without.browserHost()).test_give_up == null);
 }

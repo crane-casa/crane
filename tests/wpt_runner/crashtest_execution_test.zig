@@ -433,14 +433,23 @@ fn waitForScript(wb: *WptBrowser, source: []const u8) !void {
 // orphans now, their timers with them - leak-checked: the timer's record is
 // freed when it is cleared.
 test "settleForHandleGate: a shared worker in its extended lifetime is closed before the reading, its timer with it" {
-    try requireWptTestWait();
+    try closesOneInItsExtendedLifetime(false);
+}
+
+// There the site's workers are in a Browser of their own, and the gate counts its agents with the page's.
+test "settleForHandleGate: with --process-per-tab a shared worker in its extended lifetime is closed before the reading, and its site's Browser ends" {
+    if (comptime !@import("browser_side_end.zig").supported) return error.SkipZigTest;
+    try closesOneInItsExtendedLifetime(true);
+}
+
+fn closesOneInItsExtendedLifetime(process_per_tab: bool) !void {
     const allocator = testing.allocator;
 
-    const wb = try WptBrowser.init(allocator, wpt_root, false);
+    const wb = try WptBrowser.initWith(allocator, wpt_root, .{ .poison_freed_state = false, .process_per_tab = process_per_tab });
     defer wb.deinit();
     // The clean reading the runner takes before its first file.
     _ = wb.settleForHandleGate(null);
-    const agents = WptBrowser.counter("live_agents") orelse return error.NoCounter;
+    const clean = WptBrowser.counter("live_agents") orelse return error.NoCounter;
 
     const page = "https://settle.test/page.html";
     try wb.browser.navigateWithOptions(page, .window, .{ .skip_load = true });
@@ -459,13 +468,23 @@ test "settleForHandleGate: a shared worker in its extended lifetime is closed be
     allocator.free(started);
     try waitForScript(wb, "globalThis.state === 'pong:ping'");
 
-    const shared = wb.browser.scope.existing(@import("html_full").worker_host.SharedWorkerManager) orelse return error.NoSharedWorkers;
-    const settle = wb.settleForHandleGate(agents);
+    var settle = wb.settleForHandleGate(clean);
+    // Its thread ends it, and a machine that is busy may need more than one settle for that. Three are 6 s at most, and its extended lifetime is 10 s.
+    for (0..2) |_| if (!settle.settled) {
+        settle = wb.settleForHandleGate(clean);
+    };
     try testing.expect(!settle.pending_work);
     // The worker's agent has ended. (Its entry with the manager goes on the
     // Profile's own thread, behind that, and nothing here waits for it.)
     try testing.expect(settle.settled);
     try testing.expectEqual(@as(u64, 0), settle.extra_agents);
+    if (process_per_tab) {
+        const processes = wb.profile.scope.existing(html.worker_processes.WorkerProcesses).?;
+        processes.lock();
+        defer processes.unlock();
+        return testing.expectEqual(@as(usize, 0), processes.homes.count());
+    }
+    const shared = wb.browser.scope.existing(html.worker_host.SharedWorkerManager) orelse return error.NoSharedWorkers;
     // The orphan's timers were cleared and their records freed with them (the
     // test's allocator reports a record left behind as a leak).
     try testing.expectEqual(@as(usize, 0), shared.extended_timers.items.len);

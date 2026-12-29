@@ -86,6 +86,7 @@ const Fixture = struct {
 };
 
 test "a fresh stored response answers a page's second request, and the page's process has nothing of it" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -117,6 +118,7 @@ test "a fresh stored response answers a page's second request, and the page's pr
 }
 
 test "a stored response that has to be checked is, with what the browser's process kept of it" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -136,6 +138,7 @@ test "a stored response that has to be checked is, with what the browser's proce
 }
 
 test "a stored body that is longer than may be under way arrives whole" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -152,6 +155,7 @@ test "a stored body that is longer than may be under way arrives whole" {
 }
 
 test "only-if-cached asks no server" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -169,6 +173,7 @@ test "only-if-cached asks no server" {
 }
 
 test "a request that may change what is stored makes it go" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -181,6 +186,7 @@ test "a request that may change what is stored makes it go" {
 }
 
 test "a response that varies by the cookies is stored for those that the browser's process sent" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -195,6 +201,7 @@ test "a response that varies by the cookies is stored for those that the browser
 }
 
 test "a response that its page may not have is not stored either" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -215,6 +222,7 @@ test "a response that its page may not have is not stored either" {
 }
 
 test "requests of one key wait for the response that the first of them brings, whichever page's they are" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -266,6 +274,7 @@ test "requests of one key wait for the response that the first of them brings, w
 }
 
 test "a page's process that goes while its requests wait and a stored body is on its way leaves nothing behind" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();

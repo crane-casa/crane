@@ -556,11 +556,24 @@ test "the two hosts work beside each other, and each is given back after its own
 
 test "--commit builds that commit, in a dry run only, named by its full SHA" {
     const sha = "6d5a675138ce1d57630ab53a534468f407d123ab";
-    try testing.expectEqualStrings("main", try phases.sourceRef(false, null));
-    try testing.expectEqualStrings("main", try phases.sourceRef(true, null));
-    try testing.expectEqualStrings(sha, try phases.sourceRef(true, sha));
-    try testing.expectError(error.CommitNeedsDryRun, phases.sourceRef(false, sha));
-    try testing.expectError(error.NotACommit, phases.sourceRef(true, "6d5a67513"));
-    try testing.expectError(error.NotACommit, phases.sourceRef(true, "6D5A675138CE1D57630AB53A534468F407D123AB"));
-    try testing.expectError(error.NotACommit, phases.sourceRef(true, "main"));
+    try testing.expectEqualStrings("main", try phases.sourceRef(false, null, ""));
+    try testing.expectEqualStrings("main", try phases.sourceRef(true, null, ""));
+    try testing.expectEqualStrings(sha, try phases.sourceRef(true, sha, ""));
+    try testing.expectError(error.CommitNeedsDryRun, phases.sourceRef(false, sha, ""));
+    try testing.expectError(error.NotACommit, phases.sourceRef(true, "6d5a67513", ""));
+    try testing.expectError(error.NotACommit, phases.sourceRef(true, "6D5A675138CE1D57630AB53A534468F407D123AB", ""));
+    try testing.expectError(error.NotACommit, phases.sourceRef(true, "main", ""));
+}
+
+test "a nightly is made from the commit of main that has passed every check, where origin names one" {
+    const sha = "6d5a675138ce1d57630ab53a534468f407d123ab";
+    const named = sha ++ "\trefs/heads/proven\n";
+    try testing.expectEqualStrings("proven", try phases.sourceRef(false, null, named));
+    try testing.expectEqualStrings("proven", try phases.sourceRef(true, null, named));
+    // A commit that somebody asks for is that commit.
+    try testing.expectEqualStrings(sha, try phases.sourceRef(true, sha, named));
+    try testing.expectError(error.CommitNeedsDryRun, phases.sourceRef(false, sha, named));
+    // Something else than an answer about that branch names none.
+    try testing.expectEqualStrings("main", try phases.sourceRef(false, null, sha ++ "\trefs/heads/unproven\n"));
+    try testing.expectEqualStrings("main", try phases.sourceRef(false, null, "fatal: could not read\n"));
 }

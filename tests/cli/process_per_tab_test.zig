@@ -16,6 +16,14 @@ test "--process-per-tab: off unless it is given, and refused where the platform 
     if (comptime cli.page_processes_built_in) try testing.expect((try given).process_per_tab) else try testing.expectError(error.RefusedOption, given);
 }
 
+test "--process-per-tab: a Crane that is built with one process for every page says so as it refuses" {
+    // (In any build: the words are the same, whoever asks for them.)
+    var buffer: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try cli.writeOptionsError(&writer, "crane", error.RefusedOption, "--process-per-tab", "");
+    try testing.expect(std.mem.indexOf(u8, writer.buffered(), "crane: --process-per-tab: not supported (this Crane is built to have every page in its one process)") != null);
+}
+
 test "pages that are processes of their own share a Profile, whatever the renderer limit says" {
     if (comptime !cli.page_processes_built_in) return error.SkipZigTest;
     var bad: []const u8 = "";

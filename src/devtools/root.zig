@@ -53,6 +53,7 @@ pub const walked_list = @import("walked_list.zig");
 /// A renderer that is a process of its own (GitHub #691): the browser's half, and the
 /// page's process itself.
 pub const remote_renderer = @import("remote_renderer.zig");
+pub const renderer_messages = @import("renderer_messages.zig");
 pub const renderer_process = @import("renderer_process.zig");
 pub const paused_cookies = @import("paused_cookies.zig");
 /// The remote end's server: the devtools thread, its listener, pipe and
@@ -73,6 +74,8 @@ pub const ServerOptions = @import("server.zig").Options;
 
 test {
     std.testing.refAllDecls(@This());
+    // A build that has every page in one process comes to it from nowhere (GitHub #2149).
+    _ = @import("said_by_a_page.zig");
     // Every handler compiles: the two dispatchers, instantiated.
     _ = &PageSession.handleMessage;
     _ = &struct {
