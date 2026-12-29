@@ -94,7 +94,38 @@ test "sheets of a shadow tree that change their order say what they say to the d
     try helpers.onFreshThread(movedInAShadowTree);
 }
 
-/// In the first of two frames `step()` moves, copies, replaces, writes to, turns off or takes out style elements, in the head, in the body and in a shadow tree, and
+/// GitHub #2158: `@scope` with no prelude is about the parent of the style element that it is in (CSS Cascading 6, 3.5.4), so what it styles goes with the element's
+/// place, though its text and its place among the sheets are the same.
+fn scopedByItsPlace() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\globalThis.trial = (where, tree, box) => {
+        \\  tree.innerHTML = '<div id=a><p></p></div><div id=b><p></p></div>';
+        \\  const [a, b] = tree.children, s = document.createElement('style'), wrong = [];
+        \\  s.textContent = '@scope { :scope { background-color: rgb(0, 0, 255) } p { margin-top: 3px } }';
+        \\  const blue = (e) => getComputedStyle(e).backgroundColor === 'rgb(0, 0, 255)', near = (e) => getComputedStyle(e.querySelector('p')).marginTop === '3px';
+        \\  const is = (want, when) => { const got = [blue(box) && 'box', blue(a) && 'a', blue(b) && 'b', near(a) && 'pa', near(b) && 'pb'].filter((x) => x).join(' '); if (got !== want) wrong.push(`${when}: ${got || 'nothing'} for ${want || 'nothing'}`); };
+        \\  is('', 'at first'); a.append(s); is('a pa', 'put into a'); b.append(s); is('b pb', 'then into b'); a.append(s); is('a pa', 'and back');
+        \\  b.moveBefore(s, null); is('b pb', 'moved to b'); a.moveBefore(s, null); is('a pa', 'moved back'); a.prepend(s); is('a pa', 'to the front of a');
+        \\  tree.append(s); is('box pa pb', 'beside the two'); b.append(s); is('b pb', 'into b again'); tree.moveBefore(s, null); is('box pa pb', 'moved beside the two'); a.moveBefore(s, null); is('a pa', 'moved into a');
+        \\  const copy = s.cloneNode(true); s.remove(); b.append(copy); is('b pb', 'a copy of it in b'); b.append(s); a.append(copy); is('a b pa pb', 'one in each'); b.append(copy); a.append(s); is('a b pa pb', 'the two changed over');
+        \\  copy.remove(); is('a pa', 'without the copy'); s.remove(); is('', 'without both');
+        \\  if (wrong.length) throw new Error(where + ' - ' + wrong.join('; ')); };
+        \\document.head.innerHTML = '<style>p { padding: 1px }</style>'; document.body.innerHTML = '<div id=box></div><div id=host></div>';
+    );
+    try page.run("trial('in the document', document.getElementById('box'), document.getElementById('box'));");
+    try page.run("const host = document.getElementById('host'); trial('in a shadow tree', host.attachShadow({ mode: 'open' }), host);");
+    // Where it stands among what is beside it says nothing: the one style is that of the element that was moved.
+    try page.run("const box = document.getElementById('box'); box.innerHTML = '<style>@scope { p { margin-top: 3px } }</style>' + '<p></p>'.repeat(100); document.body.clientHeight;");
+    try expectAtMost(page, "one that is put elsewhere in its parent", "const s = document.querySelector('#box style'); s.parentNode.append(s); document.body.clientHeight;", 1);
+}
+
+test "a style element whose rules are scoped to its parent styles where it stands, however it came there" {
+    try helpers.onFreshThread(scopedByItsPlace);
+}
+
+/// In the first of two frames `step()` moves, copies, replaces, writes to, turns off or takes out style elements, in the head, in the body, in elements of the page and in a shadow tree, and
 /// reads a style now and then. `holds()` has a copy of its whole document put into the second frame, and compares every style. The texts are few, so that many
 /// sheets have the same.
 const random_page =
@@ -107,7 +138,7 @@ const random_page =
     \\const rule = (inside) => `${one(inside ? [':host', '::slotted(.a)', '.a', '.b'] : [':root', 'body > .a', '.a', '.b', '.c', '.a .b', '.b::before', '.c + .a', '.d', '.d', '*'])} { ${say()}; ${say()}; content: 'x' }`;
     \\const text = (inside) => { const rules = Array.from({ length: 1 + next(3) }, () => rule(inside)).join('\n');
     \\  return one([rules, rules, rules, rules, rules, () => `@layer ${one(['one', 'two'])} { ${rules} }`, () => `@layer two, one; ${rules}`, () => `@media (min-width: ${one([100, 5000])}px) { ${rules} }`, () => `@keyframes ${one(['k', 'l'])} { from { opacity: 0.${1 + next(8)} } } ${rules}`,
-    \\    () => `@property --v { syntax: '<length>'; inherits: ${one(['true', 'false'])}; initial-value: ${next(9)}px } ${rules}`, () => `@scope (.a) { ${rules} }`]); };
+    \\    () => `@property --v { syntax: '<length>'; inherits: ${one(['true', 'false'])}; initial-value: ${next(9)}px } ${rules}`, () => `@scope (.a) { ${rules} }`, () => `@scope { ${rules} }`, () => `@scope { :scope { ${say()} } ${rules} }`]); };
     \\const made = (inside) => { const t = text(inside); return typeof t === 'function' ? t() : t; };
     \\const texts = Array.from({ length: 9 }, () => made(false)), inner = Array.from({ length: 5 }, () => made(true)), textOf = (e) => next(3) ? one(e.getRootNode() === doc ? texts : inner) : made(e.getRootNode() !== doc);
     \\const tree = (d) => { const e = doc.createElement(one(['div', 'p', 'b'])); if (next(4)) e.className = one(classes); for (let k = d ? 1 + next(3) : 0; k > 0; k--) e.append(tree(d - 1)); return e; };
@@ -117,7 +148,7 @@ const random_page =
     \\const all = (of) => { const found = []; const walk = (e) => { if (e.localName !== 'style') found.push(e); if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c); for (const c of e.children) walk(c); }; walk(of.documentElement); return found; };
     \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e), b = view.getComputedStyle(e, '::before'); return [e.localName + '.' + e.className, ...['color', 'paddingTop', 'marginLeft', 'fontSize', 'backgroundColor', 'opacity'].map((p) => s[p]), s.getPropertyValue('--v'), b.color, b.marginLeft, b.content].join(); });
     \\const look = () => { switch (next(4)) { case 0: own.getComputedStyle(one(all(doc))).color; break; case 1: doc.body.offsetHeight; break; case 2: read(own); break; } };
-    \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(4); k > 0; k--) { const inside = !next(3), tree = inside ? root : doc, styles = [...tree.querySelectorAll('style')], s = one(styles), to = one(styles), home = inside ? root : next(3) ? doc.head : doc.body, what = next(10);
+    \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(4); k > 0; k--) { const inside = !next(3), tree = inside ? root : doc, styles = [...tree.querySelectorAll('style')], s = one(styles), to = one(styles), home = !next(3) ? one([...tree.querySelectorAll('div, b'), inside ? root : doc.body]) : inside ? root : next(3) ? doc.head : doc.body, what = next(10);
     \\  switch (what) { case 0: home.append(s); break; case 1: if (s !== to) to.before(s); break; case 2: to.parentNode.moveBefore(s, to); break; case 3: to.before(s.cloneNode(true)); if (styles.length > 9) to.remove(); break;
     \\    case 4: { const at = s.nextSibling, from = s.parentNode; s.remove(); from.insertBefore(s, at); break; } case 5: s.replaceWith(s.cloneNode(true)); break; case 6: s.textContent = textOf(s); break; case 7: for (const each of styles) home.append(each); break;
     \\    case 8: if (next(3)) { const at = s.nextSibling, from = s.parentNode; s.remove(); s.textContent = textOf(to); from.insertBefore(s, at); } else if (styles.length > 3) s.remove(); break;

@@ -36,6 +36,7 @@ pub fn checkBash(raw_command: []const u8, agent_type: ?[]const u8) Verdict {
     const command = blankHeredocData(raw_command, &buf);
     if (checkXcode(command)) |v| return v;
     if (checkSharedWptTree(command)) |v| return v;
+    if (checkSharedTmp(command)) |v| return v;
     if (checkZigBuild(command, agent_type)) |v| return v;
     if (checkGitStash(command)) |v| return v;
     if (checkForcePush(command)) |v| return v;
@@ -253,6 +254,28 @@ fn checkSharedWptTree(command: []const u8) Verdict {
     }
     return null;
 }
+
+/// The temporary folder is everybody's: the lanes', main's, other projects'
+/// and the system's. `rm -rf /tmp/n*`, meant for one's own `/tmp/n-*`, took
+/// all that begins with that letter (2026-12-28). A pattern that stands
+/// directly in it needs at least `tmp_name_min` letters before its first
+/// wildcard; a whole name and a pattern inside a folder of one's own go.
+fn checkSharedTmp(command: []const u8) Verdict {
+    if (!hasWordAny(command, &.{ "rm", "rmdir", "trash" })) return null;
+    var tokens: Tokens = .init(command);
+    while (tokens.next()) |t| {
+        const name = for ([_][]const u8{ "/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/" }) |dir| {
+            if (std.mem.startsWith(u8, t.text, dir)) break t.text[dir.len..];
+        } else continue;
+        const wild = std.mem.indexOfAny(u8, name, "*?[{") orelse continue;
+        if (wild >= tmp_name_min or std.mem.indexOfScalar(u8, name[0..wild], '/') != null) continue;
+        if (!isRemovalCommand(command, t.start)) continue;
+        return "never remove from the shared temporary folder by a pattern that is hardly a name: `rm -rf /tmp/n*` took other agents' files (2026-12-28). List first (`ls -d /tmp/<pattern>`), then remove your own by whole names or by a prefix of four letters or more";
+    }
+    return null;
+}
+
+const tmp_name_min = 4;
 
 /// `zig build` rules (AGENTS.md "Before every commit"; the user, 2026-10-23
 /// and 2026-10-29): never bare, always -j<N>, never a cache in /tmp, and no
@@ -953,6 +976,19 @@ test "xcode approval: an approved removal goes through in the main conversation 
     try std.testing.expect(applyApproval(checkBash(cmd, "lane-xhigh"), "lane-xhigh", true) != null);
     // Approval lifts only the Xcode rule.
     try std.testing.expect(applyApproval(checkBash("git push --force origin main", null), null, true) != null);
+}
+
+test "the shared temporary folder: a wildcard that is hardly a name is refused, one's own names may go" {
+    try expectDenied("rm -rf /tmp/n*", null);
+    try expectDenied("rm -rf /tmp/*", null);
+    try expectDenied("rm -rf /private/tmp/ab?", "lane-xhigh");
+    try expectDenied("cd /x; rm -f /tmp/mine.log /tmp/n-*", null);
+    try expectDenied("ssh linux-1 'rm -rf /var/tmp/[a-c]*'", null);
+    try expectAllowed("rm -rf /tmp/net691-*", null);
+    try expectAllowed("rm -rf /tmp/n /tmp/n1.py", null);
+    try expectAllowed("rm -rf /tmp/net691/* /private/tmp/claude-501/x/a*", null);
+    try expectAllowed("ls /tmp/n*; rm -f tmp/n*", null);
+    try expectAllowed("ls -d /tmp/n* && rm -f /tmp/net691-one.txt", null);
 }
 
 test "the pool's shared WPT tree: removing crane-work/main is refused; a lane's mirror or main's cache may go" {

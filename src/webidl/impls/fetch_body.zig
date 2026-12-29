@@ -343,7 +343,7 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
         // and locked for good to the reader it got (steps 4-5), which nothing
         // hands out. The same from the call on: a locked stream shows script
         // nothing of its state.
-        _ = try srd.acquireDefaultReader(stream);
+        _ = try srd.acquireReaderFor(stream, .default);
         if (srd.streamOf(stream)) |slots| slots.disturbed = true;
     }
     o.stream.* = stream;
@@ -425,7 +425,7 @@ pub fn textStream(o: Owner) !*runtime.Instance {
         };
         const realm = try js.Realm.of(o.instance);
         // 2.1–2.2. Set up in this's relevant realm.
-        const empty = try srd.createReadableStream(realm, o.instance.ctx, .{ .ctx = null, .vtable = &Empty.vtable }, 1, .one);
+        const empty = try srd.createReadableStream(realm, o.instance.ctx, .{ .ctx = null, .vtable = &Empty.vtable }, 1, .one, null);
         // 2.3–2.4. Streams "close" clears controller algorithms too. It
         // leaves the stream undisturbed, unlike cancelling it.
         srd.defaultControllerClose(realm, srd.streamOf(empty).?.controller.?);
@@ -496,7 +496,7 @@ pub fn proxyInto(input: Owner, target: Owner) !void {
         // copy carried them), so nothing need flow through a pipe. `input`'s
         // stream is locked and disturbed, as piping it would leave it.
         // The stream keeps its reader (a traced edge), and `input` its stream.
-        _ = try srd.acquireDefaultReader(stream);
+        _ = try srd.acquireReaderFor(stream, .default);
         if (srd.streamOf(stream)) |slots| slots.disturbed = true;
         return;
     }
@@ -553,7 +553,7 @@ pub const ReadAll = struct {
         done: *const fn (context: *anyopaque, bytes: []const u8) void,
         failed: *const fn (context: *anyopaque, e: ?js.Value) void,
     ) !*ReadAll {
-        const reader = try srd.acquireDefaultReader(stream);
+        const reader = try srd.acquireReaderFor(stream, .default);
         const reader_hold = try js.Hold.take(reader);
         const self = allocator.create(ReadAll) catch |err| {
             reader_hold.give();
@@ -691,7 +691,7 @@ pub const UploadPump = struct {
     /// Acquire a reader for `stream` and make the pipe its chunks go into;
     /// reading starts at `begin`, once the caller holds both.
     pub fn start(allocator: std.mem.Allocator, realm: js.Realm, stream: *runtime.Instance, owner: Listener) !Started {
-        const reader = try srd.acquireDefaultReader(stream);
+        const reader = try srd.acquireReaderFor(stream, .default);
         const reader_hold = try js.Hold.take(reader);
         errdefer reader_hold.give();
         const self = try allocator.create(UploadPump);
@@ -911,8 +911,8 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
         // object: what can still give the stream a chunk or its end keeps them
         // all, and a stream nobody can reach goes with them, and with the read
         // (`FullRead.drop`).
-        const reader = try srd.acquireDefaultReader(stream);
-        engine.traceChildChecked(reader, instance, js.slot.body_owner) catch return error.OutOfMemory;
+        const reader = try srd.acquireReaderFor(stream, .default);
+        try js.keepFrom(reader, instance, js.slot.body_owner);
         break :from .{ .reader = reader };
     };
 
@@ -1864,7 +1864,7 @@ const PipeStream = struct {
     fn runTask(context: ?*anyopaque) void {
         const self: *PipeStream = @ptrCast(@alignCast(context.?));
         self.task_queued = false;
-        if (self.detached or self.ctx.engine_ctx == null) return self.freeIfDone();
+        if (self.detached or !self.ctx.hasEngine()) return self.freeIfDone();
         // A task from the event loop, not from script: HTML "queue a global
         // task" - it runs in the realm, which ends it (a microtask
         // checkpoint; a worker's end of task).

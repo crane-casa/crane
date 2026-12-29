@@ -127,7 +127,7 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 - **What:** a function that is inline for its speed alone says `callconv(hot)`: inline in a release, plain in a Debug build. `invariant.assert` is one function in a Debug build and says the caller's place as before. `zig build check-inlined-calls` counts the inlined calls of a Debug `crane` from its debug information, against a number that only goes down.
 - **Measured, all debug information kept:** arm64 Linux, analysis 8,978 to 1,391 billion instructions and 4.9 to 3.8 GB, LLVM 1,263 to 946 billion and 17.8 to 12.4 GB. x86-64 Linux, whole, 701 to 565 billion, and the program 2.6 to 1.7 GB.
 - **Why it is so much:** the compiler's writer of debug information stores one record for each function and each inlined call in a table, all under the same hash: 830,000 of them, searched one after the other.
-- **For a release:** two functions that are empty outside Debug make 33,900 of its 596,000 records and can go without a change of the machine code. More than that changes the shipped program's code and needs the proof of its speed.
+- **For a release** the copies are LLVM's to make. The compiler takes these functions as plain ones there too, and LLVM is told their names (`tools/llvm_parts/copied.zig`), so the compiler's own work falls from 6,041 to 1,634 billion instructions on arm64 Linux. Left to LLVM's own judgement they cost speed: the performance suite did 5 % more instructions, and reading `node.nodeType` 57 % more.
 - **Size:** 300 to 800.
 
 ### 4. Zig's analysis and LLVM apart
@@ -193,6 +193,9 @@ Each is an issue of its own under [#1453](https://github.com/crane-casa/crane/is
 - **What:** each part gets its first optimization and the counted profile by itself. LLVM's thin link then decides from summaries what goes where, and each part is finished in a process of its own.
 - **Ships only when** instructions and cycles of the whole performance suite are not worse on any of the four targets. If the thin link loses, the hot parts are joined into one that still fits. If that loses too, the release keeps today's way and its memory stays an open part of #1453.
 - **Also here:** what ships keeps only names, lines and inlined frames. LLVM cuts the rest first, if the machine code is the same byte for byte and a crash still names its inlined frames.
+- **Done of it** by December 28, 2026, with the same program as before each time or one that is as fast ([#2038](https://github.com/crane-casa/crane/issues/2038), [#2039](https://github.com/crane-casa/crane/issues/2039)):
+  - Zig's analysis and LLVM's first optimization are two processes, and LLVM copies the small hot functions, not the compiler.
+  - On Linux LLVM's second optimization ends with its own code of the program in a file, and the machine code is made of that in eight parts, by processes of their own. The parts are those that the linker made for its threads, so the program is the same file ([building.md](../building.md#a-release-in-five-steps)).
 - **Size:** 2,500 to 5,000.
 
 ### Later, one at a time
