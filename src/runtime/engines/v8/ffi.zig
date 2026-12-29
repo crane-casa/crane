@@ -5425,6 +5425,10 @@ pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;
 /// integer indices as Strings - in order (a Proxy's ownKeys trap, unfiltered).
 pub extern fn v8_Object_OwnPropertyKeysCatching(context: *Context, object: *Value, threw: *bool) ?*Value;
 
+/// What `for (key in object)` visits: an Array of Strings, `object`'s names and its
+/// prototypes'. The value that script threw instead, where `threw`.
+pub extern fn v8_Object_ForInKeysCatching(context: *Context, object: *Value, threw: *bool) ?*Value;
+
 /// The names that EnumerableOwnProperties(O, key) lists, an Array of Strings in order,
 /// for an object whose steps nobody can hear; null for any other, whose steps are the
 /// two functions beside this one (GitHub #968).

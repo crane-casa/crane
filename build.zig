@@ -12789,6 +12789,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     webdriver_remote_mod.addImport("engine", engine_mod);
     webdriver_remote_mod.addImport("dom", dom_mod);
     webdriver_remote_mod.addImport("interfaces", interfaces_mod);
+    webdriver_remote_mod.addImport("dictionaries", dictionaries_mod); // ScrollIntoViewOptions
     webdriver_remote_mod.addImport("html", html_mod);
     webdriver_remote_mod.addImport("cookiestore", cookiestore_mod);
     webdriver_remote_mod.addImport("permissions", permissions_mod);

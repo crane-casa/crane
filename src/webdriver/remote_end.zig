@@ -588,9 +588,12 @@ pub const RemoteEnd = struct {
         // Step 1.
         const context = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
         const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return failWith(completion, no_such_window)));
-        // Step 3: the document's active element.
-        const active = (interfaces.DocumentOrShadowRoot.get_activeElement(document) catch null) orelse
-            return fail(completion, .no_such_element, "the document has no active element");
+        // Step 3: the document's active element. (HTML names the root where nothing has the focus and there is no body; to a client that is
+        // no element, as in Chrome 160 and Firefox 162.)
+        const none: Failure = .{ .code = .no_such_element, .message = "the document has no active element" };
+        const active = (interfaces.DocumentOrShadowRoot.get_activeElement(document) catch null) orelse return failWith(completion, none);
+        const is_root = active == (interfaces.Document.get_documentElement(document) catch null);
+        if (is_root and (interfaces.Document.get_body(document) catch null) == null and @import("html").focus.designatedFocusedArea(document) != active) return failWith(completion, none);
         var out: std.Io.Writer.Allocating = .init(self.allocator);
         defer out.deinit();
         self.writeReference(&out.writer, script.element_identifier, active) catch return failWith(completion, out_of_memory);

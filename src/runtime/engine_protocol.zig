@@ -3952,6 +3952,18 @@ pub inline fn enumerableOwnPropertyKeys(realm: Context, object: JSValue, allocat
     return impl.enumerableOwnPropertyKeys(realm, object, allocator);
 }
 
+/// ECMAScript EnumerateObjectProperties(O) (14.7.5.9), what `for (key in O)`
+/// visits: the enumerable String-keyed names of O and of its prototypes, O's
+/// own first, each once, and one that a property nearer to O hides not at all.
+/// No property is Got. What script throws (a Proxy's trap) is left pending:
+/// ExceptionPending. TypeError when `object` is not an Object. OWNED by
+/// `allocator`: the slice and each name.
+/// WebDriver's clone of an object reads the members of a browser's objects so,
+/// which are their prototypes' (GitHub #2168).
+pub inline fn forInPropertyKeys(realm: Context, object: JSValue, allocator: std.mem.Allocator) Error![][]u8 {
+    return impl.forInPropertyKeys(realm, object, allocator);
+}
+
 /// Type(V).
 pub inline fn typeOf(realm: Context, value: JSValue) ValueType {
     return impl.typeOf(realm, value);

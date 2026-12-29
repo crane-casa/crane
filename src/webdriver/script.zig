@@ -424,9 +424,10 @@ pub const Clone = struct {
                 return;
             }
         }
-        // "has an own property named toJSON that is a Function": the value
-        // it returns.
-        if (engine.hasOwnProperty(realm, v, "toJSON") catch return error.JavascriptError) {
+        // "has an own property named toJSON that is a Function": the value it
+        // returns. An inherited one too, as in Firefox: a Date is its text, and a
+        // rectangle its eight numbers (docs/deviations.md).
+        {
             const to_json = engine.getProperty(realm, v, "toJSON") catch return error.JavascriptError;
             if (engine.isCallable(realm, to_json.borrow())) {
                 var callback: engine.CallbackFunction = .{ .function = to_json, .context = null };
@@ -515,8 +516,11 @@ pub const Clone = struct {
             try w.writeByte(']');
             return;
         }
-        // Otherwise a new Object, with each enumerable own property.
-        const keys = engine.enumerableOwnPropertyKeys(realm, v, allocator) catch return error.JavascriptError;
+        // Otherwise a new Object, with each enumerable own property, and each inherited one: the members of a browser's own object are
+        // its prototype's, and a client that asks for `screen` wants them (docs/deviations.md). But a node's are not walked: each leads to
+        // the whole document.
+        const is_node = if (engine.convertToPlatformObject(realm, v)) |instance| instance.implements(interfaces.Node.State) else false;
+        const keys = (if (is_node) engine.enumerableOwnPropertyKeys(realm, v, allocator) else engine.forInPropertyKeys(realm, v, allocator)) catch return error.JavascriptError;
         defer {
             for (keys) |key| allocator.free(key);
             allocator.free(keys);
