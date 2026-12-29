@@ -54,6 +54,17 @@ fn roots() !void {
     try testing.expect(asked <= 3 * (elements + 3) + 10 * 6);
 }
 
+/// Elements that have the same names and the same elements above them share their rules, and what tells two of them apart is a name that a selector asks for. The
+/// class that a scope begins at is one, though no rule says it.
+fn sharedRules() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // (The names above an element are asked for from some thirty rules on that name one.)
+    try page.run("document.head.innerHTML = '<style>' + Array.from({ length: 40 }, (_, i) => `.nil${i} .x { order: ${i} }`).join(' ') + '@scope (.card) { .x { z-index: 1 } } @scope (#one) { .x::before { content: \"x\"; z-index: 2 } }</style>'; " ++
+        "document.body.innerHTML = ['other', 'card', 'another', 'card', 'none'].map((c) => `<div class=${c}><p class=x>a</p><p class=x>b</p></div>`).join('') + '<section id=two><p class=x>a</p></section><section id=one><p class=x>a</p></section>'; document.body.offsetHeight; " ++
+        "const said = [...document.querySelectorAll('.x')].map((e) => getComputedStyle(e).zIndex[0] + (getComputedStyle(e, '::before').content === 'none' ? '' : 'b')).join(''); if (said !== 'aa11aa11aaaab') throw new Error(said);");
+}
+
 /// Random trees and rules, changed at random. `held` finds the scopes of an element as Cascade 6 says it (3.5.4), asks querySelectorAll() from the root for the
 /// selector with that root as its `:scope`, and takes the declaration by specificity, proximity and order (2.1). A selector that names no `:scope` has it with a
 /// descendant combinator before it (3.5.3), and so has a <scope-start> in another scope and a <scope-end>.
@@ -148,6 +159,10 @@ test "nor where the rule's own selector is not the element's" {
 
 test "nor above an element that is asked whether it is the root" {
     try helpers.onFreshThread(roots);
+}
+
+test "an element in a scope shares the rules of none that is out of it" {
+    try helpers.onFreshThread(sharedRules);
 }
 
 test "random pages with rules in scopes have the declarations that the specification gives them" {

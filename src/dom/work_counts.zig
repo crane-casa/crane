@@ -72,7 +72,7 @@ pub const Counts = struct {
     sheets_named: u64 = 0,
     /// Names in the sheets' selectors that were given their numbers, or found again by them (style/invalidation.zig `Numbers`).
     names_numbered: u64 = 0,
-    /// Elements that were held against the <scope-start> of an @scope rule (selector_matching.zig `StyleMatcher.scopeActivations`).
+    /// Elements that were held against the <scope-start> of an @scope rule (selector_matching.zig `StyleMatcher.scopeActivations`, `isScopeStart`).
     scope_starts: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,

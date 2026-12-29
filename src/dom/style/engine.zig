@@ -4037,6 +4037,42 @@ noinline fn scopedProximity(res: *Resolution, matcher: *selector_matching.StyleM
     return null;
 }
 
+/// Whether `rule`, one in an @scope of `contents`, may be `subject`'s, by what it asks of the element itself: its subject compound, where the root of the scope
+/// is above, or the <scope-start>, where the element has to be the root. Most rules that a sheet's buckets give for an element are none of its own, and to find
+/// the scopes that it is in asks every element above it (GitHub #2266).
+noinline fn mayBeInScope(res: *const Resolution, matcher: *selector_matching.StyleMatcher, subject: ScopeRoot, contents: *const Contents, rule: *const RuleData, pseudo: ?[]const u8) bool {
+    const index = rule.scope.?;
+    switch (rule.scope_root) {
+        .unknown => return true,
+        .above => return matcher.matchesSubject(subject.node, rule.complex, pseudo),
+        .subject => {
+            // They were looked for: nothing is saved.
+            if (res.scope_spans.items[index] != null) return true;
+            const scope = &contents.scopes.items[index];
+            const start = scope.start orelse return if (res.implicit_root) |root| root.node == subject.node else false;
+            // A <scope-start> in another scope may name that one's root.
+            return scope.parent != null or matcher.isScopeStart(subject.node, start);
+        },
+    }
+}
+
+/// Debug: a scoped rule that the names above `element` rule out is in no scope with it.
+fn checkScopedRejection(res: *Resolution, matcher: *const selector_matching.StyleMatcher, subject: ScopeRoot, contents: *const Contents, rule: *const RuleData, element: *runtime.Instance, pseudo: ?[]const u8) Error!void {
+    const aside: @import("../work_counts.zig").Aside = .begin();
+    defer aside.end();
+    var check = matcher.*;
+    check.matcher.state_reads = null;
+    const Args = struct { element: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8 };
+    const found = try scopedProximity(res, &check, subject, contents, rule.scope.?, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, struct {
+        fn run(args: Args, m: *selector_matching.StyleMatcher) bool {
+            return m.matches(args.element, args.complex, args.pseudo);
+        }
+    }.run);
+    if (found != null) @panic("the ancestor filter rejected a rule of a scope that matches");
+    // What was found reported nothing that it read: the next rule of the scope looks for it again.
+    @memset(res.scope_spans.items, null);
+}
+
 /// The computed style of `element` - or of its pseudo-element `pseudo`
 /// (lowercase, without colons) - resolved now if its cached one is not
 /// valid, HELD for the caller (held_style.zig): it stays valid, unchanged,
@@ -10825,9 +10861,10 @@ const Above = struct {
         if (builtin.mode == .debug) {
             if (rejected) {
                 if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
+                // (One of a scope is asked with its scopes: checkScopedRejection.)
                 var check = matcher.*;
                 check.matcher.state_reads = null;
-                if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
+                if (rule.scope == null and check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
             }
             if (res.names_above) |names| return names.lack(&rule.ancestor_hashes);
         }
@@ -10889,7 +10926,10 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
     const cover_allows = coverAllowed(keys, contents, quirks);
     for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
-        if (above.lacks(res, matcher, element, rule, pseudo)) continue;
+        if (above.lacks(res, matcher, element, rule, pseudo)) {
+            if (builtin.mode == .debug) if (rule.scope != null) try checkScopedRejection(res, matcher, subject, contents, rule, element, pseudo);
+            continue;
+        }
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
@@ -10909,6 +10949,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
+            if (!mayBeInScope(res, matcher, subject, contents, rule, pseudo)) continue;
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
         } else if (sheet_mod.Cover.covers(rule.cover, cover_allows)) {
             // Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1]
