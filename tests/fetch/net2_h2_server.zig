@@ -135,6 +135,7 @@ pub const Server = struct {
     /// The first accepted connection waits this long before its handshake
     /// starts (a slow first handshake).
     first_handshake_delay_ms: u32 = 0,
+    delayed_connection: u32 = 0,
     held: std.atomic.Value(bool) = .init(false),
     /// Bumped by `dropConnections`: a connection made before the bump ends.
     generation: std.atomic.Value(u32) = .init(0),
@@ -177,6 +178,8 @@ pub const Server = struct {
     pub const Options = struct {
         protocols: Protocols = .h2,
         first_handshake_delay_ms: u32 = 0,
+        /// Which connection's handshake that delays: the first, or a later one by its number.
+        delayed_connection: u32 = 0,
         /// Each response's body; empty by default.
         body: []const u8 = "",
         /// Take the client's SETTINGS_HEADER_TABLE_SIZE for the HPACK
@@ -196,7 +199,7 @@ pub const Server = struct {
         _ = mbedtls.psa_crypto_init();
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .first_handshake_delay_ms = options.first_handshake_delay_ms, .body = options.body, .table_update_before_ack = options.table_update_before_ack, .at_random = options.at_random, .max_streams = options.max_streams };
+        self.* = .{ .allocator = allocator, .first_handshake_delay_ms = options.first_handshake_delay_ms, .delayed_connection = options.delayed_connection, .body = options.body, .table_update_before_ack = options.table_update_before_ack, .at_random = options.at_random, .max_streams = options.max_streams };
         mbedtls.mbedtls_ssl_config_init(&self.conf);
         mbedtls.mbedtls_x509_crt_init(&self.cert);
         mbedtls.mbedtls_pk_init(&self.key);
@@ -368,7 +371,7 @@ pub const Server = struct {
                 .number = number,
                 .fd = fd,
                 .generation = self.generation.load(.acquire),
-                .delay_ms = if (number == 0) self.first_handshake_delay_ms else if (self.at_random) |seed| @as(u32, if ((seed +% number) % 3 == 0) 400 else 0) else 0,
+                .delay_ms = if (number == self.delayed_connection) self.first_handshake_delay_ms else if (self.at_random) |seed| @as(u32, if ((seed +% number) % 3 == 0) 400 else 0) else 0,
             };
             self.connections[self.connection_count] = conn;
             self.connection_count += 1;

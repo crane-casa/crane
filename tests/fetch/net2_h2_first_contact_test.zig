@@ -146,7 +146,7 @@ test "once a server is known to speak HTTP/2, a burst after its connections clos
     if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try h2.Server.start(testing.allocator, .{});
+    const server = try h2.Server.start(testing.allocator, .{ .first_handshake_delay_ms = 400, .delayed_connection = 1 });
     defer server.deinit();
     var context = try browserContext();
     defer context.deinit();
