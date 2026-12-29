@@ -862,6 +862,20 @@ test "a failing test that did not fail, or not before the repair, is none" {
     try testing.expect(std.mem.startsWith(u8, (try d.lander.redProblem(arena, paper)).?, "a_test.test.b did not fail there"));
     try write(arena, log, after, 1);
     try testing.expect(std.mem.startsWith(u8, (try d.lander.redProblem(arena, paper)).?, "its failing test ran at"));
+
+    // It is looked at once: a change may wait for hours, and is asked after every half minute.
+    try write(arena, log, before, 1);
+    const message = try std.fmt.allocPrint(arena, "{s}/one.message", .{d.settings.ready});
+    var handed_in = paper;
+    handed_in.message = message;
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, handed_in);
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    d.settings.may_begin = &.{"false"};
+    try testing.expectEqual(.idle, try d.lander.step(arena));
+    try Io.Dir.cwd().deleteFile(testing.io, log);
+    d.settings.may_begin = &.{"true"};
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
 }
 
 test "main that moves meanwhile is checked again as it would become; a lander that was ended goes on where it was" {
