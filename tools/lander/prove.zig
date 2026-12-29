@@ -90,18 +90,36 @@ pub const Check = struct {
     kind: enum { build, directory, repeated, red },
 };
 
+/// Whether a file is of the processes that pages have, of what stands on them, or a test of these.
+/// iOS and programs that build Crane in have every page in one process, and the tests of that form
+/// do not compile by themselves: they run behind main (`one-process` in checks.zon).
+fn isOfProcesses(path: []const u8) bool {
+    if (!std.mem.endsWith(u8, path, ".zig")) return false;
+    for ([_][]const u8{ "src/", "tests/" }) |top| if (std.mem.cutPrefix(u8, path, top)) |below| {
+        for ([_][]const u8{ "process/", "browser/", "devtools/", "platform/" }) |d| if (std.mem.startsWith(u8, below, d)) return true;
+    };
+    return false;
+}
+
 /// The jobs of a change. The ones that take longest are first: they begin first where not all find room.
 fn plan(arena: Allocator, change: Change) ![]const Check {
     var out: std.ArrayList(Check) = .empty;
     var directories: std.ArrayList([]const u8) = .empty;
     for (change.also) |d| try addOnce(arena, &directories, d);
     for (change.paths) |p| for (try reaches.testsOf(arena, p)) |d| try addOnce(arena, &directories, d);
-    for (directories.items) |d| try out.append(arena, .{
-        .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
-        .kind = .directory,
+    const of_processes = for (change.paths) |p| {
+        if (isOfProcesses(p)) break true;
+    } else false;
+    for (directories.items) |d| {
         // The tests of a whole browser have a step of their own.
-        .command = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -j4 --summary line", .{d}),
-    });
+        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -j4 --summary line", .{d});
+        try out.append(arena, .{
+            .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
+            .kind = .directory,
+            // Behind the first command, for its caches: half as long again, up to four and a half minutes.
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, d }) else own,
+        });
+    }
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
@@ -552,6 +570,13 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("zig build lints -j4 --summary line", text[0].command);
     // What the build reads is more than a document.
     try testing.expect(!reaches.isDocument("src/devtools/README.md"));
+    // Whoever touches the processes, what stands on them or their tests hears whether the tests of a Crane without them compile.
+    const both = "zig build test-browser -j4 --summary line && zig build check-tests -Dspec=browser -Dplatform-without=page_processes -j4 --summary line";
+    for ([_][]const u8{ "src/process/x.zig", "src/browser/x.zig", "src/devtools/x.zig", "src/platform/x.zig", "tests/browser/x_test.zig", "tests/devtools/x_test.zig" }) |path| {
+        const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
+        try testing.expectEqualStrings(both, without[0].command);
+    }
+    try testing.expectEqualStrings("zig build test-browser -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
 }
