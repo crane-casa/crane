@@ -709,12 +709,12 @@ pub fn removeScriptToEvaluateOnNewDocument(session: *PageSession, params: P.remo
 /// realized for the frame's current document, and its execution context id.
 pub fn createIsolatedWorld(session: *PageSession, params: P.createIsolatedWorld.Params) !P.createIsolatedWorld.Result {
     const bc = frames.frameNamed(session, params.frameId) orelse return session.fail("No frame for given id found");
-    const main = frames.mainRealmOf(bc) orelse return session.fail("No frame for given id found");
+    if (frames.mainRealmOf(bc) == null) return session.fail("No frame for given id found");
     // A session targeting a frame on its initial about:blank: its main world
     // is announced first, if it was not (a lazy context, as Blink's).
-    if (bc.inspector_pending and !main.waitsForEngine()) {
-        bc.inspector_pending = false;
-        _ = contexts.register(session, main, bc);
+    if (bc.inspector_unheard) {
+        bc.inspector_unheard = false;
+        contexts.registerNavigable(session, bc);
     }
     const id = contexts.worldContext(session, bc, params.worldName orelse "", params.grantUniveralAccess orelse false) orelse
         return session.fail("Could not create isolated world");
@@ -1248,6 +1248,7 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const initial_child = milestone.navigation_id == 0 and navigable != session.tab;
             // Its context waits for the first script to reach it
             // (BrowsingContext.touchedByScript) or a session to target it.
+            bc.inspector_unheard = initial_child;
             if (initial_child) bc.inspector_pending = true;
             if (s.enabled and !initial_child) {
                 var arena_state = std.heap.ArenaAllocator.init(session.allocator);
@@ -1545,10 +1546,12 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     // A frame that stays at its initial about:blank: its context is made
     // known before a script runs in it, as Blink's is. That of a tab's first
     // document waits until one does (told_contexts.zig).
-    if (bc.inspector_pending and !main.waitsForEngine()) {
+    if (bc.inspector_unheard) {
+        bc.inspector_unheard = false;
+        if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document, .initialFrameNavigation);
+        contexts.registerNavigable(session, bc);
+    } else if (bc.inspector_pending and !main.waitsForEngine()) {
         bc.inspector_pending = false;
-        // (Or its first page, when no script came to the about:blank before.)
-        if (bc.parent != null) if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document, .initialFrameNavigation);
         contexts.registerNavigable(session, bc);
     }
     const had = startedThrough(session, bc);
