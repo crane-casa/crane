@@ -6,6 +6,7 @@
 //! (`relay`), a piece still in one piece (`Pieces`). std only.
 
 const std = @import("std");
+const memory = @import("host_memory.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -16,13 +17,20 @@ pub const Options = struct {
     path: []const u8,
     /// Its process while it runs, else 0.
     pid: ?*std.atomic.Value(i64) = null,
+    /// The most that all of its processes have held together until now, in MB.
+    together_mb: ?*std.atomic.Value(u64) = null,
+    /// How long after one look at what they hold comes the next.
+    look_again: Io.Duration = .fromSeconds(1),
 };
 
-/// How a build ended, what the largest of its processes held at its peak, and
-/// all that it wrote.
+/// How a build ended, what its processes held of the host's memory, and all
+/// that it wrote.
 pub const Ended = struct {
     term: std.process.Child.Term,
-    /// Null where the system does not say.
+    /// The most that they held together at any time: what the host has less
+    /// while the build runs.
+    together_mb: u64,
+    /// What the largest one held at its peak. Null where the system does not say.
     largest_mb: ?u64,
     text: []const u8,
 };
@@ -44,13 +52,49 @@ pub fn into(arena: Allocator, io: Io, options: Options) !Ended {
     };
     if (options.pid) |pid| pid.store(child.id.?, .release);
     defer if (options.pid) |pid| pid.store(0, .release);
-    const term = try child.wait(io);
+    var together: std.atomic.Value(u64) = .init(0);
+    var watch: Watch = .{ .gpa = std.heap.smp_allocator, .io = io, .pid = child.id.?, .look_again = options.look_again, .most_mb = options.together_mb orelse &together };
+    const watching: ?std.Thread = std.Thread.spawn(.{}, Watch.run, .{&watch}) catch null;
+    const term = term: {
+        defer if (watching) |thread| {
+            watch.over.set(io);
+            thread.join();
+        };
+        break :term try child.wait(io);
+    };
+    const largest_mb = if (child.resource_usage_statistics.getMaxRss()) |bytes| bytes >> 20 else null;
     return .{
         .term = term,
-        .largest_mb = if (child.resource_usage_statistics.getMaxRss()) |bytes| bytes >> 20 else null,
+        // The largest one may have held its most between two looks.
+        .together_mb = @max(watch.most_mb.load(.monotonic), largest_mb orelse 0),
+        .largest_mb = largest_mb,
         .text = try Io.Dir.cwd().readFileAlloc(io, options.path, arena, .unlimited),
     };
 }
+
+/// Looks at what a build's processes hold together, for as long as it runs.
+const Watch = struct {
+    gpa: Allocator,
+    io: Io,
+    pid: i64,
+    look_again: Io.Duration,
+    most_mb: *std.atomic.Value(u64),
+    over: Io.Event = .unset,
+
+    fn run(w: *Watch) void {
+        while (true) {
+            var held: [1]u64 = .{0};
+            // Where the host does not say, what the largest process held stands alone.
+            memory.heldNow(w.gpa, w.io, &.{w.pid}, &held) catch {};
+            _ = w.most_mb.fetchMax(held[0], .release);
+            w.over.waitTimeout(w.io, .{ .duration = .{ .raw = w.look_again, .clock = .awake } }) catch |err| switch (err) {
+                error.Timeout => continue,
+                error.Canceled => {},
+            };
+            return;
+        }
+    }
+};
 
 /// The end of a piece's head, before the number of the lines under it: how the
 /// other host knows that they belong together (`Pieces`).
