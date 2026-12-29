@@ -4,10 +4,6 @@
 //! The boxes are asked of the renderer, which lays the page out where that is due. "Transforms are ignored, but relative and absolute positioning are accounted for" (3.1):
 //! everything here is where the layout has it. Every length is from the start of the axis, which is the right or the bottom edge where the scroll container begins there, and
 //! every position is one that the container can be scrolled to, or could if it went that far.
-//!
-//! Blink's are ScrollTimeline::CalculateOffsets and ViewTimeline::CalculateOffsets (core/animation/view_timeline.cc: the subject's LocalToAncestorPoint with kIgnoreTransforms,
-//! kIgnoreScrollOffset and kIgnoreStickyOffset), Gecko's ViewTimeline::UpdateCachedCurrentTime (dom/animation/ViewTimeline.cpp, nsLayoutUtils' offsets to the scrolled frame),
-//! WebKit's ViewTimeline::cacheCurrentTime (animation/ViewTimeline.cpp).
 
 const std = @import("std");
 const runtime = @import("runtime");

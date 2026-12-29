@@ -3,11 +3,9 @@
 //! - A script makes one, and an `animation-timeline` with scroll() or view() has one of its own for each animation; what `scroll-timeline` and `view-timeline` name is made when an
 //!   animation asks for the name (dom.style.timeline_names). All are ScrollTimeline and ViewTimeline objects, and `Progress` is what their model has beside a document timeline's.
 //! - A time is a percentage here, 100 the whole of the timeline: a script reads and writes it as one (animations.times), and what an animation has in seconds is put in
-//!   relation to that (animations.timing `within`). Blink and Gecko have a hundred seconds for the whole, for their clocks count in whole microseconds.
+//!   relation to that (animations.timing `within`).
 //! - It is looked at once in each frame that something may have moved it, before the animations are (animations.registry `sampleTimelines`; 5.1), and stands still between: what a script
 //!   scrolls is seen in the next frame, by every style that is read. A new one, and one whose places have moved since, is looked at again behind the layout of the same frame.
-//!   (Blink's ScrollSnapshotTimeline::UpdateSnapshot and ValidateSnapshot, Gecko's ScrollTimeline::UpdateCachedCurrentTime, WebKit's
-//!   ScrollTimeline::cacheCurrentTime.)
 //!
 //! The boxes are html.scroll_progress's to ask for.
 
