@@ -3471,6 +3471,7 @@ fn groupsOf(comptime longhands: []const Longhand) []const LayoutGroup {
 /// Blink's DataRef groups and Gecko's style structs compare by pointer the
 /// same way - and the rest compare the layout's values one by one.
 pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    @setEvalBranchQuota(4000);
     if (old == new) return false;
     inline for (layout_groups) |g| {
         const a = old.slots[g.group];
