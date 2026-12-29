@@ -550,6 +550,17 @@ const suite_configs = [_]struct { name: []const u8, config: SuiteConfig }{
     // Browsers through the library.
     .{ .name = "tests-c_abi", .config = .{ .batch = 1 } },
     .{ .name = "tests-codegen", .config = .{ .slow = &codegen_slow } },
+    .{ .name = "tests-devtools", .config = .{ .heavy = &devtools_heavy } },
+};
+
+// Tests that hold more than 1 GB, each measured alone (December 2026, GitHub #2160). The engine
+// ends a page at its heap's limit, and to let the script end first it gives the heap room for one
+// large piece more, a gigabyte: up to four times.
+const devtools_heavy = [_]test_suites.DeclaredTest{
+    .{ .name = "bst598_page_ends_test.test.a page whose heap is full before its script hears of it, ends alone", .reason = "4.5 GB: the script is never asked whether to go on, and fills all four rooms" },
+    .{ .name = "bst598_page_ends_test.test.a page with an expression that * cannot compile, ends alone", .reason = "3.6 GB: the expression has 268 million characters, or the engine compiles it" },
+    .{ .name = "cmds1_metrics_test.test.a script's time is the page's from when the client measures it, and no longer", .reason = "1.5 GB: its page crashes at the limit of its heap, and has the first of the rooms" },
+    .{ .name = "mcp_crashed_page_test.test.a call whose page runs out of memory ends with the crash, and so do the next ones, until the page is reloaded", .reason = "1.5 GB: the same" },
 };
 
 // Slow tests: over 45 s alone on chat.local in Debug (lane tlaunch2,
@@ -652,6 +663,10 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
     for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    for (config.heavy) |heavy| {
+        run.addArg(b.fmt("--heavy={s}", .{heavy.name}));
+        run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
+    }
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
         addThreadSanitizerFiles(b, launch, run);
@@ -918,13 +933,17 @@ fn addHeldLoop(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunc
 /// The launcher arguments of the member suites of a one-binary executable
 /// (`SuiteGroup`): each one's batch size (`--group`; -Dlaunch-batch
 /// overrides every one, so batch 0 is still each suite in one process), its
-/// slow, alone and tsan_skip names with its prefix, and `--plain` for one
+/// slow, heavy, alone and tsan_skip names with its prefix, and `--plain` for one
 /// whose own executable linked no engine. `batches`: false for test-verify,
 /// which runs its own shapes.
 fn addGroupArgs(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunch, groups: []const SuiteGroup, many_browsers: bool, batches: bool) void {
     for (groups) |g| {
         if (batches) run.addArg(b.fmt("--group={s}={d}", .{ g.prefix, launch.batch orelse g.config.batch }));
         for (g.config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ g.prefix, slow }));
+        for (g.config.heavy) |heavy| {
+            run.addArg(b.fmt("--heavy={s}{s}", .{ g.prefix, heavy.name }));
+            run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
+        }
         if (launch.sanitize_thread) for (g.config.tsan_skip) |skip| {
             run.addArg(b.fmt("--tsan-skip={s}{s}", .{ g.prefix, skip.name }));
             run.addArg(b.fmt("--tsan-skip-reason={s}", .{skip.reason}));
