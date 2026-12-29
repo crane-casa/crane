@@ -39,5 +39,5 @@ pub fn get_matches(instance: *runtime.Instance) anyerror!bool {
     if (rule.data != .media) return false;
     const document = dom.style.objects.documentOfRule(rule) orelse return false;
     const values = dom.style.hooks.mediaValues(document);
-    return rule.data.media.list.matches(&values);
+    return rule.data.media.shared.list.matches(&values);
 }

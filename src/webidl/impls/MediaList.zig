@@ -65,7 +65,7 @@ fn listOf(internal: *InternalState) ?*const MediaQueryList {
     return switch (internal.of) {
         .sheet => |record| record.mediaList(),
         .rule => |rule| switch (rule.data) {
-            .media => |*m| &m.list,
+            .media => |*m| &m.shared.list,
             .import => |*i| &i.media,
             else => null,
         },
@@ -77,14 +77,20 @@ fn setList(internal: *InternalState, text: []const u8) !void {
     switch (internal.of) {
         .sheet => |record| try record.setMedia(text),
         .rule => |rule| {
-            const target: *MediaQueryList = switch (rule.data) {
-                .media => |*m| &m.list,
-                .import => |*i| &i.media,
+            switch (rule.data) {
+                // (Other rules of the sheet may have the one that it had.)
+                .media => |*m| {
+                    const parsed = try dom.style.rules.SharedMedia.parse(rule.allocator, text);
+                    m.shared.release();
+                    m.shared = parsed;
+                },
+                .import => |*i| {
+                    const parsed = try MediaQueryList.parse(rule.allocator, text);
+                    i.media.deinit();
+                    i.media = parsed;
+                },
                 else => return,
-            };
-            const parsed = try MediaQueryList.parse(rule.allocator, text);
-            target.deinit();
-            target.* = parsed;
+            }
             if (rule.sheet()) |record| record.changed();
         },
     }

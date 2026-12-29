@@ -990,8 +990,8 @@ pub const ScopeData = struct {
 /// One conditional group rule around a rule: an @media rule's list, or an
 /// @container rule's conditions (CSS Conditional 5 5.4), in the rule tree.
 pub const Condition = struct {
-    /// The @media rule's list; null for an @container rule.
-    media: ?*const MediaQueryList = null,
+    /// The @media rule's list, with a count; null for an @container rule.
+    media: ?*rules_mod.SharedMedia = null,
     /// The @container rule's conditions, compiled for evaluation when the
     /// sheet is (OWNED: Contents.destroy frees it); null for an @media rule.
     container: ?*css.container_queries.Compiled = null,
@@ -1298,6 +1298,12 @@ pub const Contents = struct {
         const self = try allocator.create(Contents);
         self.* = .{ .allocator = allocator, .buckets = .{}, .folds = mode.quirks };
         errdefer self.destroy();
+        // A list that grows as they come copies itself a dozen times, and what it leaves is new memory each time (GitHub #2263).
+        var room: Compiler.Room = .{};
+        room.add(items);
+        try self.style_rules.ensureTotalCapacityPrecise(allocator, room.style_rules);
+        try self.rules.ensureTotalCapacityPrecise(allocator, room.selectors);
+        try self.conditions.ensureTotalCapacityPrecise(allocator, room.conditions);
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
         return self;
@@ -1325,7 +1331,7 @@ pub const Contents = struct {
         self.folds = quirks;
         for (self.conditions.items) |*condition| {
             const around = if (condition.parent) |parent| self.conditions.items[parent].held else true;
-            const held = around and if (condition.media) |media| media.matches(values) else true;
+            const held = around and if (condition.media) |media| media.list.matches(values) else true;
             if (held != condition.held) moved = true;
             condition.held = held;
         }
@@ -1393,10 +1399,13 @@ pub const Contents = struct {
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
         self.names.deinit(a);
-        for (self.conditions.items) |c| if (c.container) |compiled| {
-            compiled.deinit();
-            a.destroy(compiled);
-        };
+        for (self.conditions.items) |c| {
+            if (c.media) |media| media.release();
+            if (c.container) |compiled| {
+                compiled.deinit();
+                a.destroy(compiled);
+            }
+        }
         self.conditions.deinit(a);
         for (self.layers.items) |name| a.free(name);
         self.layers.deinit(a);
@@ -1426,7 +1435,7 @@ pub const Contents = struct {
         var current = condition;
         while (current) |index| {
             const c = &self.conditions.items[index];
-            if (c.media) |media| if (!media.matches(values)) return false;
+            if (c.media) |media| if (!media.list.matches(values)) return false;
             current = c.parent;
         }
         return true;
@@ -1434,7 +1443,7 @@ pub const Contents = struct {
 
     /// Whether another size of the viewport may choose other rules of the sheet, or of one that it imports.
     fn readsViewport(self: *const Contents) bool {
-        for (self.conditions.items) |*c| if (c.media) |media| if (media.readsViewport()) return true;
+        for (self.conditions.items) |*c| if (c.media) |media| if (media.list.readsViewport()) return true;
         for (self.imports.items) |*import| if (import.media.readsViewport()) return true;
         return false;
     }
@@ -1604,7 +1613,7 @@ pub const Contents = struct {
         var current = condition;
         while (current) |index| {
             const c = &self.conditions.items[index];
-            if (c.media) |media| if (!media.matches(values)) return false;
+            if (c.media) |media| if (!media.list.matches(values)) return false;
             if (c.container) |conditions| {
                 const q = queries orelse return false;
                 if (!q.holds(q.context, conditions)) return false;
@@ -1947,6 +1956,27 @@ const Compiler = struct {
     /// The innermost @scope rule being indexed (`Contents.scopes`).
     scope: ?u32 = null,
 
+    /// How many of each the rules of a sheet are.
+    const Room = struct {
+        style_rules: usize = 0,
+        selectors: usize = 0,
+        conditions: usize = 0,
+
+        fn add(self: *Room, items: []const *Rule) void {
+            for (items) |rule| {
+                if (rule.matchingSelectors()) |selectors| {
+                    self.style_rules += 1;
+                    self.selectors += selectors.selectors.len;
+                }
+                switch (rule.data) {
+                    .media, .container => self.conditions += 1,
+                    else => {},
+                }
+                if (rule.children()) |children| self.add(children.items);
+            }
+        }
+    };
+
     /// Index a list of rules of the tree (CSS's ordering constraints were
     /// applied when the tree was built: an @import or @namespace here
     /// stands where one may).
@@ -2007,7 +2037,8 @@ const Compiler = struct {
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
                 const within = if (condition) |around| self.contents.conditions.items[around].asks_container else false;
-                try self.contents.conditions.append(self.contents.allocator, .{ .media = &m.list, .parent = condition, .asks_container = within });
+                try self.contents.conditions.ensureUnusedCapacity(self.contents.allocator, 1);
+                self.contents.conditions.appendAssumeCapacity(.{ .media = m.shared.hold(), .parent = condition, .asks_container = within });
                 try self.ruleList(m.children.items, index, layer);
             },
             // CSS Conditional 3 6.1: decided once, when parsed.
@@ -2089,7 +2120,8 @@ const Compiler = struct {
             .function_declarations => |*block| try self.contents.function_bodies.append(a, .{ .block = block, .condition = condition }),
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
-                try self.contents.conditions.append(a, .{ .media = &m.list, .parent = condition });
+                try self.contents.conditions.ensureUnusedCapacity(a, 1);
+                self.contents.conditions.appendAssumeCapacity(.{ .media = m.shared.hold(), .parent = condition });
                 try self.functionBody(m.children.items, index);
             },
             .supports => |*s| if (s.holds) try self.functionBody(s.children.items, condition),
@@ -2280,7 +2312,7 @@ const Filing = struct {
             };
             const slot = try found.map.getOrPut(a, found.value);
             if (!slot.found_existing) slot.value_ptr.* = .empty;
-            return slot.value_ptr.append(a, index);
+            return addTo(slot.value_ptr, a, index);
         }
         var id: ?[]const u8 = null;
         var class: RarestClass = .{};
@@ -2339,7 +2371,13 @@ const Filing = struct {
             .attribute, .tag => t.key,
         });
         if (!slot.found_existing) slot.value_ptr.* = .empty;
-        try slot.value_ptr.append(a, index);
+        try addTo(slot.value_ptr, a, index);
+    }
+
+    /// One more rule in the list of a name. Most names have one rule or two, and a list that grows by itself begins with room for sixteen.
+    fn addTo(list: *std.ArrayList(u32), a: Allocator, index: u32) Allocator.Error!void {
+        if (list.items.len == list.capacity) try list.ensureTotalCapacityPrecise(a, @max(1, 2 * list.capacity));
+        list.appendAssumeCapacity(index);
     }
 
     /// File rule `index` under `key`, a key its subject compound's :is() or
@@ -2368,7 +2406,7 @@ const Filing = struct {
         if (builtin.mode == .debug) try b.argument_keyed.append(a, .{ .index = index, .key = .{ .kind = key.kind, .value = value }, .generated = generated });
         const slot = try map.getOrPut(a, value);
         if (!slot.found_existing) slot.value_ptr.* = .empty;
-        try slot.value_ptr.append(a, index);
+        try addTo(slot.value_ptr, a, index);
     }
 };
 
