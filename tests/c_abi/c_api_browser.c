@@ -380,8 +380,11 @@ CRANE_C_CASE(browser_crashes_where_it_is_asked_to) {
     CHECK_OK(crane_c_browser(t, &options, &b));
     crane_tab_id tab = 0;
     CHECK_OK(crane_c_open(b, "data:text/html,<title>b</title>", &tab));
-    CHECK_EVAL(b, tab, "location.href = 'chrome://crash'; new Promise((done) => setTimeout(() => done(document.title), 0))",
-               "{\"type\":\"string\",\"value\":\"b\"}");
+    char json[256];
+    CHECK_OK(crane_c_eval(b, tab,
+                          "location.href = 'chrome://crash'; new Promise((done) => setTimeout(() => done(document.title), 0))",
+                          CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK_STR(json, "{\"type\":\"string\",\"value\":\"b\"}");
     CHECK(crane_c_find(events, CRANE_EVENT_CRASHED, 0, 0) < 0);
 
     CHECK(crane_tab_navigate(b, tab, "chrome://crash", CRANE_READY_COMPLETE, NULL) != CRANE_OK);
@@ -389,7 +392,6 @@ CRANE_C_CASE(browser_crashes_where_it_is_asked_to) {
     CHECK_MSG(crashed >= 0, "no CRANE_EVENT_CRASHED");
     crane_c_event e = crane_c_event_at(events, (size_t)crashed);
     CHECK_U64(e.detail, CRANE_CRASH_ASKED);
-    char json[256];
     CHECK(crane_c_eval(b, tab, "1 + 1", 0, json, sizeof json) != CRANE_OK);
     return 0;
 }
