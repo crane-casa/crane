@@ -1608,7 +1608,8 @@ pub const Midway = struct {
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
         const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no;
         // The floats that waited are at this box's top (`offerOf`), and no margin of what is below its own border or padding moves that (CSS 2 8.3.1).
-        if (top_separated and shares) available.floats.?.settle();
+        // (But a picture's may be below them yet, once it is known how high it is: `offeredLess`. It has nothing in it that is beside them.)
+        if (top_separated and shares and box.replaced == .no) available.floats.?.settle();
         // CSS 2 8.3.1: a box collapses through - its own top and bottom margins
         // adjoin - when it establishes no formatting context, has zero
         // min-height, a zero or auto height, no border or padding and no in-flow
