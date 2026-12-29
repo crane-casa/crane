@@ -2832,3 +2832,17 @@ kind = user-ruling
 why = 3 -> 2 in generation 273 (main 7389f017c): "LoAF script: StreamPromise.resolve resolve-promise," lost in none of three re-runs. The test passes only when a fetched body comes early enough; its own race, reported as web-platform-tests/wpt#67143 (GitHub #1255).
 date = 2026-12-29
 decision = main's ruling train-227 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/css-text/parsing/text-autospace-computed.html]
+generation = 275
+kind = user-ruling
+why = 32 -> 31 in generation 275 (main 91d438c56): "Property text-autospace value 'initial'". The initial value is no-autospace since the layout for #717, as Chrome 160, Firefox 162 and Safari 27.3 have it; the test asks for normal, and no browser passes it.
+date = 2026-12-29
+decision = main's ruling sel667-126 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/css-text/parsing/text-spacing-computed.html]
+generation = 275
+kind = user-ruling
+why = 16 -> 15 in generation 275 (main 91d438c56): "Property text-spacing value 'initial'", which asks for the same initial value of text-autospace; no browser passes it.
+date = 2026-12-29
+decision = main's ruling sel667-126 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
