@@ -89,27 +89,36 @@ const Profile = struct {
 const Next = struct {
     host: *browser_mod.BrowserHost,
     tab: browser_mod.Browser.TabId,
+    /// The page that it has. BORROWED.
+    at: []const u8 = "",
 
     fn stop(self: Next) void {
         self.host.stop();
     }
 
-    /// What it has for a page of `url`'s origin, whose server is gone: `expression`'s string.
-    fn expect(self: Next, url: []const u8, expression: []const u8, want: []const u8) !void {
+    /// To a page of `url`. The one that is there stays, if it is one: nobody could tell by its address when the next had come.
+    fn go(self: *Next, url: []const u8) !void {
+        if (std.mem.eql(u8, self.at, url)) return;
         const host = self.host;
         var load: Load = .{ .url = url };
         try host.call(&load, Load.run);
         try load.result;
-        // The document comes in the tasks behind that one, and the one before it goes, with what it was asked.
+        // The document comes in the tasks behind that one.
         const waiting: give_up.Deadline = .default();
         while (waiting.on(url)) {
-            const at = evaluated(host, self.tab, "location.href") catch |err| if (err == error.RealmEnded) continue else return err;
+            const at = try evaluated(host, self.tab, "location.href");
             defer testing.allocator.free(at);
             if (std.mem.eql(u8, at, url)) break;
         }
+        self.at = url;
+    }
+
+    /// What it has for a page of `url`'s origin, whose server is gone: `expression`'s string.
+    fn expect(self: *Next, url: []const u8, expression: []const u8, want: []const u8) !void {
+        try self.go(url);
         const source = try std.mem.concat(testing.allocator, u8, &.{ "(async () => {", lib, "return ", expression, "; })().catch(e => 'threw ' + e)" });
         defer testing.allocator.free(source);
-        const said = try evaluated(host, self.tab, source);
+        const said = try evaluated(self.host, self.tab, source);
         defer testing.allocator.free(said);
         try testing.expectEqualStrings(want, said);
     }
@@ -192,7 +201,7 @@ test "a tab that is closed in the middle of an IndexedDB event leaves a transact
         try page.expect("no database, kept kept", "Promise.all([count('elsewhere'), others('elsewhere')]).then(a => a.join(', '))");
         break :origin try std.fmt.allocPrint(arena, "{s}/page", .{fx.origin});
     };
-    const next = try profile.next();
+    var next = try profile.next();
     defer next.stop();
     try next.expect(origin, all.asked, all.want);
     try next.expect(origin, "Promise.all([count('elsewhere'), others('elsewhere')]).then(a => a.join(', '))", "no database, kept kept");
@@ -270,7 +279,7 @@ fn endsInAnEvent(end: enum { stopped, pages_ended }) !void {
         if (end == .pages_ended) (try fx.browserHost()).endPages();
         url.* = try std.fmt.allocPrint(arena, "{s}/page", .{fx.origin});
     }
-    const next = try profile.next();
+    var next = try profile.next();
     defer next.stop();
     var wrong: usize = 0;
     for (cases, urls) |case, url| next.expect(url, try std.fmt.allocPrint(arena, "count({f})", .{std.json.fmt(case.name, .{})}), case.left) catch |err| {
