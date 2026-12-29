@@ -459,8 +459,15 @@ fn heldAgainstTheWalk(kind: Kind, seed: u64) !void {
 
 test "what a cache answers is what a walk of its whole list finds: Vary, ignoreSearch, ignoreMethod, fragments, batches that fail" {
     for (0..60) |seed| try heldAgainstTheWalk(.memory, seed);
-    // (Each batch of these is on the disk for good before the next one: GitHub #2229.)
-    for (100..102) |seed| try heldAgainstTheWalk(.profile, seed);
+}
+
+// (On a profile each batch is on the disk for good before the next one, some fifty in a test: GitHub #2229.)
+test "what a cache answers is what a walk of its whole list finds, on a profile that Browsers leave and take up" {
+    try heldAgainstTheWalk(.profile, 100);
+}
+
+test "what a cache answers is what a walk of its whole list finds, on another such profile" {
+    try heldAgainstTheWalk(.profile, 101);
 }
 
 // ============================================================================

@@ -100,10 +100,10 @@ const Next = struct {
         var load: Load = .{ .url = url };
         try host.call(&load, Load.run);
         try load.result;
-        // The document comes in the tasks behind that one.
+        // The document comes in the tasks behind that one, and the one before it goes, with what it was asked.
         const waiting: give_up.Deadline = .default();
         while (waiting.on(url)) {
-            const at = try evaluated(host, self.tab, "location.href");
+            const at = evaluated(host, self.tab, "location.href") catch |err| if (err == error.RealmEnded) continue else return err;
             defer testing.allocator.free(at);
             if (std.mem.eql(u8, at, url)) break;
         }
