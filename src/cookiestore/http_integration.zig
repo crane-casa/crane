@@ -47,7 +47,7 @@ pub const ParsedCookie = struct {
 
 /// A `Set-Cookie` value's parts, BORROWED of it: the attributes with the `;`
 /// before them.
-const Parts = struct { name: []const u8, value: []const u8, attributes: []const u8 };
+pub const Parts = struct { name: []const u8, value: []const u8, attributes: []const u8 };
 
 /// "Parse a Cookie" steps 1-12. Null for failure.
 fn partsOf(input: []const u8) ?Parts {
@@ -467,8 +467,8 @@ pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input:
     if (jar.away) |away| {
         // (The browser's process parses it. What is no cookie is not said, for
         // a script may make it as long as it likes.)
-        if (partsOf(input) == null) return .ignored;
-        try away.storeLine(input, request_path, options);
+        const parts = partsOf(input) orelse return .ignored;
+        try away.storeLine(input, parts, request_path, options);
         return .said;
     }
     // 1-2. Parse it; failure stores nothing.
@@ -484,14 +484,20 @@ pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input:
 /// Layered cookies "Serialize Cookies": `name=value` pairs joined by `; `,
 /// a nameless cookie as its value alone. OWNED.
 pub fn serializeCookies(allocator: std.mem.Allocator, cookies: []const Cookie) ![]u8 {
+    return serializeNoting(allocator, cookies, null);
+}
+
+/// `starts`, one for each of `cookies`: where its value begins in the text.
+pub fn serializeNoting(allocator: std.mem.Allocator, cookies: []const Cookie, starts: ?[]usize) ![]u8 {
     var output: std.ArrayListUnmanaged(u8) = .empty;
     errdefer output.deinit(allocator);
-    for (cookies) |cookie| {
+    for (cookies, 0..) |cookie, i| {
         if (output.items.len > 0) try output.appendSlice(allocator, "; ");
         if (cookie.name.len > 0) {
             try output.appendSlice(allocator, cookie.name);
             try output.append(allocator, '=');
         }
+        if (starts) |all| all[i] = output.items.len;
         try output.appendSlice(allocator, cookie.value);
     }
     return output.toOwnedSlice(allocator);

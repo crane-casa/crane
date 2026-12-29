@@ -13,9 +13,19 @@
 //! question as long as it is true (`CookieChannel.Kept`): the browser says when it is no longer,
 //! on the same stream that everything else comes by which a page could know of the change. So a
 //! page never sees older cookies than what has reached it. A write is said and not waited for.
-//! (Firefox's CookieServiceChild and Safari's WebCookieCache keep a copy of the cookies in the
-//! page's process; Chrome's RestrictedCookieManager is asked, and spared most questions by a
-//! version number in memory that both processes see.)
+//!
+//! A read behind a write of the page's own asks, for the page's process does not know what
+//! becomes of a line: it applies none of the rules for cookies, and learns of no cookie that
+//! script may not see. But where the browser has taken a line, and nothing else has changed since,
+//! it takes the same line with another value too. So a line that repeats one of the last in all but
+//! the value (`shapeOf`) changes the copy, at the place that the browser gave with its answer
+//! (`Place`), and nothing is asked. The browser applies its rules to that line as to any other, and
+//! says that the copy is not true if it did anything else with it (`CookieRelay.store`).
+//!
+//! (Firefox's CookieServiceChild and Safari's WebCookieCache keep the cookies in the page's process
+//! and apply the rules there too, so the first of them knows the names of those that script may not
+//! see. Chrome's cookie_jar.cc asks behind each write, and is spared the other questions by a number
+//! in memory that both processes see. Read December 28, 2026.)
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -94,6 +104,67 @@ const Retrieval = struct {
     }
 };
 
+/// What "Parse and Store a Cookie" is given.
+const Line = struct {
+    line: []const u8,
+    request_path: []const u8,
+    host: []const u8,
+    /// It is of a response that a client has made (`CookieRelay.grant`): no other is the page's
+    /// process's to store.
+    http_only_allowed: bool,
+    is_secure: bool,
+    allow_non_host_only_cookie_for_public_suffix: bool,
+    same_site_strict_or_lax_allowed: bool,
+    partition: ?Partition,
+    source: ?http_integration.CookieSource,
+
+    fn of(line: []const u8, request_path: []const u8, given: StoreOptions) Line {
+        return .{
+            .line = line,
+            .request_path = request_path,
+            .host = given.host,
+            .http_only_allowed = given.http_only_allowed,
+            .is_secure = given.is_secure,
+            .allow_non_host_only_cookie_for_public_suffix = given.allow_non_host_only_cookie_for_public_suffix,
+            .same_site_strict_or_lax_allowed = given.same_site_strict_or_lax_allowed,
+            .partition = .of(given.partition),
+            .source = given.source,
+        };
+    }
+
+    /// `is_granted`: `CookieRelay.takeGrant`.
+    fn options(self: *const Line, is_granted: bool) StoreOptions {
+        return .{
+            .host = self.host,
+            .is_secure = self.is_secure,
+            .http_only_allowed = self.http_only_allowed and is_granted,
+            .allow_non_host_only_cookie_for_public_suffix = self.allow_non_host_only_cookie_for_public_suffix,
+            .same_site_strict_or_lax_allowed = self.same_site_strict_or_lax_allowed,
+            .partition = Partition.keyOf(self.partition),
+            .source = self.source,
+        };
+    }
+
+    /// All of it that the browser decides by, but the value; null for a cookie without a name, whose value
+    /// decides too ("Store a Cookie" step 17). A hash: for two lines with one the browser would find that the
+    /// second made another cookie, and say so.
+    fn shapeOf(self: *const Line, parts: http_integration.Parts) ?u64 {
+        if (parts.name.len == 0) return null;
+        var rest = self.*;
+        rest.line = "";
+        var hash: std.hash.Wyhash = .init(0);
+        std.hash.autoHashStrat(&hash, .{ parts.name, parts.attributes, rest }, .Deep);
+        return hash.final();
+    }
+};
+
+/// So many of a page's last lines are remembered at both ends: as many cookies can it set by turns, and ask for
+/// each once.
+const most_lines = 16;
+
+/// Which of the page's lines has made one of the cookies in a text, whose value is `len` bytes from `start`.
+const Place = struct { line: u64, start: u32, len: u32 };
+
 const FromPage = union(enum) {
     /// "Retrieve Cookies", then "Serialize Cookies": `Answer.text`.
     header: Retrieval,
@@ -101,17 +172,12 @@ const FromPage = union(enum) {
     query: Retrieval,
     /// "Parse and Store a Cookie". Not answered: document.cookie has no answer for a script.
     line: struct {
-        line: []const u8,
-        request_path: []const u8,
-        host: []const u8,
-        /// It is of a response that a client has made (`CookieRelay.grant`): no other is the page's
-        /// process's to store.
-        http_only_allowed: bool,
-        is_secure: bool,
-        allow_non_host_only_cookie_for_public_suffix: bool,
-        same_site_strict_or_lax_allowed: bool,
-        partition: ?Partition,
-        source: ?http_integration.CookieSource,
+        said: Line,
+        /// The first line has 1, and each new one the next.
+        number: u64,
+        /// It is no new one: `number` was the same but for the value, and the page has put this value into the
+        /// text with this number, the only one that it has. Null: it has none.
+        copy: ?u64,
     },
     /// The Cookie Store API's "set a cookie": `Answer.set`.
     set: struct {
@@ -143,8 +209,8 @@ const Answer = union(enum) {
     set: Set,
 
     /// `number`: this answer's, one more than the last one's (`FromBrowser.stale`). `until_ms`:
-    /// when the first of its cookies expires.
-    const Text = struct { text: []const u8, number: u64, until_ms: ?i64 };
+    /// when the first of its cookies expires. `places`: which of them are the page's own, as it left them.
+    const Text = struct { text: []const u8, number: u64, until_ms: ?i64, places: []const Place };
 
     const Item = struct { name: []const u8, value: []const u8 };
     const Set = enum { done, no_such_value, no_such_domain, no_such_path, not_secure };
@@ -193,17 +259,51 @@ pub const CookieChannel = struct {
     /// How often this process has said that a cookie is to be set: an answer to what was asked
     /// before is not kept, for whoever set one sees it.
     writes: u64 = 0,
+    /// The number of the last new line, and the last ones, each at its number's place.
+    lines: u64 = 0,
+    said: [most_lines]Said = @splat(.{}),
+
+    const Said = struct { number: u64 = 0, shape: ?u64 = null };
 
     const Kept = struct {
         question: Retrieval,
-        answer: Answer.Text,
-        /// Of the texts of both.
+        /// What the browser said, and what this process has set since by lines that it had said before.
+        text: std.ArrayListUnmanaged(u8),
+        number: u64,
+        /// The end of the first of its cookies that has one. A line that is repeated gives its cookie another end, which
+        /// is no earlier: `Max-Age` counts from now, and `Expires` is the same. So at worst it is asked for too early.
+        /// (With a clock that was set back it is earlier, and the browser says so.)
+        until_ms: ?i64,
+        /// The places in `text` of cookies that the lines of `shapes` have made.
+        places: []Place,
+        shapes: []u64,
+        /// Of all but `text`.
         arena: std.heap.ArenaAllocator,
 
         fn holds(self: *const Kept, question: *const Retrieval) bool {
-            if (!self.question.eql(question)) return false;
-            const until = self.answer.until_ms orelse return true;
+            return self.question.eql(question) and self.isTrue();
+        }
+
+        fn isTrue(self: *const Kept) bool {
+            const until = self.until_ms orelse return true;
             return platform.wallMillis() < until;
+        }
+
+        /// The cookie that a line of `shape` has made has `value` now: the number of that line, or null: none has.
+        fn put(self: *Kept, allocator: Allocator, shape: u64, value: []const u8) Allocator.Error!?u64 {
+            const place = &self.places[std.mem.indexOfScalar(u64, self.shapes, shape) orelse return null];
+            try self.text.replaceRange(allocator, place.start, place.len, value);
+            const len = std.math.lossyCast(u32, value.len);
+            for (self.places) |*other| if (other.start > place.start) {
+                other.start = other.start - place.len + len;
+            };
+            place.len = len;
+            return place.line;
+        }
+
+        fn deinit(self: *Kept, allocator: Allocator) void {
+            self.text.deinit(allocator);
+            self.arena.deinit();
         }
     };
 
@@ -223,8 +323,8 @@ pub const CookieChannel = struct {
 
     /// Locked: the answers up to number `last` go.
     fn dropKept(self: *CookieChannel, last: u64) void {
-        for (&self.kept) |*slot| if (slot.*) |*kept| if (kept.answer.number <= last) {
-            kept.arena.deinit();
+        for (&self.kept) |*slot| if (slot.*) |*kept| if (kept.number <= last) {
+            kept.deinit(self.allocator);
             slot.* = null;
         };
     }
@@ -269,7 +369,7 @@ pub const CookieChannel = struct {
         const writes = writes: {
             std.Io.Threaded.mutexLockUncancelable(&self.lock);
             defer std.Io.Threaded.mutexUnlock(&self.lock);
-            for (&self.kept) |*slot| if (slot.*) |*kept| if (kept.holds(&question)) return allocator.dupe(u8, kept.answer.text);
+            for (&self.kept) |*slot| if (slot.*) |*kept| if (kept.holds(&question)) return allocator.dupe(u8, kept.text.items);
             break :writes self.writes;
         };
         var arena: std.heap.ArenaAllocator = .init(allocator);
@@ -287,22 +387,41 @@ pub const CookieChannel = struct {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         errdefer arena.deinit();
         const own = arena.allocator();
-        var kept: Kept = .{ .question = question.*, .answer = answer, .arena = undefined };
+        var kept: Kept = .{
+            .question = question.*,
+            .text = .empty,
+            .number = answer.number,
+            .until_ms = answer.until_ms,
+            .places = try own.dupe(Place, answer.places),
+            .shapes = try own.alloc(u64, answer.places.len),
+            .arena = undefined,
+        };
         kept.question.host = try own.dupe(u8, question.host);
         kept.question.path = try own.dupe(u8, question.path);
         if (kept.question.partition) |*partition| partition.top_level_site = try own.dupe(u8, partition.top_level_site);
-        kept.answer.text = try own.dupe(u8, answer.text);
+        try kept.text.appendSlice(self.allocator, answer.text);
         kept.arena = arena;
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         // Something changed since it was asked for.
-        if (answer.number <= self.stale_to or writes != self.writes) return kept.arena.deinit();
+        if (answer.number <= self.stale_to or writes != self.writes) return kept.deinit(self.allocator);
+        // (All that the browser has not forgotten has not been forgotten here: no line was said since.)
+        var known: usize = 0;
+        for (answer.places) |place| {
+            const line = self.said[place.line % most_lines];
+            if (line.number != place.line) continue;
+            kept.shapes[known] = line.shape orelse continue;
+            kept.places[known] = place;
+            known += 1;
+        }
+        kept.shapes.len = known;
+        kept.places.len = known;
         // One that is asked for again has expired: its place is free.
         const place = for (&self.kept, 0..) |*slot, i| {
             if (slot.*) |*old| if (old.question.eql(question)) break i;
         } else self.next;
         if (place == self.next) self.next = (self.next + 1) % self.kept.len;
-        if (self.kept[place]) |*old| old.arena.deinit();
+        if (self.kept[place]) |*old| old.deinit(self.allocator);
         self.kept[place] = kept;
     }
 
@@ -324,20 +443,38 @@ pub const CookieChannel = struct {
         return result;
     }
 
-    /// http_integration.parseAndStoreCookie: said, and nobody waits for what becomes of it.
-    pub fn storeLine(self: *CookieChannel, line: []const u8, request_path: []const u8, options: StoreOptions) error{BrowserGone}!void {
-        self.noteWrite();
-        if (!self.channel.tell(.cookies, FromPage, .{ .line = .{
-            .line = line,
-            .request_path = request_path,
-            .host = options.host,
-            .http_only_allowed = options.http_only_allowed,
-            .is_secure = options.is_secure,
-            .allow_non_host_only_cookie_for_public_suffix = options.allow_non_host_only_cookie_for_public_suffix,
-            .same_site_strict_or_lax_allowed = options.same_site_strict_or_lax_allowed,
-            .partition = .of(options.partition),
-            .source = options.source,
-        } })) return error.BrowserGone;
+    /// http_integration.parseAndStoreCookie: said, and nobody waits for what becomes of it. `parts` are the line's.
+    pub fn storeLine(self: *CookieChannel, line: []const u8, parts: http_integration.Parts, request_path: []const u8, options: StoreOptions) error{BrowserGone}!void {
+        const said: Line = .of(line, request_path, options);
+        const shape = said.shapeOf(parts);
+        const noted: Noted = noted: {
+            std.Io.Threaded.mutexLockUncancelable(&self.lock);
+            defer std.Io.Threaded.mutexUnlock(&self.lock);
+            self.writes += 1;
+            if (shape) |known| if (self.repeat(known, parts.value)) |repeated| break :noted repeated;
+            self.dropKept(std.math.maxInt(u64));
+            self.lines += 1;
+            self.said[self.lines % most_lines] = .{ .number = self.lines, .shape = shape };
+            break :noted .{ .number = self.lines, .copy = null };
+        };
+        if (!self.channel.tell(.cookies, FromPage, .{ .line = .{ .said = said, .number = noted.number, .copy = noted.copy } })) return error.BrowserGone;
+    }
+
+    /// `FromPage.line` has what the two are.
+    const Noted = struct { number: u64, copy: ?u64 };
+
+    /// Locked: a line of `shape` is said with `value`. Where one was said before and its cookie is in the last answer, that
+    /// has the value now, and is the only answer that stays. Null: it is a new line.
+    fn repeat(self: *CookieChannel, shape: u64, value: []const u8) ?Noted {
+        var last: ?*Kept = null;
+        for (&self.kept) |*slot| if (slot.*) |*kept| if (last == null or kept.number > last.?.number) {
+            last = kept;
+        };
+        const kept = last orelse return null;
+        if (!kept.isTrue()) return null;
+        const line = (kept.put(self.allocator, shape, value) catch null) orelse return null;
+        self.dropKept(kept.number - 1);
+        return .{ .number = line, .copy = kept.number };
     }
 
     /// algorithms.setCookie.
@@ -419,14 +556,41 @@ pub const CookieRelay = struct {
     hearer: jar_mod.Hearer,
     /// A script of the page's process hears of each change (`FromPage.hear`).
     hears: std.atomic.Value(bool) = .init(false),
-    /// The number of the last `Answer.Text`. The reading thread's.
+    /// The number of the last `Answer.Text`. The reading thread's, as the next three.
     number: u64 = 0,
+    /// Its `until_ms`.
+    until_ms: ?i64 = null,
+    /// Those of the page's last new lines that the jar has taken, and would take again with another value: each at its
+    /// number's place. OWNED.
+    taken: [most_lines]?Taken = @splat(null),
+    /// A line on its way into the jar.
+    storing: ?Storing = null,
+    /// That thread.
+    reader: std.atomic.Value(std.Thread.Id) = .init(0),
+    /// A cookie has changed by something else than a line of the page's, so that the jar might decide otherwise about
+    /// `taken`.
+    forgets: std.atomic.Value(bool) = .init(false),
     /// The same, until a cookie has changed since and the page was told so (`FromBrowser.stale`): a
     /// jar that changes a thousand times is one message for a page that does not ask between.
     /// 0: it was.
     true_yet: std.atomic.Value(u64) = .init(0),
     /// How many cookies of responses the page's process may store yet (`grant`).
     granted: std.atomic.Value(u32) = .init(0),
+
+    const Taken = struct {
+        number: u64,
+        cookie: Cookie,
+        /// The document's (StoreOptions.is_secure).
+        is_secure: bool,
+    };
+
+    const Storing = struct {
+        cookie: *const Cookie,
+        /// The page has put it into its copy.
+        is_copied: bool,
+        /// Another cookie has changed with it.
+        others: bool = false,
+    };
 
     /// Before `channel` runs. It is let go (`destroy`) once that runs no more.
     pub fn create(allocator: Allocator, jar: *CookieJar, channel: *ipc.Channel) Allocator.Error!*CookieRelay {
@@ -439,8 +603,55 @@ pub const CookieRelay = struct {
 
     pub fn destroy(self: *CookieRelay) void {
         self.jar.stopHearing(&self.hearer);
+        self.forget();
         self.channel.release();
         self.allocator.destroy(self);
+    }
+
+    fn forget(self: *CookieRelay) void {
+        for (&self.taken) |*slot| if (slot.*) |*line| {
+            line.cookie.deinit();
+            slot.* = null;
+        };
+    }
+
+    /// A line of the page's.
+    fn store(self: *CookieRelay, said: *const Line, number: u64, copy: ?u64, arena: Allocator) !void {
+        // Whether the page's copy is what the jar has once this is over.
+        var is_true = false;
+        defer if (copy != null and !is_true) self.sayStale();
+        var parsed = (try http_integration.parseCookie(arena, said.line, said.request_path)) orelse return;
+        const cookie = &parsed.cookie;
+        self.storing = .{ .cookie = cookie, .is_copied = copy != null };
+        defer self.storing = null;
+        const result = result: {
+            self.jar.lock();
+            defer self.jar.unlock();
+            break :result try http_integration.storeCookie(arena, self.jar, &parsed, said.options(self.takeGrant(said)));
+        };
+        if (result == .ignored) return;
+        if (copy) |its| {
+            const before = self.taken[number % most_lines] orelse return;
+            is_true = before.number == number and before.cookie.hasSameIdentity(cookie.*) and its == self.true_yet.load(.acquire) and !self.storing.?.others and
+                (cookie.expiry_time orelse std.math.maxInt(i64)) >= (self.until_ms orelse std.math.minInt(i64));
+            return;
+        }
+        // What the jar has decided about the lines before this one holds, but for the same cookie, and but for a document that is not
+        // secure: a Secure cookie keeps it from setting others ("Store a Cookie" step 10).
+        for (&self.taken) |*slot| if (slot.*) |*line| if (line.cookie.hasSameIdentity(cookie.*) or (cookie.secure and !line.is_secure)) {
+            line.cookie.deinit();
+            slot.* = null;
+        };
+        const slot = &self.taken[number % most_lines];
+        if (slot.*) |*old| old.cookie.deinit();
+        slot.* = null;
+        slot.* = .{ .number = number, .cookie = try cookie.clone(self.allocator), .is_secure = said.is_secure };
+    }
+
+    /// No text that the page has is true any more.
+    fn sayStale(self: *CookieRelay) void {
+        const last = self.true_yet.swap(0, .acq_rel);
+        if (last != 0) _ = self.channel.tell(.cookies, FromBrowser, .{ .stale = last });
     }
 
     /// A client answers a request of the page's in its server's place, with `count` `Set-Cookie`
@@ -451,7 +662,8 @@ pub const CookieRelay = struct {
         _ = self.granted.fetchAdd(count, .acq_rel);
     }
 
-    fn takeGrant(self: *CookieRelay) bool {
+    fn takeGrant(self: *CookieRelay, said: *const Line) bool {
+        if (!said.http_only_allowed) return false;
         var left = self.granted.load(.acquire);
         while (left != 0) left = self.granted.cmpxchgWeak(left, left - 1, .acq_rel, .acquire) orelse return true;
         return false;
@@ -463,20 +675,12 @@ pub const CookieRelay = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const question = try ipc.wire.decode(message.bytes, arena, FromPage);
+        self.reader.store(std.Thread.getCurrentId(), .monotonic);
+        if (self.forgets.swap(false, .acq_rel)) self.forget();
         const call = message.call orelse return switch (question) {
             .hear => |hears| self.hears.store(hears, .release),
-            .line => |l| {
-                // (What is refused is refused in silence, as document.cookie's setter has it.)
-                _ = http_integration.parseAndStoreCookie(arena, self.jar, l.line, l.request_path, .{
-                    .host = l.host,
-                    .is_secure = l.is_secure,
-                    .http_only_allowed = l.http_only_allowed and self.takeGrant(),
-                    .allow_non_host_only_cookie_for_public_suffix = l.allow_non_host_only_cookie_for_public_suffix,
-                    .same_site_strict_or_lax_allowed = l.same_site_strict_or_lax_allowed,
-                    .partition = Partition.keyOf(l.partition),
-                    .source = l.source,
-                }) catch |err| log.warn("a page's cookie was not kept: {t}", .{err});
-            },
+            // (What is refused is refused in silence, as document.cookie's setter has it.)
+            .line => |line| self.store(&line.said, line.number, line.copy, arena) catch |err| log.warn("a page's cookie was not kept: {t}", .{err}),
             else => error.Malformed,
         };
         const answer = self.answerTo(question, arena) catch |err| {
@@ -492,6 +696,7 @@ pub const CookieRelay = struct {
                 self.number += 1;
                 // First, so that whatever changes from here on is said (`changed`).
                 self.true_yet.store(self.number, .release);
+                if (self.forgets.swap(false, .acq_rel)) self.forget();
                 var options = retrieval.options();
                 options.memory = arena;
                 const cookies = cookies: {
@@ -503,7 +708,14 @@ pub const CookieRelay = struct {
                 for (cookies.items) |cookie| if (cookie.expiry_time) |at| {
                     until = @min(at, until orelse at);
                 };
-                return .{ .text = .{ .text = try http_integration.serializeCookies(arena, cookies.items), .number = self.number, .until_ms = until } };
+                self.until_ms = until;
+                const starts = try arena.alloc(usize, cookies.items.len);
+                const text = try http_integration.serializeNoting(arena, cookies.items, starts);
+                var places: std.ArrayListUnmanaged(Place) = .empty;
+                for (&self.taken) |*slot| if (slot.*) |*line| for (cookies.items, starts) |cookie, start| if (cookie.hasSameIdentity(line.cookie)) {
+                    try places.append(arena, .{ .line = line.number, .start = std.math.cast(u32, start) orelse continue, .len = std.math.cast(u32, cookie.value.len) orelse continue });
+                };
+                return .{ .text = .{ .text = text, .number = self.number, .until_ms = until, .places = places.items } };
             },
             .query => |q| {
                 // The Cookie Store API's: script sees no HttpOnly cookie, whoever says so.
@@ -539,11 +751,24 @@ pub const CookieRelay = struct {
         }
     }
 
+    /// What the calling thread is putting into the jar for the page (`store`).
+    fn lineOfThisThread(self: *CookieRelay) ?*Storing {
+        if (std.Thread.getCurrentId() != self.reader.load(.monotonic)) return null;
+        return if (self.storing) |*line| line else null;
+    }
+
     /// The jar's word of a change, on the thread that made it.
     fn changed(context: ?*anyopaque, change_type: ChangeType, cookie: *const Cookie) void {
         const self: *CookieRelay = @ptrCast(@alignCast(context.?));
-        const last = self.true_yet.swap(0, .acq_rel);
-        if (last != 0) _ = self.channel.tell(.cookies, FromBrowser, .{ .stale = last });
+        if (self.lineOfThisThread()) |its| {
+            const is_the_line = change_type == .changed and cookie.hasSameIdentity(its.cookie.*);
+            if (!is_the_line) its.others = true;
+            if (!is_the_line or !its.is_copied) self.sayStale();
+        } else {
+            // (In this order: `answerTo` has it the other way round.)
+            _ = self.forgets.swap(true, .acq_rel);
+            self.sayStale();
+        }
         // One that nobody in a page's process may see: no event is told of it. (It may have
         // taken the place of one that script saw, so what was read before is not true.)
         if (cookie.http_only or !self.hears.load(.acquire)) return;
