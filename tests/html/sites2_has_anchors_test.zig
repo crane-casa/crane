@@ -112,6 +112,17 @@ const places = [_]struct { rule: []const u8, page: []const u8, change: []const u
     .{ .rule = "div:has(:is(section .a))", .page = "<div id=x><i class=a></i></div>", .change = "const s = doc.createElement('section'); body.append(s); s.append(body.firstChild)", .of = "x" },
     .{ .rule = ".s div:has(:is(.t .a)) + p", .page = "<section class=s><div><i class=a></i></div><p id=x></p></section>", .change = "body.firstChild.className = 's t'", .of = "x" },
     .{ .rule = "p:has(> :checked) b", .page = "<p><input type=checkbox><u><b id=x></b></u></p>", .change = "doc.querySelector('input').checked = true; doc.querySelector('input').setAttribute('checked', '')", .of = "x" },
+    // In a boundary of a scope: the root, what is in it, and what is in it no more. (The sheet's end closes the scope.)
+    .{ .rule = "@scope (div:has(.a)) { b", .page = "<div><p><i></i></p><u><b id=x></b></u></div>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
+    .{ .rule = "@scope (div:has(.a)) { :scope", .page = "<div id=x><p><i></i></p></div>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
+    .{ .rule = "@scope (div:has(> u)) { b", .page = "<div><p><b id=x></b></p></div>", .change = "body.firstChild.prepend(doc.createElement('u'))", .of = "x" },
+    .{ .rule = "@scope (div:not(:has(u))) { b", .page = "<div><p><b id=x></b></p><u></u></div>", .change = "doc.querySelector('u').remove()", .of = "x" },
+    .{ .rule = "@scope (body) to (p:has(.a)) { b", .page = "<p><i></i><u><b id=x></b></u></p>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
+    .{ .rule = "@scope (body) to (:scope > p:has(u)) { b", .page = "<p><i><b id=x></b></i></p>", .change = "body.firstChild.append(doc.createElement('u'))", .of = "x" },
+    .{ .rule = "@scope (p:has(.a) + div) { b", .page = "<p><i></i></p><div><u><b id=x></b></u></div>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
+    .{ .rule = "@scope (div:has(+ .a)) { b", .page = "<div><u><b id=x></b></u></div><p></p>", .change = "doc.querySelector('p').className = 'a'", .of = "x" },
+    .{ .rule = "@scope (section) { @scope (div:has(.a)) { b", .page = "<section><div><i></i><u><b id=x></b></u></div></section>", .change = "doc.querySelector('i').className = 'a'", .of = "x" },
+    .{ .rule = "@scope (div) to (:scope:has(u)) { b", .page = "<div><p><b id=x></b></p></div>", .change = "body.firstChild.append(doc.createElement('u'))", .of = "x" },
     .{ .rule = "p:has(> :lang(de)) b", .page = "<section><p><i></i><b id=x></b></p></section>", .change = "body.firstChild.lang = 'de'", .of = "x" },
 };
 
@@ -217,7 +228,10 @@ const random_page =
     \\const nth = () => one(['', named()]) + `:nth-${one(['', 'last-'])}child(${one(['1', '2', 'odd', 'even'])} of ${one([named(), `:not(${named()})`, has(), `:not(${has()})`])})`;
     \\const compound = () => next(3) ? simple() : (next(2) ? simple() : '') + has();
     \\const selector = (shadow) => { let s; if (!shadow && !next(4)) return nth() + one([' ', ' > ', ' + ', ' ~ ']) + named() + one(['', ' ', ' > ']).replace(/.+/, (c) => c + named()); if (!shadow && next(2)) return simple() + has() + one([' ', ' ', ' > ', ' + ', ' ~ ']) + simple(); do { s = compound(); for (let k = next(3); k > 0; k--) s += one([' ', ' ', ' > ', ' + ', ' ~ ']) + compound(); } while (!s.includes(':has')); if (shadow) { const at = next(6); if (at === 0) return `:host(${has()})`; if (at === 1) return `:host(${has()}) ${simple()}`; if (at === 2) return `::slotted(${has()})`; if (at === 3) return `:host:has(${one(args)}) ${simple()}`; if (at === 4) return `:host:has(${one(args)})`; } return s + one(['', '', '', '', '::before', '::after']); };
-    \\const value = () => next(9), rule = (shadow) => { const s = selector(shadow); return s + (s.endsWith('::before') || s.endsWith('::after') ? ` { content: '${value()}' }` : one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { margin-left: ${value()}px }`])); };
+    \\// Some pages have rules in scopes that begin and end by a :has(). (Any other name in a boundary is the whole document's.)
+    \\const scoped = !next(3), bound = () => { const h = `:has(${one(args)})`; return one(['', '', 'p', 'b', 'div']) + one([h, h, `:not(${h})`]) + one(['', '', '', ' > *', ' + *', ' ~ *', ' b']); };
+    \\const inScope = () => `@scope (${bound()})${next(2) ? '' : ` to (${bound()})`} { ${one([':scope', simple(), simple(), '> ' + simple(), simple() + '::before'])} { ${one(['color: rgb(1, 1, 1)', 'margin-left: 11px', "content: 's'"])} } }`;
+    \\const value = () => next(9), rule = (shadow) => { if (scoped && !shadow && next(2)) return inScope(); const s = selector(shadow); return s + (s.endsWith('::before') || s.endsWith('::after') ? ` { content: '${value()}' }` : one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { margin-left: ${value()}px }`])); };
     \\const text = (shadow) => Array.from({ length: few ? 1 : 1 + next(3) }, () => rule(shadow)).join(' ');
     \\const name = (e) => { e.className = next(4) ? one(classes) + (next(3) ? '' : ' ' + one(classes)) : ''; };
     \\const tree = (d) => { if (!next(12)) { const i = doc.createElement('input'); i.type = 'checkbox'; if (next(2)) i.setAttribute('checked', ''); return i; } const e = doc.createElement(one(tags)); if (next(2)) name(e); if (!next(5)) e.dataset.q = 1 + next(2); if (!next(3)) e.append('x'); for (let k = d ? next(6) : 0; k > 0; k--) e.append(tree(d - 1)); return e; };
