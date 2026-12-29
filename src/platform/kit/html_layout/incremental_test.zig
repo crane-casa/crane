@@ -470,6 +470,76 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try testing.expectEqual(layouts, f.doc().tree.layouts);
 }
 
+test "a new inset lays nothing out where the box is not positioned, and nothing in one that is and has the room it had (GitHub #2282)" {
+    for ([_]platform.LayoutStyle.Position{ .static, .relative, .absolute, .fixed, .sticky }) |position| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = sized(test_tree.block(), 300, null);
+        style.position = position;
+        const box = try f.tree.element(body, "div", style);
+        for (0..30) |_| _ = try f.tree.text(try f.tree.element(box, "p", test_tree.block()), "XXXX XXXX");
+        try f.start();
+        const full = f.layout.full_passes;
+        for ([_][4]LayoutLength{
+            .{ .fixed(7), .{ .kind = .auto }, .{ .kind = .auto }, .{ .kind = .auto } },
+            .{ .fixed(9), .{ .kind = .auto }, .{ .kind = .auto }, .fixed(5) },
+            .{ .{ .kind = .auto }, .fixed(3), .fixed(4), .{ .kind = .auto } },
+            .{ .percentage(10), .{ .kind = .auto }, .{ .kind = .auto }, .percentage(10) },
+        }) |inset| {
+            const layouts = f.doc().tree.layouts;
+            f.tree.at(box).style.inset = inset;
+            f.restyled(box);
+            _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+            const more = f.doc().tree.layouts - layouts;
+            errdefer std.debug.print("{t}: {d} boxes laid out\n", .{ position, more });
+            // (The box itself, and what it is in.)
+            try testing.expect(more <= if (position == .static) @as(u64, 0) else 3);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
+test "what a new inset moves is where the whole layout has it, whatever the box is and holds (GitHub #2282)" {
+    const auto: LayoutLength = .{ .kind = .auto };
+    for ([_]platform.LayoutStyle.Position{ .static, .relative, .absolute, .sticky }) |position| for (0..6) |way| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, 90);
+        if (way == 1) around.display = .{ .inner = .flex, .outer = .block };
+        if (way == 2) around.position = .relative;
+        const holder = try f.tree.element(body, "div", around);
+        _ = try f.tree.text(holder, "XX ");
+        var style = if (way == 3) test_tree.inlineBox() else if (way == 4) test_tree.inlineBlock() else test_tree.block();
+        style.position = position;
+        const box = try f.tree.element(holder, "div", style);
+        _ = try f.tree.text(box, "XXXXX XXXXX XXXXX XXXXX XXXXX");
+        const inner = try f.tree.element(box, "div", sized(test_tree.block(), null, 12));
+        _ = try f.tree.text(inner, "XX");
+        // One in it that stands by a box further out, from where it would be in the flow.
+        var apart = test_tree.block();
+        apart.position = .absolute;
+        _ = try f.tree.text(try f.tree.element(if (way == 5) inner else box, "div", apart), "X");
+        _ = try f.tree.text(holder, " XX");
+        try f.start();
+        for ([_][4]LayoutLength{
+            .{ .fixed(7), auto, auto, auto },
+            .{ .fixed(7), .fixed(20), auto, .fixed(30) },
+            .{ auto, .fixed(20), .fixed(3), auto },
+            .{ .percentage(10), auto, auto, .percentage(50) },
+            .{ .fixed(-4), .fixed(0), .fixed(8), .fixed(0) },
+            .{ auto, auto, auto, auto },
+        }) |inset| {
+            errdefer std.debug.print("{t}, way {d}\n", .{ position, way });
+            f.tree.at(box).style.inset = inset;
+            f.restyled(box);
+            try f.expectWhole();
+        }
+    };
+}
+
 test "a layout has the number of the one before it where no box is another one, so that nobody asks for the boxes again because of a colour (GitHub #1396)" {
     var f = try Fixture.init();
     defer f.deinit();
