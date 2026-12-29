@@ -138,6 +138,7 @@ fn said(text: []const u8) broadcast_channels.Message {
 }
 
 test "a message goes to every other channel of its name and storage key, in whichever process, in the order posted" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -166,6 +167,7 @@ test "a message goes to every other channel of its name and storage key, in whic
 }
 
 test "a process hears nothing for a name that it has closed, or that it never had" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -191,6 +193,7 @@ test "a process hears nothing for a name that it has closed, or that it never ha
 }
 
 test "a Blob's data goes with a message; what one process alone can read is an error in the other" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();

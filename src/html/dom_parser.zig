@@ -465,6 +465,7 @@ pub fn parseFragmentForInsertion(
     target: *runtime.Instance,
     into: Into,
 ) ParseError!?*runtime.Instance {
+    dom.refcount_teardown.makeRoomFor(ctx, html.len);
     const by_list = try listForInsertion(ctx, html, target, into);
     switch (by_list) {
         .made => |made| return made,
@@ -492,6 +493,7 @@ pub fn parseFragmentIn(
     target: ?*runtime.Instance,
     scripting_mode: ScriptingMode,
 ) ParseError!*runtime.Instance {
+    dom.refcount_teardown.makeRoomFor(ctx, html.len);
     // HTML §8.5 "the fragment parsing algorithm steps" step 2: "If
     // context's node document is an XML document, then set algorithm to the
     // XML fragment parsing algorithm."

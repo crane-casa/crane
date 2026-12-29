@@ -141,7 +141,7 @@ pub const WebSocketTransport = struct {
 
     /// In a page's process: the browser's, which has its connections. BORROWED: the
     /// network context's.
-    channel: ?*fetch.network.NetworkChannel = null,
+    channel: @FieldType(fetch.network.NetworkContext, "channel") = null,
 
     const Self = @This();
 
@@ -149,7 +149,7 @@ pub const WebSocketTransport = struct {
     /// one, which has the same operations (fetch/network/sockets.zig).
     const Line = union(enum) {
         own: *platform.WebSocket,
-        far: *fetch.network.FarSocket,
+        far: fetch.network.Only(*fetch.network.FarSocket),
 
         fn pollHandshake(self: Line) platform.HttpError!?platform.WebSocketHandshake {
             return switch (self) {

@@ -3309,10 +3309,16 @@ fn abortActiveDocumentTask(context: ?*anyopaque) void {
 /// document's reload by an initiator of its own origin; an initiator of the
 /// parent's origin. The content is the container's srcdoc attribute value
 /// then, "" with none (its srcdoc_value).
+///
+/// A traversal to an entry that had its markup, and whose history was told
+/// without it (joint_history.Entry.markup_left_out), loads it too.
 fn aboutSrcdocResource(record: *Navigation) !?[]u8 {
     const element_ptr = record.integration.iframe_element orelse return null;
     const element: *runtime.Instance = @ptrCast(@alignCast(element_ptr));
     const allowed = allowed: {
+        if (record.traversal_entry != 0) if (record.integration.browsing_context) |bc| if (bc.jointHistory() catch null) |history| {
+            if (history.entryById(record.traversal_entry)) |entry| if (entry.markup_left_out) break :allowed true;
+        };
         // The initiator: navigate step 4's initiator origin snapshot - its
         // serialization (`request_origin`, which every fetched navigation
         // has) with its record when the navigation kept one.
@@ -9672,7 +9678,7 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const container_record = (dom_module.document_origin.shareable(owner_doc) catch null) orelse return false;
     const parent_origin_str = container_record.serialized orelse "null";
     integration.container_origin = dom_module.navigables.parseOriginFromString(parent_origin_str);
-    integration.container_origin.identity = container_record.opaqueNonce(parent_window.ctx.browserScope()) catch null;
+    integration.container_origin.identity = container_record.opaqueNonce(parent_window.ctx.browserScope());
 
     // The browsing context, a child of the container document's.
     const existing_bc = integration.ensureBrowsingContext(@ptrCast(parent_bc)) orelse return false;
@@ -11324,6 +11330,9 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
+        const asked_already = bc.asks_to_close;
+        bc.asks_to_close = true;
+        defer bc.asks_to_close = asked_already;
         // At most one unload prompt per check: each document is told
         // whether one was shown (the steps to fire beforeunload's
         // unloadPromptShown).
@@ -11532,7 +11541,7 @@ fn createAuxiliaryNavigable(
         allocator.destroy(integration);
         return null;
     };
-    integration.container_origin.identity = creator_record.opaqueNonce(opener_realm.browserScope()) catch null;
+    integration.container_origin.identity = creator_record.opaqueNonce(opener_realm.browserScope());
     const opener_origin = integration.creator_origin.?;
     const browsing_context = html_core.BrowsingContext.initAuxiliary(allocator, opener_bc, is_popup) catch {
         integration.deinit();

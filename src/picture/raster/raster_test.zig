@@ -239,18 +239,60 @@ test "no memory at any moment: nothing is left of what was drawn" {
     }
 }
 
+/// Whether what is seen of `list` goes by how large the picture is, `wide` by `high`. A pattern is a picture of one of its tiles, put down again and again, where the plane that they are on goes out of sight and
+/// where there are thousands to see. And a filter may bring in what is beyond the picture, where nothing is behind anything.
+fn goesBySize(list: *const dl.List, wide: usize, high: usize) bool {
+    const t = &list.tables;
+    var has_filter = false;
+    var has_backdrop = false;
+    for (t.layer) |*layer| {
+        has_filter = has_filter or layer.filters.len != 0;
+        has_backdrop = has_backdrop or layer.backdrop_filters.len != 0;
+    }
+    if (has_filter and has_backdrop) return true;
+    if (t.patterns.len == 0) return false;
+    // How much more of a pattern's plane there is in the picture for the transforms around it, at the most.
+    var more: f64 = 1;
+    var around: [64]f64 = undefined;
+    var depth: usize = 0;
+    var own: f64 = 1;
+    for (t.commands) |command| switch (list.item(command)) {
+        .projection => return true,
+        .pop => if (depth != 0) {
+            depth -= 1;
+            own = around[depth];
+        },
+        else => |item| if (command.op.holds()) {
+            around[depth] = own;
+            depth += 1;
+            if (item == .transform) {
+                const m = item.transform;
+                own *= @max(1, @max(@abs(m.a) + @abs(m.b), @abs(m.c) + @abs(m.d)) / @abs(@as(f64, m.a) * m.d - @as(f64, m.b) * m.c));
+                more = @max(more, own);
+            }
+        },
+    };
+    const w: f64 = @floatFromInt(wide);
+    const h: f64 = @floatFromInt(high);
+    for (t.patterns) |*pattern| {
+        const m = &pattern.matrix;
+        const by = more / @abs(@as(f64, m.a) * m.d - @as(f64, m.b) * m.c);
+        const columns = if (pattern.step.x > 0) @max(1, (@abs(m.d) * w + @abs(m.c) * h) * by / pattern.step.x) else 1;
+        const rows = if (pattern.step.y > 0) @max(1, (@abs(m.b) * w + @abs(m.a) * h) * by / pattern.step.y) else 1;
+        if (!(columns * rows < 4096)) return true;
+    }
+    return false;
+}
+
 /// The first number of a pixel, its place and both of them, that is another one where `list` is `left`, `top` further in a picture `wide` across.
 fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
     const allocator = testing.allocator;
-    // (Tiles that go on to where nobody sees one of them are a picture of one of them, put down again and again: and whether they do depends on how much there is to see.)
-    var is_far = false;
-    if (list.tables.patterns.len != 0) for (list.tables.commands) |command| {
-        is_far = is_far or command.op == .projection;
-    };
     const size = random_lists.size;
+    const high = top + size + 9;
+    const goes_by_size = goesBySize(list, wide, high);
     const one = try raster.draw(allocator, list, .{ .width = size, .height = size });
     defer allocator.free(one);
-    const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = top + size + 9 });
+    const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = high });
     defer allocator.free(other);
     for (0..size) |y| for (0..size) |x| {
         const pixels: [2]*const [4]u8 = .{ one[(y * size + x) * 4 ..][0..4], other[((y + top) * wide + left + x) * 4 ..][0..4] };
@@ -258,7 +300,7 @@ fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
             // (As it is seen: a colour that is hardly there has large numbers for small ones, and the one that is next to none is 255 or nothing.)
             var seen: [2]u32 = undefined;
             for (&seen, pixels) |*to, pixel| to.* = if (part == 3) pixel[3] else (@as(u32, pixel[part]) * pixel[3] + 127) / 255;
-            const may: u32 = if (is_far) 96 else 4;
+            const may: u32 = if (goes_by_size) 96 else 4;
             if (@max(seen[0], seen[1]) - @min(seen[0], seen[1]) > may) return .{ x, y, seen[0], seen[1] };
         }
     };
@@ -306,6 +348,69 @@ test "a list has the same pixels wherever in the picture it is" {
         try dl.write(&list, &text.writer);
         std.debug.print("{s}\n", .{text.written()});
         return error.TestUnexpectedResult;
+    }
+}
+
+test "what is drawn has the same pixels elsewhere: a turned picture by its nearest ones, a gradient that ends in the middle of pixels, and edges that meet beside the picture or cross in a sliver of a row" {
+    var moves: [60][2]u32 = undefined;
+    for (&moves, 0..) |*move, i| move.* = .{ @intCast(i * 7 % 61), @intCast(i * 13 % 59) };
+    var board: [32 * 32][4]u8 = undefined;
+    for (&board, 0..) |*pixel, i| pixel.* = .{ if ((i / 32 + i) & 1 == 0) 255 else 0, 0, 0, 255 };
+    for (std.enums.values(enum { picture, gradient, plane, line, shape })) |which| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        const black: dl.Paint = .of(.black);
+        switch (which) {
+            // The middle of many a pixel is right between two of the picture's.
+            .picture => {
+                const picture = try b.picture(.{ .width = 32, .height = 32, .pixels = std.mem.sliceAsBytes(&board), .is_opaque = true });
+                try b.add(.transform, .{ .a = 1, .b = -0.75, .c = -0.5, .d = 1, .e = 6, .f = 5.25 });
+                try b.add(.image, .{ .image = picture, .source = .of(0, 0, 32, 32), .target = .of(4, 1, 32, 32), .sampling = .nearest, .edges = .exact });
+                try b.pop();
+            },
+            .gradient => {
+                const stops = [_]dl.Stop{ .{ .offset = 0, .color = .hex(0x00FF00) }, .{ .offset = 1, .color = .black } };
+                const paint = try b.gradient(.{ .kind = .linear, .spread = .none, .from = .{ .x = 18.0137, .y = 0.75 }, .to = .{ .x = 12.5, .y = 13.5 } }, &stops, 1);
+                try b.add(.fill_rect, .{ .rect = .of(-9, 0, 33, 24), .paint = paint });
+            },
+            // Nearly level at the top, and its left side is outside.
+            .plane => {
+                try b.add(.projection, .{ .m = .{ 0.9958044, -0.012698608, 0.20273016, -0.004195571, 0.9873014, 0.20273016, -0.00034963092, -0.0010582174, 1.0168942 } });
+                try b.add(.transform, .{ .e = -1.6666666, .f = 0.016980967 });
+                try b.add(.fill_rect, .{ .rect = .of(-3.6407554, 19.5, 10.390173, 15.75), .paint = black, .edges = .exact });
+                try b.pop();
+                try b.pop();
+            },
+            .line, .shape => {
+                try b.beginPath();
+                if (which == .line) {
+                    try b.moveTo(23, 19.61187);
+                    try b.lineTo(9, 28.63858);
+                    try b.lineTo(26, -1.5);
+                    try b.quadTo(.{ .x = 19.782255, .y = 5.625066 }, .{ .x = 10.674725, .y = 8.170611 });
+                    try b.lineTo(-4, 3);
+                    try b.cubicTo(.{ .x = 9.418286, .y = 1.8658556 }, .{ .x = 19.418287, .y = 7.172831 }, .{ .x = 26, .y = 18.920927 });
+                } else {
+                    try b.moveTo(26.151974, 15.065998);
+                    try b.lineTo(0.5, -4.883736);
+                    try b.lineTo(-1.7219691, 15);
+                    try b.moveTo(0.3071189, 22.083593);
+                    try b.cubicTo(.{ .x = 8.643007, .y = -2 }, .{ .x = 4.2207556, .y = 1.5 }, .{ .x = -1.5080733, .y = 26.5 });
+                    try b.cubicTo(.{ .x = -2, .y = 6 }, .{ .x = 18.105503, .y = 15.5 }, .{ .x = -4.3976145, .y = 16.25 });
+                    try b.cubicTo(.{ .x = 21, .y = 28 }, .{ .x = 15.25, .y = 24.720507 }, .{ .x = 0.835763, .y = -2.5 });
+                    try b.lineTo(-3.3475683, 4.75);
+                    try b.lineTo(5.2194357, 18.25);
+                }
+                const path = try b.endPath();
+                if (which == .line) try b.add(.stroke_path, .{ .path = path, .paint = black, .width = 1, .join = .bevel }) else try b.add(.fill_path, .{ .path = path, .paint = black, .rule = .evenodd });
+            },
+        }
+        var owned = try b.finish(.{ .x = random_lists.size, .y = random_lists.size });
+        defer owned.deinit();
+        for (moves) |move| {
+            errdefer std.debug.print("{t}, moved by {any}\n", .{ which, move });
+            try testing.expectEqual(null, try movedFault(&owned.list, move[0], move[1], move[0] + random_lists.size + 9));
+        }
     }
 }
 

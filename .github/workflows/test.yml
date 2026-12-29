@@ -78,8 +78,9 @@ jobs:
           # pruned cache is trusted with files missing).
           size_gb=$(du -s --block-size=1G "$HOME/crane-ci-cache" 2>/dev/null | cut -f1 || echo 0)
           if [ "${size_gb:-0}" -gt 60 ]; then echo "CI cache ${size_gb} GB: deleted"; rm -rf "$HOME/crane-ci-cache"; fi
-          # build.zig's sub-builds (check-configure-cache, check-cdp-off) take
-          # no -Dv8-dir: the default path names the same archives.
+          # build.zig's sub-builds (check-configure-cache, check-cdp-off,
+          # check-one-process) take no -Dv8-dir: the default path names the
+          # same archives.
           mkdir -p jsengines/v8
           ln -sfn "$HOME/crane-release-assets/v8/16.0.141.32-1/linux-x86_64-static" jsengines/v8/16.0.141.32-1
 
@@ -104,6 +105,10 @@ jobs:
       - name: zig build check-cdp-off
         shell: bash
         run: zig build check-cdp-off -j2 --cache-dir "$CRANE_CI_CACHE"
+
+      - name: zig build check-one-process (every page in one process, as on iOS and inside another program)
+        shell: bash
+        run: zig build check-one-process -j2 --cache-dir "$CRANE_CI_CACHE"
 
       - name: zig build check-inlined-calls (a Debug program copies no small function into every caller)
         shell: bash

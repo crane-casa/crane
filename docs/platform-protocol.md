@@ -320,7 +320,8 @@ system state (defaults allowed), console output.
 | `deflate_decoding` | native (the zlib build.zig.zon pins, linked by the bundled libcurl); unsupported with -Dsystem-curl | same | same | Fetch's gzip and deflate content codings decode with Zig's std.compress.flate (slower: 1.317x the instructions on a 1 MB body) |
 | `thread_qos` | native | unsupported | as its host OS | default priority |
 | `resident_memory` | native | native | native | diagnostics report nothing |
-| `page_processes` | native on macOS, unsupported on iOS (6.13) | native | native | every page runs in the browser's one process: `--process-per-tab` is refused, and nobody sees another difference |
+| `page_processes` | native on macOS, unsupported on iOS (6.13) | native | native | every page runs in the browser's one process: `--process-per-tab` is refused, and nobody sees another difference. `-Dplatform-without=page_processes` builds Crane so on any platform (GitHub #2149) |
+| `page_process_copies` | unsupported | native with glibc, but where threads are checked | as linux, on Linux | a page's process is the program started once more, and holds what it makes at its start for itself. Taken out with `page_processes` |
 | `address_space` | native (kit/posix: VM tags, MADV_FREE_REUSABLE / REUSE) | native (kit/posix: VMA names, MADV_NOHUGEPAGE on the node cage) | native (the host OS's) | no Browser heap: `Browser.init` fails with NotSupported (6.11); no page sees the difference |
 | `layout` | unsupported (headless) | unsupported | unsupported (headless) | CSSOM View with no layout box: zero boxes, no hit (6.9) |
 | `os_permissions` | native: the OS permission system, per app (section 8) | unsupported (no OS permission system: Crane's store and the platform's policy) | emulated (Crane's store; scripted policy, section 9) | a request in the prompt state is denied |
@@ -1180,7 +1181,7 @@ made from the remote end's own threads; waits take a `DevtoolsWake` so shutdown 
 
 kit/posix implements the group for macOS and Linux; iOS and `-Dcdp=false` alias kit/headless (`NotSupported`).
 
-### 6.13 Processes for pages [page_processes]
+### 6.13 Processes for pages [page_processes, page_process_copies]
 
 A page in a process of its own (GitHub #691, [the design](research/a-process-for-each-page.md)): started, spoken to over one
 stream of bytes in both directions, and ended. What stands in the stream is `src/ipc`'s, never the platform's. The
@@ -1189,15 +1190,20 @@ Blocking calls, from threads that a channel has of its own.
 
 | Operation | Signature | Notes |
 |---|---|---|
-| `startPageProcess` | `(options: *const PageProcessOptions) Error!PageProcess` | `program` (empty: this very program) with `arguments` behind its name. Nothing of this process is open in it but its end of the channel and stderr. The process and the channel are owned apart. |
-| `inheritedPageChannel` | `() Error!PageChannel` | In the started process, once, before any thread: its end. The terminal's signals are the browser's from then on. |
+| `startPageProcess` | `(options: *const PageProcessOptions) Error!PageProcess` | `program` (empty: this very program) with `arguments` behind its name, on the end of `channel` or of a new pair. Nothing of this process is open in it but its end of the channel and stderr. The process and the channel are owned apart. With `is_copied` it gives copies and has no page. |
+| `pageProcessRoom` | `() PageProcessRoom` | The memory that there is for them, how many there can be, and how many threads all of them can have together where the system counts those: the machine's and the user's limits, a container's where it allows less. |
+| `inheritedPageChannel` | `() Error!InheritedPageChannel` | In the started process, once, before any thread: its end, and where it is asked for copies. The terminal's signals are the browser's from then on. |
+| `copyPageProcess` | `(copier, channel) Error!i64` | The browser asks for a process as that one is by now, on an end of a channel of its own: its id, for `waitPageProcess`. After an error `copier` gives none any more. |
+| `waitForPageCopy` / `copyThisProcess` | `(copier) Error!PageChannel`, `(copier, channel, threads: u32) Error!bool` | In the process that is copied: wait to be asked, and be there twice: true in the copy, which has one thread. `error.Busy` where there are more threads than the caller knows of: one of them might hold a lock. |
 | `waitPageProcess` / `killPageProcess` | `(id: i64) PageProcessEnd`, `(id: i64) void` | How it ended (exited, signaled, a number), once for each started process; SIGKILL. |
 | `newPageChannelPair` | `() Error![2]PageChannel` | Both ends in this process: for a test's two halves. |
 | `pageChannelRead` | `(channel, buffer: []u8) Error!usize` | What has arrived; 0: the other end has gone. |
 | `pageChannelWrite` | `(channel, head: Bytes, body: Bytes, waits: bool) Error!usize` | All of it, or without `waits` what there is room for now: the browser never waits for a page. |
 | `pageChannelShutdown` / `pageChannelClose` | `(channel) void` | Ends another thread's read or write; lets go of the end. |
 
-kit/posix implements the group for macOS and Linux (posix_spawn, a stream socket pair, descriptor 3); iOS, whose
+kit/posix implements the group for macOS and Linux (posix_spawn, a stream socket pair, descriptor 3). A copy is
+Linux's (`clone` with `CLONE_PARENT`, so that the browser waits for it as for a process that it started; asked for over a
+socket at descriptor 4): macOS lets no process that is a copy use Apple's libraries. iOS, whose
 browsers may start a web content process through BrowserEngineKit alone, aliases kit/headless (`NotSupported`), and
 its pages run in the one process.
 
@@ -1407,7 +1413,9 @@ declared), and it reads what it needs of the machine at make time, through tools
 (`resolve`). It answers `forwarded` (what a cross-target sub-build takes from this build),
 `prepareC` (what C for the target needs beyond what Zig finds: an SDK's paths), `linkArtifact` (what
 crane's library and executable link: darwin's system frameworks on macOS), `afterTestBuild`
-(darwin's dSYM bundle beside a test executable, for a race report's lines), `layOut` (linux's: the
+(darwin's dSYM bundle beside a test executable, for a race report's lines), `finished` (darwin's: the
+release crane's constants with their pointers in chains, which the system writes as it first reads a page, for a Mac
+with an Apple processor: `tools/pointer_chains.zig`, GitHub #1219), `layOut` (linux's: the
 code of a shipped or measured program at addresses that agree with its place in the file modulo 2 MB,
 so that the kernel can map it in large pages; GitHub #790), `needsStandIns` / `addStandIns` (linux's
 stand-ins for the system libraries of a cross target with no sysroot here, in a compile that links

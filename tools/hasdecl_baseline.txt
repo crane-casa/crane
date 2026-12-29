@@ -13,7 +13,7 @@ src/runtime/engine_protocol.zig 2
 src/runtime/engines/v8/binding_plumbing.zig 1
 src/runtime/engines/v8/conversions.zig 3
 src/runtime/engines/v8/interface.zig 10
-src/runtime/engines/v8/interface_bindings.zig 34
+src/runtime/engines/v8/interface_bindings.zig 32
 src/runtime/engines/v8/serializable_objects.zig 2
 src/runtime/field_merger.zig 4
 src/runtime/instance.zig 1

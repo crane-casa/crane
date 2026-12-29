@@ -507,7 +507,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // Kept after the realm ends (runtime.ContextData.world).
     realm.world = world;
 
-    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
+    if (!restored) interface_bindings.installFreshWindowConstructs(isolate, context);
     interface_bindings.installNamespaces(isolate, context);
     shared_array_buffer_exposure.apply(isolate, context, facts.cross_origin_isolated);
 
@@ -711,7 +711,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     // The realm: its cache lets go of its wrappers (a node wrapper's
     // reference with it), its Window's entry is taken out and the Window
     // left to its main realm (ContextEntry.world), and the entry retired.
-    context_manager.removeContextByKey(w.key);
+    context_manager.removeContextByKey(w.key, .freed);
 
     if (isLive(context)) {
         if (isolate) |iso| ffi.v8_Isolate_ContextDisposedNotification(iso, context, true);

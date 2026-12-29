@@ -11,7 +11,9 @@
 //! by them as well. Firefox gives the arrays, and a RangeError for the others.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const ends = @import("bst598_page_ends.zig");
 
@@ -25,6 +27,9 @@ const Way = struct {
     /// Null: that of the signal by which V8 ends a process, which is not the same on each system.
     code: ?i64 = null,
 };
+
+/// A loop that hears of no end.
+const small_arrays = "const keep = []; for (;;) keep.push(new Array(100).fill(0))";
 
 fn endsAlone(way: Way) !void {
     if (!ends.supported) return error.SkipZigTest;
@@ -65,6 +70,12 @@ fn endsAlone(way: Way) !void {
     for ([_]i64{ asked, later }) |id| try testing.expectEqualStrings("Target crashed", cdp.stringAt(page.rec.at(try page.rec.awaitResponse(id)), "error.message").?);
     try testing.expect(process != try two.processOf(page.target));
     try two.othersGoOn(&.{});
+
+    // Nor has the machine: whatever it did, it never had the 4 GB that V8 takes where nobody ends it. (The most that any process had which this one has
+    // waited for: the expression below has more than 2. The thread checker has several times as much beside it.)
+    if (builtin.sanitize_thread) return;
+    const most: u64 = @intCast(std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss);
+    try testing.expectEqual(0, (if (builtin.os.tag.isDarwin()) most else most * 1024) >> 32);
 }
 
 test "a page that the system ends, ends alone" {
@@ -85,8 +96,8 @@ test "a page whose heap is full, ends alone" {
 }
 
 test "a page whose heap is full before its script hears of it, ends alone" {
-    // V8 takes the check for interrupts out of this loop, and ends the process itself (GitHub #1612).
-    try endsAlone(.{ .how = .{ .script = "const keep = []; for (;;) keep.push(new Array(100).fill(0))" } });
+    // V8 takes the check for interrupts out of this loop: its script would go on until V8 has 4 GB, and ends the process itself (GitHub #1612).
+    try endsAlone(.{ .how = .{ .script = small_arrays }, .code = 5 });
 }
 
 test "a page with an array that V8 has no room for, ends alone" {
@@ -130,7 +141,11 @@ test "a process that went before its page began is no crash: another one takes i
     var third = try two.connect();
     defer third.close();
     try third.open("/plain");
-    const ready = two.server.ready.?.process;
+    const waiting: give_up.Deadline = .default();
+    const ready = while (true) {
+        if (try two.find(.ready)) |process| break process;
+        if (!waiting.on("a process that waits ready")) return error.NoneReady;
+    };
     @import("platform").killPageProcess(ready);
     var fourth = try two.connect();
     defer fourth.close();
@@ -165,7 +180,14 @@ fn workerThat(comptime script: []const u8) []const u8 {
 }
 
 test "a page whose worker ends its process, ends alone" {
-    // A dedicated worker is in its page's process in all three browsers. (Small arrays without end are the other way that a worker has, and the
-    // same end: its script does not hear that it is over (GitHub #1612), and V8 ends the process when the heap has 4 GB: too much for a test.)
+    // A dedicated worker is in its page's process in all three browsers.
     try endsAlone(.{ .how = .{ .script = comptime workerThat("const list = new Array(3e7).fill(1); list[list.length + 5000] = 1") } });
+}
+
+test "a page whose worker does not hear that it is over, ends alone" {
+    // A worker whose heap is full is ended by itself. One that goes on has the room for one more piece, 1 GB, and no more. (V8
+    // takes the check out of the loop as it optimizes that, which a busy machine may do too late: the worker hears of its end then
+    // and goes alone, its lock is free, and the page makes another.)
+    try endsAlone(.{ .how = .{ .script = "(function again() { " ++ comptime workerThat("navigator.locks.request('its own', () => { postMessage('has it'); " ++ small_arrays ++ " })") ++
+        "; w.onmessage = () => navigator.locks.request('its own', again) })()" } });
 }

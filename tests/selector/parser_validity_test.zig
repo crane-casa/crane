@@ -65,8 +65,8 @@ test "pseudo-elements: legacy one-colon forms, known names, -webkit- quirk, posi
 }
 
 test "pseudo-classes: names are ASCII case-insensitive; unknown ones are invalid" {
-    try expectAll(true, &.{ ":FIRST-CHILD", ":Not(a)", ":Is(a)", ":LINK", ":-webkit-autofill", ":autofill", ":dir(ltr)", ":dir(foo)", ":lang(en)", ":lang(en, \"fr\")", ":lang(\\*-CH)", ":state(--x)", ":heading(1, +2)" });
-    try expectAll(false, &.{ "div:example", ":example", "div:linkexample", ":dir()", ":dir(ltr rtl)", ":lang()", ":lang(en,)", ":lang(5)", ":state(1)", ":nth-child", ":not", "a:hover:" });
+    try expectAll(true, &.{ ":FIRST-CHILD", ":Not(a)", ":Is(a)", ":LINK", ":-webkit-autofill", ":autofill", ":-webkit-full-screen", ":-WEBKIT-FULL-SCREEN, :fullscreen", ":dir(ltr)", ":dir(foo)", ":lang(en)", ":lang(en, \"fr\")", ":lang(\\*-CH)", ":state(--x)", ":heading(1, +2)" });
+    try expectAll(false, &.{ "div:example", ":example", "div:linkexample", ":dir()", ":dir(ltr rtl)", ":lang()", ":lang(en,)", ":lang(5)", ":state(1)", ":nth-child", ":not", "a:hover:", ":-webkit-full-screen-ancestor", ":-moz-full-screen", ":-webkit-fullscreen" });
 }
 
 test "logical combinations: :is/:where forgive, :not/:has do not, :has does not nest" {

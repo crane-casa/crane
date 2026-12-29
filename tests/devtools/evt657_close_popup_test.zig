@@ -81,8 +81,8 @@ test "an abort that is asked for a tab as it closes finds no script in the end o
     for (popups) |popup| {
         errdefer std.debug.print("closed: {s}\n", .{popup});
         allocator.free(try fx.evaluate(popup));
-        var close: Close = .{ .host = fx.host, .tab = try popupOf(&fx) };
-        try fx.host.call(&close, Close.run);
+        var close: Close = .{ .host = (try fx.browserHost()), .tab = try popupOf(&fx) };
+        try (try fx.browserHost()).call(&close, Close.run);
         try close.result;
         try expectOpenerAnswers(&fx);
     }
@@ -108,16 +108,16 @@ test "a script of a tab that starts after the abort was asked for, as the tab cl
             \\  r(0);
             \\}}; }})
         , .{first})));
-        var close: Close = .{ .host = fx.host, .tab = try popupOf(&fx) };
+        var close: Close = .{ .host = (try fx.browserHost()), .tab = try popupOf(&fx) };
         const thread = try std.Thread.spawn(.{}, Close.call, .{&close});
         const deadline = give_up.Deadline.default();
         var held = false;
         while (!close.over.load(.acquire)) {
-            _ = fx.host.renewTabAbort(close.tab);
+            _ = (try fx.browserHost()).renewTabAbort(close.tab);
             // Whatever runs is stopped, so that the test ends and says why.
             if (!held and deadline.expired()) {
                 held = true;
-                fx.host.abortAnyScript();
+                (try fx.browserHost()).abortAnyScript();
             }
             // At DevTools' pace, not faster than the engine serves them.
             std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
@@ -136,7 +136,7 @@ const no = "{\"type\":\"boolean\",\"value\":false}";
 
 /// The tab that the fixture's page opened: the last one that is no other's.
 fn popupOf(fx: *Fixture) !browser.Browser.TabId {
-    const tabs = try fx.host.listTabs(fx.allocator);
+    const tabs = try (try fx.browserHost()).listTabs(fx.allocator);
     defer browser.Browser.freeTabs(fx.allocator, tabs);
     for (tabs) |t| if (t.opener == fx.tab) return t.id;
     return error.NoPopup;
