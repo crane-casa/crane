@@ -32,6 +32,7 @@ const protocol_realms = @import("protocol_realms.zig");
 const protocol_support = @import("protocol_support.zig");
 const protocol_tracing = @import("protocol_tracing.zig");
 const realm_global = @import("realm_global.zig");
+const wrapper_cache = @import("wrapper_cache.zig");
 
 const Context = engine.Context;
 const Error = engine.Error;
@@ -43,6 +44,11 @@ const log = std.log.scoped(.waiting_realm);
 /// (context_manager.ContextEntry.waiting), beside what its state says anyway
 /// (protocol_realms.WindowRealmState).
 pub const WaitingRealm = struct {
+    /// How many edges it keeps at the most. A page of four edges waits for ever; one that
+    /// draws more and more has something at work in it, and gets its context: each new edge
+    /// looks for the one that it takes the place of.
+    pub const most_edges = 64;
+
     allocator: std.mem.Allocator,
     /// What its global gets with the context (engine.installWindowOperations).
     operations: ?*const runtime.WindowOperations = null,
@@ -50,6 +56,15 @@ pub const WaitingRealm = struct {
     made: ?*const fn (realm: Context, host: ?*anyopaque) void,
     /// In the order they were drawn.
     edges: std.ArrayListUnmanaged(Edge) = .empty,
+    /// The objects with pending activity that are no nodes (engine.keepPlatformObjectAlive).
+    keeps: std.ArrayListUnmanaged(Keep) = .empty,
+
+    /// An object that something on its way will touch, and how many such things there are.
+    const Keep = struct {
+        instance: *Instance,
+        generation: u64,
+        count: u32,
+    };
 
     /// An object that another one keeps for a script. Both are of the realm.
     const Edge = struct {
@@ -84,6 +99,7 @@ pub const WaitingRealm = struct {
 
     fn destroy(self: *WaitingRealm) void {
         self.edges.deinit(self.allocator);
+        self.keeps.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -115,10 +131,15 @@ fn of(realm: Context) ?*WaitingRealm {
     return context_manager.entryOf(realm).waiting;
 }
 
-/// Whether `realm` can wait: its WindowProxy is a new one. A navigation hands the one
-/// it keeps to the next realm, and with it whoever holds it.
+/// Whether a realm can wait: its WindowProxy is a new one. A navigation hands the one
+/// it keeps to the next realm, and with it whoever holds it; a realm that has waited
+/// until then has none.
 pub fn canWait(options: *const engine.WindowRealmOptions) bool {
-    return options.waits and options.global_this == .new_window_proxy;
+    if (!options.waits) return false;
+    return switch (options.global_this) {
+        .new_window_proxy => true,
+        .window_proxy_of => |old| old.waitsForEngine(),
+    };
 }
 
 /// protocol_realms.createWindowRealm of a realm that waits. The agent is current.
@@ -214,6 +235,9 @@ fn makeContext(realm: Context, waiting: *WaitingRealm) !void {
     // Before anything is wrapped that one of them keeps: a wrapper that no edge holds is
     // the collector's to take, and its object with it.
     for (waiting.edges.items) |*edge| if (edge.standing()) |owner| if (edge.hasChild()) try protocol_tracing.traceChildChecked(owner, edge.child, edge.slot);
+    for (waiting.keeps.items) |keep_| if (runtime.SlabAllocator.generationOf(keep_.instance) == keep_.generation) {
+        for (0..keep_.count) |_| try wrapper_cache.holdForPendingActivity(keep_.instance);
+    };
     if (waiting.operations) |operations| try page_realm.installWindowOperations(realm, operations);
     // What its owner let go of before there was a collector to find it is that one's now.
     for (waiting.edges.items) |*edge| if (edge.standing() == null and edge.hasChild()) ffi.v8_Global_Dispose(try protocol_support.relevantWrapper(isolate, edge.child));
@@ -233,12 +257,26 @@ pub fn install(realm: Context, operations: *const runtime.WindowOperations) bool
 /// too. False, with nothing done, for any other owner, and for a child of another realm,
 /// whose collector may know it: that edge has to be drawn.
 pub fn trace(owner: *Instance, child: *Instance, slot: engine.TracedSlot) error{OutOfMemory}!bool {
-    const waiting = of(owner.ctx) orelse return false;
+    const here = of(owner.ctx) orelse return false;
     if (child.ctx != owner.ctx) return false;
-    for (waiting.edges.items) |*edge| if (edge.isIn(owner, slot)) {
-        if (edge.child == child and edge.hasChild()) return true;
-        edge.owner = null;
-    };
+    var left: ?*WaitingRealm.Edge = null;
+    for (here.edges.items) |*edge| {
+        const same = edge.child == child and edge.hasChild();
+        if (edge.isIn(owner, slot)) {
+            if (same) return true;
+            edge.owner = null;
+        }
+        if (left == null and same and edge.standing() == null) left = edge;
+    }
+    // An owner that is gone, or let go of it, leaves its edge to the next one that keeps the same object: a storage has another owner in each event that says of a
+    // change, and its page hears of thousands.
+    if (left) |edge| {
+        edge.owner = owner;
+        edge.owner_generation = runtime.SlabAllocator.generationOf(owner);
+        edge.slot = slot;
+        return true;
+    }
+    const waiting = withRoom(owner.ctx) orelse return false;
     try waiting.edges.append(waiting.allocator, .{
         .owner = owner,
         .owner_generation = runtime.SlabAllocator.generationOf(owner),
@@ -251,12 +289,62 @@ pub fn trace(owner: *Instance, child: *Instance, slot: engine.TracedSlot) error{
     return true;
 }
 
+/// What `realm` keeps while it waits. Null for one that does not, and for one that keeps so
+/// much that it gets its context now.
+fn withRoom(realm: Context) ?*WaitingRealm {
+    const waiting = of(realm) orelse return null;
+    if (waiting.edges.items.len < WaitingRealm.most_edges) return waiting;
+    return if (realm.engineContext() == null) waiting else null;
+}
+
+/// engine.ownByWrapper for an object of such a realm: true, and it is the realm's until
+/// something keeps it, as an object whose owner let go of it.
+pub fn own(instance: *Instance) error{OutOfMemory}!bool {
+    const waiting = withRoom(instance.ctx) orelse return false;
+    try waiting.edges.append(waiting.allocator, .{
+        .owner = null,
+        .owner_generation = 0,
+        .slot = .{ .name = "" },
+        .child = instance,
+        .child_generation = runtime.SlabAllocator.generationOf(instance),
+    });
+    runtime.instance_lifecycle.markWrapped(instance);
+    return true;
+}
+
 /// engine.forgetTracedChild for such an owner.
 pub fn forget(owner: *Instance, slot: engine.TracedSlot) void {
     const waiting = of(owner.ctx) orelse return;
     for (waiting.edges.items) |*edge| if (edge.isIn(owner, slot)) {
         edge.owner = null;
     };
+}
+
+/// engine.keepPlatformObjectAliveChecked for `instance`, which is no node: true, and the keep
+/// waits, for an object whose realm does. Nothing collects it until then.
+pub fn keep(instance: *Instance) error{OutOfMemory}!bool {
+    const waiting = of(instance.ctx) orelse return false;
+    if (keepOf(waiting, instance)) |held| {
+        held.count +|= 1;
+    } else try waiting.keeps.append(waiting.allocator, .{ .instance = instance, .generation = runtime.SlabAllocator.generationOf(instance), .count = 1 });
+    return true;
+}
+
+/// engine.releasePlatformObject for such an object: true, and one keep of it has ended.
+pub fn endKeep(instance: *Instance) bool {
+    const waiting = of(instance.ctx) orelse return false;
+    const held = keepOf(waiting, instance) orelse return false;
+    held.count -= 1;
+    if (held.count == 0) _ = waiting.keeps.swapRemove(held - waiting.keeps.items.ptr);
+    return true;
+}
+
+fn keepOf(waiting: *WaitingRealm, instance: *Instance) ?*WaitingRealm.Keep {
+    for (waiting.keeps.items) |*held| {
+        if (held.instance != instance) continue;
+        if (held.generation == runtime.SlabAllocator.generationOf(instance)) return held;
+    }
+    return null;
 }
 
 /// engine.hasWrapper for an object of such a realm: whether it is the realm's to free, as

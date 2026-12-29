@@ -4155,6 +4155,25 @@ pub inline fn retainValue(realm: Context, value: JSValue) Error!Owned {
     return impl.retainValue(realm, value);
 }
 
+/// From here `instance`, which the host has just made and no script has seen, is its
+/// wrapper's, as one that a script has: an edge or a keep keeps it, and what nobody keeps
+/// goes. It stays at least until `release`. (Never a node: a node's life is its counts'.)
+/// In a realm that waits for the engine (WindowRealmOptions.waits) it is the realm's: that
+/// gives it a wrapper with its context, or frees it at its end.
+pub fn ownByWrapper(instance: *Instance) Error!OwnedByWrapper {
+    if (instance.ctx.waitsForEngine() and try impl.ownByWaitingRealm(instance)) return .{ .wrapper = null };
+    return .{ .wrapper = try retainValue(instance.ctx, .{ .instance = instance }) };
+}
+
+/// OWNED: exactly one `release`.
+pub const OwnedByWrapper = struct {
+    wrapper: ?Owned,
+
+    pub fn release(self: OwnedByWrapper) void {
+        if (self.wrapper) |held| held.release();
+    }
+};
+
 /// Give an owned value back to the engine. A value that holds no engine
 /// resource is left alone, so any Owned may be released.
 pub inline fn releaseValue(value: Owned) void {
