@@ -1,0 +1,116 @@
+//! A page that a client closes has half a second for all that it does about it (GitHub #2191): for its listeners of `beforeunload`, where it is asked, and
+//! again for those of `visibilitychange`, `pagehide` and `unload`. What has not begun by then does not begin, in whichever of its documents and worlds: a
+//! listener that takes all of it does so once for the page.
+//!
+//! Chrome 160 (content/browser/renderer_host/render_frame_host_impl.cc BeforeUnloadTimeout and ClosePageTimeout) and WebKit
+//! (UIProcess/WebPageProxy.cpp tryCloseTimedOut) have one time for the page too, half a second and a twentieth; their page's process goes with the rest.
+//! Firefox waits without end for a tab that its user closes, and offers to stop the script.
+
+const std = @import("std");
+const testing = std.testing;
+const cdp = @import("cdp_client.zig");
+const events = @import("page_events.zig");
+const PagesIn = @import("page_ways.zig").Way;
+const all_ways = @import("page_ways.zig").ways;
+const Tab = @import("cmds1_tabs.zig").Tab;
+
+const pages = [_]events.Page{
+    .{ "/page", "<!doctype html><title>page</title>", "" },
+    .{ "/framed", "<!doctype html><title>framed</title><iframe src=/page></iframe><iframe src=/page></iframe>", "" },
+};
+
+/// What takes the page's time: it says that it has begun, and does not come back.
+const loop = "console.log('begins'); for (;;);";
+const jobs = "console.log('begins'); const again = () => Promise.resolve().then(again); again();";
+
+const Case = struct {
+    name: []const u8,
+    method: []const u8 = "Target.closeTarget",
+    page: []const u8 = "/page",
+    script: []const u8,
+    /// The script is a world's of the client's own.
+    in_world: bool = false,
+};
+
+const cases = [_]Case{
+    .{ .name = "many listeners of one event", .script = "for (let i = 0; i < 300; i++) addEventListener('pagehide', () => { " ++ loop ++ " })" },
+    .{ .name = "each event of the end", .script = "for (const name of ['visibilitychange', 'pagehide', 'unload']) (name[0] == 'v' ? document : window).addEventListener(name, () => { " ++ loop ++ " })" },
+    .{ .name = "each document", .page = "/framed", .script = "for (const one of [window, frames[0], frames[1]]) one.eval(\"addEventListener('pagehide', () => { " ++ loop ++ " })\")" },
+    .{ .name = "jobs of promises", .script = "for (let i = 0; i < 20; i++) addEventListener('pagehide', () => { " ++ jobs ++ " })" },
+    .{ .name = "a world of the client's", .in_world = true, .script = "for (let i = 0; i < 300; i++) addEventListener('pagehide', () => { " ++ loop ++ " })" },
+    .{ .name = "many that are asked", .method = "Page.close", .script = "for (let i = 0; i < 300; i++) addEventListener('beforeunload', () => { " ++ loop ++ " })" },
+    .{ .name = "each document that is asked", .method = "Page.close", .page = "/framed", .script = "for (const one of [window, frames[0], frames[1]]) one.eval(\"addEventListener('beforeunload', () => { " ++ loop ++ " })\")" },
+};
+
+test "a page that closes has one time for all that it does about it" {
+    for (all_ways) |pages_in| {
+        errdefer std.debug.print("the pages have {t}\n", .{pages_in});
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
+        for (cases) |case| {
+            errdefer std.debug.print("{s}\n", .{case.name});
+            try closes(&fx, pages_in, case);
+        }
+    }
+}
+
+fn closes(fx: *events.Fixture, pages_in: PagesIn, case: Case) !void {
+    const browser: Tab = .browser(fx);
+    const page = try Tab.first(fx).opened(case.page, null);
+    _ = try page.ok("Runtime.enable", .{});
+    const world: ?i64 = if (case.in_world) world: {
+        const frame = cdp.stringAt(try page.ok("Page.getFrameTree", .{}), "frameTree.frame.id").?;
+        break :world cdp.at(try page.ok("Page.createIsolatedWorld", .{ .frameId = frame }), "executionContextId").?.integer;
+    } else null;
+    try page.runIn(world, case.script);
+    const from = fx.rec.log.items.len;
+    const asked = std.mem.eql(u8, case.method, "Page.close");
+    _ = if (asked) try page.ok(case.method, .{}) else try browser.ok(case.method, .{ .targetId = page.target });
+    _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
+    const begun = fx.rec.countEvents("Runtime.consoleAPICalled", page.session, from, &.{});
+    // (A page with a process of its own that has not answered in time has its script stopped, and is ended if that is not enough.)
+    try testing.expectEqual(1, if (asked and pages_in == .processes and begun == 2) 1 else begun);
+}
+
+test "a page whose question has taken its time has its end, and one that stays has its listeners as before" {
+    for (all_ways) |pages_in| {
+        errdefer std.debug.print("the pages have {t}\n", .{pages_in});
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const browser: Tab = .browser(&fx);
+        _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
+        const page = try Tab.first(&fx).opened("/framed", null);
+        _ = try page.ok("Runtime.enable", .{});
+        // The page asks its user, and its frame takes the time behind that.
+        _ = try page.ok("Runtime.evaluate", .{ .userGesture = true, .expression = "onbeforeunload = event => event.preventDefault(); addEventListener('pagehide', () => console.log('ends')); " ++
+            "addEventListener('hashchange', () => console.log('goes on')); frames[0].eval(\"addEventListener('beforeunload', () => { " ++ loop ++ " })\")" });
+        var from = fx.rec.log.items.len;
+        _ = try page.ok("Page.close", .{});
+        _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
+        _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = false });
+        _ = try hearsLog(page, from, "begins");
+        try page.run("location.hash = 'stays'");
+        _ = try hearsLog(page, from, "goes on");
+        // Its user lets it go now.
+        from = fx.rec.log.items.len;
+        _ = try page.ok("Page.close", .{});
+        _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
+        _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
+        _ = try hearsLog(page, from, "ends");
+        _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
+    }
+}
+
+/// Where the client hears `words` on the page's console, at or after `from`.
+fn hearsLog(page: Tab, from: usize, words: []const u8) !usize {
+    var at = from;
+    while (true) {
+        const index = try page.hears("Runtime.consoleAPICalled", at, &.{});
+        const said = cdp.at(page.fx.rec.at(index), "params.args").?.array.items[0];
+        if (std.mem.eql(u8, cdp.stringAt(said, "value") orelse "", words)) return index;
+        at = index + 1;
+    }
+}
