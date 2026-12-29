@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>contain/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.15</span><code>css/<wbr>css-<wbr>contain/</code></h1>
 <div class="figures" role="group" aria-label="css/css-contain/">
-<p class="figures-main"><span class="fg-pass">431</span><span class="fg-of"> / 499</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>62</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>5</dd></div><div><dt>Test files</dt><dd>162</dd></div><div class="blk"><dt>Blocking files</dt><dd>10</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">472</span><span class="fg-of"> / 499</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>21</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>5</dd></div><div><dt>Test files</dt><dd>162</dd></div><div class="blk"><dt>Blocking files</dt><dd>10</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>55</b> / 55 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">154 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-contain/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">162 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="146 clean, 6 with failures, 10 blocking, 0 with no subtests, 0 not run, of 162 files"><span class="m-clean" style="width:90.123%"></span><span class="m-partial" style="width:3.704%"></span><span class="m-blocking" style="width:6.173%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>146</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>6</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>10</dd></div><p class="kinds"><b>9</b> NONE-PASSED, <b>1</b> TIMEOUT</p></dl>
+<div class="meter" role="img" aria-label="148 clean, 4 with failures, 10 blocking, 0 with no subtests, 0 not run, of 162 files"><span class="m-clean" style="width:91.358%"></span><span class="m-partial" style="width:2.469%"></span><span class="m-blocking" style="width:6.173%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>148</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>10</dd></div><p class="kinds"><b>9</b> NONE-PASSED, <b>1</b> TIMEOUT</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -170,7 +170,7 @@ width expected 320 but got 300</pre></details><a class="self" href="#s-2aadd1996
 </div>
 </div>
 </details>
-<details class="tf" id="contain-size-grid-003.html" data-gate="partial" data-pass="11" data-of="39" data-failed="28"><summary><span class="tf-name"><code>contain-<wbr>size-<wbr>grid-<wbr>003.<wbr>html</code></span><span class="tf-n"><b>11</b> / 39<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">28</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="contain-size-grid-003.html" data-gate="partial" data-pass="37" data-of="39" data-failed="2"><summary><span class="tf-name"><code>contain-<wbr>size-<wbr>grid-<wbr>003.<wbr>html</code></span><span class="tf-n"><b>37</b> / 39<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -179,214 +179,40 @@ width expected 320 but got 300</pre></details><a class="self" href="#s-2aadd1996
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-9a1b82549b31"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-9a1b82549b31" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-694021810993"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; width: min-content; height: min-content;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-694021810993" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-8a27a062d1e5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 4</span></summary><pre class="msg">assert_equals: 
 &lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; overflow: scroll;&quot; data-expected-width=&quot;115&quot; data-expected-height=&quot;65&quot;&gt;
 &lt;/div&gt;
-width expected 115 but got 0</pre></details><a class="self" href="#s-8a27a062d1e5" aria-label="Link to this subtest">&para;</a></li>
+width expected 115 but got 100</pre></details><a class="self" href="#s-8a27a062d1e5" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-10bdd4d673bf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
 &lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; width: min-content; height: min-content; overflow: scroll;&quot; data-expected-width=&quot;115&quot; data-expected-height=&quot;65&quot;&gt;
 &lt;/div&gt;
-width expected 115 but got 0</pre></details><a class="self" href="#s-10bdd4d673bf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-883111dc907a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; margin: 2px 4px;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-883111dc907a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8e86b06898e7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; margin: 2px 4px; border-style: solid; border-width: 5px 10px;&quot; data-expected-width=&quot;120&quot; data-expected-height=&quot;60&quot;&gt;
-&lt;/div&gt;
-width expected 120 but got 20</pre></details><a class="self" href="#s-8e86b06898e7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-32867c9e741a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; margin: 2px 4px; border-style: solid; border-width: 5px 10px; padding: 3px 6px;&quot; data-expected-width=&quot;132&quot; data-expected-height=&quot;66&quot;&gt;
-&lt;/div&gt;
-width expected 132 but got 32</pre></details><a class="self" href="#s-32867c9e741a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c608be1855c6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: minmax(40px, 60px) / minmax(50px, 100px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;60&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-c608be1855c6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b05e9db40fd8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: minmax(40px, 60px) / minmax(50px, 100px); width: min-content; height: min-content;&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;60&quot;&gt;
-&lt;/div&gt;
-width expected 50 but got 0</pre></details><a class="self" href="#s-b05e9db40fd8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b2aa11508b53"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 17</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: auto 50px 20% 1fr / 100px auto 10% 2fr;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-b2aa11508b53" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c20dafbf863e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 18</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(3, 20px) / repeat(4, 25px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;60&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-c20dafbf863e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d9381bc9f698"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 19</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(3, 20px 10px) / repeat(2, 25px auto 25px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;90&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-d9381bc9f698" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5a384c8906c5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 20</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 50px) / repeat(auto-fill, 100px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-5a384c8906c5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-48a9c722730f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 21</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 25px 25px) / repeat(auto-fill, 50px 50px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-48a9c722730f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1c94910f1ddc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 22</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 25px 20% 25px) / repeat(auto-fill, 50px 10% 50px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-1c94910f1ddc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b2f01462eb1f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 25</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 10px repeat(auto-fill, 20px) 10px / 25px repeat(auto-fill, 50px) 25px;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;40&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-b2f01462eb1f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-286022954935"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 26</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px fit-content(20px) / 100px fit-content(50px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-286022954935" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6e96256598af"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 27</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px / 100px; grid-gap: 10px 20px;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-6e96256598af" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4a40439bc0d6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 28</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 25px 25px / 50px 50px; grid-gap: 10px 20px;&quot; data-expected-width=&quot;120&quot; data-expected-height=&quot;60&quot;&gt;
-&lt;/div&gt;
-width expected 120 but got 0</pre></details><a class="self" href="#s-4a40439bc0d6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f818435b0aae"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 29</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 10px repeat(2, 10px) / 20px repeat(4, 20px); grid-gap: 5px 10px;&quot; data-expected-width=&quot;140&quot; data-expected-height=&quot;40&quot;&gt;
-&lt;/div&gt;
-width expected 140 but got 0</pre></details><a class="self" href="#s-f818435b0aae" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-03199320d614"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 30</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 10px 20% 10px) / repeat(auto-fill, 20px 10% 20px); grid-gap: 5px 10px;&quot; data-expected-width=&quot;60&quot; data-expected-height=&quot;30&quot;&gt;
-&lt;/div&gt;
-width expected 60 but got 0</pre></details><a class="self" href="#s-03199320d614" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b10695bc0bcf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 31</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 50px repeat(auto-fill, 10px 10px) / 100px repeat(auto-fill, 20px 20px); grid-gap: 5px 10px;&quot; data-expected-width=&quot;160&quot; data-expected-height=&quot;80&quot;&gt;
-&lt;/div&gt;
-width expected 160 but got 0</pre></details><a class="self" href="#s-b10695bc0bcf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-14641a014d87"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 32</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 10px 10px) 50px / repeat(auto-fill, 20px 20px) 100px; grid-gap: 5px 10px;&quot; data-expected-width=&quot;160&quot; data-expected-height=&quot;80&quot;&gt;
-&lt;/div&gt;
-width expected 160 but got 0</pre></details><a class="self" href="#s-14641a014d87" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c801dbb49d0b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 33</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 25px repeat(auto-fill, 10px 10px) 25px / 50px repeat(auto-fill, 20px 20px) 50px; grid-gap: 5px 10px;&quot; data-expected-width=&quot;170&quot; data-expected-height=&quot;85&quot;&gt;
-&lt;/div&gt;
-width expected 170 but got 0</pre></details><a class="self" href="#s-c801dbb49d0b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3130aa3cc9d9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 34</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: 25px repeat(auto-fit, 10px 10px) 25px / 50px repeat(auto-fit, 20px 20px) 50px; grid-gap: 5px 10px;&quot; data-expected-width=&quot;110&quot; data-expected-height=&quot;55&quot;&gt;
-&lt;/div&gt;
-width expected 110 but got 0</pre></details><a class="self" href="#s-3130aa3cc9d9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d7949ca03235"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 35</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 75px) / repeat(auto-fill, 100px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;75&quot;&gt;
-  &lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-d7949ca03235" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-677f966979b9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 37</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: repeat(auto-fill, 75px) / repeat(auto-fill, 100px);&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;75&quot;&gt;
-    &lt;div&gt;&lt;/div&gt;
-  &lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-677f966979b9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c5ea2466c6a0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 39</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid: auto 50px / 100px auto;&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;
-  &lt;div data-expected-width=&quot;100&quot; data-expected-height=&quot;10&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;X&lt;/div&gt;
-  &lt;div data-expected-width=&quot;40&quot; data-expected-height=&quot;10&quot; data-offset-x=&quot;100&quot; data-offset-y=&quot;0&quot;&gt;XX&lt;/div&gt;
-  &lt;div data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;10&quot;&gt;XXX&lt;/div&gt;
-  &lt;div data-expected-width=&quot;40&quot; data-expected-height=&quot;50&quot; data-offset-x=&quot;100&quot; data-offset-y=&quot;10&quot;&gt;XXXX&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-c5ea2466c6a0" aria-label="Link to this subtest">&para;</a></li>
+width expected 115 but got 100</pre></details><a class="self" href="#s-10bdd4d673bf" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>.grid 2</li><li>.grid 5</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 23</li><li>.grid 24</li><li>.grid 36</li><li>.grid 38</li></ol></details>
+<details class="passing"><summary>37 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 5</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 15</li><li>.grid 16</li><li>.grid 17</li><li>.grid 18</li><li>.grid 19</li><li>.grid 20</li><li>.grid 21</li><li>.grid 22</li><li>.grid 23</li><li>.grid 24</li><li>.grid 25</li><li>.grid 26</li><li>.grid 27</li><li>.grid 28</li><li>.grid 29</li><li>.grid 30</li><li>.grid 31</li><li>.grid 32</li><li>.grid 33</li><li>.grid 34</li><li>.grid 35</li><li>.grid 36</li><li>.grid 37</li><li>.grid 38</li><li>.grid 39</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="contain-size-grid-004.html" data-gate="partial" data-pass="40" data-of="48" data-failed="8"><summary><span class="tf-name"><code>contain-<wbr>size-<wbr>grid-<wbr>004.<wbr>html</code></span><span class="tf-n"><b>40</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="contain-size-grid-004.html" data-gate="clean" data-pass="48" data-of="48" data-failed="0"><summary><span class="tf-name"><code>contain-<wbr>size-<wbr>grid-<wbr>004.<wbr>html</code></span><span class="tf-n"><b>48</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-contain/contain-size-grid-004.html"><code>css/<wbr>css-<wbr>contain/<wbr>contain-<wbr>size-<wbr>grid-<wbr>004.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7885cc5745a4"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-percent-fixed min-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;0&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 100 but got 0</pre></details><a class="self" href="#s-7885cc5745a4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-215eea3dfd9e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-percent-fixed min-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;0&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;0&quot;&gt;XXXX&lt;/div&gt;
-&lt;/div&gt;
-height expected 100 but got 0</pre></details><a class="self" href="#s-215eea3dfd9e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cc4328609ebb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-percent-fixed max-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;200&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-cc4328609ebb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c7eca5bec656"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-percent-fixed max-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;200&quot;&gt;XXXX&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-c7eca5bec656" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5171694b59a8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 19</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-fixed-percent min-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-5171694b59a8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-98b88f75a615"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 20</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-fixed-percent min-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;XXXX&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-98b88f75a615" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a2e761d302f6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 21</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-fixed-percent max-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-a2e761d302f6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b7c9cd79fc7f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 22</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-fixed-percent max-content&quot; data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;
-  &lt;div data-expected-height=&quot;100&quot; data-expected-width=&quot;100&quot;&gt;XXXX&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 0</pre></details><a class="self" href="#s-b7c9cd79fc7f" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>40 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 17</li><li>.grid 18</li><li>.grid 23</li><li>.grid 24</li><li>.grid 25</li><li>.grid 26</li><li>.grid 27</li><li>.grid 28</li><li>.grid 29</li><li>.grid 30</li><li>.grid 31</li><li>.grid 32</li><li>.grid 33</li><li>.grid 34</li><li>.grid 35</li><li>.grid 36</li><li>.grid 37</li><li>.grid 38</li><li>.grid 39</li><li>.grid 40</li><li>.grid 41</li><li>.grid 42</li><li>.grid 43</li><li>.grid 44</li><li>.grid 45</li><li>.grid 46</li><li>.grid 47</li><li>.grid 48</li></ol></details>
+<details class="passing"><summary>48 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 15</li><li>.grid 16</li><li>.grid 17</li><li>.grid 18</li><li>.grid 19</li><li>.grid 20</li><li>.grid 21</li><li>.grid 22</li><li>.grid 23</li><li>.grid 24</li><li>.grid 25</li><li>.grid 26</li><li>.grid 27</li><li>.grid 28</li><li>.grid 29</li><li>.grid 30</li><li>.grid 31</li><li>.grid 32</li><li>.grid 33</li><li>.grid 34</li><li>.grid 35</li><li>.grid 36</li><li>.grid 37</li><li>.grid 38</li><li>.grid 39</li><li>.grid 40</li><li>.grid 41</li><li>.grid 42</li><li>.grid 43</li><li>.grid 44</li><li>.grid 45</li><li>.grid 46</li><li>.grid 47</li><li>.grid 48</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="contain-size-grid-006.html" data-gate="partial" data-pass="9" data-of="16" data-failed="7"><summary><span class="tf-name"><code>contain-<wbr>size-<wbr>grid-<wbr>006.<wbr>html</code></span><span class="tf-n"><b>9</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="contain-size-grid-006.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>contain-<wbr>size-<wbr>grid-<wbr>006.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-contain/contain-size-grid-006.html"><code>css/<wbr>css-<wbr>contain/<wbr>contain-<wbr>size-<wbr>grid-<wbr>006.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-45518aa0302a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fixed-tracks&quot; data-expected-height=&quot;110&quot; data-expected-width=&quot;110&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 110 but got 10</pre></details><a class="self" href="#s-45518aa0302a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e795113c3fd5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid min-size fixed-tracks&quot; data-expected-height=&quot;110&quot; data-expected-width=&quot;110&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 110 but got 65</pre></details><a class="self" href="#s-e795113c3fd5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-214a1eeb0d01"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid max-size fixed-tracks&quot; data-expected-height=&quot;80&quot; data-expected-width=&quot;80&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 80 but got 10</pre></details><a class="self" href="#s-214a1eeb0d01" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-399d4b8e7f6c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid min-size max-size fixed-tracks&quot; data-expected-height=&quot;80&quot; data-expected-width=&quot;80&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 80 but got 65</pre></details><a class="self" href="#s-399d4b8e7f6c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-270207d6e8eb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid auto-repeat-tracks&quot; data-expected-height=&quot;50&quot; data-expected-width=&quot;50&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 50 but got 10</pre></details><a class="self" href="#s-270207d6e8eb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c8b7b9e4fdaf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid min-size auto-repeat-tracks&quot; data-expected-height=&quot;90&quot; data-expected-width=&quot;90&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 90 but got 65</pre></details><a class="self" href="#s-c8b7b9e4fdaf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e79ada7cd125"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid max-size auto-repeat-tracks&quot; data-expected-height=&quot;50&quot; data-expected-width=&quot;50&quot;&gt;&lt;div class=&quot;item&quot;&gt;&lt;/div&gt;&lt;/div&gt;
-width expected 50 but got 10</pre></details><a class="self" href="#s-e79ada7cd125" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 15</li><li>.grid 16</li></ol></details>
 </div>
 </div>
 </details>

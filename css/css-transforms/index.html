@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>transforms/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.58</span><code>css/<wbr>css-<wbr>transforms/</code></h1>
 <div class="figures" role="group" aria-label="css/css-transforms/">
-<p class="figures-main"><span class="fg-pass">5,208</span><span class="fg-of"> / 5,492</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>284</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>133</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">5,211</span><span class="fg-of"> / 5,492</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>281</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>133</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>441</b> / 451 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">106 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-transforms/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">133 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="113 clean, 19 with failures, 1 blocking, 0 with no subtests, 0 not run, of 133 files"><span class="m-clean" style="width:84.962%"></span><span class="m-partial" style="width:14.286%"></span><span class="m-blocking" style="width:0.752%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>113</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>19</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="116 clean, 16 with failures, 1 blocking, 0 with no subtests, 0 not run, of 133 files"><span class="m-clean" style="width:87.218%"></span><span class="m-partial" style="width:12.030%"></span><span class="m-blocking" style="width:0.752%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>116</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>16</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -119,37 +119,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="3d-point-mapping-deep.html" data-gate="partial" data-pass="7" data-of="8" data-failed="1"><summary><span class="tf-name"><code>3d-<wbr>point-<wbr>mapping-<wbr>deep.<wbr>html</code></span><span class="tf-n"><b>7</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="3d-point-mapping-deep.html" data-gate="clean" data-pass="8" data-of="8" data-failed="0"><summary><span class="tf-name"><code>3d-<wbr>point-<wbr>mapping-<wbr>deep.<wbr>html</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-transforms/3d-point-mapping-deep.html"><code>css/<wbr>css-<wbr>transforms/<wbr>3d-<wbr>point-<wbr>mapping-<wbr>deep.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-317282913c74"><details><summary><span class="mark">FAIL</span><span class="sub-name">Point mapping through deeply nested 3D transforms, hittesting box8</span></summary><pre class="msg">assert_equals: point (358, 356) is inside element box8 expected Element node &lt;div id=&quot;box8&quot;&gt;&lt;/div&gt; but got Element node &lt;div id=&quot;box7&quot;&gt;
-                  &lt;div id=&quot;box8&quot;&gt;&lt;/div&gt;
- ...</pre></details><a class="self" href="#s-317282913c74" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>Point mapping through deeply nested 3D transforms, hittesting box1</li><li>Point mapping through deeply nested 3D transforms, hittesting box2</li><li>Point mapping through deeply nested 3D transforms, hittesting box3</li><li>Point mapping through deeply nested 3D transforms, hittesting box4</li><li>Point mapping through deeply nested 3D transforms, hittesting box5</li><li>Point mapping through deeply nested 3D transforms, hittesting box6</li><li>Point mapping through deeply nested 3D transforms, hittesting box7</li></ol></details>
+<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>Point mapping through deeply nested 3D transforms, hittesting box1</li><li>Point mapping through deeply nested 3D transforms, hittesting box2</li><li>Point mapping through deeply nested 3D transforms, hittesting box3</li><li>Point mapping through deeply nested 3D transforms, hittesting box4</li><li>Point mapping through deeply nested 3D transforms, hittesting box5</li><li>Point mapping through deeply nested 3D transforms, hittesting box6</li><li>Point mapping through deeply nested 3D transforms, hittesting box7</li><li>Point mapping through deeply nested 3D transforms, hittesting box8</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="3d-point-mapping-origins.html" data-gate="partial" data-pass="11" data-of="12" data-failed="1"><summary><span class="tf-name"><code>3d-<wbr>point-<wbr>mapping-<wbr>origins.<wbr>html</code></span><span class="tf-n"><b>11</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="3d-point-mapping-origins.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>3d-<wbr>point-<wbr>mapping-<wbr>origins.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-transforms/3d-point-mapping-origins.html"><code>css/<wbr>css-<wbr>transforms/<wbr>3d-<wbr>point-<wbr>mapping-<wbr>origins.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-8c43a619afaa"><details><summary><span class="mark">FAIL</span><span class="sub-name">Point mapping through 3D transforms with origins, hittesting top-right-blue)</span></summary><pre class="msg">assert_equals: point (462, 36) is inside element top-right-blue expected Element node &lt;div class=&quot;blue-box&quot; id=&quot;top-right-blue&quot;&gt;
-        &lt;/div&gt; but got Element node &lt;div class=&quot;test&quot;&gt;
-    &lt;!-- Transformed div in perspectiv...</pre></details><a class="self" href="#s-8c43a619afaa" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Point mapping through 3D transforms with origins, hittesting top-left-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-left-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-right-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-right-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-left-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-left-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-left-blue)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-green)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-blue)</li></ol></details>
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>Point mapping through 3D transforms with origins, hittesting top-left-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-left-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-right-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-right-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting top-right-blue)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-left-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-left-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-left-blue)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-light-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-medium-gray)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-green)</li><li>Point mapping through 3D transforms with origins, hittesting bottom-right-blue)</li></ol></details>
 </div>
 </div>
 </details>
@@ -415,23 +405,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="transform-hit-testing.html" data-gate="partial" data-pass="4" data-of="5" data-failed="1"><summary><span class="tf-name"><code>transform-<wbr>hit-<wbr>testing.<wbr>html</code></span><span class="tf-n"><b>4</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="transform-hit-testing.html" data-gate="clean" data-pass="5" data-of="5" data-failed="0"><summary><span class="tf-name"><code>transform-<wbr>hit-<wbr>testing.<wbr>html</code></span><span class="tf-n"><b>5</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-transforms/transform-hit-testing.html"><code>css/<wbr>css-<wbr>transforms/<wbr>transform-<wbr>hit-<wbr>testing.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b1f3878295ba"><details><summary><span class="mark">FAIL</span><span class="sub-name">hit testing of square with &#39;scale&#39;</span></summary><pre class="msg">assert_equals: point (4, 4) is inside element expected Element node &lt;div style=&quot;width: 10px; height: 10px; scale: 0.2;&quot;&gt;&lt;/div&gt; but got Element node &lt;body&gt;
-&lt;script&gt;
-
-class Point {
-  constructor(x, y) {
-    ...</pre></details><a class="self" href="#s-b1f3878295ba" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>hit testing of rectangle with &#39;translate&#39; and &#39;rotate&#39;</li><li>hit testing of rectangle with &#39;transform&#39;</li><li>hit testing of rectangle with &#39;translate&#39; and &#39;rotate&#39; and &#39;scale&#39; and &#39;transform&#39;</li><li>hit testing of square with &#39;rotate&#39;</li></ol></details>
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>hit testing of rectangle with &#39;translate&#39; and &#39;rotate&#39;</li><li>hit testing of rectangle with &#39;transform&#39;</li><li>hit testing of rectangle with &#39;translate&#39; and &#39;rotate&#39; and &#39;scale&#39; and &#39;transform&#39;</li><li>hit testing of square with &#39;rotate&#39;</li><li>hit testing of square with &#39;scale&#39;</li></ol></details>
 </div>
 </div>
 </details>

@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../crane/"><code>crane/</code></a></li><li aria-current="page">part 1 of 2</li></ol></nav>
 <h1 class="page-title"><code>crane/</code> <span class="part-no">part 1 of 2</span></h1>
 <div class="figures" role="group" aria-label="these test files">
-<p class="figures-main"><span class="fg-pass">7,744</span><span class="fg-of"> / 7,756</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>10</dd></div><div><dt>Timed out</dt><dd>2</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1,594</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">7,743</span><span class="fg-of"> / 7,756</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>11</dd></div><div><dt>Timed out</dt><dd>2</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1,594</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
 <p class="part-lede">Test files <code>a11y1-<wbr>group-<wbr>name-<wbr>from-<wbr>content.<wbr>html</code> to <code>mx2-<wbr>data-<wbr>worker-<wbr>mixed-<wbr>content.<wbr>https.<wbr>html</code> of <a href="../"><code>crane/</code></a>, whose page has the directory&rsquo;s numbers and lists every file.</p>
 </header>
@@ -6989,15 +6989,17 @@
 </div>
 </div>
 </details>
-<details class="tf" id="cf-required-history.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>cf-<wbr>required-<wbr>history.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="cf-required-history.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>cf-<wbr>required-<wbr>history.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/crane/cf-required-history.html"><code>crane/<wbr>cf-<wbr>required-<wbr>history.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<p class="omitted">1 passing subtest, counted, not named on this page.</p>
+<ol class="subtests">
+<li class="sub s-fail" id="s-dd571bc74706"><details><summary><span class="mark">FAIL</span><span class="sub-name">A new navigation and a history traversal determine required CSP again</span></summary><pre class="msg">assert_equals: Network history traversal uses the current csp attribute expected &quot;object-src &#39;none&#39;&quot; but got &quot;img-src &#39;none&#39;&quot;</pre></details><a class="self" href="#s-dd571bc74706" aria-label="Link to this subtest">&para;</a></li>
+</ol>
 </div>
 </div>
 </details>
