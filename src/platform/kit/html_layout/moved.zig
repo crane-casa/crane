@@ -219,10 +219,14 @@ pub const Matrices = struct {
     pub fn rectUnder(self: Matrices, index: Index, rect: Rect) ?Rect {
         if (!self.tree.any_moved) return rect;
         const matrix = self.of(index) orelse return rect;
-        const from = pointUnder(&matrix, .{ .x = rect.x, .y = rect.y }) orelse return null;
+        return boundsUnder(&matrix, rect);
+    }
+
+    fn boundsUnder(matrix: *const Matrix, rect: Rect) ?Rect {
+        const from = pointUnder(matrix, .{ .x = rect.x, .y = rect.y }) orelse return null;
         var all: [4]f64 = .{ from.x, from.y, from.x, from.y };
         for ([_][2]f64{ .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |at| {
-            const corner = pointUnder(&matrix, .{ .x = rect.x + at[0] * rect.width, .y = rect.y + at[1] * rect.height }) orelse return null;
+            const corner = pointUnder(matrix, .{ .x = rect.x + at[0] * rect.width, .y = rect.y + at[1] * rect.height }) orelse return null;
             all = .{ @min(all[0], corner.x), @min(all[1], corner.y), @max(all[2], corner.x), @max(all[3], corner.y) };
         }
         return .{ .x = all[0], .y = all[1], .width = all[2] - all[0], .height = all[3] - all[1] };
@@ -233,6 +237,8 @@ pub const Matrices = struct {
         /// In the box's plane. NaN, which is in no rectangle, for one that the point
         /// is not on, or that shows its back.
         point: Point,
+        /// The pixel that begins at the point, there: the smallest rectangle around it.
+        pixel: Rect,
         /// The box whose space it is in: a box with `preserve-3d` that is in no other's
         /// is in its own, and so is what is in it, each on its plane; `none` for any
         /// other.
@@ -254,7 +260,7 @@ pub const Matrices = struct {
     pub fn underAll(self: Matrices, point: Point, allocator: Allocator) Allocator.Error!?[]Place {
         if (!self.tree.any_moved or self.tree.root == box_tree.none) return null;
         const out = try allocator.alloc(Place, self.tree.boxes.items.len);
-        self.visit(self.tree.root, point, .{ .point = point }, out);
+        self.visit(self.tree.root, point, .{ .point = point, .pixel = pixelAt(point) }, out);
         return out;
     }
 
@@ -267,8 +273,9 @@ pub const Matrices = struct {
         const in_space = !top_layer and self.isInSpace(index);
         // A box goes with the one that it is drawn flat on.
         const gone = if (top_layer) false else if (in_space) outer.gone else std.math.isNan(outer.point.x);
-        const own = if (gone or self.isTurnedAway(index)) null else if (top_layer or in_space or box.isTransformed()) self.under(index, point) else outer.point;
-        var place: Place = .{ .point = own orelse nowhere, .gone = gone };
+        const own: ?Seen = if (gone or self.isTurnedAway(index)) null else if (top_layer or in_space or box.isTransformed()) self.placeUnder(index, point) else .{ outer.point, outer.pixel };
+        const seen_at, const pixel = own orelse Seen{ nowhere, .{ .x = nowhere.x, .y = nowhere.y } };
+        var place: Place = .{ .point = seen_at, .pixel = pixel, .gone = gone };
         if (in_space or (box.style.preserves_3d and box.isTransformable())) {
             place.space = if (in_space) outer.space else index;
             place.depth = self.depthOf(index, place.point);
@@ -280,6 +287,15 @@ pub const Matrices = struct {
         out[index] = place;
         var it = self.tree.children(index);
         while (it.next()) |child| self.visit(child, point, place, out);
+    }
+
+    const Seen = struct { Point, Rect };
+
+    fn placeUnder(self: Matrices, index: Index, point: Point) ?Seen {
+        const matrix = self.of(index) orelse return .{ point, pixelAt(point) };
+        const at = pointUnder(&matrix, point) orelse return null;
+        // (A corner of it may be behind the eye.)
+        return .{ at, boundsUnder(&matrix, pixelAt(point)) orelse .{ .x = at.x, .y = at.y } };
     }
 
     /// Whether `index`'s box is one of its own in the space of the box around it.
@@ -298,6 +314,11 @@ pub const Matrices = struct {
         return (m[2] * point.x + m[6] * point.y + m[14]) / w;
     }
 };
+
+/// The pixel of the viewport that a point says (hit_test.zig).
+pub fn pixelAt(point: Point) Rect {
+    return .{ .x = point.x, .y = point.y, .width = 1, .height = 1 };
+}
 
 /// Where `rect` is seen on the box around `index`'s, a transformed one: from the
 /// corner of `index`'s border box, as `rect` is, which is at `x`, `y` from its
