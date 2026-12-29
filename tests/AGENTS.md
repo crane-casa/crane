@@ -377,6 +377,11 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   `tests-devtools-page-processes`; alone:
   `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
 
+  The other way round, **`-Dplatform-without=page_processes`** builds a Crane that has every page in
+  its one process, as iOS has it and as a program does that Crane is built into (GitHub #2149): what
+  stands on a second process is skipped, where its test begins, by `ipc.built_in` or the
+  capability's `.unsupported`. A new test of that kind does the same, or it does not compile there.
+
 The variants combine (`-Dsanitize-thread -Dmany-browsers`: races between two
 instances). A variant's results go beside the suite's own:
 tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl, .page-processes.jsonl.
