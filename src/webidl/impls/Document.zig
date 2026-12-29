@@ -4561,7 +4561,7 @@ fn theEnd(instance: *runtime.Instance) void {
 fn lifecycleParsingStopped(document: *runtime.Instance) void {
     // A parser that runs outside script - the top-level one, loading a page -
     // is in no realm, and readystatechange's listeners run in the document's.
-    engine.runInRealm(document.ctx, becomeInteractive, document) catch |err| {
+    engine.runStepsOf(document.ctx, becomeInteractive, document) catch |err| {
         log.debug("readystatechange (interactive) not fired: {}", .{err});
     };
 }
@@ -4722,7 +4722,7 @@ fn endLoadWithoutEvent(document: *runtime.Instance) void {
     if (@import("dom").document_resources.of(document)) |resources| resources.pruneLoaded();
     const generation = runtime.SlabAllocator.generationOf(document);
     // readystatechange listeners run here, and may take the frame away.
-    engine.runInRealm(document.ctx, becomeComplete, document) catch {};
+    engine.runStepsOf(document.ctx, becomeComplete, document) catch {};
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     // Its navigable stops delaying the container's document, which may have
     // been waiting on this one alone (the container's load event steps,
@@ -4756,7 +4756,7 @@ fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
     if (getInternal(document)) |internal| internal.script_delivery_continuation_suppressed = true;
     const realm = document.ctx;
     const had_engine = realm.hasEngine();
-    const pin: ?StepsHold = if (had_engine) StepsHold.take(document) catch return else null;
+    const pin: ?StepsHold = if (had_engine) .take(document) else null;
     defer if (pin) |held| held.release();
     const generation = runtime.SlabAllocator.generationOf(document);
     // "Abort a document" cancels its fetches, clearing script/resource
@@ -4815,7 +4815,7 @@ fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
     // Keep the original parser through readiness listeners and do not clear
     // another parser's association if a callback replaced this one.
     if (stream) |input| input.discardInput();
-    engine.runInRealm(realm, becomeInteractive, document) catch {};
+    engine.runStepsOf(realm, becomeInteractive, document) catch {};
     if (had_engine and !realm.hasEngine()) return;
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     if (stream) |input| input.abort();
@@ -4827,7 +4827,7 @@ fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
         current.input_stream_manager = null;
         current.insertion_point = null;
     }
-    engine.runInRealm(realm, becomeComplete, document) catch {};
+    engine.runStepsOf(realm, becomeComplete, document) catch {};
 }
 
 /// dom.bfcache: HTML "make document unsalvageable" given `document` and
@@ -4872,7 +4872,7 @@ fn bfcacheIsKept(document: *runtime.Instance) bool {
 /// dom.bfcache: HTML "reactivate" `document`, its navigable's active
 /// document again, in its realm (the restore runs from a task).
 fn bfcacheReactivate(document: *runtime.Instance) void {
-    engine.runInRealm(document.ctx, reactivateSteps, document) catch |err| {
+    engine.runStepsOf(document.ctx, reactivateSteps, document) catch |err| {
         log.debug("reactivate not run: {}", .{err});
     };
 }
@@ -4922,7 +4922,7 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     // readiness to "complete"" - and no DOMContentLoaded, load, pageshow or
     // load at the container.
     if (getInternal(document)) |internal| if (internal.active_parser_was_aborted) {
-        engine.runInRealm(document.ctx, becomeComplete, document) catch {};
+        engine.runStepsOf(document.ctx, becomeComplete, document) catch {};
         return;
     };
     // "The end", step 5: await each deferred script in order, including
@@ -5019,7 +5019,7 @@ fn fireDOMContentLoaded(document: *runtime.Instance) void {
     if (!isShownByItsWindow(document)) return;
     // A task of its own in the standard (Long Tasks; so are the two below).
     @import("dom").long_tasks.another(document);
-    engine.runInRealm(document.ctx, domContentLoadedSteps, document) catch |err| {
+    engine.runStepsOf(document.ctx, domContentLoadedSteps, document) catch |err| {
         log.debug("DOMContentLoaded not fired: {}", .{err});
     };
 }
@@ -5104,7 +5104,7 @@ fn completeLoadUnlessDelayed(document: *runtime.Instance) void {
     printWhenLoaded(internal, document);
     internal.ready_for_post_load_tasks = true;
     if (!isShownByItsWindow(document)) return;
-    engine.runInRealm(document.ctx, completeLoadingSteps, document) catch |err| {
+    engine.runStepsOf(document.ctx, completeLoadingSteps, document) catch |err| {
         log.debug("the load at the end of the parse did not complete: {}", .{err});
     };
 }
@@ -5588,7 +5588,7 @@ fn lifecycleLoadInitialAboutBlank(document: *runtime.Instance) bool {
     const realm = document.ctx;
     const had_engine = realm.hasEngine();
     const generation = runtime.SlabAllocator.generationOf(document);
-    engine.runInRealm(realm, loadInitialAboutBlankSteps, document) catch |err| {
+    engine.runStepsOf(realm, loadInitialAboutBlankSteps, document) catch |err| {
         log.debug("an initial about:blank's load did not run: {}", .{err});
     };
     if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return false;
@@ -5665,7 +5665,7 @@ fn loadInitialAboutBlankSteps(data: ?*anyopaque) void {
 /// load, the event is made and dispatched in the document's own realm: the
 /// container's insertion called here from its node document's.
 fn lifecycleShowInitialAboutBlank(document: *runtime.Instance) void {
-    engine.runInRealm(document.ctx, showInitialAboutBlankSteps, document) catch |err| {
+    engine.runStepsOf(document.ctx, showInitialAboutBlankSteps, document) catch |err| {
         log.debug("an initial about:blank's pageshow did not run: {}", .{err});
     };
 }
@@ -6705,7 +6705,7 @@ fn reportLifecycle(document: *runtime.Instance, window: *runtime.Instance, compt
 /// delay its navigation put on its node document's load event, or for any
 /// other container "fire an event named load at element".
 fn runContainerLoadEventSteps(container: *runtime.Instance) void {
-    engine.runInRealm(container.ctx, containerLoadEventSteps, container) catch |err| {
+    engine.runStepsOf(container.ctx, containerLoadEventSteps, container) catch |err| {
         log.debug("a container's load event steps did not run: {}", .{err});
     };
 }

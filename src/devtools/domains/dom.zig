@@ -2393,7 +2393,7 @@ fn resolveNodeLive(session: *PageSession, params: D.resolveNode.Params, reply: R
     const realm: runtime.Context = if (params.executionContextId) |context_id| blk: {
         break :blk contexts.realmNamed(session, context_id) orelse return session.fail("Cannot find context with specified id");
     } else blk: {
-        if (frames.navigable(session, session.tab)) |top| if (frames.mainRealmOf(top) == node.ctx) contexts.makeWaiting(session, top);
+        if (frames.ofRealm(node.ctx)) |bc| contexts.makeWaiting(session, bc);
         break :blk node.ctx;
     };
     const value: engine.JSValue = if (mayTouch(realm, node)) .{ .instance = node } else .null;

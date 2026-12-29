@@ -74,7 +74,10 @@ test "a client that enables Runtime hears of the first document's context once, 
     const next = try told(&h, from);
     try testing.expectEqual(1, next.n);
     try testing.expect(next.id != first.id);
-    // The first one was told and never made (GitHub #2181).
+    // The first one was told and never made (GitHub #2181), and so is that of a page
+    // without a script (GitHub #1981).
+    try testing.expectEqual(0, try contexts(&h));
+    try testing.expectEqualStrings("text", textOf(try h.call("Runtime.evaluate", "{\"expression\":\"document.body.textContent\"}")));
     try testing.expectEqual(1, try contexts(&h));
 }
 

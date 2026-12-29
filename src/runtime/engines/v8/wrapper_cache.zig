@@ -55,6 +55,7 @@ const engine = @import("engine");
 const realm_finalizers = @import("realm_finalizers.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const platform_anchor = @import("platform_anchor.zig");
+const waiting_realm = @import("waiting_realm.zig");
 const node_rare_data = @import("dom").node_rare_data;
 /// Isolated worlds (protocol_worlds.wrapped). Named apart from the
 /// functions' own `protocol_worlds` imports, which it would shadow.
@@ -1006,8 +1007,7 @@ pub fn holdForPendingActivity(instance: *runtime.Instance) error{OutOfMemory}!vo
     // A node's keep is its agent's (node_wrappers: the keep table), as its
     // wrapper is.
     if (instance.vtable.counted != null) return node_wrappers.keepChecked(instance);
-    // A realm that waits for its context has nowhere to count a keep until then.
-    if (instance.ctx.engine_waits != null) _ = instance.ctx.engineContext();
+    if (instance.ctx.engine_waits != null and try waiting_realm.keep(instance)) return;
     const cache = cacheOf(instance) orelse return;
     const protocol_worlds = @import("protocol_worlds.zig");
     if (endedWithRealm(cache)) {
@@ -1043,6 +1043,7 @@ pub fn holdForPendingActivity(instance: *runtime.Instance) error{OutOfMemory}!vo
 /// a release there ends nothing and reports nothing (`endedWithRealm`).
 pub fn releasePendingActivity(instance: *runtime.Instance) void {
     if (instance.vtable.counted != null) return node_wrappers.release(instance);
+    if (instance.ctx.engine_waits != null and waiting_realm.endKeep(instance)) return;
     const cache = cacheOf(instance) orelse return;
     const protocol_worlds = @import("protocol_worlds.zig");
     if (endedWithRealm(cache)) {

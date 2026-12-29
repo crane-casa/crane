@@ -174,19 +174,17 @@ pub const DocumentParser = struct {
     /// Only active native calls root the Document; a suspended parser keeps
     /// no independent root, so an unreachable Document/parser graph collects.
     active_calls: usize = 0,
-    active_document: ?engine.Owned = null,
+    /// The outermost active call's hold on the Document (refcount step 5a: a
+    /// step that can run script holds what it works on, as WebKit's
+    /// protect-across-a-call does), and on its wrapper, once it has one. The
+    /// parser's own link to its Document stays raw: the Document owns the
+    /// parser (WebKit HTMLConstructionSite `WeakRef<Document> m_document`).
+    active_document: dom.node_holds.ReachableHold = .{},
     /// While a call runs (`active_calls` > 0), this parser is linked into its
     /// Document's `parsers_on_stack`, so the Document traces what it holds
     /// even after document.open() replaced it (the wrapper redesign's P6).
     on_stack: bool = false,
     next_on_stack: ?*DocumentParser = null,
-    /// The outermost active call's counted reference on the Document,
-    /// beside `active_document` (refcount step 5a: a step that can run
-    /// script holds what it works on, as WebKit's protect-across-a-call
-    /// does). The parser's own link to its Document stays raw: the Document
-    /// owns the parser (WebKit HTMLConstructionSite `WeakRef<Document>
-    /// m_document`).
-    active_document_ref: dom.node_holds.CountedRef = .{},
     /// A terminal failure (an allocation in node creation):
     /// input is discarded and parsing never resumes.
     trace_failure: ?anyerror = null,
@@ -493,20 +491,16 @@ pub const DocumentParser = struct {
             const parser = self.parser;
             invariant.assert(parser.active_calls > 0, @src());
             parser.active_calls -= 1;
-            const document = if (parser.active_calls == 0) parser.active_document else null;
-            if (parser.active_calls == 0) parser.active_document = null;
-            var document_ref: dom.node_holds.CountedRef = .{};
-            const document_instance = parser.document;
+            var document: dom.node_holds.ReachableHold = .{};
             if (parser.active_calls == 0) {
                 parser.leaveStack();
-                document_ref = parser.active_document_ref;
-                parser.active_document_ref = .{};
+                document = parser.active_document;
+                parser.active_document = .{};
             }
-            // release may destroy parser. The extracted root stays alive
-            // through adapter cleanup; nothing below dereferences parser.
+            // release may destroy parser. The extracted hold stays through
+            // adapter cleanup; nothing below dereferences parser.
             parser.release();
-            document_ref.release(document_instance);
-            if (document) |held| held.release();
+            document.release();
         }
     };
 
@@ -521,14 +515,8 @@ pub const DocumentParser = struct {
     /// clear that failure or permit the input processor to resume parsing.
     pub fn protectForCleanup(self: *DocumentParser) !ActiveCall {
         if (self.active_calls == 0 and !self.isCurrent()) return error.InvalidStateError;
-        if (self.active_calls == 0 and self.ctx.hasEngine()) {
-            const document = try engine.retainValue(self.ctx, .{ .instance = self.document });
-            errdefer document.release();
-            if (!self.isCurrent()) return error.InvalidStateError;
-            self.active_document = document;
-        }
         if (self.active_calls == 0) {
-            self.active_document_ref.take(self.document, dom.instance_bridge.getNodeBase(self.document));
+            self.active_document.take(self.document, dom.instance_bridge.getNodeBase(self.document) orelse return error.InvalidStateError);
             self.enterStack();
         }
         self.active_calls += 1;

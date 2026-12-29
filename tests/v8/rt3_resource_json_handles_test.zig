@@ -120,8 +120,8 @@ const Fixture = struct {
     }
 
     fn makeEntries(self: *Fixture) !void {
-        // markResourceTiming copies the fixture's scalar data and strings.
-        // It owns the new entries through the normal timeline buffer.
+        // markResourceTiming takes its timing, and the timeline's buffer owns the
+        // entries: each gets a copy of this one.
         var timing: timeline.ResourceTiming = .{
             .allocator = std.testing.allocator,
             .url = @constCast("https://example.test/full"),
@@ -154,7 +154,7 @@ const Fixture = struct {
         const Metric = std.meta.Child(@TypeOf(timing.server_timing));
         var metrics = [_]Metric{.{ .name = @constCast("db"), .duration = 12.5, .description = @constCast("cached") }};
         timing.server_timing = &metrics;
-        try timeline.markResourceTiming(self.realm, &timing);
+        try timeline.markResourceTiming(self.realm, try timing.clone(self.realm.allocator));
         timing.url = @constCast("https://example.test/empty");
         timing.start_time = 3;
         timing.end_time = 4;
@@ -167,7 +167,7 @@ const Fixture = struct {
         timing.final_response_headers_start = 4;
         timing.response_end = 4;
         timing.server_timing = &.{};
-        try timeline.markResourceTiming(self.realm, &timing);
+        try timeline.markResourceTiming(self.realm, try timing.clone(self.realm.allocator));
     }
 };
 

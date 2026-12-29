@@ -134,6 +134,8 @@ pub fn tell(side: *const BrowserSide, bc: *frames.BrowsingContext, world: engine
         .world = world,
     };
     all.list.appendAssumeCapacity(told);
+    // What names it when the frame leaves the document (contexts.zig `forgetDocument`).
+    if (world == engine.main_world and bc.parent != null) if (frames.ofScope(scope)) |records| records.noteContext(bc, told.name.id);
     for (side.sessions.items) |session| if (session.tab == told.page.tab and session.states.Runtime.enabled) sayCreated(session, bc, &told);
     return told.name.id;
 }

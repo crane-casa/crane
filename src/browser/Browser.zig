@@ -1118,6 +1118,7 @@ pub const Browser = struct {
         self.tabs.deinit(self.allocator);
         self.paused_tabs.deinit(self.allocator);
         self.closing_tabs.deinit(self.allocator);
+        self.closing_tabs = .empty;
         // What the pages' end tells the host from here on reaches nobody.
         self.listeners.deinit(self.allocator);
         self.listeners = .{};

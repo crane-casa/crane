@@ -1240,6 +1240,12 @@ fn giveUp(realm: Context, state: *WindowRealmState) void {
     owe(left, .its_end);
 }
 
+/// Whether `realm` is to end as soon as no script stands (`giveUp`).
+pub fn isGivenUp(realm: Context) bool {
+    const state = stateOf(realm) orelse return true;
+    return state.owed == .its_end;
+}
+
 fn owe(state: *WindowRealmState, what: @FieldType(WindowRealmState, "owed")) void {
     state.owed = what;
     if (protocol_agents.callbackRecordOf(state.isolate)) |record| record.realms_owe = true;
