@@ -466,6 +466,18 @@ The nightly of 2026-12-26 was published after 49 minutes, and held the Linux hos
 
 The one that the branch `proven` of the repository names: the newest commit of main that has passed every check, those that run behind main too (`tools/lander/behind.zig`, GitHub #2180). `lander run` moves the branch. As long as there is none, a nightly is made from main (`sourceRef` in `tools/release/phases.zig`), and the log's first lines say which of the two it was.
 
+### The tags of a nightly
+
+A nightly's two tags, `nightly-YYYY-MM-DD` and `libcrane-nightly-YYYY-MM-DD`, are made when it begins ([`tools/release/night_tags.zig`](../tools/release/night_tags.zig), GitHub #2207). GitHub refuses a tag to the nightly's token when the commit's files under `.github/workflows` are not those of main's newest commit. An hour later that is so whenever a workflow landed meanwhile, and at once for a nightly of an older, proven commit. What GitHub refuses stands in `~/crane-release-assets/tags-wanted`, a tag and its commit in a line, for whoever may push it: `lander run` does. A nightly that fails takes its tags away again.
+
+A nightly whose files are finished and whose tags are missing stays in `~/crane-release-assets/builds/<tag>/`, and an ALERT names the two commands: the `git push` that makes the tags, from a clone whose key may, and on the nightly's host
+
+```bash
+~/crane-release-assets/tool/bin/crane_release publish nightly-YYYY-MM-DD
+```
+
+It reads each file against its sum and publishes both releases as the nightly does. It can be given again at any time.
+
 ### Dry runs keep their assets apart
 
 `crane_release nightly --dry-run [--commit=<sha>]` builds and checks exactly as the nightly does, and publishes nothing. No debug file goes to Sentry either: nothing published has a dry run's programs, and every file counts against the project's quota; the log names the files that a nightly would have sent (`sentry.delivery`). It is dated like the nightly of its day, so it keeps its local assets under `~/crane-release-assets/builds/dryrun/` and `symbols/dryrun/`, which each dry run empties first, never in the nightly's `builds/<tag>/` or `symbols/<tag>/` (`tools/release/package.zig` `localDirs`). It holds the window queues of the hosts it builds on as the nightly does, but under its own name, `nightly-dryrun`, with the reason `dryrun/<tag>: a dry run builds here (nothing is published)` and a 4-hour lease (`tools/release/nightly_hold.zig`): it runs outside the systemd unit, so no ExecStopPost releases its holds if it dies, and a lease it outlives is not renewed - the hold lapses and the keeper raises an ALERT. The nightly's and a dry run's holds never release each other. `--tool=<full sha>` has the macOS targets made by the tool of that commit, where otherwise the tool comes from the commit that is built: a change of the release tool makes a published nightly's commit once more, on that nightly's day (the date is in the program), and every file of its archives is compared with the published one.

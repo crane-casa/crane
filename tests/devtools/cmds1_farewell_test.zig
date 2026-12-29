@@ -166,22 +166,22 @@ test "who asks for the script that keeps a page from its end stops none of the h
     var fx: events.Fixture = .{ .close_wait_ms = give_up.floor_ms };
     try fx.start(.{}, &pages);
     defer fx.stop();
+    // The stop is asked for as the devtools thread asks for it, of the Browser itself. (Where a page has a process, that is not the test's to ask.)
+    const host = try fx.browserHost();
+    const browser: Tab = .browser(&fx);
     const page: Tab = .first(&fx);
     try page.go("/tells?1");
-    try page.run("onpagehide = () => { navigator.sendBeacon('/begun'); let n = 0; for (let i = 0; i < 1e9; i++) n = (n + i) | 0; navigator.sendBeacon('/over?' + n) }");
-    _ = try Tab.browser(&fx).ok("Target.closeTarget", .{ .targetId = page.target });
+    // Another page of its site, on a thread of its own.
+    const other = try page.opened("/goes.js", null);
+    // The handler goes round until that one has set a cookie, which a script sees as it runs, once the stop was asked for: by a count of rounds it was
+    // over before that on a fast machine, and went past the page's time on a busy one.
+    try page.run("onpagehide = () => { navigator.sendBeacon('/begun'); while (!document.cookie.includes('over')); navigator.sendBeacon('/over') }");
+    _ = try browser.ok("Target.closeTarget", .{ .targetId = page.target });
     if (!fx.site.awaitAsked("/begun")) return error.ThePageHeardNothing;
-    // (Where the handler is over by now, this finds nothing: it is asked for in time on nearly every machine.)
-    fx.host.abortTabScript(fx.tab);
+    host.abortTabScript(fx.tab);
+    try other.run("document.cookie = 'over=1'");
     if (!fx.site.awaitAsked("/pagehide?1")) return error.ThePageHeardNothing;
-    const deadline: give_up.Deadline = .default();
-    while (deadline.on("the handler's end")) {
-        const asked = try fx.site.takeAsked(testing.allocator);
-        defer testing.allocator.free(asked);
-        if (std.mem.indexOf(u8, asked, "/over?") != null) return;
-        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
-    }
-    return error.TheHandlerWasStopped;
+    if (!fx.site.awaitAsked("/over")) return error.TheHandlerWasStopped;
 }
 
 test "who disposes of a context on a session of its page's worker is answered when the page has gone, and not when the worker has" {

@@ -5,7 +5,8 @@
 //! for each thread, and holds the whole program beside them all, and what each thread needs.
 //! That was more than twice the memory of the optimization itself. Here the optimization ends
 //! first and leaves its file (`--lto-emit-llvm`), and this divides it as the linker does
-//! (llvm/lib/Transforms/Utils/SplitModule.cpp):
+//! (llvm/lib/Transforms/Utils/SplitModule.cpp; LLVM 22.1.8, commit ca7933e47d3a, Apache-2.0
+//! with LLVM Exceptions, THIRD_PARTY_NOTICES.md):
 //!
 //! - The body of a function and the value of a variable are in one part. Every other part has
 //!   a declaration of it.

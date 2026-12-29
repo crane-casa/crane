@@ -49,6 +49,8 @@ pub const router = @import("router.zig");
 pub const add_routes = @import("add_routes.zig");
 pub const functional_event = @import("functional_event.zig");
 pub const cache = @import("cache/root.zig");
+/// How much a site keeps in a Browser or a Profile (Storage 6).
+pub const site_usage = @import("site_usage.zig");
 pub const away = @import("away.zig");
 pub const away_messages = @import("away_messages.zig");
 pub const away_host = @import("away_host.zig");

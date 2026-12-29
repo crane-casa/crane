@@ -353,7 +353,7 @@ test "a storage key's caches go, one that an object holds with that object (GitH
     const a = "https://a.test https://a.test 0";
     const longer = "https://a.test https://a.test 01";
     // Nothing kept yet: no store is made for it.
-    f.storage.clear(f.browser, a);
+    f.storage.clear(f.browser, a, false);
     try testing.expectError(error.NotFound, platform.openStore(f.browser, platform.Str.from("cache_storage"), .{ .create = false }));
     const held = try f.storage.openCache(f.browser, a, "v1");
     const loose = try f.storage.openCache(f.browser, a, "v2");
@@ -365,7 +365,7 @@ test "a storage key's caches go, one that an object holds with that object (GitH
     }
     try f.storage.retain(held);
 
-    f.storage.clear(f.browser, a);
+    f.storage.clear(f.browser, a, false);
     const names = try f.storage.cacheNames(f.browser, testing.allocator, a);
     defer testing.allocator.free(names);
     try testing.expectEqual(0, names.len);

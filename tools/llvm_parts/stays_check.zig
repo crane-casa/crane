@@ -17,6 +17,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const clock = @import("main.zig").clock;
 
 /// The parts of the small program that is edited. Most have only functions of the standard
 /// library in them.
@@ -45,6 +46,8 @@ const Edit = struct {
     changed: usize,
     /// It does not compile.
     wrong: bool = false,
+    /// A type has another layout than before it, so the compiler begins from nothing (layouts.zig).
+    anew: bool = false,
 };
 
 const main_text =
@@ -56,6 +59,8 @@ const main_text =
     \\    const word = other.words[other.count() % other.words.len];
     \\    std.debug.print("{s} {d} {d}\n", .{ word, other.twice(u32, 21), other.least(&.{ 3, 1, 2 }) catch 0 });
     \\    std.debug.print("{s}\n", .{other.told(other.count())});
+    \\    for (0..3) |n| std.debug.print("{t}\n", .{other.next(n) orelse continue});
+    \\    std.debug.print("{d}\n", .{other.visits()});
     \\}
     \\
 ;
@@ -91,6 +96,36 @@ const other_text =
     \\    return std.fmt.bufPrint(&text, "{t} {d} {d} {d:.1}", .{ kindOf(n), pair.a + pair.b, @src().line, scale }) catch "";
     \\}
     \\const scale: f64 = 1.5;
+    \\const Item = struct { a: u64 = 1, b: u64 = 2, c: u8 = 3 };
+    \\const room = 4;
+    \\const Next = union(enum) { item: Item, few: [room]u64, ended, overrun };
+    \\pub noinline fn next(n: usize) ?Next {
+    \\    return switch (n) {
+    \\        0 => .ended,
+    \\        1 => .overrun,
+    \\        else => null,
+    \\    };
+    \\}
+    \\noinline fn visit(comptime by: fn (u32) u32, of: []const u32) u32 {
+    \\    const Walk = struct {
+    \\        sum: u32 = 0,
+    \\        noinline fn each(self: *@This(), x: u32) void {
+    \\            self.sum +%= by(x);
+    \\        }
+    \\    };
+    \\    var walk: Walk = .{};
+    \\    for (of) |x| walk.each(x);
+    \\    return walk.sum;
+    \\}
+    \\fn double(x: u32) u32 {
+    \\    return 2 * x;
+    \\}
+    \\fn square(x: u32) u32 {
+    \\    return x * x;
+    \\}
+    \\pub fn visits() u32 {
+    \\    return visit(double, &.{ 1, 2, 3 }) + 100 * visit(square, &.{ 1, 2, 3 });
+    \\}
     \\
 ;
 
@@ -111,11 +146,16 @@ const edits = [_]Edit{
     .{ .said = "as it was", .changed = parts / 2 },
     .{ .said = "a function that says its line, one line further down", .other = "\n" ++ other_text, .changed = parts / 2 },
     .{ .said = "another first value of a variable", .other = changed(other_text, ".{ .a = 4 }", ".{ .a = 5 }"), .changed = parts / 2 },
-    .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2 },
+    .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2, .anew = true },
+    .{ .said = "a union whose largest member is a smaller one", .other = changed(other_text, "few: [room]u64", "few: []const u64"), .changed = parts / 2, .anew = true },
+    .{ .said = "as it was before", .changed = parts / 2, .anew = true },
+    .{ .said = "a constant that says how long the largest member is", .other = changed(other_text, "room = 4", "room = 1"), .changed = parts / 2, .anew = true },
+    .{ .said = "and as it was before", .changed = parts / 2, .anew = true },
     .{ .said = "another number behind the point", .other = changed(other_text, "f64 = 1.5", "f64 = 2.5"), .changed = parts / 2 },
     .{ .said = "a function that may be copied into its callers", .other = changed(other_text, "pub noinline fn count", "pub fn count"), .changed = parts / 2 },
     .{ .said = "one that is called as C calls", .other = changed(other_text, "fn kindOf(n: usize) Kind {", "fn kindOf(n: usize) callconv(.c) Kind {"), .changed = parts / 2 },
     .{ .said = "another way through a switch", .other = changed(other_text, "0, 1, 2 => .low", "0, 1, 2, 5 => .low"), .changed = parts / 2 },
+    .{ .said = "a line more in a generic function with a structure in it, of which there are two", .other = changed(other_text, "    var walk: Walk = .{};", "    var walk: Walk = .{};\n    std.mem.doNotOptimizeAway(&walk);"), .changed = parts / 2 },
     .{ .said = "another name of an enumeration's", .other = changed(changed(other_text, "even, high", "even, tall"), "else => .high", "else => .tall"), .changed = parts / 2 },
     .{ .said = "a module that the build made anew", .options = "another place", .changed = parts / 2 },
     .{ .said = "and all as it was", .changed = parts / 2 },
@@ -135,6 +175,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         try write(arena, io, work, "main.zig", edit.main);
         try write(arena, io, work, "other.zig", edit.other);
         const options = try makeOptions(arena, io, work, edit.options);
+        try nextTick(arena, io, work);
         const stayed = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), .{ .stay_in = stay_in, .wrong = edit.wrong });
         const fresh = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), .{ .wrong = edit.wrong });
         for ([_]?Made{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |made, who| {
@@ -144,8 +185,10 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
             const patched = try says(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "patched-{d}", .{number}), stay_in);
             const whole = try says(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "whole-{d}", .{number}), null);
             if ((patched == null) != edit.wrong or (whole == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" the program is there where it should not be, or is not", .{edit.said});
-            if (!edit.wrong and !std.mem.eql(u8, patched.?, whole.?)) return try std.fmt.allocPrint(arena, "after \"{s}\" the program that was patched says \"{s}\", and one from nothing \"{s}\"", .{ edit.said, patched.?, whole.? });
+            if (!edit.wrong and !std.mem.eql(u8, patched.?.text, whole.?.text)) return try std.fmt.allocPrint(arena, "after \"{s}\" the program that was patched says \"{s}\", and one from nothing \"{s}\"", .{ edit.said, patched.?.text, whole.?.text });
+            if (!edit.wrong and (patched.?.anew != null) != edit.anew) return try beganOrNot(arena, edit, patched.?.anew);
         }
+        if (!edit.wrong and (stayed.?.anew != null) != edit.anew) return try beganOrNot(arena, edit, stayed.?.anew);
         // Each edit is told to the compilers that the first one left behind.
         const there = try compilersIn(io, stay_in);
         if (number == 0) compilers = there;
@@ -167,6 +210,10 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         try forget(arena, io, work, number);
     }
     return twice(arena, io, tool, work, argv, said);
+}
+
+fn beganOrNot(arena: Allocator, edit: Edit, why: ?[]const u8) ![]const u8 {
+    return if (why) |line| std.fmt.allocPrint(arena, "after \"{s}\" the compiler that stays began from nothing, and no type has another layout: {s}", .{ edit.said, line }) else std.fmt.allocPrint(arena, "after \"{s}\" the compiler that stays went on, with the constants of a type that has another layout now", .{edit.said});
 }
 
 /// A command of the build is given again when it is told something else, and then the compiler has
@@ -217,6 +264,14 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
     try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
 }
 
+/// Waits until a file that is saved now has a later time than those that were saved before. A new file
+/// with the time of the question may have been saved before it or after it, so it counts as saved in the
+/// middle of the build, and the next question begins from nothing (layouts.zig `learn`).
+fn nextTick(arena: Allocator, io: Io, work: []const u8) !void {
+    const saved = try clock(arena, io, work);
+    while (try clock(arena, io, work) <= saved) try io.sleep(.fromMilliseconds(1), .awake);
+}
+
 /// A module as the build makes one: its path says what is in it. It has a function, because the parts
 /// name no file of which they have nothing.
 fn makeOptions(arena: Allocator, io: Io, work: []const u8, path: []const u8) ![]const u8 {
@@ -250,8 +305,19 @@ fn makeUnused(arena: Allocator, io: Io, work: []const u8, argv: []const []const 
     }
 }
 
-/// The parts' sums, and how many of them were written now.
-const Made = struct { sums: [parts][]const u8, made: usize };
+/// The parts' sums, how many of them were written now, and why the compiler that stays began from
+/// nothing, when it did.
+const Made = struct { sums: [parts][]const u8, made: usize, anew: ?[]const u8 };
+
+/// Words of the two reasons that the tool gives (stay.zig `tell`).
+const reasons = [_][]const u8{ "this may have given a type another layout", "nobody knows which text the compiler has" };
+
+/// The line of `text` that has one of the reasons, or null.
+fn reasonIn(text: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| for (reasons) |words| if (std.mem.indexOf(u8, line, words) != null) return line;
+    return null;
+}
 
 const Asked = struct {
     /// Where the compiler that stays is; without, one begins from nothing.
@@ -289,7 +355,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []
         if (!asked.wrong) std.debug.print("{s}", .{ran.stderr});
         return null;
     }
-    var made: Made = .{ .sums = undefined, .made = 0 };
+    var made: Made = .{ .sums = undefined, .made = 0, .anew = reasonIn(ran.stderr) };
     for (&made.sums, 0..) |*sum, i| {
         sum.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/part{d}.sum", .{ out, i }), arena, .limited(1024));
         made.made += @intFromBool((try Io.Dir.cwd().statFile(io, try std.fmt.allocPrint(arena, "{s}/part{d}.bc", .{ out, i }), .{})).mtime.nanoseconds >= before);
@@ -299,7 +365,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []
 
 /// What the program says when it runs: with `stay_in` the one that is patched, else one that the
 /// compiler makes from nothing. Null when it did not compile.
-fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?[]const u8 {
+fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?struct { text: []const u8, anew: ?[]const u8 } {
     const out = try std.fs.path.join(arena, &.{ work, name });
     defer Io.Dir.cwd().deleteTree(io, out) catch {};
     try Io.Dir.cwd().createDirPath(io, out);
@@ -319,7 +385,7 @@ fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: [
     if (made.term != .exited) return error.ToolEnded;
     if (made.term.exited != 0) return null;
     const ran = try std.process.run(arena, io, .{ .argv = &.{program} });
-    return try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term });
+    return .{ .text = try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term }), .anew = reasonIn(made.stderr) };
 }
 
 /// Ends the compiler that stays.

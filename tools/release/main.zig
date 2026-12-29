@@ -13,6 +13,7 @@
 //!     crane_release nightly-hold
 //!     crane_release nightly-end
 //!     crane_release build-target <target>,... --tag=<tag> --sha=<short> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
+//!     crane_release publish <nightly tag>
 //!     crane_release prune [--dry-run]
 //!     crane_release symbols-upload <nightly tag>
 //!     crane_release panic-sites [--dry-run] <nightly tag> <target> <module offset>
@@ -89,6 +90,12 @@
 //! CRANE_SENTRY_DSN, else the owner-only file ~/crane-release-assets/
 //! sentry-dsn on the host that builds (each release build host keeps
 //! one); with neither, the build never sends, and the log says so.
+//!
+//! `publish <nightly tag>`: a nightly whose files are finished in builds/<tag>/
+//! and could not be published: each file read against its sums, then the same
+//! as at the end of the nightly. Its tags have to be there, or be such that
+//! GitHub gives them to this host's token (tools/release/night_tags.zig,
+//! GitHub #2207); what it says otherwise names the command that makes them.
 //!
 //! `--tool=<full sha>`, in a dry run: the macOS targets are made by the tool
 //! of that commit, not by the tool of the commit that is built. So a changed
@@ -168,6 +175,7 @@ const smoke = @import("release_smoke");
 const targets = @import("release_targets");
 const window_common = @import("window_common");
 const nightly_hold = @import("release_nightly_hold");
+const night_tags = @import("release_night_tags");
 const suffix_age = @import("release_suffix_age");
 const engine_age = @import("release_engine_age");
 const signing = @import("release_signing");
@@ -424,6 +432,7 @@ const usage =
     \\       crane_release nightly-hold
     \\       crane_release nightly-end
     \\       crane_release build-target <target>,... --tag=<tag> --sha=<short sha> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
+    \\       crane_release publish <nightly tag>
     \\       crane_release prune [--dry-run]
     \\       crane_release symbols-upload <nightly tag>
     \\       crane_release panic-sites [--dry-run] <nightly tag> <target> <module offset>
@@ -598,6 +607,16 @@ pub fn main(init: std.process.Init) !u8 {
         log.line("{s}", .{age.text});
         return @intFromBool(age.verdict == .late);
     }
+    if (std.mem.eql(u8, command, "publish")) {
+        if (args.len != 3 or !retention.isNightlyTag(args[2])) {
+            log.line("usage: crane_release publish <nightly tag>", .{});
+            return 2;
+        }
+        return publishFinished(&c, args[2]) catch |err| {
+            log.line("publish: FAILED: {t}", .{err});
+            return 1;
+        };
+    }
     if (std.mem.eql(u8, command, "prune")) {
         prune(&c) catch |err| {
             log.line("prune: FAILED: {t}", .{err});
@@ -739,6 +758,11 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     try prepareRoot(c, c.paths.repo);
     const short_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "--short=9", "HEAD" });
     c.log.line("{s} is {s} ({s})", .{ if (is_branch) ref else "--commit", short_sha, full_sha });
+    var lib_tag_buffer: [64]u8 = undefined;
+    const lib_tag = try c.arena.dupe(u8, try retention.seriesTag(&lib_tag_buffer, .lib, tag));
+    var night: ?Night = if (what == .nightly and !c.dry_run) .{ .c = c, .tags = try c.arena.dupe([]const u8, &.{ tag, lib_tag }), .commit = full_sha } else null;
+    defer if (night) |*n| n.end();
+    if (night) |*n| n.begin();
     // Nothing waits for this answer, and none holds nothing up.
     if (engineAge(c)) |age| {
         c.log.line("{s}", .{age.text});
@@ -852,8 +876,6 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     // Two releases (queue 268): the CLI's (the program and its symbols) and
     // the library's own series. Each its SHA256SUMS.txt, in name order as
     // sha256sum -c reads it, and its NOTES.md.
-    var lib_tag_buffer: [64]u8 = undefined;
-    const lib_tag = try c.arena.dupe(u8, try retention.seriesTag(&lib_tag_buffer, .lib, tag));
     const lib_staging = try std.fmt.allocPrint(c.arena, "{s}/{s}.staging", .{ c.paths.builds, lib_tag });
     Io.Dir.cwd().deleteTree(io, lib_staging) catch {};
     try Io.Dir.cwd().createDirPath(io, lib_staging);
@@ -926,8 +948,13 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
         try pruneLocal(c);
         return 0;
     }
+    if (night) |*n| {
+        n.finished = true;
+        if (!try n.hasTags()) return 1;
+    }
     try publish(c, channel, .cli, tag, full_sha, final, chosen.items);
     try publish(c, channel, .lib, lib_tag, full_sha, lib_final, chosen.items);
+    if (night) |*n| n.published = true;
     // A release is never pruned (retention.zig: only nightly-* tags are);
     // the nightlies' prune runs with the nightly.
     if (what == .nightly) try prune(c);
@@ -1444,10 +1471,12 @@ fn changesInner(c: *Context, this_tag: []const u8, this_sha: []const u8, history
         c.log.line("changes: no nightly before {s}: the notes carry no \"Changes since\" section", .{this_tag});
         return null;
     };
-    const info_json = try c.capture(null, &.{ c.gh, "release", "view", nightly_before, "--repo", repo_slug, "--json", "targetCommitish,createdAt,body" });
-    const Info = struct { targetCommitish: []const u8, createdAt: []const u8, body: []const u8 = "" };
+    const info_json = try c.capture(null, &.{ c.gh, "release", "view", nightly_before, "--repo", repo_slug, "--json", "createdAt,body" });
+    const Info = struct { createdAt: []const u8, body: []const u8 = "" };
     const info = try std.json.parseFromSliceLeaky(Info, a, info_json, .{ .ignore_unknown_fields = true });
-    if (!isFullSha(info.targetCommitish) or !isFullSha(this_sha)) return error.NotACommit;
+    // By its tag: a release that was made from a tag that was there says "main".
+    const nightly_sha = try commitOfTag(c, nightly_before) orelse return error.NoSuchTag;
+    if (!isFullSha(nightly_sha) or !isFullSha(this_sha)) return error.NotACommit;
 
     // The window's history: a bare, blob-less clone kept beside the assets,
     // as far back as the previous nightly's day (the nightly's own checkout
@@ -1464,9 +1493,9 @@ fn changesInner(c: *Context, this_tag: []const u8, this_sha: []const u8, history
     };
     // From a release that came out since the nightly before, when this nightly has its commit.
     var prev_tag = nightly_before;
-    var prev_sha = info.targetCommitish;
+    var prev_sha = nightly_sha;
     if (changes.releaseSince(published.items, nightly_before)) |release| {
-        const at = targets.tagCommit(try c.capture(null, &.{ "git", "ls-remote", "--tags", repo_url, try std.fmt.allocPrint(a, "refs/tags/{s}*", .{release}) }), release);
+        const at = try commitOfTag(c, release);
         if (at != null and try hasCommit(c, dir, at.?, this_sha)) {
             prev_tag = release;
             prev_sha = at.?;
@@ -1569,10 +1598,19 @@ fn changesCommand(c: *Context, args: []const []const u8) !u8 {
         try Io.File.stdout().writeStreamingAll(c.io, text.section);
         return 0;
     }
-    const sha = commit orelse try c.capture(null, &.{ c.gh, "release", "view", this_tag, "--repo", repo_slug, "--json", "targetCommitish", "-q", ".targetCommitish" });
+    const sha = commit orelse try commitOfTag(c, this_tag) orelse {
+        c.log.line("crane_release changes {s}: no such tag: --commit=<full sha> says what it will be", .{this_tag});
+        return 1;
+    };
     const text = changesFor(c, this_tag, sha, history) orelse return 1;
     try Io.File.stdout().writeStreamingAll(c.io, text.section);
     return 0;
+}
+
+/// The commit that a tag of the repository names, or null when it has no such tag.
+fn commitOfTag(c: *Context, tag: []const u8) !?[]const u8 {
+    const listed = try c.capture(null, &.{ "git", "ls-remote", "--tags", repo_url, try std.fmt.allocPrint(c.arena, "refs/tags/{s}*", .{tag}) });
+    return targets.tagCommit(listed, tag);
 }
 
 /// Which window queues this run holds: this host's (linux-1, the Linux
@@ -1658,6 +1696,15 @@ fn nightlyEnd(c: *Context) !u8 {
     const note = try std.fmt.allocPrint(c.arena, "{s} ended: systemd result {s}", .{ tag, ending.service_result orelse "unknown" });
     var holds: Holds = .{ .here = true, .mac = true };
     releaseQueues(c, &holds, note);
+    // A run that was ended has not done it: no tag without a release, but for
+    // a night whose files are finished.
+    if (retention.isNightlyTag(tag)) {
+        const files = try std.fs.path.join(c.arena, &.{ c.paths.builds, tag, "NOTES.md" });
+        const finished = if (Io.Dir.cwd().access(c.io, files, .{})) |_| true else |_| false;
+        var buffer: [64]u8 = undefined;
+        var night: Night = .{ .c = c, .tags = &.{ tag, try retention.seriesTag(&buffer, .lib, tag) }, .commit = "", .finished = finished };
+        night.end();
+    }
     return 0;
 }
 
@@ -2508,7 +2555,9 @@ fn publish(c: *Context, channel: Channel, series: retention.Series, tag: []const
             .nightly => {
                 const date = night["nightly-".len..];
                 const title = if (series == .lib) try std.fmt.allocPrint(c.arena, "libcrane Nightly ({s})", .{date}) else try std.fmt.allocPrint(c.arena, "Crane Nightly ({s})", .{date});
-                try argv.appendSlice(c.arena, &.{ "--repo", repo_slug, "--target", full_sha, "--prerelease", "--title", title, "--notes-file", notes });
+                // The tag is there (tools/release/night_tags.zig): GitHub, asked
+                // to make it here, may refuse it to this token (GitHub #2207).
+                try argv.appendSlice(c.arena, &.{ "--repo", repo_slug, "--verify-tag", "--prerelease", "--title", title, "--notes-file", notes });
             },
             // A release: "Crane X.Y.Z" on the tag main pushed (`publishRun`
             // checked it names full_sha), marked the latest release, which
@@ -2525,6 +2574,146 @@ fn publish(c: *Context, channel: Channel, series: retention.Series, tag: []const
         try c.exec(null, argv.items);
     }
     c.log.line("published https://github.com/{s}/releases/tag/{s}", .{ repo_slug, tag });
+}
+
+/// The tags of the night that a run publishes (tools/release/night_tags.zig).
+const Night = struct {
+    c: *Context,
+    /// The program's and the library's.
+    tags: []const []const u8,
+    commit: []const u8,
+    /// Its files are finished: they stay, and so do its tags.
+    finished: bool = false,
+    published: bool = false,
+
+    /// The tags that are wanted from somebody whose key may make them.
+    fn wantedPath(n: *Night) ![]const u8 {
+        return std.fs.path.join(n.c.arena, &.{ n.c.paths.assets, "tags-wanted" });
+    }
+
+    /// Nothing that goes wrong here holds the builds up: the tags are asked for
+    /// once more when the files are finished.
+    fn begin(n: *Night) void {
+        const wanted = night_tags.begin(n.c.arena, n.world(), n.tags, n.commit) catch |err| {
+            n.c.log.line("the night's tags could not be made yet ({t})", .{err});
+            return;
+        };
+        n.want(wanted) catch |err| n.c.log.line("tags-wanted could not be written ({t})", .{err});
+        if (wanted.len == 0) return n.c.log.line("the night's tags are at {s}", .{n.commit});
+        n.c.log.line("GitHub refuses this token the night's tags at {s}, whose workflows are not main's: they are wanted from somebody who may make them", .{n.commit});
+    }
+
+    fn want(n: *Night, wanted: []const []const u8) !void {
+        const path = try n.wantedPath();
+        if (wanted.len == 0) return Io.Dir.cwd().deleteFile(n.c.io, path) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => err,
+        };
+        try Io.Dir.cwd().writeFile(n.c.io, .{ .sub_path = path, .data = try night_tags.wantedText(n.c.arena, wanted, n.commit) });
+    }
+
+    /// Whether the releases can be made. Where not, says what makes the tags, and what comes then.
+    fn hasTags(n: *Night) !bool {
+        const c = n.c;
+        const lacking = try night_tags.missing(c.arena, n.world(), n.tags, n.commit);
+        try n.want(lacking);
+        if (lacking.len == 0) return true;
+        const text = try std.fmt.allocPrint(c.arena, "{s} is finished and not published: GitHub refuses its tags to this host. Make them with `{s}`, then run `crane_release publish {s}` here", .{ n.tags[0], try night_tags.pushCommand(c.arena, lacking, n.commit), n.tags[0] });
+        c.log.line("{s}", .{text});
+        c.alert(text);
+        return false;
+    }
+
+    fn end(n: *Night) void {
+        if (n.published) return n.want(&.{}) catch {};
+        if (n.finished) return;
+        n.want(&.{}) catch {};
+        night_tags.takeBack(n.world(), n.tags) catch |err| n.c.log.line("the night's tags could not be taken away ({t})", .{err});
+    }
+
+    fn world(n: *Night) night_tags.World {
+        return .{ .ctx = n, .vtable = &.{ .commitOf = commitOf, .isPublished = isPublished, .make = make, .take = take } };
+    }
+
+    fn of(ctx: *anyopaque) *Night {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn commitOf(ctx: *anyopaque, tag: []const u8) anyerror!?[]const u8 {
+        return commitOfTag(of(ctx).c, tag);
+    }
+
+    fn isPublished(ctx: *anyopaque, tag: []const u8) anyerror!bool {
+        const c = of(ctx).c;
+        // One that GitHub does not answer for is no release that is not there.
+        const listed = try c.capture(null, &.{ c.gh, "release", "list", "--repo", repo_slug, "--limit", "200", "--json", "tagName", "-q", ".[].tagName" });
+        var names = std.mem.tokenizeAny(u8, listed, "\r\n");
+        while (names.next()) |name| if (std.mem.eql(u8, name, tag)) return true;
+        return false;
+    }
+
+    fn make(ctx: *anyopaque, tag: []const u8, commit: []const u8) anyerror!bool {
+        const c = of(ctx).c;
+        _ = c.capture(null, &.{ c.gh, "api", "-X", "POST", "repos/" ++ repo_slug ++ "/git/refs", "-f", try std.fmt.allocPrint(c.arena, "ref=refs/tags/{s}", .{tag}), "-f", try std.fmt.allocPrint(c.arena, "sha={s}", .{commit}) }) catch return false;
+        c.log.line("the tag {s} is at {s}", .{ tag, commit });
+        return true;
+    }
+
+    fn take(ctx: *anyopaque, tag: []const u8) anyerror!void {
+        const c = of(ctx).c;
+        _ = try c.capture(null, &.{ c.gh, "api", "-X", "DELETE", try std.fmt.allocPrint(c.arena, "repos/" ++ repo_slug ++ "/git/refs/tags/{s}", .{tag}) });
+        c.log.line("the tag {s} is taken away: no release has it", .{tag});
+    }
+};
+
+/// `publish <nightly tag>`: see the file's comment.
+fn publishFinished(c: *Context, tag: []const u8) !u8 {
+    const io = c.io;
+    var lock = try Io.Dir.cwd().createFile(io, try std.fs.path.join(c.arena, &.{ c.paths.assets, "release.lock" }), .{ .truncate = false });
+    defer lock.close(io);
+    if (!try lock.tryLock(io, .exclusive)) {
+        c.log.line("crane_release: another run is under way", .{});
+        return 1;
+    }
+    var buffer: [64]u8 = undefined;
+    const lib_tag = try c.arena.dupe(u8, try retention.seriesTag(&buffer, .lib, tag));
+    var commit: []const u8 = "";
+    var made: std.ArrayList(targets.Target) = .empty;
+    const dir = try std.fs.path.join(c.arena, &.{ c.paths.builds, tag });
+    for (targets.all) |t| {
+        const record = Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(c.arena, "{s}/crane-{s}-{s}.info", .{ dir, tag, t.name }), c.arena, .limited(64 << 10)) catch continue;
+        commit = field(record, "commit") orelse "";
+        try made.append(c.arena, t);
+    }
+    if (made.items.len == 0) {
+        c.log.line("publish {s}: no finished files in {s}", .{ tag, dir });
+        return 1;
+    }
+    // The same files, whole: they may have lain there for days.
+    for ([_][]const u8{ tag, lib_tag }) |name| {
+        const from = try std.fs.path.join(c.arena, &.{ c.paths.builds, name });
+        const sums = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(c.arena, &.{ from, "SHA256SUMS.txt" }), c.arena, .limited(1 << 20));
+        for (try night_tags.sumsOf(c.arena, sums)) |sum| {
+            var hex: [64]u8 = undefined;
+            try window_common.sha256File(io, try std.fs.path.join(c.arena, &.{ from, sum.file }), &hex);
+            if (std.mem.eql(u8, &hex, sum.hex)) continue;
+            c.log.line("publish {s}: {s} is not the file of its sum", .{ tag, sum.file });
+            return 1;
+        }
+    }
+    const notes = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(c.arena, &.{ dir, "NOTES.md" }), c.arena, .limited(1 << 20));
+    const full_sha = night_tags.commitIn(notes, commit) orelse {
+        c.log.line("publish {s}: its notes do not name its commit {s} in full", .{ tag, commit });
+        return 1;
+    };
+    var night: Night = .{ .c = c, .tags = try c.arena.dupe([]const u8, &.{ tag, lib_tag }), .commit = full_sha, .finished = true };
+    defer night.end();
+    if (!try night.hasTags()) return 1;
+    try publish(c, .nightly, .cli, tag, full_sha, dir, made.items);
+    try publish(c, .nightly, .lib, lib_tag, full_sha, try std.fs.path.join(c.arena, &.{ c.paths.builds, lib_tag }), made.items);
+    night.published = true;
+    try prune(c);
+    return 0;
 }
 
 /// GitHub's nightlies beyond the kept ones, with their tags, then the local

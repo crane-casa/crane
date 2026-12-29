@@ -45,6 +45,12 @@ pub const ClientHeaders = struct {
         return self;
     }
 
+    /// One of the browser's own that the handshake has no place for: a client's of that name stands.
+    pub fn addOwn(self: *ClientHeaders, allocator: Allocator, header: Header) Allocator.Error!void {
+        for (self.others.items) |other| if (std.ascii.eqlIgnoreCase(other.name, header.name)) return;
+        try self.set(allocator, header);
+    }
+
     pub fn deinit(self: *ClientHeaders, allocator: Allocator) void {
         if (self.user_agent) |text| allocator.free(text);
         if (self.accept_language) |text| allocator.free(text);

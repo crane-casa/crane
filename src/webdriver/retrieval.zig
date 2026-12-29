@@ -87,9 +87,31 @@ fn linkText(allocator: std.mem.Allocator, start: *Instance, selector: []const u8
         const matched = if (partial)
             std.mem.indexOf(u8, text, selector) != null
         else
-            std.mem.eql(u8, std.mem.trim(u8, text, &std.ascii.whitespace), selector);
+            std.mem.eql(u8, trimmed(text), selector);
         if (matched) try out.append(allocator, anchor);
     }
+}
+
+/// `text` without the whitespace before and behind it (12.3.1.2 step 3): JavaScript's (ECMA-262 WhiteSpace and LineTerminator), a no-break
+/// space with it, as in Chrome 160 and Firefox 162.
+fn trimmed(text: []const u8) []const u8 {
+    const spaces = [_][]const u8{ "\t", "\n", "\x0b", "\x0c", "\r", " ", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}", "\u{feff}" };
+    var left = text;
+    before: while (true) {
+        for (spaces) |space| if (std.mem.startsWith(u8, left, space)) {
+            left = left[space.len..];
+            continue :before;
+        };
+        break;
+    }
+    behind: while (true) {
+        for (spaces) |space| if (std.mem.endsWith(u8, left, space)) {
+            left = left[0 .. left.len - space.len];
+            continue :behind;
+        };
+        break;
+    }
+    return left;
 }
 
 /// Get Element Text (12.4.5) of `element`: its rendered text - an HTML
@@ -180,6 +202,12 @@ fn xpath(allocator: std.mem.Allocator, start: *Instance, selector: []const u8, o
         if (!node.implements(interfaces.Element.State)) return error.InvalidSelector;
         out_list.append(allocator, node) catch return error.OutOfMemory;
     }
+}
+
+test "a link's words are without the space around them, whichever that is" {
+    try std.testing.expectEqualStrings("link\u{a0}text", trimmed("\u{a0} \nlink\u{a0}text\u{3000}\t\u{feff}"));
+    try std.testing.expectEqualStrings("", trimmed(" \u{a0} "));
+    try std.testing.expectEqualStrings("", trimmed(""));
 }
 
 test "every keyword of the table of location strategies, and no other" {
