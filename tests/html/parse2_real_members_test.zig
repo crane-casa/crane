@@ -117,7 +117,7 @@ const timelines = [_]Row{
 /// A view progress timeline's source is what its subject scrolls with, found when it is asked. So in Chrome 159, which has the timeline run (GitHub #277: here
 /// its current time is null); Firefox 162 has it behind a flag.
 const views = [_]Row{
-    .{ "(() => { const s = scroller('overflow: auto'), t = new ViewTimeline({ subject: s.p }); return [t.subject === s.p, t.source === s.box, t.axis, t.currentTime, t instanceof ScrollTimeline].join(' '); })()", "true true block  true" },
+    .{ "(() => { const s = scroller('overflow: auto'), t = new ViewTimeline({ subject: s.p }); return [t.subject === s.p, t.source === s.box, t.axis, t.currentTime, t instanceof ScrollTimeline].join(' '); })()", "true true block 50% true" },
     .{ "(() => { const s = scroller('overflow: hidden'); return new ViewTimeline({ subject: s.p, axis: 'y' }).axis + ' ' + sourceOf(s.p); })()", "y box" },
     .{ "(() => { const s = scroller('overflow: clip'); return sourceOf(s.p) + ' ' + sourceOf(s.box) + ' ' + sourceOf(document.body) + ' ' + sourceOf(document.documentElement); })()", "html html html html" },
     .{ "(() => { const s = scroller('overflow-x: clip; overflow-y: hidden'); return ['x', 'inline', 'y', 'block'].map((axis) => sourceOf(s.p, axis)).join(' '); })()", "html html box box" },
@@ -127,10 +127,10 @@ const views = [_]Row{
     // One without a box has none, until it has a box.
     .{ "(() => { const s = scroller('overflow: auto'); return sourceOf(document.createElement('p')); })()", "null" },
     .{ "(() => { const s = scroller('overflow: auto'), t = new ViewTimeline({ subject: s.p }), seen = []; s.box.style.display = 'none'; seen.push(t.source); s.box.style.display = ''; seen.push(t.source.id); document.body.append(s.p); seen.push(t.source.localName); return seen.join(); })()", ",box,html" },
-    .{ "(() => { const p = document.createElement('p'); return ['auto', '10px', '10px 20%', 'auto 5px', '1em', 'calc(1px + 1%)', '-5px'].map((inset) => new ViewTimeline({ subject: p, inset }).axis).join(); })()", "block,block,block,block,block,block,block" },
-    .{ "(() => { const p = document.createElement('p'); return [[CSS.px(5)], [CSS.px(5), CSS.percent(5)], [new CSSKeywordValue('auto')], [new CSSKeywordValue('AUTO'), CSS.em(1)]].map((inset) => new ViewTimeline({ subject: p, inset }).axis).join(); })()", "block,block,block,block" },
-    .{ "new ViewTimeline({ subject: document.body, inset: 'none' })", "TypeError: Failed to construct 'ViewTimeline': An inset is one or two of 'auto', a length and a percentage." },
-    .{ "['', '10px 10px 10px', '10', '10deg', [], [CSS.px(5), CSS.px(5), CSS.px(5)], [new CSSKeywordValue('none')], [CSS.deg(5)], [CSS.number(5)]].map((inset) => { try { new ViewTimeline({ subject: document.body, inset }); return 'made'; } catch (e) { return e.name; } }).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError" },
+    .{ "(() => { const p = document.createElement('p'); return ['auto', '10px', '10px 20%', 'auto 5px', '1cm', 'calc(1px + 1%)', '-5px'].map((inset) => new ViewTimeline({ subject: p, inset }).axis).join(); })()", "block,block,block,block,block,block,block" },
+    .{ "(() => { const p = document.createElement('p'); return [[CSS.px(5)], [CSS.px(5), CSS.percent(5)], [new CSSKeywordValue('auto')], [new CSSKeywordValue('AUTO'), CSS.cm(1)]].map((inset) => new ViewTimeline({ subject: p, inset }).axis).join(); })()", "block,block,block,block" },
+    .{ "new ViewTimeline({ subject: document.body, inset: 'none' })", "TypeError: Failed to construct 'ViewTimeline': An inset is one or two of 'auto', a length and a percentage, in no unit of a font or of the window." },
+    .{ "['', '10px 10px 10px', '10', '10deg', [], [CSS.px(5), CSS.px(5), CSS.px(5)], [new CSSKeywordValue('none')], [CSS.deg(5)], [CSS.number(5)], '1em', '1vh', [CSS.em(1)]].map((inset) => { try { new ViewTimeline({ subject: document.body, inset }); return 'made'; } catch (e) { return e.name; } }).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError" },
     .{ "new ViewTimeline({ axis: 'x' })", "TypeError: Failed to construct 'ViewTimeline': The member 'subject' of ViewTimelineOptions is required." },
 };
 

@@ -231,6 +231,7 @@ pub const platform_state = @import("platform_state.zig");
 /// IntersectionObserver and ResizeObserver ask (GitHub #281, #320).
 pub const layout_reads = @import("layout_reads.zig");
 pub const relevant_contents = @import("relevant_contents.zig");
+pub const scroll_progress = @import("scroll_progress.zig");
 pub const scroll_snap = @import("scroll_snap.zig");
 pub const scrolling = @import("scrolling.zig");
 pub const visible_area = @import("visible_area.zig");

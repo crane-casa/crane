@@ -599,6 +599,14 @@ pub const Longhand = enum(u16) {
     border_end_start_radius,
     border_end_end_radius,
 
+    // Scroll-driven Animations 1: 2.3, 3.4 and Appendix B.
+    scroll_timeline_name,
+    scroll_timeline_axis,
+    view_timeline_name,
+    view_timeline_axis,
+    view_timeline_inset,
+    timeline_scope,
+
     pub const count = @typeInfo(Longhand).@"enum".field_names.len;
 
     /// The property name.
@@ -1201,6 +1209,13 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .animation_timeline, .inherited = false, .initial = Value.kw(.auto), .grammar = .animation_list },
         .{ .longhand = .animation_range_start, .inherited = false, .initial = Value.kw(.normal), .grammar = .animation_list },
         .{ .longhand = .animation_range_end, .inherited = false, .initial = Value.kw(.normal), .grammar = .animation_list },
+        // Scroll-driven Animations 1: the timelines that an element names (dom.style.timeline_names).
+        .{ .longhand = .scroll_timeline_name, .inherited = false, .initial = Value.kw(.none), .grammar = .animation_list },
+        .{ .longhand = .scroll_timeline_axis, .inherited = false, .initial = Value.kw(.block), .grammar = .animation_list },
+        .{ .longhand = .view_timeline_name, .inherited = false, .initial = Value.kw(.none), .grammar = .animation_list },
+        .{ .longhand = .view_timeline_axis, .inherited = false, .initial = Value.kw(.block), .grammar = .animation_list },
+        .{ .longhand = .view_timeline_inset, .inherited = false, .initial = Value.kw(.auto), .grammar = .animation_list },
+        .{ .longhand = .timeline_scope, .inherited = false, .initial = Value.kw(.none), .grammar = .animation_list },
 
         .{ .longhand = .grid_auto_columns, .inherited = false, .initial = Value.kw(.auto), .grammar = .grid_tracks },
         .{ .longhand = .grid_auto_rows, .inherited = false, .initial = Value.kw(.auto), .grammar = .grid_tracks },
@@ -1623,6 +1638,8 @@ pub const Shorthand = enum(u8) {
     text_box,
     animation,
     animation_range,
+    scroll_timeline,
+    view_timeline,
     flex,
     transition,
     marker,
@@ -1791,6 +1808,8 @@ pub const Shorthand = enum(u8) {
             .text_box => &.{ .text_box_trim, .text_box_edge },
             .animation => &.{ .animation_duration, .animation_timing_function, .animation_delay, .animation_iteration_count, .animation_direction, .animation_fill_mode, .animation_play_state, .animation_name, .animation_timeline, .animation_range_start, .animation_range_end },
             .animation_range => &.{ .animation_range_start, .animation_range_end },
+            .scroll_timeline => &.{ .scroll_timeline_name, .scroll_timeline_axis },
+            .view_timeline => &.{ .view_timeline_name, .view_timeline_axis, .view_timeline_inset },
             .flex => &.{ .flex_grow, .flex_shrink, .flex_basis },
             .line_clamp, ._webkit_line_clamp => &.{ .max_lines, .block_ellipsis, .@"continue" },
             .flex_flow => &.{ .flex_direction, .flex_wrap },
@@ -3587,7 +3606,7 @@ fn parseShorthand(given: ParseOptions, s: Shorthand, stream: *Stream, out: *std.
         .font_variant => return @import("font_variants.zig").parseShorthand(options, stream, out),
         .font => return @import("font_shorthand.zig").parse(options, stream, out),
         .flex => return @import("flex_values.zig").consumeShorthand(options, stream, out),
-        .animation, .animation_range, .transition => return @import("animation_values.zig").consumeShorthand(options, s, stream, out),
+        .animation, .animation_range, .scroll_timeline, .view_timeline, .transition => return @import("animation_values.zig").consumeShorthand(options, s, stream, out),
         .grid_template, .grid => {
             const ls = s.longhands();
             try out.ensureUnusedCapacity(options.allocator, ls.len);
@@ -4188,7 +4207,7 @@ pub fn serializeShorthand(s: Shorthand, vs: []const Assigned, mode: ShorthandMod
         .vertical_align => return @import("inline_values.zig").serializeVerticalAlign(vs, out, allocator),
         .text_box => return @import("inline_values.zig").serializeTextBox(vs, out, allocator),
         .flex => return @import("flex_values.zig").serializeShorthand(vs, out, allocator),
-        .animation, .animation_range, .transition => return @import("animation_values.zig").serializeShorthand(s, vs, mode, out, allocator),
+        .animation, .animation_range, .scroll_timeline, .view_timeline, .transition => return @import("animation_values.zig").serializeShorthand(s, vs, mode, out, allocator),
         .grid_template => return @import("grid_tracks.zig").serializeTemplate(.{ .rows = vs[0].value, .columns = vs[1].value, .areas = vs[2].value }, out, allocator),
         .grid => return @import("grid_tracks.zig").serializeGrid(.{
             .template = .{ .rows = vs[0].value, .columns = vs[1].value, .areas = vs[2].value },

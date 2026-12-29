@@ -9,16 +9,16 @@ const typedefs = @import("typedefs");
 pub const BasePropertyIndexedKeyframe = struct {
     /// A WebIDL dictionary (the binding's dictionary rules read this marker).
     pub const webidl_dictionary = true;
-    offset: webidl.Opt(?typedefs.DoubleOrSequenceOfNullableDouble) = .notPassed(),
     easing: ?typedefs.DOMStringOrSequenceOfDOMString = null,
     composite: ?typedefs.CompositeOperationOrAutoOrSequenceOfCompositeOperationOrAuto = null,
+    offset: webidl.Opt(?typedefs.DoubleOrCSSNumericValueOrTimelineRangeOffsetOrDOMStringOrSequenceOfNullableDoubleOrCSSNumericValueOrTimelineRangeOffsetOrDOMString) = .notPassed(),
 
     /// Optional members' IDL default values: a member the value leaves
     /// unset is written with its default when converted to script.
     pub const member_defaults = .{
-        .{ "offset", .empty_sequence },
         .{ "easing", .empty_sequence },
         .{ "composite", .empty_sequence },
+        .{ "offset", .empty_sequence },
     };
 
     /// Optional members whose IDL type is nullable: a present null is the
