@@ -2527,28 +2527,18 @@ pub fn set_designMode(instance: *runtime.Instance, value: runtime.DOMString) any
     if (!was_on and is_on) placeInitialCaret(instance);
 }
 
-/// The caret a document made editable by designMode gets when its selection
-/// has no range. No spec defines one. Integrator rulings (lane blk9,
-/// 2026-11-28 6:44 AM and 7:04 AM ET): Gecko's, a shipping browser's whole
-/// behaviour. When designMode turns on, HTMLEditor::InitEditorContentAndSelection
-/// (editor/libeditor/HTMLEditSubActionHandler.cpp) sets up a selection with
-/// no range, and the caret goes where HTMLEditor::
-/// MaybeCollapseSelectionAtFirstEditableNode (editor/libeditor/HTMLEditor.cpp)
-/// puts it (Firefox 161 headless probe, lane blk9). Chrome reaches the same
-/// result in WPT only through when its renderer learns of frame focus
-/// (FrameSelection::FocusedOrActiveStateChanged -> SetSelectionFromNone),
-/// which no page can order. Collapsing schedules selectionchange
-/// (editing/crashtests/designMode-caret-change.html waits for it).
+/// The caret a document made editable by designMode gets when its selection has no range: at the first place where a user can write, the one that an editable
+/// element gets when it is focused (html.focus.firstCaretPosition). No spec defines one. Firefox 162 makes it now, and Chrome 160 when the frame first has
+/// the focus; of 90 bodies that were asked of both (December 29, 2026) they agree on 65, and where they differ the head of firstCaretPosition says which
+/// is ours. Now is better: a page's script that writes at once has a caret to write at (editing/crashtests/designMode-caret-change.html waits for its
+/// selectionchange). Safari 27.3 made none in a window without the focus.
 fn placeInitialCaret(document: *runtime.Instance) void {
     const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
     if ((interfaces.Selection.get_rangeCount(selection) catch return) != 0) return;
     const root = documentElementOf(document) orelse return;
     // The editing host of a document in design mode: its body.
     const body = firstChildNamed(root, html_namespace, "body") orelse return;
-    const point = firstEditablePoint(document.ctx.allocator, body) catch |err| {
-        log.debug("designMode caret: {}", .{err});
-        return;
-    };
+    const point = @import("html").focus.firstCaretPosition(body);
     // The editor's own collapse, as Gecko's HTMLEditor makes it: the
     // selection's range set (selectionchange scheduled) with none of
     // Selection.collapse()'s editable-focus step - placing the caret focuses
@@ -2576,24 +2566,6 @@ fn placeInitialCaret(document: *runtime.Instance) void {
     if ((interfaces.Selection.get_rangeCount(selection) catch 0) != 0) {
         kept = (interfaces.Selection.call_getRangeAt(selection, 0) catch null) == range;
     }
-}
-
-const CaretPoint = struct { node: *runtime.Instance, offset: u32 };
-
-/// Where the caret stands when `host`, a document's body in design mode, gets the focus and has no selection.
-/// TODO(lane anew): from outside (a probe of the three browsers) and the web tests of editing/.
-fn firstEditablePoint(allocator: std.mem.Allocator, host: *runtime.Instance) !CaretPoint {
-    _ = allocator;
-    _ = host;
-    @panic("TODO: written anew");
-}
-
-/// In a document in design mode every element is editable but a
-/// contenteditable="false" one (and what it holds).
-fn isEditableInDesignMode(element: *runtime.Instance) bool {
-    const data = @import("dom").element_data.of(element) orelse return true;
-    const value = data.findAttribute(null, "contenteditable") orelse return true;
-    return !std.ascii.eqlIgnoreCase(value.value, "false");
 }
 
 /// Setter for fgColor

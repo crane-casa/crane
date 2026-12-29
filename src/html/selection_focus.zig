@@ -2,6 +2,7 @@
 //! Blink FrameSelection::SetFocusedNodeIfNeeded at
 //! 8d5ba1795f0c50b90072399d0403389df6eebbd6 focuses the canonical
 //! position's root editable element, rather than the raw boundary container.
+const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
@@ -153,18 +154,19 @@ pub fn intoTextControl(element: *Instance, by_tab: bool) void {
     dom.selection.enterControl(element);
 }
 
-const Position = struct { node: *Instance, offset: u32 };
+pub const Position = struct { node: *Instance, offset: u32 };
 
-/// The first caret position inside the root editable element `root`, as
-/// Blink canonicalizes FirstPositionInOrBeforeNode(root)
-/// (CreateVisiblePosition(...).DeepEquivalent()): down to the first Text
-/// whose characters do not all collapse, at its first character that does
-/// not (leading collapsible white-space - spaces, tabs and segment breaks
-/// where the style's white-space collapses them, the rule innerText reads
-/// - is not a position), or before the first atomic inline (a br, an img,
-/// a form control, a non-editable element). No geometry: what collapses is
-/// the style system's answer. The root itself, at 0, when it holds none.
-fn firstCaretPosition(root: *Instance) Position {
+/// The first place inside `root`, an editable element, or the body of a document in design mode, where a user can see a caret and write:
+///
+/// - in a text, before its first character that does not collapse (CSS Text 3, 4.1.1);
+/// - before what is one thing on its line: an image, a control, a frame, a drawing, a line break, a rule, or a part that cannot be written in;
+/// - in a list item that is empty, whose marker shows that there is a line (Chrome; Firefox stands before the whole list, also before one with text);
+/// - `root` itself, at 0, when it has none of them.
+///
+/// What nobody sees has none: an element without a box, a text whose `visibility` hides it, and what is inert (Chrome the same; Firefox 162 puts the caret
+/// into each of these). In a table it is the first cell's, where both stand before the table: who opens a table writes into it. No standard says it; asked of
+/// Chrome 160 and Firefox 162 with 90 bodies in design mode. No geometry: what collapses and what is hidden is the style system's answer.
+pub fn firstCaretPosition(root: *Instance) Position {
     var current = interfaces.Node.get_firstChild(root) catch null;
     while (current) |node| {
         if (caretPositionAt(node)) |position| return position;
@@ -181,28 +183,37 @@ fn caretPositionAt(node: *Instance) ?Position {
         defer data.deinit(node.ctx.allocator);
         const text = data.asSlice();
         if (text.len == 0) return null;
-        if ((editing.whiteSpaceAround(node) catch return null).preservesSpaces()) return .{ .node = node, .offset = 0 };
-        for (text, 0..) |byte, index| switch (byte) {
-            ' ', '\t', '\n', '\r', '\x0c' => {},
-            // ASCII white-space is one code unit a byte: the byte index is
-            // the UTF-16 offset.
-            else => return .{ .node = node, .offset = @intCast(index) },
-        };
-        return null;
+        const first = if ((editing.whiteSpaceAround(node) catch return null).preservesSpaces()) 0 else std.mem.indexOfNone(u8, text, " \t\n\r\x0c") orelse return null;
+        // ASCII white-space is one code unit a byte: the byte index is the UTF-16 offset.
+        return if (isSeen(parent(node) orelse return null)) .{ .node = node, .offset = @intCast(first) } else null;
     }
     if (!editing.isElement(node)) return null;
     if (editing.displayIsNone(node)) return null;
+    // Another namespace's element is a drawing or a formula: a caret inside of it is no place for text.
     const atomic = (editing.isHtmlElementIn(node, &.{ "br", "img", "hr", "input", "select", "textarea", "button", "video", "audio", "canvas", "iframe", "embed", "object", "meter", "progress" }) catch false) or
-        !(editing.isEditable(node) catch false);
-    if (!atomic) return null;
+        !(editing.isHtmlElement(node) catch false) or !(editing.isEditable(node) catch false);
+    if (!atomic) {
+        const is_empty_item = (editing.isHtmlElementNamed(node, "li") catch false) and (interfaces.Node.get_firstChild(node) catch null) == null;
+        return if (is_empty_item and isSeen(node)) .{ .node = node, .offset = 0 } else null;
+    }
+    if (!isSeen(node)) return null;
     const p = parent(node) orelse return null;
     return .{ .node = p, .offset = editing.indexOf(node) catch return null };
 }
 
-/// Whether the walk goes into `node`'s children: an editable element with
-/// a display.
+/// Whether `visibility` shows `element`'s own text, or `element` where it is one thing.
+fn isSeen(element: *Instance) bool {
+    if (!editing.isElement(element)) return false;
+    const style_hold = (dom.style.computedStyle(element, null) catch null) orelse return true;
+    defer style_hold.release();
+    return style_hold.style.keyword(.visibility) == .visible;
+}
+
+/// Whether the walk goes into `node`'s children: an editable HTML element with
+/// a display, that is not inert.
 fn descendInto(node: *Instance) bool {
     if (!editing.isElement(node) or editing.displayIsNone(node)) return false;
+    if (!(editing.isHtmlElement(node) catch false) or focus.isHostInert(node)) return false;
     return editing.isEditable(node) catch false;
 }
 
