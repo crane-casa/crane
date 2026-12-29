@@ -7,6 +7,7 @@
 //!   lander run ...            the program that lands (land.zig)
 //!   lander status             what it does, what waits and what went back
 //!   lander good               the newest commit of main that has passed every check, before and behind it
+//!   lander single ...         what ten landings of the week cost by themselves, on Sundays (single.zig)
 //!
 //!   --settings=<file>  the integrator's settings (settings.zig; default: tmp/lander/settings.zon in the main checkout)
 
@@ -20,6 +21,7 @@ const land = @import("land.zig");
 const prove = @import("prove.zig");
 const results = @import("results.zig");
 const settings_ = @import("settings.zig");
+const single = @import("single.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -28,9 +30,10 @@ const usage =
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
     \\       lander lists [--update]
-    \\       lander run [--land [--take-out]] [--once]
+    \\       lander run [--land [--take-out]] [--once] [--only=<change>]
     \\       lander status
     \\       lander good
+    \\       lander single [--days=<n>] [--count=<n>] [--once]
     \\       each with [--settings=<file>]
     \\
 ;
@@ -43,7 +46,9 @@ const Options = struct {
     land: bool = false,
     take_out: bool = false,
     once: bool = false,
+    only: ?[]const u8 = null,
     update: bool = false,
+    single: single.Options = .{},
 
     /// Null when something in `args` is unknown.
     fn parse(arena: Allocator, args: []const [:0]const u8) !?Options {
@@ -83,6 +88,12 @@ const Options = struct {
                 try o.tests.append(arena, value);
             } else if (std.mem.eql(u8, name, "--settings")) {
                 o.settings = value;
+            } else if (std.mem.eql(u8, name, "--only")) {
+                o.only = value;
+            } else if (std.mem.eql(u8, name, "--days")) {
+                o.single.days = std.fmt.parseInt(u32, value, 10) catch return null;
+            } else if (std.mem.eql(u8, name, "--count")) {
+                o.single.count = std.fmt.parseInt(u32, value, 10) catch return null;
             } else return null;
         }
         o.prove.tests = o.tests.items;
@@ -163,8 +174,10 @@ pub fn main(init: std.process.Init) !u8 {
         // As long as nothing takes a change out again, all checks stand in front of a
         // landing. What moves nothing need take nothing out.
         .behind = o.take_out or !o.land,
+        .only = if (o.only) |only| change_times.changeName(only) else null,
     };
     if (std.mem.eql(u8, command, "run") and words.len == 1) return run(&lander, init.gpa, w, o.take_out, o.once);
+    if (std.mem.eql(u8, command, "single") and words.len == 1) return measureSingle(&lander, init.gpa, w, o.single, o.once);
     if (std.mem.eql(u8, command, "good") and words.len == 1) {
         const commit = (try behind.good(&lander, arena)) orelse return 1;
         try w.print("{s}\n", .{commit});
@@ -215,6 +228,23 @@ fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, take_out: bool, once
     }
 }
 
+/// Until every landing that was drawn has been measured. What it started goes on without it.
+fn measureSingle(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, o: single.Options, once: bool) !u8 {
+    while (true) {
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        lander.now = Io.Clock.real.now(lander.io).toSeconds();
+        const told = (try lander.journal(arena)).len;
+        const next = try single.step(lander, arena, o);
+        for ((try lander.journal(arena))[told..]) |e| try land.writeEntry(w, e);
+        try w.flush();
+        if (next == .done) return 0;
+        if (once) return 3;
+        Io.sleep(lander.io, .fromSeconds(30), .awake) catch {};
+    }
+}
+
 /// Ends when the change that is handed in now is on main or went back.
 fn wait(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, change: []const u8) !u8 {
     var commit_buf: [40]u8 = undefined;
@@ -259,6 +289,7 @@ test {
     _ = @import("join.zig");
     _ = @import("reaches.zig");
     _ = @import("round.zig");
+    _ = single;
 }
 
 test "the command line: what is unknown is refused, and a red and its absence do not go together" {
@@ -271,5 +302,7 @@ test "the command line: what is unknown is refused, and a red and its absence do
     try std.testing.expectEqualStrings("x", (try Options.parse(arena, &.{ "prove", "--base=x" })).?.prove.base.?);
     try std.testing.expectEqual(2, o.prove.tests.len);
     try std.testing.expect((try Options.parse(arena, &.{ "run", "--land", "--take-out" })).?.take_out);
-    for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "run", "--push" }, &.{ "run", "--take-out" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);
+    try std.testing.expectEqualStrings("lane/x", (try Options.parse(arena, &.{ "run", "--only=lane/x" })).?.only.?);
+    try std.testing.expectEqual(14, (try Options.parse(arena, &.{ "single", "--days=14" })).?.single.days);
+    for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "run", "--push" }, &.{ "run", "--take-out" }, &.{ "single", "--count=many" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);
 }

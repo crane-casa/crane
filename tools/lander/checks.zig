@@ -111,6 +111,29 @@ test "the table: every check has a name of its own, a command or a program, and 
     }
 }
 
+test "the tests of the tools stand in front of a change of theirs, and behind main for every one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var behind: usize = 0;
+    for (table) |c| {
+        const all_tests = std.mem.startsWith(u8, c.command, "zig build test ");
+        // Who runs all tests in front leaves these out; behind main nobody does.
+        if (all_tests) try testing.expectEqual(c.stands == .front, std.mem.find(u8, c.command, "-Dtools-tests=false") != null);
+        if (!std.mem.startsWith(u8, c.command, "zig build test-tools ")) continue;
+        if (c.stands == .behind) {
+            try testing.expectEqual(.always, std.meta.activeTag(c.when));
+            behind += 1;
+            continue;
+        }
+        for ([_][]const u8{ "tools/lander/land.zig", "tests/wpt_runner/ab.zig", "build.zig", "build.zig.zon", "src/platform/kit/brotli/brotli_build.zig", "src/runtime/engine_build_protocol.zig", "src/runtime/engines/v8/build/archives.zig" }) |path|
+            try testing.expect(try commandOf(arena, &c, &.{}, .{ .paths = &.{ "src/dom/node.zig", path }, .tests = &.{}, .commit = "1", .base = "0" }) != null);
+        try testing.expectEqual(null, try commandOf(arena, &c, &.{}, .{ .paths = &.{ "src/dom/node.zig", "tests/dom/a_test.zig", "docs/x.md" }, .tests = &.{}, .commit = "1", .base = "0" }));
+        behind += 10;
+    }
+    try testing.expectEqual(11, behind);
+}
+
 test "a check is asked where it has something to do" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

@@ -279,6 +279,18 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step)
     }
 }
 
+/// Moves the test suites of tools/ and of tests/wpt_runner/, and `alone_check`, from `test_step`
+/// to `tools`, which `test_step` runs in their place unless `with` says that it leaves them out.
+fn partToolsTests(b: *std.Build, test_step: *std.Build.Step, tools: *std.Build.Step, alone_check: *std.Build.Step, with: bool) void {
+    var left: std.ArrayList(*std.Build.Step) = .empty;
+    for (test_step.dependencies.items) |step| {
+        const is_theirs = step == alone_check or std.mem.startsWith(u8, step.name, "test tools-") or std.mem.startsWith(u8, step.name, "test wpt_runner-");
+        if (is_theirs) tools.dependOn(step) else left.append(b.allocator, step) catch @panic("OOM");
+    }
+    if (with) left.append(b.allocator, tools) catch @panic("OOM");
+    test_step.dependencies = left;
+}
+
 /// The programs the Run steps among `steps` run - a named step stands for
 /// its dependencies - but for the launcher, whose runs are test suites. What
 /// a Run needs made first (a snapshot, a list of tests) is not looked at:
@@ -4517,6 +4529,10 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
 
     const test_step = b.step("test", "Run WHATWG spec tests (use -Dspec=<name> to filter)");
+    // The lander has these two in front of a change of tools/, tests/wpt_runner/ or a build file, and
+    // behind main for all others (tools/lander/checks.zon).
+    const test_tools_step = b.step("test-tools", "Run the tests of tools/ and of the web tests' runner, and check-test-file (a part of test)");
+    const with_tools_tests = b.option(bool, "tools-tests", "Whether `test` runs what `test-tools` does (default: true)") orelse true;
     // Every lint and generated-file check, and no test suite (GitHub #744):
     // `test` reaches them through this step alone, so what a lane runs in
     // minutes before a long gate is what the gate runs. Each adds itself
@@ -10673,6 +10689,8 @@ pub fn build(b: *std.Build) void {
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step);
+
+    partToolsTests(b, test_step, test_tools_step, test_selection.alone_check.?, with_tools_tests);
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
