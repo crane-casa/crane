@@ -23,6 +23,7 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
+const dictionaries = @import("dictionaries");
 const html = @import("html");
 const keys = @import("keys.zig");
 const input = @import("input.zig");
@@ -39,7 +40,7 @@ const form_associated = html.form_associated;
 const invalid = input.invalid;
 const out_of_memory = input.out_of_memory;
 
-pub const Kind = enum { perform, release, click, send_keys };
+pub const Kind = enum { perform, release, click, clear, send_keys };
 
 /// A command's queued step. It never owns the run: the run's end clears
 /// `run` (`ActionsRun.cancelTask`), and the task frees only itself - when it
@@ -80,6 +81,8 @@ pub const ActionsRun = struct {
     loop: runtime.EventLoop,
     ticks: std.ArrayListUnmanaged(input.Tick) = .empty,
     next_tick: usize = 0,
+    /// Which part of that tick is next (`input.Part`).
+    next_part: u32 = 0,
     started: bool = false,
     /// Element Click's and Element Send Keys' element.
     element: ?Weak = null,
@@ -95,10 +98,13 @@ pub const ActionsRun = struct {
     tick_queued: bool = false,
     timer: ?runtime.TimerInterface = null,
     timer_id: ?runtime.TimerId = null,
+    /// The request's strict file interactability.
+    strict: bool = false,
 
     /// Start `kind` in the current browsing context: its first step is
     /// queued as a task. `parameters` is the request's JSON (read now).
-    pub fn start(remote: *RemoteEnd, kind: Kind, element: ?*Instance, parameters: std.json.Value, completion: Completion) void {
+    pub fn start(remote: *RemoteEnd, kind: Kind, element: ?*Instance, request: remote_end.Request, completion: Completion) void {
+        const parameters = request.parameters;
         const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, input.noSuchWindow());
         const top = remote.top orelse return remote_end.failWith(completion, input.noSuchWindow());
         const window: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return remote_end.failWith(completion, input.noSuchWindow())));
@@ -113,6 +119,7 @@ pub const ActionsRun = struct {
             .context = context.id,
             .loop = loop,
             .element = if (element) |e| Weak.of(e) else null,
+            .strict = request.strict_file_interactability,
             .timer = remote.timers(),
         };
         // What the request carries is read now, as the remote end steps
@@ -121,9 +128,10 @@ pub const ActionsRun = struct {
             // 15.7 step 5: "extract an action sequence".
             .perform => blk: {
                 const state = remote.inputState(top) catch break :blk out_of_memory;
+                state.beginActions();
                 break :blk input.extractActionSequence(state, allocator, parameters, &self.ticks);
             },
-            .release, .click => null,
+            .release, .click, .clear => null,
             // 12.5.3 steps 1-2: "text" is a string.
             .send_keys => blk: {
                 const text = switch (parameters) {
@@ -198,16 +206,23 @@ pub const ActionsRun = struct {
             }
             self.tick_queued = false;
             const tick = &self.ticks.items[self.next_tick];
+            const parts = tick.parts();
+            if (self.dispatch(tick, .{ .at = self.next_part, .of = parts })) |failure| return self.finish(failure);
+            // What takes time goes on in it, a task for each part.
+            if (self.next_part < parts) {
+                self.next_part += 1;
+                if (self.arm(tick.motion() / @as(f64, @floatFromInt(parts)))) return;
+            }
+            self.next_part = 0;
             self.next_tick += 1;
-            if (self.dispatch(tick)) |failure| return self.finish(failure);
             // "Wait until ... at least tick duration milliseconds have
             // passed", then the next tick - or the end - as a new task.
-            if (self.arm(tick.duration())) return;
+            if (self.arm(tick.duration() - tick.motion())) return;
         }
         self.finish(null);
     }
 
-    fn dispatch(self: *ActionsRun, tick: *input.Tick) ?Failure {
+    fn dispatch(self: *ActionsRun, tick: *input.Tick, part: input.Part) ?Failure {
         const state = self.remote.inputState(self.top) catch return out_of_memory;
         const context = self.remote.openContextById(self.context) orelse return input.noSuchWindow();
         const document: ?*Instance = if (self.key_document) |weak| weak.get() else if (context.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
@@ -219,7 +234,7 @@ pub const ActionsRun = struct {
             .now_ns = if (self.remote.browser.event_loop) |loop| loop.nowNs() else 0,
             // Release Actions' undo actions are the cancel list itself.
             .record_undo = self.kind != .release,
-        }, tick);
+        }, tick, part);
     }
 
     /// "Get a WebElement origin": the known element the reference names in
@@ -238,6 +253,7 @@ pub const ActionsRun = struct {
             .perform => null,
             .release => self.startRelease(),
             .click => self.startElementClick(),
+            .clear => self.startElementClear(),
             .send_keys => self.startElementSendKeys(),
         };
     }
@@ -321,24 +337,18 @@ pub const ActionsRun = struct {
                 return invalid("a file input cannot be clicked");
             }
         }
-        // Step 5: "Scroll into view the element's container" - the element's
-        // scrollIntoView, which reads its box: in a browser that updates
-        // style and layout first, and in Crane the style half
-        // (Element.scrollIntoView). A style change script makes in the
-        // click's handlers transitions from the style this read saw, as it
-        // does from the one a browser's driver reads
-        // (fullscreen/rendering/fullscreen-css-transition.html). WebDriver's
-        // "scroll into view" discards what scrollIntoView returns: a promise
-        // of the ELEMENT's realm, handed over OWNED as every impl result is -
-        // so released here (lane codegen1: dropped unreleased, its handle
-        // kept that realm for the life of the process).
-        if (interfaces.Element.call_scrollIntoView(element, .notPassed())) |result| {
-            (engine.Owned{ .value = result }).release();
-        } else |_| {}
-        // Steps 6-7: in view and not obscured - without layout, a connected
-        // element is both.
+        // Step 5: "Scroll into view the element's container". That reads its
+        // box: a browser updates style and layout first, and a style change
+        // that script makes in the click's handlers transitions from the
+        // style this read saw, as it does from the one a browser's driver
+        // reads (fullscreen/rendering/fullscreen-css-transition.html).
+        const is_option = form_associated.isElementNamed(element, "option");
+        const container = if (is_option) selectOf(element) orelse element else element;
+        scrollIntoView(container);
+        // Steps 6 and 7: its container is in view, and nothing is before it.
+        if (keptFromAClick(container)) |why| return why;
         // Step 8, an option element: its container is what is clicked.
-        if (form_associated.isElementNamed(element, "option")) return self.clickOption(element);
+        if (is_option) return self.clickOption(element);
         // Step 8, otherwise: a pointer source of its own (8.3-8.5), then
         // pointerMove to the element, pointerDown and pointerUp with button
         // 0, as one list of actions (8.7-8.16) - every mouse source moves the
@@ -368,8 +378,7 @@ pub const ActionsRun = struct {
         const state = self.remote.inputState(self.top) catch return out_of_memory;
         const modifiers = state.globalModifiers();
         // 8.1: "Let parent node be the element's container": its select.
-        var container = form_associated.parentOf(option) orelse return null;
-        if (form_associated.isElementNamed(container, "optgroup")) container = form_associated.parentOf(container) orelse return null;
+        const container = selectOf(option) orelse return null;
         // 8.2-8.5: mouseOver, mouseMove and mouseDown at it, then the
         // focusing steps.
         var mouse: user_input.Pointer = .{};
@@ -395,6 +404,29 @@ pub const ActionsRun = struct {
     }
 
     // ------------------------------------------------------------------------
+    // Element Clear (12.5.2)
+    // ------------------------------------------------------------------------
+
+    fn startElementClear(self: *ActionsRun) ?Failure {
+        // Step 3.
+        const element = input.knownElement(self.element) orelse return input.staleElement();
+        // Step 4: "editable" is a form control that the user may write in, or what is edited as a page.
+        const is_control = form_associated.isTextArea(element) or (form_associated.isInput(element) and hasValueToClear(element));
+        const is_mutable = if (is_control)
+            !form_associated.isDisabled(element) and !form_associated.hasAttribute(element, "readonly")
+        else
+            html.execcommand.isEditableTarget(element);
+        if (!is_mutable) return .{ .code = .invalid_element_state, .message = "the element is not one that a user can write in" };
+        // Step 5.
+        scrollIntoView(element);
+        // Steps 6-10: what is in view, or is not, is so at once.
+        if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
+        // Step 11.
+        if (is_control) clearResettable(element) else clearEditable(element);
+        return null;
+    }
+
+    // ------------------------------------------------------------------------
     // Element Send Keys (12.5.3)
     // ------------------------------------------------------------------------
 
@@ -410,6 +442,13 @@ pub const ActionsRun = struct {
         if (form_associated.isInput(element)) {
             var buffer: [16]u8 = undefined;
             if (std.mem.eql(u8, form_associated.inputType(element, &buffer), "file")) {
+                // Step 7, "strict file interactability is true": as any other element, which is scrolled to and has the focus. Without it
+                // nobody has been there, and the page hears of its files alone.
+                if (self.strict) {
+                    if (!focus.isFocusableArea(element)) return .{ .code = .element_not_interactable, .message = "a user could not reach the file input" };
+                    scrollIntoView(element);
+                    if (focus.currentlyFocusedArea(document) != element) focus.focusingSteps(element, null, .other);
+                }
                 return self.selectFiles(element);
             }
         }
@@ -419,12 +458,15 @@ pub const ActionsRun = struct {
             element == (interfaces.Document.get_body(document) catch null) or
             element == (interfaces.Document.get_documentElement(document) catch null);
         if (!keyboard_interactable) return .{ .code = .element_not_interactable, .message = "the element cannot take keyboard input" };
+        // Step 7.2: "Scroll into view the element".
+        scrollIntoView(element);
         // Step 7.7: "If element is not the active element run the focusing
         // steps for the element." Step 8, otherwise: "If element does not
         // currently have focus", the caret goes to the end of its value.
-        const was_focused = focus.currentlyFocusedArea(document) == element;
+        const was_focused = hasFocus(document, element);
         if (!was_focused) focus.focusingSteps(element, null, .other);
         if (!was_focused) moveCaretToEnd(element);
+        if (takesAsWritten(element, self.text)) return null;
         // Steps 9-13: a new key source, and "dispatch actions for a string".
         const id = allocator.dupe(u8, "__element_send_keys") catch return out_of_memory;
         self.own_source = id;
@@ -436,7 +478,6 @@ pub const ActionsRun = struct {
     /// become `element`'s selected files.
     fn selectFiles(self: *ActionsRun, element: *Instance) ?Failure {
         const allocator = self.remote.allocator;
-        const host = @import("host");
         // 8.1. "Let files be the result of splitting text on the newline
         // (\n) character."
         var paths: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -449,41 +490,31 @@ pub const ActionsRun = struct {
         // 8.3-8.4. Without a multiple attribute, exactly one file.
         const multiple = interfaces.Element.call_hasAttribute(element, runtime.DOMString.initInterned("multiple")) catch false;
         if (!multiple and paths.items.len != 1) return invalid("the input takes one file");
-        // 8.5. "Verify that each file given by the user exists": each is read
-        // whole now, before any is selected.
-        const contents = allocator.alloc([]u8, paths.items.len) catch return out_of_memory;
-        var read: usize = 0;
+        const realm = element.ctx;
+        for (paths.items) |path| if (path.len == 0 or !std.fs.path.isAbsolute(path)) return invalid("a file path must be absolute");
+        const list = (interfaces.HTMLInputElement.get_files(element) catch return out_of_memory) orelse
+            return invalid("the input has no selected files list");
+        // 8.5. "Verify that each file given by the user exists": before any is selected.
+        const files = allocator.alloc(struct { *Instance, u64 }, paths.items.len) catch return out_of_memory;
+        var made: usize = 0;
         defer {
-            for (contents[0..read]) |bytes| allocator.free(bytes);
-            allocator.free(contents);
+            for (files[0..made]) |file| file[0].releaseIfUnwrapped(file[1]);
+            allocator.free(files);
         }
-        for (paths.items, contents) |path, *bytes| {
-            if (path.len == 0 or !std.fs.path.isAbsolute(path)) return invalid("a file path must be absolute");
-            bytes.* = host.cwd().readFileAlloc(host.io(), path, allocator, .limited(256 * 1024 * 1024)) catch |err| switch (err) {
-                error.OutOfMemory => return out_of_memory,
-                else => return invalid("a named file does not exist"),
-            };
-            read += 1;
+        for (paths.items) |path| {
+            const file = (html.file_selection.fileThereAt(realm, path) catch |err| return switch (err) {
+                error.NotSupported => .{ .code = .unsupported_operation, .message = "this browser takes no files of the user's" },
+                else => out_of_memory,
+            }) orelse return invalid("a named file does not exist");
+            files[made] = .{ file, runtime.SlabAllocator.generationOf(file) };
+            made += 1;
         }
         // 8.6. "Complete implementation specific steps equivalent to setting
         // the selected files on the input element. If multiple is true files
-        // are be appended to element's selected files." Each is a File named
-        // by its path's last component, of the type "" (no platform MIME
-        // mapping is consulted), in the input's realm.
-        const realm = element.ctx;
-        const list = (interfaces.HTMLInputElement.get_files(element) catch return out_of_memory) orelse
-            return invalid("the input has no selected files list");
+        // are be appended to element's selected files." Each is the File of a
+        // chooser: of the type of its name, and read when the page reads it.
         if (!multiple) dom.file_lists.clear(list) catch return .{ .code = .unknown_error, .message = "FileList is not installed" };
-        for (paths.items, contents) |path, bytes| {
-            // `new File([bytes], name)`: the one part a buffer source over
-            // the file's bytes, which "process blob parts" copies.
-            var buffer: dom.webidl.ArrayBuffer = .{ .data = bytes, .detached = false };
-            const parts = [_]dom.blob_parts.Part{.{ .buffer_source = .{ .array_buffer = &buffer } }};
-            const file = interfaces.File.call_constructor(realm, &parts, std.fs.path.basename(path), .notPassed()) catch return out_of_memory;
-            const generation = runtime.SlabAllocator.generationOf(file);
-            defer file.releaseIfUnwrapped(generation);
-            dom.file_lists.append(list, file) catch return out_of_memory;
-        }
+        for (files) |file| dom.file_lists.append(list, file[0]) catch return out_of_memory;
         // 8.7. "Fire these events in order on element: input, change" - as
         // the user agent's file selection does (HTML 4.10.5.1.18: input
         // bubbles and is composed, change bubbles).
@@ -571,6 +602,15 @@ pub const ActionsRun = struct {
     }
 };
 
+/// Whether `element` has the focus, or an editable part inside it has and with it the caret: text for the outer one goes where the caret
+/// stands, as a person's keys do. (Chrome 160 and Firefox 162 give the outer one the focus and type behind all that it has:
+/// docs/deviations.md.)
+fn hasFocus(document: *Instance, element: *Instance) bool {
+    const focused = focus.currentlyFocusedArea(document) orelse return false;
+    if (focused == element) return true;
+    return html.execcommand.isEditableTarget(element) and html.execcommand.isEditableTarget(focused) and (interfaces.Node.call_contains(element, focused) catch false);
+}
+
 /// Element Send Keys step 8: the caret at the end of the API value, for a
 /// control whose selection applies. The control shows it there, as after a key
 /// of its user's, for whom the client stands.
@@ -588,5 +628,195 @@ fn moveCaretToEnd(element: *Instance) void {
         const end = form_associated.utf16Length(value.asSlice());
         interfaces.HTMLInputElement.call_setSelectionRange(element, end, end, .notPassed()) catch {};
         html.field_caret.moved(element);
+    } else if (html.execcommand.isEditableTarget(element)) {
+        const selection = (interfaces.Document.call_getSelection((interfaces.Node.get_ownerDocument(element) catch null) orelse return) catch null) orelse return;
+        const node, const offset = endOf(element) orelse return;
+        interfaces.Selection.call_collapse(selection, node, .passed(offset)) catch {};
     }
+}
+
+/// The last child of `node`, but for a comment and the space that a page's source has between its tags.
+fn lastSeen(node: *Instance) ?*Instance {
+    var last = interfaces.Node.get_lastChild(node) catch return null;
+    while (last) |child| : (last = interfaces.Node.get_previousSibling(child) catch null) {
+        const kind = interfaces.Node.get_nodeType(child) catch return child;
+        if (kind == interfaces.Node.get_COMMENT_NODE()) continue;
+        if (kind != interfaces.Node.get_TEXT_NODE()) return child;
+        var text = interfaces.CharacterData.get_data(child) catch return child;
+        defer text.deinit(child.ctx.allocator);
+        if (std.mem.trim(u8, text.asSlice(), &std.ascii.whitespace).len != 0) return child;
+    }
+    return interfaces.Node.get_lastChild(node) catch null;
+}
+
+/// Behind the last letter of `element`, an editable part of a page: in the last text of it, wherever that stands, as after a person's key End
+/// and in Chrome 160 (Firefox 162 types behind the last element, outside of a bold word or a paragraph that ends the text). Behind what is no
+/// text, but for a line break that an editor holds an empty line open with: the text is to come there.
+fn endOf(element: *Instance) ?struct { *Instance, u32 } {
+    var node = element;
+    while (lastSeen(node)) |last| {
+        const kind = interfaces.Node.get_nodeType(last) catch return null;
+        if (kind == interfaces.Node.get_TEXT_NODE()) return .{ last, interfaces.CharacterData.get_length(last) catch return null };
+        const is_open = kind == interfaces.Node.get_ELEMENT_NODE() and (interfaces.Node.get_firstChild(last) catch null) != null and html.execcommand.isEditableTarget(last);
+        if (is_open) {
+            node = last;
+            continue;
+        }
+        var before: u32 = 0;
+        var child = interfaces.Node.get_firstChild(node) catch return null;
+        while (child) |each| : (child = interfaces.Node.get_nextSibling(each) catch return null) before += 1;
+        // An empty paragraph takes the text itself.
+        const is_empty_block = kind == interfaces.Node.get_ELEMENT_NODE() and (form_associated.isElementNamed(last, "p") or form_associated.isElementNamed(last, "div") or form_associated.isElementNamed(last, "li"));
+        if (is_empty_block) return .{ last, 0 };
+        return .{ node, if (form_associated.isElementNamed(last, "br")) before - 1 else before };
+    }
+    return .{ node, 0 };
+}
+
+/// Whether `text` is a value as `element`, an input for a day, a time or a color, has it, and is it now: a client writes `2000-01-31` into a
+/// date field, as Firefox 162 takes it, and `#102030` into one of a color, as Chrome 160 does. Anything else is typed, a part of the field
+/// after the other, as in Chrome.
+fn takesAsWritten(element: *Instance, text: []const u8) bool {
+    if (!form_associated.isInput(element) or text.len == 0) return false;
+    const Written = enum { date, month, week, time, @"datetime-local", color };
+    var buffer: [16]u8 = undefined;
+    const kind = std.meta.stringToEnum(Written, form_associated.inputType(element, &buffer)) orelse return false;
+    if (form_associated.isDisabled(element) or form_associated.hasAttribute(element, "readonly")) return false;
+    const allocator = element.ctx.allocator;
+    var before = interfaces.HTMLInputElement.get_value(element) catch return false;
+    defer before.deinit(allocator);
+    interfaces.HTMLInputElement.set_value(element, .initInterned(text)) catch return false;
+    var now = interfaces.HTMLInputElement.get_value(element) catch return false;
+    defer now.deinit(allocator);
+    const is_taken = if (kind == .color) std.ascii.eqlIgnoreCase(now.asSlice(), text) else now.asSlice().len != 0;
+    if (!is_taken) {
+        interfaces.HTMLInputElement.set_value(element, .initInterned(before.asSlice())) catch {};
+        return false;
+    }
+    if (!std.mem.eql(u8, before.asSlice(), now.asSlice())) {
+        form_associated.fireSimpleEvent(element, "input", .{ .bubbles = true, .composed = true }) catch {};
+        form_associated.fireSimpleEvent(element, "change", .{ .bubbles = true }) catch {};
+    }
+    return true;
+}
+
+/// "Scroll into view" (12.5) the `element`: nowhere, where some of it is in view already, in its frame and that in its page. A page that a
+/// click would move under the pointer hears of a scroll that no person made.
+///
+/// What scrollIntoView returns is discarded. A promise of the ELEMENT's realm, it comes back OWNED, as every impl's result is: released here
+/// (lane codegen1: dropped unreleased, its handle kept that realm for the life of the process).
+fn scrollIntoView(element: *Instance) void {
+    if (isInView(element)) return;
+    const options: dictionaries.ScrollIntoViewOptions = .{ .base = .{ .behavior = ._instant_ }, .block = ._end_, .@"inline" = ._nearest_ };
+    if (interfaces.Element.call_scrollIntoView(element, .passed(.{ .scroll_into_view_options = options }))) |result| {
+        (engine.Owned{ .value = result }).release();
+    } else |_| {}
+}
+
+/// Whether some of the box of `element` is in the viewport of its document, and that so on outward.
+fn isInView(element: *Instance) bool {
+    var current = element;
+    while (true) {
+        const document = (interfaces.Node.get_ownerDocument(current) catch null) orelse return false;
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+        const rect = interfaces.Element.call_getBoundingClientRect(current) catch return false;
+        const generation = runtime.SlabAllocator.generationOf(rect);
+        defer rect.releaseIfUnwrapped(generation);
+        const x, const y = .{ interfaces.DOMRect.get_x(rect) catch return false, interfaces.DOMRect.get_y(rect) catch return false };
+        const width, const height = .{ interfaces.DOMRect.get_width(rect) catch return false, interfaces.DOMRect.get_height(rect) catch return false };
+        if (width <= 0 or height <= 0 or x + width <= 0 or y + height <= 0) return false;
+        if (x >= @as(f64, @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0)) or y >= @as(f64, @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0))) return false;
+        current = focus.containerOf(document) orelse return true;
+    }
+}
+
+/// The container of `option` (12.5.1): its select.
+fn selectOf(option: *Instance) ?*Instance {
+    const parent = form_associated.parentOf(option) orelse return null;
+    return if (form_associated.isElementNamed(parent, "optgroup")) form_associated.parentOf(parent) else parent;
+}
+
+/// Element Click, steps 6 and 7: why nobody could click `element`, as far as that is certain without the page's layout. That is its style: not
+/// rendered, not visible, not for a pointer; and by its box, one that is empty and has nothing in it, and one that is placed before the start of
+/// the page, where no scrolling goes. An element that is under another one is clicked all the same: where Crane's boxes are guessed, it would
+/// refuse what a person can click (docs/deviations.md).
+fn keptFromAClick(element: *Instance) ?Failure {
+    // An area is drawn by the picture that uses its map.
+    if (form_associated.isElementNamed(element, "area")) return null;
+    if (!(dom.style.engine.isBeingRenderedOrDelegating(element) catch return null)) return .{ .code = .element_not_interactable, .message = "the element is not displayed" };
+    const held = (dom.style.engine.computedStyle(element, null) catch return null) orelse return null;
+    defer held.release();
+    if (held.style.keyword(.visibility) != .visible) return .{ .code = .element_not_interactable, .message = "the element is not visible" };
+    // (It is in view, "given the pretense that its pointer events are not disabled", and what is there for a pointer is another element.)
+    if (held.style.keyword(.pointer_events) == .none) return .{ .code = .element_click_intercepted, .message = "the element takes no pointer events" };
+    if (isEmptyBox(element)) return .{ .code = .element_not_interactable, .message = "the element has no size" };
+    if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
+    return null;
+}
+
+/// Whether `element` has nothing in it and a box without a width or a height.
+fn isEmptyBox(element: *Instance) bool {
+    if ((interfaces.Node.get_firstChild(element) catch return false) != null) return false;
+    const rect = interfaces.Element.call_getBoundingClientRect(element) catch return false;
+    const generation = runtime.SlabAllocator.generationOf(rect);
+    defer rect.releaseIfUnwrapped(generation);
+    return (interfaces.DOMRect.get_width(rect) catch return false) <= 0 or (interfaces.DOMRect.get_height(rect) catch return false) <= 0;
+}
+
+/// Whether some of `element` is where the page can be scrolled to, by the box that it has.
+fn isInReach(element: *Instance) bool {
+    const rect = interfaces.Element.call_getBoundingClientRect(element) catch return true;
+    const generation = runtime.SlabAllocator.generationOf(rect);
+    defer rect.releaseIfUnwrapped(generation);
+    const window = interfaces.Document.get_defaultView((interfaces.Node.get_ownerDocument(element) catch null) orelse return true) catch return true;
+    const width = interfaces.DOMRect.get_width(rect) catch return true;
+    const height = interfaces.DOMRect.get_height(rect) catch return true;
+    // (One without a box is nowhere, and is asked no more.)
+    if (width <= 0 or height <= 0) return true;
+    const right = width + (interfaces.DOMRect.get_x(rect) catch return true) + (interfaces.Window.get_scrollX(window orelse return true) catch 0);
+    const bottom = height + (interfaces.DOMRect.get_y(rect) catch return true) + (interfaces.Window.get_scrollY(window.?) catch 0);
+    return right > 0 and bottom > 0;
+}
+
+/// The input's types that a "mutable form control element" (12.5) may have.
+fn hasValueToClear(element: *Instance) bool {
+    const Kind_ = enum { text, search, url, tel, email, password, date, month, week, time, @"datetime-local", number, range, color, file };
+    var buffer: [16]u8 = undefined;
+    return std.meta.stringToEnum(Kind_, form_associated.inputType(element, &buffer)) != null;
+}
+
+/// "Clear a resettable element". The change event is every driver's (chromedriver's and safaridriver's
+/// atom, Firefox's interaction.sys.mjs), as the web platform tests have it; the algorithm does not
+/// name it.
+fn clearResettable(element: *Instance) void {
+    const allocator = element.ctx.allocator;
+    const is_text_area = form_associated.isTextArea(element);
+    // Steps 1 and 2. (A file input's value is empty where it has no file.)
+    var value = (if (is_text_area) interfaces.HTMLTextAreaElement.get_value(element) else interfaces.HTMLInputElement.get_value(element)) catch return;
+    const is_empty = value.asSlice().len == 0;
+    value.deinit(allocator);
+    if (is_empty and isValid(element, is_text_area)) return;
+    // Step 3.
+    focus.focusingSteps(element, null, .other);
+    // Step 4.
+    (if (is_text_area) interfaces.HTMLTextAreaElement.set_value(element, .initEmpty()) else interfaces.HTMLInputElement.set_value(element, .initEmpty())) catch {};
+    form_associated.fireSimpleEvent(element, "change", .{ .bubbles = true }) catch {};
+    // Step 5.
+    focus.unfocusingSteps(element);
+}
+
+fn isValid(element: *Instance, is_text_area: bool) bool {
+    const validity = (if (is_text_area) interfaces.HTMLTextAreaElement.get_validity(element) else interfaces.HTMLInputElement.get_validity(element)) catch return true;
+    return interfaces.ValidityState.get_valid(validity) catch true;
+}
+
+/// "Clear a content editable element".
+fn clearEditable(element: *Instance) void {
+    // Step 1.
+    if ((interfaces.Node.get_firstChild(element) catch null) == null) return;
+    // Steps 2 to 4. (The empty string as innerHTML takes every child away, and so does textContent,
+    // which no Trusted Types of the page's are asked about.)
+    focus.focusingSteps(element, null, .other);
+    interfaces.Node.set_textContent(element, .initEmpty()) catch {};
+    focus.unfocusingSteps(element);
 }

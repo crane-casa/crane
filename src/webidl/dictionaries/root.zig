@@ -802,6 +802,7 @@ pub const StorageAccessTypes = @import("StorageAccessTypes.zig").StorageAccessTy
 pub const StorageBucketOptions = @import("StorageBucketOptions.zig").StorageBucketOptions;
 pub const StorageEstimate = @import("StorageEstimate.zig").StorageEstimate;
 pub const StorageEventInit = @import("StorageEventInit.zig").StorageEventInit;
+pub const StorageUsageDetails = @import("StorageUsageDetails.zig").StorageUsageDetails;
 pub const StreamPipeOptions = @import("StreamPipeOptions.zig").StreamPipeOptions;
 pub const StructuredSerializeOptions = @import("StructuredSerializeOptions.zig").StructuredSerializeOptions;
 pub const SubmitEventInit = @import("SubmitEventInit.zig").SubmitEventInit;

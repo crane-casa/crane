@@ -54,8 +54,8 @@ src/platform/kit/image_decoding/**	html/semantics/embedded-content,css/css-image
 src/platform/kit/image_encoding/**	html/semantics/embedded-content,FileAPI	toBlob, toDataURL
 src/platform/kit/media_decoding/**	html/semantics/embedded-content,webvtt	media
 src/platform/kit/sfnt/**	css/css-fonts,css/css-font-loading,css/css-text	fonts
-src/platform/kit/sqlite/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	the persistent store
-src/platform/kit/memory_store/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	the in-memory store
+src/platform/kit/sqlite/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	the persistent store
+src/platform/kit/memory_store/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	the in-memory store
 src/platform/kit/memory_clipboard/**	clipboard-apis,editing	the clipboard
 src/platform/kit/brotli/**	fetch,xhr,compression,encoding	content codings
 src/platform/kit/inflate/**	fetch,xhr,compression,encoding	content codings
@@ -77,8 +77,8 @@ src/lib_exports.zig	*	the C API's exports
 src/debug.zig	*	unknown reach
 src/browser/back_forward_cache.zig	html/browsers,navigation-api,page-visibility	bfcache
 src/browser/clear_site_data.zig	clear-site-data,cookies,webstorage,IndexedDB,service-workers,cookiestore	Clear-Site-Data
-src/browser/profile_stores.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	a profile's stores
-src/browser/Profile.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	a profile
+src/browser/profile_stores.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	a profile's stores
+src/browser/Profile.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	a profile
 src/browser/viewport.zig	css/mediaqueries,css/css-viewport,css/cssom-view,html/browsers,screen-orientation	the viewport
 src/browser/isolated_worlds.zig	-	isolated worlds: DevTools and the console
 src/browser/inspector_values.zig	-	DevTools
@@ -136,7 +136,8 @@ src/webidl/*/URLSearchParams.zig	url,fetch,xhr	URLSearchParams
 src/webidl/*/URLPattern*.zig	urlpattern	URLPattern
 src/webidl/*/IDB*.zig	IndexedDB,service-workers,workers	IndexedDB
 src/webidl/*/Storage*.zig	webstorage,IndexedDB	storage
-src/webidl/*/StorageManager.zig	IndexedDB,webstorage	storage
+src/webidl/*/StorageManager.zig	IndexedDB,webstorage,storage	storage
+src/webidl/*/GlobalPrivacyControl.zig	gpc	Global Privacy Control
 src/webidl/*/Cookie*.zig	cookiestore,cookies,service-workers	cookies
 src/webidl/*/ExtendableCookieChangeEvent.zig	cookiestore,service-workers	cookies
 src/webidl/*/WebSocket*.zig	websockets,content-security-policy,mixed-content,workers	WebSocket
@@ -529,7 +530,8 @@ src/mimesniff/**	mimesniff,fetch,xhr,html/semantics/scripting-1,html/semantics/e
 src/csp/**	content-security-policy,trusted-types,html/semantics/scripting-1,html/browsers,html/webappapis,html/cross-origin-embedder-policy,workers,service-workers,fetch,xhr,websockets,eventsource,wasm,mixed-content,upgrade-insecure-requests	every request and script
 src/referrer_policy/**	referrer-policy,fetch,xhr,html/semantics,html/browsers,service-workers,workers,css,mixed-content	every request
 src/service_worker/**	service-workers,fetch,workers,xhr,cookiestore,resource-timing,navigation-timing,webmessaging,html/cross-origin-embedder-policy,html/cross-origin-opener-policy,mixed-content,referrer-policy,content-security-policy,upgrade-insecure-requests,html/browsers	fetch's controller check
-src/storage/**	IndexedDB,webstorage,cookies,cookiestore,web-locks,service-workers,workers,html/browsers	the stores
+src/storage/**	IndexedDB,webstorage,cookies,cookiestore,web-locks,service-workers,workers,html/browsers,storage	the stores
+src/dom/privacy_control.zig	gpc,fetch	Global Privacy Control: the property, and the header of each request
 src/cookiestore/**	cookiestore,cookies,service-workers	cookies
 src/credentials/**	webauthn,credential-management	credentials
 src/webcrypto/**	WebCryptoAPI	crypto

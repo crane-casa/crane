@@ -12,7 +12,8 @@
 //!   V8InspectorClient::runIfWaitingForDebugger reaches the same);
 //! - Runtime.enable first makes every live realm of the tab known
 //!   (contexts.registerTree), so V8's replay of executionContextCreated has
-//!   them all;
+//!   them all - but for a first document's that wait: Crane tells of those,
+//!   and a command that needs one has it made (told_contexts.zig);
 //! - at each cross-document commit, the last session on the tab registers
 //!   the new document's realms after every session's Page events
 //!   (contexts.zig); each session's new-document scripts then run at the
@@ -47,9 +48,11 @@ pub const State = struct {
     /// The session's own inspector session (Blink: a V8InspectorSession per
     /// DevToolsSession), connected while the page session is attached.
     inspector: SessionHandle = null,
-    /// The client has Runtime enabled: it hears of each context of its tab, so
-    /// none waits for something else to ask for it (contexts.zig, `waits`).
+    /// The client has Runtime enabled: it hears of each context of its tab, of
+    /// one that waits too (contexts.zig, `waits`).
     enabled: bool = false,
+    /// It has Debugger enabled: it hears of each script.
+    is_debugging: bool = false,
     /// The commands that the inspector has not answered: their script's
     /// promise is not settled yet.
     waiting: std.ArrayListUnmanaged(i64) = .empty,
@@ -64,6 +67,10 @@ pub const State = struct {
     /// client has heard of the frames (`tellContextsOf`). Null: nothing is
     /// held.
     held: ?std.ArrayListUnmanaged(HeldContext) = null,
+    /// The inspector tells the client of the page's contexts now, one after the other.
+    /// Behind the last of them, and before what the page has said to its console, it
+    /// hears of those that wait (`tellRest`).
+    telling: bool = false,
     /// The tab leaves a breakpoint for another document, and its script stops at none (`leaveBreakpoint`).
     passes_breakpoints: bool = false,
     /// Its client's own Debugger.setSkipAllPauses.
@@ -139,14 +146,19 @@ fn sessionStartedLive(session: *PageSession) void {
     if (comptime @hasDecl(engine, "inspectorConnectWithState")) {
         var arena_state = std.heap.ArenaAllocator.init(session.allocator);
         defer arena_state.deinit();
-        const saved = if (session.kept.get(.Runtime, arena_state.allocator())) |kept| kept.state else "";
-        if (saved.len > 0) {
-            session.states.Runtime.enabled = true;
-            if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-            session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
+        const kept: Kept = session.kept.get(.Runtime, arena_state.allocator()) orelse .{};
+        if (kept.state.len > 0) {
+            const top = frames.navigable(session, session.tab);
+            if (top) |bc| contexts.registerTree(session, bc);
+            if (kept.enabled) if (top) |bc| contexts.tellWaiting(session, bc);
+            session.states.Runtime.telling = kept.enabled;
+            session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, kept.state) catch |err| blk: {
                 log.warn("devtools: no inspector session for a page session that goes on: {}", .{err});
                 break :blk null;
             };
+            tellRest(session);
+            session.states.Runtime.enabled = kept.enabled;
+            session.states.Runtime.is_debugging = kept.is_debugging;
             return;
         }
     }
@@ -231,10 +243,12 @@ fn goOnInLive(session: *PageSession, group: u64) void {
     for (s.waiting.items) |id| refuseWaiting(session, id);
     s.waiting.clearRetainingCapacity();
     const channel = channelOf(session);
+    s.telling = s.enabled;
     s.inspector = (if (state) |bytes| engine.inspectorConnectWithState(agent, group, channel, bytes) else engine.inspectorConnect(agent, group, channel)) catch |err| blk: {
         log.warn("devtools: a page session has no inspector session after a navigation: {}", .{err});
         break :blk null;
     };
+    tellRest(session);
 }
 
 /// What the inspector sends this session's client: a CDP response or event,
@@ -242,6 +256,7 @@ fn goOnInLive(session: *PageSession, group: u64) void {
 fn sendToClient(context: ?*anyopaque, message: []const u8) void {
     const session: *PageSession = @ptrCast(@alignCast(context orelse return));
     const s = &session.states.Runtime;
+    if (s.telling and !tellsOfContexts(message)) tellRest(session);
     if (SessionLink.responseId(message)) |id| {
         if (s.answers_browser) return;
         if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
@@ -253,6 +268,25 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
         }
     } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);
+}
+
+/// Whether `message` is one of those by which the inspector tells of a page's contexts.
+fn tellsOfContexts(message: []const u8) bool {
+    return std.mem.startsWith(u8, message, "{\"method\":\"Runtime.executionContext");
+}
+
+/// The inspector has told of the page's contexts: the client hears of those that wait.
+fn tellRest(session: *PageSession) void {
+    const s = &session.states.Runtime;
+    if (!s.telling) return;
+    s.telling = false;
+    contexts.tellAll(session);
+}
+
+/// The session hears `message`, an event that Crane says in the inspector's place
+/// (told_contexts.zig), as one of the inspector's.
+pub fn hear(session: *PageSession, message: []const u8) void {
+    sendToClient(session, message);
 }
 
 /// Hold `message` if it is a frame's executionContextCreated.
@@ -308,12 +342,15 @@ pub fn runIfWaitingForDebugger(session: *PageSession, params: R.runIfWaitingForD
 
 /// Every other Runtime method: the inspector's.
 pub fn dispatchRaw(session: *PageSession, _: Allocator, command: *const json_rpc.Command) bool {
+    const s = &session.states.Runtime;
     if (std.mem.eql(u8, command.method, "Runtime.disable")) {
-        session.states.Runtime.enabled = false;
+        s.enabled = false;
     } else if (frames.navigable(session, session.tab)) |top| if (std.mem.eql(u8, command.method, "Runtime.enable")) {
-        session.states.Runtime.enabled = true;
         contexts.registerTree(session, top);
-    } else contexts.registerWaiting(session, top);
+        if (!s.enabled) contexts.tellWaiting(session, top);
+        s.telling = !s.enabled;
+        s.enabled = true;
+    } else contexts.makeFor(session, top, command);
     return passToInspector(session, command);
 }
 
@@ -421,12 +458,13 @@ pub const DevtoolsThread = struct {
 /// HeapProfiler, what is enabled, bindings, breakpoints), which the session
 /// on the tab's next page connects with (`sessionStartedLive`), as Chrome
 /// hands a new renderer the session's state cookie. Empty: a new session's.
-pub const Kept = struct { state: []const u8 = "" };
+pub const Kept = struct { state: []const u8 = "", enabled: bool = false, is_debugging: bool = false };
 
 pub fn keep(session: *PageSession, arena: Allocator) Allocator.Error!Kept {
     if (comptime have_sessions and @hasDecl(engine, "inspectorSessionState")) {
         const inspector = session.states.Runtime.inspector orelse return .{};
-        return .{ .state = engine.inspectorSessionState(inspector, arena) catch return error.OutOfMemory };
+        const s = &session.states.Runtime;
+        return .{ .state = engine.inspectorSessionState(inspector, arena) catch return error.OutOfMemory, .enabled = s.enabled, .is_debugging = s.is_debugging };
     }
     return .{};
 }

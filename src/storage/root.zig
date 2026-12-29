@@ -121,10 +121,6 @@ pub const profile = @import("profile.zig");
 pub const sequence = @import("sequence.zig");
 pub const StorageSequence = sequence.StorageSequence;
 
-// StorageManager interface (Phase 3.10)
-pub const storage_manager = @import("storage_manager.zig");
-pub const StorageManager = storage_manager.StorageManager;
-
 // Quota management (Phase 3.12)
 pub const quota = @import("quota.zig");
 pub const QuotaManager = quota.QuotaManager;
@@ -153,7 +149,6 @@ test {
     _ = backends;
     _ = migration;
     _ = standard;
-    _ = storage_manager;
     _ = quota;
     _ = persistence;
     _ = indexeddb;

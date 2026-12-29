@@ -666,15 +666,21 @@ pub fn closeCursor(handle: *platform.StoreCursor) void {
     allocator.destroy(cursor);
 }
 
-/// The bytes of what the last commit holds: its keys and live values.
-pub fn storeSize(store: *platform.Store) StoreError!u64 {
-    const data = storeData(store);
+/// The bytes of what `transaction` sees in `range`: its snapshot's keys and values, and its own changes in their place.
+pub fn storeSize(handle: *platform.StoreTransaction, range: platform.KeyRange) StoreError!u64 {
+    const transaction = transactionOf(handle);
+    const data = transaction.data;
+    var total: u64 = 0;
+    for (transaction.changes.items) |item| {
+        if (inRange(range, item.key)) total += if (item.value) |value| item.key.len + value.len else 0;
+    }
     lock(&data.mutex);
     defer unlock(&data.mutex);
-    var total: u64 = 0;
-    for (data.table.entries.items) |entry| {
-        const value = entry.valueAt(data.committed) orelse continue;
-        total += entry.key.len + value.len;
+    const start = if (range.has_lower) data.table.find(range.lower.slice()).index else 0;
+    for (data.table.entries.items[start..]) |entry| {
+        if (aboveRange(range, entry.key)) break;
+        if (!inRange(range, entry.key) or transaction.findChange(entry.key).found) continue;
+        total += if (entry.valueAt(transaction.snapshot)) |value| entry.key.len + value.len else 0;
     }
     return total;
 }

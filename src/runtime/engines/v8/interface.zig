@@ -52,6 +52,7 @@ const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
 const found_iterator = @import("found_iterator.zig");
 const held_objects = @import("held_objects.zig");
+const world_members = @import("world_members.zig");
 const named_members = @import("named_members.zig");
 const stateless_objects = @import("stateless_objects.zig");
 const number_objects = @import("number_objects.zig");
@@ -1980,14 +1981,7 @@ fn keptViewsOf(comptime Interface: type) []const type {
 fn keptAttributeOf(comptime Interface: type, comptime getter_name: []const u8) ?held_objects.KeptAttribute {
     comptime {
         if (!@hasDecl(Interface, "kept_objects")) return null;
-        for (Interface.kept_objects) |row| if (std.mem.eql(u8, row[0], getter_name)) return .{
-            .Owner = Interface,
-            .getter = getter_name,
-            .Interface = conv.interfaceNamed(row[1]),
-            .field = @field(@import("dom").node_rare_data.Field, row[2]),
-            .own = held_objects.KeptAttribute.ownNamed(row[3]),
-            .number = row[4],
-        };
+        for (Interface.kept_objects) |row| if (std.mem.eql(u8, row[0], getter_name)) return held_objects.KeptAttribute.ofRow(Interface, row);
         return null;
     }
 }
@@ -4593,8 +4587,17 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// Its answer is read from the object, and this getter is asked by the few that have none to read (kept_answers.zig).
                 const keeps_answer = @hasDecl(Interface, "vtable") and Interface.vtable.kept_answer != null and std.mem.eql(u8, Interface.vtable.kept_answer.?.attribute, prop_name);
 
+                /// `ofKept` of one that the node keeps for an isolated world.
+                fn ofWorldsKept(info: *const v8.FunctionCallbackInfo, held: held_objects.InWorld) void {
+                    if (comptime direct) if (world_members.answerOfKept(direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), held, info)) return;
+                    binding_plumbing.heldGetter(info, &plumbing, held.of);
+                }
+
                 /// The attribute's steps when no direct member answered.
                 fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime kept_views.len != 0) if (held_objects.receiverInWorld(info)) |held| {
+                        inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.PropertyGetterCallback(iface_name, getter_name).ofWorldsKept, .{ info, held });
+                    };
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
@@ -5006,6 +5009,9 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// The operation's steps when no direct member answered.
                 fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime kept_views.len != 0) if (held_objects.receiverInWorld(info)) |held| {
+                        inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofWorldsKept, .{ info, held });
+                    };
                     // An operation that answers a held object, called with
                     // nothing to convert (held_objects.zig).
                     if (comptime heldResultOf(Interface, zig_name)) |held| {
@@ -5029,6 +5035,17 @@ pub fn V8Interface(comptime Interface: type) type {
                         } else if (direct_members.answerOfKept(direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), node, info)) return;
                     }
                     binding_plumbing.heldOperation(info, &plumbing, of);
+                }
+
+                /// `ofKept` of one that the node keeps for an isolated world.
+                fn ofWorldsKept(info: *const v8.FunctionCallbackInfo, held: held_objects.InWorld) void {
+                    if (comptime direct) {
+                        const member = @field(Interface, direct_members.declarationName(operation_name));
+                        if (comptime !direct_members.isWriter(Interface, member)) {
+                            if (world_members.answerOfKept(direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), held, info)) return;
+                        } else if (comptime !direct_members.returnsWrapper(direct_members.Payload(member))) return ofKept(info, held.of);
+                    }
+                    binding_plumbing.heldOperation(info, &plumbing, held.of);
                 }
 
                 /// The operation is a `stringifier attribute`'s toString(), whose steps are the attribute's getter.
@@ -8871,6 +8888,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 inline for (kept_views) |View| if (held.kind == View.kept_number) return binding_plumbing.heldGetter(info, &View.css_getter_plumbing, held.of);
                 if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldGetter(info, &HeldView.css_getter_plumbing, held.of);
             };
+            if (comptime kept_views.len != 0) if (held_objects.receiverInWorld(info)) |held| {
+                inline for (kept_views) |View| if (held.kind == View.kept_number) return binding_plumbing.heldGetter(info, &View.css_getter_plumbing, held.of);
+            };
             binding_plumbing.attributeGetter(info, &css_getter_plumbing);
         }
 
@@ -8879,6 +8899,9 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
                 inline for (kept_views) |View| if (held.kind == View.kept_number) return View.setKeptCssProperty(info, held.of, index);
                 if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldSetter(info, &HeldView.css_setter_plumbing, held.of);
+            };
+            if (comptime kept_views.len != 0) if (held_objects.receiverInWorld(info)) |held| {
+                inline for (kept_views) |View| if (held.kind == View.kept_number) return View.setKeptCssProperty(info, held.of, index);
             };
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
         }
@@ -9192,6 +9215,10 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
 
                 fn generic(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime kept_views.len != 0) if (held_objects.receiverInWorld(info)) |held| {
+                        inline for (kept_views) |View| if (held.kind == View.kept_number)
+                            return binding_plumbing.heldSetter(info, &View.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
+                    };
                     binding_plumbing.attributeSetter(info, &plumbing);
                 }
 

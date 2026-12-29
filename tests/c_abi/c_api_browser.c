@@ -571,6 +571,39 @@ CRANE_C_CASE(browser_enable_automation) {
     return 0;
 }
 
+CRANE_C_CASE(browser_global_privacy_control) {
+    /* navigator.globalPrivacyControl (GitHub #2183): false by default and in
+     * an older embedder's struct, true for one whose setting says so; and what
+     * the setting becomes is the next page's. */
+    static const char *const member = "navigator.globalPrivacyControl";
+    static const char *const no = "{\"type\":\"boolean\",\"value\":false}", *const yes = "{\"type\":\"boolean\",\"value\":true}";
+    crane_browser_options_t options = crane_c_options();
+    crane_browser_t *b = NULL;
+    crane_tab_id tab = 0;
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, member, no);
+    CHECK_OK(crane_browser_set_global_privacy_control(b, true));
+    CHECK_EVAL(b, tab, member, no);
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, member, yes);
+
+    options.global_privacy_control = true;
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, member, yes);
+    CHECK_OK(crane_browser_set_global_privacy_control(b, false));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, member, no);
+
+    options.struct_size = (uint32_t)offsetof(crane_browser_options_t, global_privacy_control);
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, member, no);
+    CHECK_STATUS(crane_browser_set_global_privacy_control(NULL, true), CRANE_ERR_INVALID_ARGUMENT);
+    return 0;
+}
+
 /* What a page of the embedder's Browser gets of another server of this
  * machine (Local Network Access, GitHub #1168). */
 static int local_answer(crane_c_test *t, const crane_browser_options_t *options, crane_c_server *page, crane_c_server *data, const char *want) {

@@ -812,6 +812,8 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     connection.reach = try fetch.algorithms.http_fetch.reachOf(request);
     const said = fetch.algorithms.http_fetch.userAgentOverrideOf(request);
     connection.client_headers = try .of(connection.allocator, said);
+    // "For all HTTP requests" (Global Privacy Control 3.1), and the handshake is one; as in Firefox 162.
+    if (fetch.algorithms.http_fetch.saysPrivacyControl(request)) try connection.client_headers.addOwn(connection.allocator, .{ .name = fetch.algorithms.http_fetch.privacy_control_name, .value = "1" });
     if (said.extra_headers.len > 0) try sayLeftOut(instance, url, said.extra_headers);
     return .allowed;
 }

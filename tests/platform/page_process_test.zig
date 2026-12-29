@@ -318,6 +318,7 @@ const Waiting = struct {
 };
 
 test "who waits for the other end is not woken each time that it takes what was said to it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     // (On macOS a thread that waits in recv is woken for what comes alone: once for a thousand messages.)
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     const ends = try platform.newPageChannelPair();

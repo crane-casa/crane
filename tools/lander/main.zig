@@ -153,7 +153,7 @@ pub fn main(init: std.process.Init) !u8 {
         try w.print("lander: {s}\n", .{why});
         return 2;
     };
-    var local: jobs.Local = .{ .io = io, .runs = settings.runs, .program = settings.job };
+    var local: jobs.Local = .{ .io = io, .runs = settings.runs, .program = settings.job, .end_program = settings.end_job };
     if (std.mem.eql(u8, command, "prove") and words.len == 1)
         return prove.prove(&.{ .arena = arena, .io = io, .git = git, .jobs = local.jobs(), .settings = &settings, .out = w }, o.prove, null);
 
@@ -229,6 +229,7 @@ fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, checks_of_main: bool
             };
         }
         if (take_out) if (behind.step(lander, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
+        lander.makeNightTags(arena) catch |err| try w.print("lander, the nightly's tags: {t}\n", .{err});
         const next = lander.step(arena) catch |err| blk: {
             // What git or the network did not do now it may do later. It is said, and tried again.
             try w.print("lander: {t}\n", .{err});

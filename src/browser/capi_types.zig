@@ -246,6 +246,12 @@ pub const BrowserOptions = extern struct {
     /// (BrowserConfig.address_space_overrides): NULL, the default, none. Read
     /// when struct_size covers it.
     address_space_overrides: ?[*:0]const u8 = null,
+    /// The person asks that their data be not sold or shared (Global Privacy
+    /// Control; BrowserConfig.global_privacy_control): what the embedder's
+    /// setting says as the Browser begins, and
+    /// crane_browser_set_global_privacy_control says when it changes. Read
+    /// when struct_size covers it.
+    global_privacy_control: bool = false,
 };
 
 pub const FocusMode = enum(u32) { every_tab = 0, active_tab = 1 };

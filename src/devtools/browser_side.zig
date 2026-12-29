@@ -642,8 +642,6 @@ pub const BrowserSide = struct {
             .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, .same_document, self.holdForTarget(milestone.navigable_id, &.{})),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
             .unloading => {
-                // Its handlers are not what somebody has asked to stop.
-                host_bridge.tabBeginsToEnd(self.host, milestone.navigable_id);
                 for (self.sessions.items) |session| {
                     if (session.tab == milestone.navigable_id) session.leaving = true;
                 }
