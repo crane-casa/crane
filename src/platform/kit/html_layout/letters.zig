@@ -7,7 +7,6 @@ const std = @import("std");
 const platform = @import("platform");
 const joining = @import("glyphs").joining;
 const justified = @import("justified.zig");
-const line_breaks = @import("line_breaks.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
@@ -55,7 +54,6 @@ pub const Letters = struct {
 
     pub fn next(self: *Letters) ?Letter {
         if (self.at >= self.end) return null;
-        self.at = @min(self.end, self.behindBreak(self.at));
         if (self.at >= self.end) return null;
         const from = self.at;
         const len = text_metrics.letterLength(self.text.own[from..self.end]);
@@ -152,18 +150,10 @@ pub const Letters = struct {
         return null;
     }
 
-    /// `at`, or behind the end of a line of the source that is there and is no space (`line_breaks.unbroken`).
-    // inline: asked before each letter of a line, and the byte before is ASCII for most.
-    inline fn behindBreak(self: *const Letters, at: usize) usize {
-        const own = self.text.own;
-        if (!self.collapses or at == 0 or own[at - 1] < 0x80 or at >= own.len or own[at] > ' ') return at;
-        return line_breaks.unbroken(own, at) orelse at;
-    }
-
     /// The first letter that is shown for what is at `at` in the text; 0 where there is none, or a break.
     fn letterAt(self: *const Letters, at: usize) u21 {
         const own = self.text.own;
-        var from = self.behindBreak(at);
+        var from = at;
         while (from < own.len) {
             if (isSpace(own[from])) return if (self.collapses or own[from] == ' ') ' ' else 0;
             const len = text_metrics.letterLength(own[from..]);
