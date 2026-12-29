@@ -196,9 +196,10 @@ pub fn stay(arena: Allocator, io: Io, socket: []const u8, argv: []const []const 
                 from = compiler.?.stdout.?.readerStreaming(io, &said);
             }
             const since = try main.clock(once.allocator(), io, written[1] orelse ".");
-            const inputs = update(once.allocator(), io, &compiler.?, &from.interface, stream, argv) catch break;
-            // While the client works on the compiler's file.
-            try layouts.learn(io, inputs, &written, since);
+            var to = compiler.?.stdin.?.writer(io, &.{});
+            var buffer: [1 << 16]u8 = undefined;
+            var client = stream.writer(io, &buffer);
+            update(once.allocator(), io, .{ .to = &to.interface, .from = &from.interface }, &client.interface, argv, .{ .layouts = &layouts, .written = &written, .since = since }) catch break;
             // Until the client hangs up the compiler's file is his.
             _ = reader.interface.discardRemaining() catch {};
         }
@@ -219,30 +220,33 @@ fn tell(arena: Allocator, io: Io, stream: Io.net.Stream, path: []const u8, line:
     try writer.interface.writeAll(text);
 }
 
-/// One update: the files that the compiler read. Its messages go to `stream` as long as somebody is
-/// there; they are read to the last in any case.
-fn update(arena: Allocator, io: Io, compiler: *std.process.Child, from: *Io.Reader, stream: Io.net.Stream, argv: []const []const u8) ![]const []const u8 {
-    var to_compiler = compiler.stdin.?.writer(io, &.{});
-    try to_compiler.interface.writeStruct(Client.Message.Header{ .tag = .update, .bytes_len = 0 }, .little);
-    var buffer: [1 << 16]u8 = undefined;
-    var writer = stream.writer(io, &buffer);
+const Pipes = struct { to: *Io.Writer, from: *Io.Reader };
+
+/// What `Layouts.learn` is told beside the files.
+const Learner = struct { layouts: *Layouts, written: []const ?[]const u8, since: i96 };
+
+/// One update. The compiler's messages go to `client` as long as somebody is there; they are read to the
+/// last in any case.
+fn update(arena: Allocator, io: Io, compiler: Pipes, client: *Io.Writer, argv: []const []const u8, learner: Learner) !void {
+    try compiler.to.writeStruct(Client.Message.Header{ .tag = .update, .bytes_len = 0 }, .little);
+    const from = compiler.from;
     var there = true;
     var inputs: []const []const u8 = &.{};
     while (true) {
         const header = try from.takeStruct(Server.Message.Header, .little);
         if (there) {
-            writer.interface.writeStruct(header, .little) catch {
+            client.writeStruct(header, .little) catch {
                 there = false;
             };
         }
         if (header.tag == .file_system_inputs) {
             const body = try from.readAlloc(arena, header.bytes_len);
             inputs = try main.pathsOf(arena, body, argv);
-            if (there) writer.interface.writeAll(body) catch {
+            if (there) client.writeAll(body) catch {
                 there = false;
             };
         } else if (there) {
-            from.streamExact(&writer.interface, header.bytes_len) catch |err| switch (err) {
+            from.streamExact(client, header.bytes_len) catch |err| switch (err) {
                 // How much of it was read cannot be told.
                 error.WriteFailed => return error.ClientLeft,
                 else => |e| return e,
@@ -250,8 +254,9 @@ fn update(arena: Allocator, io: Io, compiler: *std.process.Child, from: *Io.Read
         } else try from.discardAll(header.bytes_len);
         if (header.tag == .error_bundle) break;
     }
-    if (there) writer.interface.flush() catch {};
-    return inputs;
+    if (there) client.flush() catch {};
+    // While the client works on the compiler's file.
+    try learner.layouts.learn(io, inputs, learner.written, learner.since);
 }
 
 fn now(io: Io) i64 {
@@ -338,4 +343,69 @@ test "a socket is found however deep its directory lies" {
 test "what the machine has left is read from its own words, and nothing is said where they are others" {
     try std.testing.expectEqual(@as(?u64, 97_000 * 1024), availableIn("MemTotal:       128000 kB\nMemFree:         5000 kB\nMemAvailable:    97000 kB\n"));
     try std.testing.expectEqual(@as(?u64, null), availableIn("MemTotal: 1 kB\n"));
+}
+
+/// Two messages of a compiler. Between them somebody saves the file `name`.
+const SavedBetween = struct {
+    interface: Io.Reader,
+    messages: [2][]const u8,
+    given: usize = 0,
+    directory: Io.Dir,
+    name: []const u8,
+    text: []const u8,
+
+    fn stream(interface: *Io.Reader, to: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+        const self: *SavedBetween = @alignCast(@fieldParentPtr("interface", interface));
+        if (self.given == self.messages.len) return error.EndOfStream;
+        if (self.given == 1) self.directory.writeFile(std.testing.io, .{ .sub_path = self.name, .data = self.text }) catch return error.ReadFailed;
+        const message = self.messages[self.given];
+        std.debug.assert(limit.minInt(message.len) == message.len);
+        try to.writeAll(message);
+        self.given += 1;
+        return message.len;
+    }
+};
+
+test "the files are read before who waits has the answer, so what he saves then is compared with them" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const text = "const One = struct { x: u8 };\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "one.zig", .data = text });
+    const saved = try main.clock(arena, io, here);
+    const since = while (true) {
+        const later = try main.clock(arena, io, here);
+        if (later > saved) break later;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    };
+    // A path says first which directory it is relative to.
+    const names = try std.mem.concat(arena, u8, &.{ &.{1 + @backingInt(Server.Message.PathPrefix.cwd)}, here, "/one.zig" });
+    var messages: [2][]const u8 = undefined;
+    for (&messages, [_]Server.Message.Tag{ .file_system_inputs, .error_bundle }, [_][]const u8{ names, &@as([8]u8, @splat(0)) }) |*message, tag, body| {
+        var written: Io.Writer.Allocating = .init(arena);
+        try written.writer.writeStruct(Server.Message.Header{ .tag = tag, .bytes_len = @intCast(body.len) }, .little);
+        try written.writer.writeAll(body);
+        message.* = written.written();
+    }
+    var buffer: [4096]u8 = undefined;
+    var from: SavedBetween = .{
+        .interface = .{ .vtable = &.{ .stream = SavedBetween.stream }, .buffer = &buffer, .seek = 0, .end = 0 },
+        .messages = messages,
+        .directory = tmp.dir,
+        .name = "one.zig",
+        .text = text ++ "// A line more.\n",
+    };
+    var to: Io.Writer.Allocating = .init(arena);
+    var client: Io.Writer.Allocating = .init(arena);
+    var layouts: Layouts = .{ .gpa = std.testing.allocator };
+    defer layouts.deinit();
+    try update(arena, io, .{ .to = &to.writer, .from = &from.interface }, &client.writer, &.{ "zig", "build-exe" }, .{ .layouts = &layouts, .written = &.{}, .since = since });
+    try std.testing.expectEqualStrings(try std.mem.concat(arena, u8, &messages), client.written());
+    try std.testing.expectEqual(null, try layouts.changed(io));
+    try tmp.dir.writeFile(io, .{ .sub_path = "one.zig", .data = "const One = struct { x: u16 };\n" });
+    try std.testing.expect(try layouts.changed(io) != null);
 }
