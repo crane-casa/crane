@@ -294,6 +294,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.extra_info = false;
     info.response_seen = false;
     info.pending_data = 0;
+    info.answered.begins(relay.allocator);
 
     if (request.preflight_of) |main| {
         preflightStarts(relay, request, id, main) catch {};
@@ -644,7 +645,7 @@ fn redirectReceived(context: *anyopaque, request: *const InternalRequest, respon
     const relay = relayOf(context);
     const info = relay.net.requests.getPtr(request.request_id) orelse return;
     var head = events.Head.of(relay.allocator, response) catch return;
-    head.connection = info.answered.take();
+    info.answered.giveTo(&head);
     if (info.redirect) |*old| old.deinit(relay.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -766,9 +767,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         if (info) |i| script.extra_info = i.extra_info;
         if (relay.willBeHeld() and script.head == null) {
             script.head = events.Head.of(relay.allocator, response) catch null;
-            if (info) |i| if (script.head) |*head| {
-                head.connection = i.answered.take();
-            };
+            if (info) |i| if (script.head) |*head| i.answered.giveTo(head);
         }
         return;
     }
@@ -777,7 +776,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (sessions.isEmpty() and !preflight) return;
     var head = events.Head.answering(relay.allocator, request, response) catch return;
     defer head.deinit(relay.allocator);
-    if (info) |i| head.connection = i.answered.take();
+    if (info) |i| i.answered.giveTo(&head);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, request.request_id, &id_buffer);
     // A shared worker's request has no ExtraInfo (result-chrome-4.txt).
@@ -839,11 +838,11 @@ fn eventSourceMessage(context: *anyopaque, _: *const InternalRequest, message: *
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const relay = relayOf(context);
-    const head_size: u64 = if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.head_size else 0;
+    const came = if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.total(encoded_length) else encoded_length;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
     if (isMainScript(relay, request)) {
-        relay.net.script.encoded_length = head_size + encoded_length;
+        relay.net.script.encoded_length = came;
         return;
     }
     var id_buffer: [48]u8 = undefined;
@@ -852,7 +851,7 @@ fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded
         .timestamp = events.monotonicSeconds(),
         .encodedDataLength = 0,
     });
-    const reported_length: u64 = if (events.isStaticData(request)) 0 else head_size + encoded_length;
+    const reported_length: u64 = if (events.isStaticData(request)) 0 else came;
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.finished(request.request_id);
