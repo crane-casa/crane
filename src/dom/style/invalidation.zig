@@ -4000,11 +4000,12 @@ pub fn reachesDocument(node: *NodeBase) bool {
 /// its text's (dir=auto, or a bdi with no dir attribute: HTML's auto
 /// directionality, which `:dir()` and the UA's `[dir]:dir(rtl)` rules read
 /// - an element with any other dir attribute stops the walk, its text
-/// leaving the auto ancestors above it), and a textarea (its value while
-/// clean: :placeholder-shown, :valid). And the select that it is in, whose
+/// leaving the auto ancestors above it), and `area`, a textarea (its value while
+/// clean: `areaTextChanged`). And the select that it is in, whose
 /// options have their text by it (`form_invalidation.selectChanged`).
 const TextReaders = struct {
     element: ?*NodeBase = null,
+    area: ?*NodeBase = null,
     select: ?*NodeBase = null,
     /// The change is left to the whole document: a shadow host's light tree
     /// whose text a dir=auto slot reads (HTML "auto directionality" of a slot
@@ -4016,7 +4017,7 @@ const TextReaders = struct {
     const whole_document: TextReaders = .{ .document_wide = true };
 
     inline fn isNone(self: TextReaders) bool {
-        return self.element == null and self.select == null and !self.document_wide;
+        return self.element == null and self.area == null and self.select == null and !self.document_wide;
     }
 };
 
@@ -4028,6 +4029,13 @@ fn textReaderChanged(features: *Features, element: *NodeBase) bool {
     const direction: PseudoGroups = .{ .dir = true };
     if (features.asksFor(direction) and !(stateReaches(features, element, direction) and stateInsideReaches(features, element, direction))) return false;
     return invalidate(element, false);
+}
+
+/// What is in the textarea `area` is another text, or other children. "The children changed steps for textarea elements must, if the element's dirty value flag
+/// is false, set the element's raw value to its child text content" (HTML 4.10.11): so `:valid`, `:placeholder-shown` and the others of a control may be others,
+/// as with a value that is written (`stateChanged`), and so may the states of its form and of the fieldsets around it.
+fn areaTextChanged(features: *Features, document: *NodeBase, area: *NodeBase) bool {
+    return stateReaches(features, area, all_form_states) and form_invalidation.stateChanged(features, document, area);
 }
 
 fn textReaders(parent: *NodeBase) TextReaders {
@@ -4057,7 +4065,7 @@ fn textReadersByName(parent: *NodeBase) TextReaders {
         const styling = view.name.styling;
         if (styling.readsText()) {
             if (styling.select and found.select == null) found.select = node;
-            if (styling.textarea and node == parent) found.element = node;
+            if (styling.textarea and node == parent) found.area = node;
         }
         const above = node.parent_node;
         // A host's light child: its text is read by the slot it is assigned
@@ -4100,7 +4108,7 @@ fn textReadersByText(parent: *NodeBase) TextReaders {
         // A host's light child: its text is read by the slot it is assigned
         // to when that slot's direction is auto.
         if (node.parent_node) |above| if (above.is_shadow_host) if (slot_helpers.slottable(node)) |s| if (s.state.assignedSlot()) |slot| if (autoDirection(slot)) return .whole_document;
-        if (node == parent and html and std.mem.eql(u8, name, "textarea")) found.element = node;
+        if (node == parent and html and std.mem.eql(u8, name, "textarea")) found.area = node;
         if (!direction_settled) {
             if (data.findAttribute(null, "dir")) |dir| {
                 direction_settled = true;
@@ -4666,6 +4674,7 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     }
 
     if (readers.element) |element| if (!textReaderChanged(features, element)) return false;
+    if (readers.area) |area| if (!areaTextChanged(features, document, area)) return false;
     if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return false;
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
@@ -4805,6 +4814,7 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
         if (features.opaque_selector) return;
         features.noteSerial(parent);
         if (readers.element) |reader| if (!textReaderChanged(features, reader)) return;
+        if (readers.area) |area| if (!areaTextChanged(features, document, area)) return;
         if (readers.select) |select| if (!form_invalidation.selectChanged(features, document, select)) return;
     }
     const emptied = was_empty == isContent(node);
