@@ -271,13 +271,15 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
     const after = block[leaf + 1 ..];
     var names: std.ArrayList([]const u8) = .empty;
     var kept: std.ArrayList([]const u8) = .empty;
-    if (compiling) {
+    // A large program is looked through by a step of its own, and made in parts from what that says.
+    if (compiling or std.mem.startsWith(u8, words, "analyse ")) {
         for (after) |line| {
             if (std.mem.startsWith(u8, line, "error: ") or std.mem.startsWith(u8, line, "referenced by:")) break;
             if (fileOfError(line)) |file| try addOnce(arena, &names, file);
             if (kept.items.len < lines_of_a_step) try kept.append(arena, line);
         }
-        return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
+        if (compiling or names.items.len > 0) return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
+        kept.clearRetainingCapacity();
     }
     var of_test: ?usize = null;
     for ([_][]const []const u8{ before, after }) |part| for (part) |line| {
