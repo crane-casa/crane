@@ -13,5 +13,8 @@ const json_rpc = @import("../json_rpc.zig");
 pub const State = struct {};
 
 pub fn dispatchRaw(session: *PageSession, _: std.mem.Allocator, command: *const json_rpc.Command) bool {
+    const is_debugging = &session.states.Runtime.is_debugging;
+    if (std.mem.eql(u8, command.method, "Debugger.enable")) is_debugging.* = true;
+    if (std.mem.eql(u8, command.method, "Debugger.disable")) is_debugging.* = false;
     return @import("runtime.zig").passToInspector(session, command);
 }

@@ -35820,8 +35820,9 @@ public:
     /// with the name, origin and auxData CDP reports
     /// (Runtime.ExecutionContextDescription). A context belongs to one group:
     /// the caller forgets it first if it was known elsewhere. Answers its
-    /// execution context id, 0 on failure.
-    int ContextCreated(Local<Context> context, int group, v8_inspector::StringView name, v8_inspector::StringView origin, v8_inspector::StringView aux) {
+    /// execution context id, 0 on failure: the next one but `passed_over`.
+    /// `unique`: the halves of its unique id, drawn before (DrawUnique), or null.
+    int ContextCreated(Local<Context> context, int group, v8_inspector::StringView name, v8_inspector::StringView origin, v8_inspector::StringView aux, int passed_over, const int64_t* unique) {
         if (!inspector_) return 0;
         // InspectedContext's constructor gives the context's `console` a
         // createTask (async stack tagging, inspected-context.cc). That is
@@ -35839,10 +35840,19 @@ public:
                 had_create_task = console->HasOwnProperty(context, String::NewFromUtf8Literal(isolate_, "createTask")).FromMaybe(true);
             }
         }
+        // V8 counts the contexts that it is told of. For one that never came it is
+        // told of this one, in a group that no session is in.
+        for (; passed_over > 0; --passed_over) {
+            inspector_->contextCreated(v8_inspector::V8ContextInfo(context, kGroupOfNobody, v8_inspector::StringView()));
+            inspector_->contextDestroyed(context);
+        }
         v8_inspector::V8ContextInfo info(context, group, name);
         info.origin = origin;
         info.auxData = aux;
+        drawn_ = unique;
+        drawn_end_ = unique ? unique + 2 : nullptr;
         inspector_->contextCreated(info);
+        drawn_ = drawn_end_ = nullptr;
         if (!console.IsEmpty() && !had_create_task) {
             TryCatch try_catch(isolate_);
             (void)console->Delete(context, String::NewFromUtf8Literal(isolate_, "createTask"));
@@ -35929,10 +35939,17 @@ public:
     /// random, as Chrome's are (ThreadDebuggerCommonImpl::generateUniqueId), but never
     /// from the isolate's own generator, as V8 does by default: a seeded agent's
     /// Math.random is seeded from that (engine.capabilities.seeded_random).
+    ///
+    /// Of a context whose unique id was drawn before it was made, that one's halves.
     int64_t generateUniqueId() override {
+        if (drawn_ != drawn_end_) return *drawn_++;
         int64_t id;
         random_(reinterpret_cast<uint8_t*>(&id), sizeof(id));
         return id;
+    }
+    void DrawUnique(int64_t* halves) {
+        halves[0] = generateUniqueId();
+        halves[1] = generateUniqueId();
     }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
@@ -36062,6 +36079,11 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     void (*random_)(uint8_t* bytes, size_t length);
+    /// What generateUniqueId answers first, while V8 makes the record of a context.
+    const int64_t* drawn_ = nullptr;
+    const int64_t* drawn_end_ = nullptr;
+    /// Above every group that protocol_inspector.zig numbers.
+    static constexpr int kGroupOfNobody = 0x7ffffff1;
     /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
     bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
@@ -36401,11 +36423,17 @@ void v8_Inspector_SetHooks(CraneInspector* inspector, const CraneInspectorHooks*
     if (inspector) inspector->SetHooks(hooks);
 }
 
+/// The two halves of a unique id for a context that is to come.
+void v8_Inspector_DrawUnique(CraneInspector* inspector, int64_t* halves) {
+    inspector->DrawUnique(halves);
+}
+
 /// contextCreated for `context` (BORROWED) in `group`; the execution context
-/// id, 0 on failure.
+/// id, 0 on failure. `passed_over`: how many ids are left out before it.
+/// `unique`: its unique id's halves (v8_Inspector_DrawUnique), or null.
 int v8_Inspector_ContextCreated(CraneInspector* inspector, Global<Context>* context, int group,
                                 const uint8_t* name, size_t name_length, const uint8_t* origin, size_t origin_length,
-                                const uint8_t* aux, size_t aux_length) {
+                                const uint8_t* aux, size_t aux_length, int passed_over, const int64_t* unique) {
     if (!inspector || !context || context->IsEmpty()) return 0;
     Isolate* isolate = inspector->isolate();
     HandleScope handle_scope(isolate);
@@ -36419,7 +36447,8 @@ int v8_Inspector_ContextCreated(CraneInspector* inspector, Global<Context>* cont
     return inspector->ContextCreated(local, group,
                                      CraneMessageView(name ? name : reinterpret_cast<const uint8_t*>(""), name ? name_length : 0, wide_name),
                                      CraneMessageView(origin ? origin : reinterpret_cast<const uint8_t*>(""), origin ? origin_length : 0, wide_origin),
-                                     CraneMessageView(aux ? aux : reinterpret_cast<const uint8_t*>(""), aux ? aux_length : 0, wide_aux));
+                                     CraneMessageView(aux ? aux : reinterpret_cast<const uint8_t*>(""), aux ? aux_length : 0, wide_aux),
+                                     passed_over, unique);
 }
 
 void v8_Inspector_ContextDestroyed(CraneInspector* inspector, int context_id) {
