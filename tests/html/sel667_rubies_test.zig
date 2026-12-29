@@ -58,6 +58,9 @@ fn standBesideAnother() !void {
         \\put('b<ruby>x \n   x<rt>aaaaaaaaaaaa</rt></ruby>');
         \\// A third of a pixel is none that a page can add to: its places are in 64ths, as in the browsers.
         \\put('b<ruby>x x x<rt>aaaaaaaaaaaa</rt></ruby>');
+        \\// The letters under a note are as wide as they are, and the ruby is behind them.
+        \\put('<span>bcd</span><ruby>x<rt>aaaa</rt></ruby><span>bcd</span>');
+        \\{ const r = document.querySelector('ruby').getBoundingClientRect(); said.push([r.left, r.right].join('-')); }
     );
     const said = try page.evaluate("said.join('\\n')");
     defer testing.allocator.free(said);
@@ -69,6 +72,8 @@ fn standBesideAnother() !void {
         \\15-55
         \\15-135
         \\16.671875-136.671875
+        \\0-60 55-95 90-150
+        \\60-90
     , said);
 }
 

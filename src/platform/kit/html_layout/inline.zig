@@ -414,11 +414,28 @@ pub const Collector = struct {
                 .word, .space => {},
                 else => return,
             }
-            const by = self.roomFor(own.before, i, own.spaces, own.size, .before);
+            const by = self.leftOf(self.roomFor(own.before, i, own.spaces, own.size, .before), i);
             self.pieces.items[i].width -= by;
             self.pieces.items[i].gives = @floatCast(by);
             return;
         }
+    }
+
+    /// What there is left of `by` where the text that ends with piece `last` stands behind another ruby, whose small text goes over it too: the two never go over one another (WPT css/css-ruby/
+    /// ruby-overhang-no-overlap.html; all three browsers).
+    fn leftOf(self: *const Collector, by: f64, last: usize) f64 {
+        var between: f64 = 0;
+        var i = last + 1;
+        while (i != 0) {
+            i -= 1;
+            const piece = &self.pieces.items[i];
+            switch (piece.kind) {
+                .atomic => return @min(by, @max(0, between - piece.gives)),
+                .open, .close, .word, .space => between += piece.width,
+                else => return by,
+            }
+        }
+        return by;
     }
 
     /// The text has come that is behind the ruby of `over`: its pieces begin with number `from`.
@@ -3244,6 +3261,18 @@ pub const Span = struct {
     }
 };
 
+/// How far the small text of the ruby that stands behind text `at`, on the line that ends `pieces`, goes over it: its `width` is without that (`Collector.goesOver`).
+fn goesUnder(pieces: []const Piece, at: usize) f64 {
+    const by = pieces[at].gives;
+    if (by == 0 or pieces[at].kind == .atomic) return 0;
+    for (pieces[at + 1 ..]) |*next| switch (next.kind) {
+        .open, .close => {},
+        .atomic => return by,
+        else => return 0,
+    };
+    return 0;
+}
+
 /// Those of the lines of a formatting context that are in the order of its text.
 ///
 /// An inline box goes from where the line has come to as it begins, or where the line begins, to where the line has come to as it ends: over the
@@ -3304,12 +3333,14 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
             }
         };
         var text_span: ?usize = null;
+        // How far the small text of the ruby that comes next goes over the text before it, whose letters are as wide as they are all the same (Chrome 160).
+        var under: f64 = 0;
         for (pieces[line.start..line.end], line.start..) |*p, i| {
             switch (p.kind) {
                 .open => {
                     const b = tree.get(p.box);
-                    for (open.items) |si| spans.items[si].reach(p.x, p.x + p.width);
-                    try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x + b.margin[left], .x1 = p.x + p.width });
+                    for (open.items) |si| spans.items[si].reach(p.x + under, p.x + under + p.width);
+                    try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x + under + b.margin[left], .x1 = p.x + under + p.width });
                     try open.append(scratch, spans.items.len - 1);
                     try open_boxes.append(scratch, p.box);
                     text_span = null;
@@ -3320,18 +3351,21 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
                     while (k > 0) : (k -= 1) {
                         const s = &spans.items[open.items[k - 1]];
                         if (s.box != p.box) continue;
-                        s.reach(p.x, p.x + p.width - b.margin[right]);
+                        s.reach(p.x + under, p.x + under + p.width - b.margin[right]);
                         _ = open.orderedRemove(k - 1);
                         break;
                     }
-                    for (open.items) |si| spans.items[si].reach(p.x, p.x + p.width);
+                    for (open.items) |si| spans.items[si].reach(p.x + under, p.x + under + p.width);
                     if (std.mem.lastIndexOfScalar(Index, open_boxes.items, p.box)) |at| _ = open_boxes.orderedRemove(at);
                     text_span = null;
                 },
                 .word, .space, .atomic, .forced_break => {
                     if (p.skipped and p.kind != .forced_break) continue;
-                    const x1 = p.x + (if (p.kind == .forced_break) 0 else p.width);
-                    for (open.items) |si| spans.items[si].reach(p.x, x1);
+                    const ends = p.x + (if (p.kind == .forced_break) 0 else p.width);
+                    const before = under;
+                    under = if (tree.has_rubies) goesUnder(pieces[0..line.end], i) else 0;
+                    const x1 = ends + under;
+                    for (open.items) |si| spans.items[si].reach(p.x + before, x1);
                     if (p.kind == .forced_break and tree.get(p.box).kind == .line_break) {
                         // A <br>'s own fragment: zero wide where the line's
                         // content ends, its font's content area tall - Blink
