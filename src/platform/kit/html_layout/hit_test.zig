@@ -12,7 +12,11 @@
 //! a line-clamp container cuts off is not there (`Tree.suppressed`). A hit
 //! on text or a pseudo-element's box answers the element that it is in the
 //! box of, and on a text of an element without a box (`display: contents`)
-//! before that the text itself. The root element
+//! before that the text itself.
+//!
+//! A point is that of a pixel, which begins there, and a box is at it that has any part of the pixel (`isIn`; GitHub #1742): `event.clientX` is a whole number, and what is painted at that pixel
+//! may begin after it, as an element of one pixel does that stands between two. So Chrome 160 and Safari 27.3 have it; in Firefox 162 a box is where the point itself is, and one of a pixel
+//! or less may be found at no whole one. The specification leaves "hit testing" open (CSSOM View 5). The root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
 //! at the LayoutView, which answers the document element).
 
@@ -286,9 +290,9 @@ const Origins = struct {
         allocator.free(self.turns);
     }
 
-    /// `point` of the page as the space of box `index` sees it.
-    fn under(self: *const Origins, index: Index, point: platform.Point) callconv(hot) platform.Point {
-        return if (self.turns.len == 0) point else self.turns[index].back().point(point);
+    /// `rect` of the page as the space of box `index` sees it.
+    fn under(self: *const Origins, index: Index, rect: platform.Rect) callconv(hot) platform.Rect {
+        return if (self.turns.len == 0) rect else self.turns[index].back().rect(rect);
     }
 
     noinline fn visitTurned(self: *const Origins, tree: *const Tree, index: Index, flow: Origin) void {
@@ -325,61 +329,86 @@ fn visit(tree: *const Tree, out: []platform.Point, index: Index, flow: platform.
     while (it.next()) |child| visit(tree, out, child, child_origin);
 }
 
-/// What of box `index` a point is in: its border box, or those of its pieces, or of
-/// the fragments that it shows, that have the point.
+/// What of box `index` a pixel is in: its border box, or those of its pieces, or of
+/// the fragments that it shows, that have a part of the pixel.
 const Parts = struct {
     all: [1]platform.Rect,
     /// Of a box in several columns or on lines, from `corner`.
     each: ?[]const platform.Rect,
     corner: platform.Point,
-    point: platform.Point,
+    pixel: platform.Rect,
     at: usize = 0,
 
     /// Null where the border box has not got it, which is all that most boxes have.
-    fn of(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) callconv(hot) ?Parts {
+    fn of(tree: *const Tree, index: Index, origin: platform.Point, pixel: platform.Rect) callconv(hot) ?Parts {
         const box = tree.get(index);
         const all: platform.Rect = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
-        if (tree.piecesOf(index)) |pieces| return .{ .all = .{all}, .each = pieces, .corner = .{ .x = origin.x + box.x, .y = origin.y + box.y }, .point = point };
-        const each = if (box.kind == .inline_box or box.kind == .text) tree.shownFragments(index) else if (isIn(all, origin, point)) null else return null;
-        return .{ .all = .{all}, .each = each, .corner = origin, .point = point };
+        if (tree.piecesOf(index)) |pieces| return .{ .all = .{all}, .each = pieces, .corner = .{ .x = origin.x + box.x, .y = origin.y + box.y }, .pixel = pixel };
+        const each = if (box.kind == .inline_box or box.kind == .text) tree.shownFragments(index) else if (isIn(all, origin, pixel)) null else return null;
+        return .{ .all = .{all}, .each = each, .corner = origin, .pixel = pixel };
     }
 
-    /// The next one, from the point.
+    /// The next one, from where the pixel begins.
     fn next(self: *Parts) ?platform.Rect {
         const rects = self.each orelse &self.all;
         while (self.at < rects.len) {
             const rect = &rects[self.at];
             self.at += 1;
-            if (!isIn(rect.*, self.corner, self.point)) continue;
-            return .{ .x = self.corner.x + rect.x - self.point.x, .y = self.corner.y + rect.y - self.point.y, .width = rect.width, .height = rect.height };
+            if (!isIn(rect.*, self.corner, self.pixel)) continue;
+            return .{ .x = self.corner.x + rect.x - self.pixel.x, .y = self.corner.y + rect.y - self.pixel.y, .width = rect.width, .height = rect.height };
         }
         return null;
     }
 };
 
-fn isIn(rect: platform.Rect, origin: platform.Point, point: platform.Point) bool {
+/// Less of a pixel than this is what the places of the boxes around a box leave when they are added. (Blink and WebKit count in 64ths of a px.)
+const hair = 1.0 / 128.0;
+
+/// Whether a part of `pixel` is in `rect`, which is from `origin`. Nothing is in one of no size.
+fn isIn(rect: platform.Rect, origin: platform.Point, pixel: platform.Rect) bool {
     const x = origin.x + rect.x;
     const y = origin.y + rect.y;
-    return point.x >= x and point.x < x + rect.width and point.y >= y and point.y < y + rect.height;
+    return endOf(pixel.x, pixel.width) >= x and pixel.x < x + rect.width and endOf(pixel.y, pixel.height) >= y and pixel.y < y + rect.height and rect.width > 0 and rect.height > 0;
 }
 
-/// Whether `point`, which is in box `index`, is outside of a round
+/// The last place on one axis that is in a pixel which is `size` large and begins at `from`.
+fn endOf(from: f64, size: f64) f64 {
+    return @max(from, from + size - hair);
+}
+
+/// The point of `pixel` that is the nearest to the middle of a box of `size` at `corner`, from that corner: it is within the box's curve where any of the pixel is.
+fn innermost(pixel: platform.Rect, corner: platform.Point, size: platform.Size) platform.Point {
+    const x = pixel.x - corner.x;
+    const y = pixel.y - corner.y;
+    return .{ .x = @min(@max(size.width / 2, x), x + pixel.width), .y = @min(@max(size.height / 2, y), y + pixel.height) };
+}
+
+/// Whether all of `pixel`, which has a part in box `index`, is outside of a round
 /// corner of it. (A text has its element's style, and no corner.)
-fn isCutOff(tree: *const Tree, corners: *Corners, index: Index, origin: platform.Point, point: platform.Point) bool {
+fn isCutOff(tree: *const Tree, corners: *Corners, index: Index, origin: platform.Point, pixel: platform.Rect) bool {
     const box = tree.get(index);
     if (box.kind == .text) return false;
+    const corner: platform.Point = .{ .x = origin.x + box.x, .y = origin.y + box.y };
     if (tree.piecesOf(index)) |pieces| {
         if (box.kind == .inline_box) return false;
         var above: f64 = 0;
         for (pieces) |r| {
-            if (isIn(r, .{ .x = origin.x + box.x, .y = origin.y + box.y }, point)) return corners.cutOff(index, point.x - origin.x - box.x - r.x, point.y - origin.y - box.y - r.y + above);
+            if (isIn(r, corner, pixel)) {
+                const near = innermost(pixel, .{ .x = corner.x + r.x, .y = corner.y + r.y - above }, tree.sizeOf(index));
+                return corners.cutOff(index, near.x, near.y);
+            }
             above += r.height;
         }
         return false;
     }
-    if (box.kind != .inline_box) return corners.cutOff(index, point.x - origin.x - box.x, point.y - origin.y - box.y);
+    if (box.kind != .inline_box) {
+        const near = innermost(pixel, corner, .{ .width = box.width, .height = box.height });
+        return corners.cutOff(index, near.x, near.y);
+    }
     for (tree.shownFragments(index), 0..) |r, piece| {
-        if (isIn(r, origin, point) and !corners.cutOffPiece(index, piece, point.x - origin.x - r.x, point.y - origin.y - r.y)) return false;
+        if (!isIn(r, origin, pixel)) continue;
+        const near = innermost(pixel, .{ .x = origin.x + r.x, .y = origin.y + r.y }, .{ .width = r.width, .height = r.height });
+        if (!corners.cutOffPiece(index, piece, near.x, near.y)) return false;
     }
     return true;
 }
@@ -405,12 +434,16 @@ fn sum(a: platform.Point, b: platform.Point) platform.Point {
     return .{ .x = a.x + b.x, .y = a.y + b.y };
 }
 
-/// `point` in the layout's coordinates where `index`'s box is.
-fn seenFrom(moved: ?[]const platform.Point, index: Index, point: platform.Point) platform.Point {
-    return if (moved) |by| sum(point, by[index]) else point;
+/// `rect` in the layout's coordinates where `index`'s box is.
+fn seenFrom(moved: ?[]const platform.Point, index: Index, rect: platform.Rect) platform.Rect {
+    return if (moved) |by| shifted(rect, by[index]) else rect;
 }
 
-/// Whether an ancestor of `index` clips what is at the point away (`scroll.
+fn shifted(rect: platform.Rect, by: platform.Point) platform.Rect {
+    return .{ .x = rect.x + by.x, .y = rect.y + by.y, .width = rect.width, .height = rect.height };
+}
+
+/// Whether an ancestor of `index` clips what is at the pixel away (`scroll.
 /// shows`), which is `part` of the box (`Parts`): each in the plane that it is in
 /// itself, and with its round corners.
 fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]const platform.Point, index: Index, part: platform.Rect, points: Points) bool {
@@ -427,11 +460,14 @@ fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]
             const n = pieceAround(pieces, .{ .x = x + part.x, .y = y + part.y, .width = part.width, .height = part.height }, a.style.direction == .rtl);
             x -= pieces[n].x;
             y -= pieces[n].y;
-            if (std.math.isFinite(shown.edges.bottom) and (n != 0 and y < 0 or n + 1 != pieces.len and y >= pieces[n].height)) return true;
+            if (std.math.isFinite(shown.edges.bottom) and (n != 0 and y + seen.height <= hair or n + 1 != pieces.len and y >= pieces[n].height)) return true;
             for (pieces[0..n]) |*above| y += above.height;
         }
-        if (x < shown.edges.left or x >= shown.edges.right or y < shown.edges.top or y >= shown.edges.bottom) return true;
-        if (corners.cutOffInside(at, shown, x, y)) return true;
+        const edges = &shown.edges;
+        if (endOf(x, seen.width) < edges.left or x >= edges.right or endOf(y, seen.height) < edges.top or y >= edges.bottom) return true;
+        if (edges.right <= edges.left or edges.bottom <= edges.top) return true;
+        const near = innermost(.{ .x = x, .y = y, .width = seen.width, .height = seen.height }, .{}, tree.sizeOf(at));
+        if (corners.cutOffInside(at, shown, near.x, near.y)) return true;
     }
     return false;
 }
@@ -467,7 +503,8 @@ fn isClippedOut(tree: *const Tree, paths: *ClipPaths, at_origins: Origins, moved
         // (A text has its element's style, whose box is around it.)
         if (a.style.clip_path and a.kind != .text) {
             const points: Points = .{ .point = point.point, .by_box = point.by_box, .scroll = if (fragments.inFixedSubtree(tree, at)) .{} else scroll };
-            const seen = at_origins.under(at, seenFrom(moved, at, points.in(at)));
+            // (A path has the point itself or not, in the three browsers.)
+            const seen = at_origins.under(at, seenFrom(moved, at, points.exactlyIn(at)));
             if (paths.leaveOut(at, seen.x - at_origins.points[at].x, seen.y - at_origins.points[at].y)) return true;
         }
         // Nothing around what is in the top layer clips it.
@@ -485,8 +522,15 @@ const Points = struct {
     /// What the viewport is scrolled by, for the boxes that go with the document.
     scroll: platform.Point,
 
-    fn in(self: *const Points, index: Index) platform.Point {
-        return sum(if (self.by_box) |all| all[index].point else self.point, self.scroll);
+    /// The pixel that begins there.
+    fn in(self: *const Points, index: Index) platform.Rect {
+        return shifted(if (self.by_box) |all| all[index].pixel else moved_mod.pixelAt(self.point), self.scroll);
+    }
+
+    /// The point alone.
+    fn exactlyIn(self: *const Points, index: Index) platform.Rect {
+        const at = if (self.by_box) |all| all[index].point else self.point;
+        return shifted(.{ .x = at.x, .y = at.y }, self.scroll);
     }
 };
 
