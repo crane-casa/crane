@@ -208,7 +208,9 @@ fn notQueuedAgain(document: *NodeBase, comptime why: []const u8) void {
 /// when the queue refused it (closed: its agent ending).
 fn queueGarbage(root: *NodeBase, instance: *runtime.Instance, queue: *DeferredTeardown) bool {
     // Of a page that was left nothing is weighed: the queue's bounds do not count it (`DeferredTeardown.left`), and the walk through a
-    // page of 84,000 nodes was a millisecond that the next page waited. Its bytes leave the figure as its nodes go.
+    // page of 84,000 nodes was a millisecond that the next page waited. Its bytes leave the figure as its nodes go. But a collection that
+    // found the page's document dead has weighed it (dom.dying_trees), and what that one foretold is not put back: V8 would hear of a page's
+    // memory anew in the moment behind the collection, and collect for it. (There may be more in it, of others: `finish` has it back.)
     if (instance.ctx.engineGone()) {
         const scope = runtime.BrowserScope.ofInstance(instance);
         if (!queue.push(.{
@@ -216,7 +218,7 @@ fn queueGarbage(root: *NodeBase, instance: *runtime.Instance, queue: *DeferredTe
             .generation = runtime.SlabAllocator.generationOf(instance),
             .owner = queueOwner(instance.ctx),
             .steps = &left_tree_steps,
-            .dying = .{ .memory = &scope.dom_memory, .bytes = 0 },
+            .dying = .{ .memory = &scope.dom_memory, .bytes = scope.dom_memory.predicted },
             .beside = &scope.slab,
         })) return false;
         queue.books.queued += 1;

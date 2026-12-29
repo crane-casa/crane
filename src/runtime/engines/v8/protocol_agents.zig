@@ -2887,6 +2887,7 @@ pub fn payNavigationCollection(agent: *Agent) void {
     record.pays_navigation = true;
     defer record.pays_navigation = false;
     noticeMemoryPressure(agent, .critical, .queued);
+    @import("young_rounds.zig").navigationPaid(isolate);
 }
 
 /// Whether somebody asked for the full collection that runs in `isolate`, whose first pass this is: a client with

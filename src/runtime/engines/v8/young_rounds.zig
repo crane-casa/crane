@@ -301,10 +301,21 @@ pub fn betweenTasks(isolate: *ffi.Isolate) callconv(hot) void {
     if (!pace.asked(before)) if (memory) |m| m.countsFromHere();
 }
 
-/// Whether what the last collection found dead has gone: the safe point after it was here (external_memory.zig `collectionOver`). An agent
+/// Whether what the last collection found dead has gone: the safe point after it was here (external_memory.zig `collectionOver`), and if it
+/// was a full one nothing is left of the pages that it may have found, which go in slices (DeferredTeardown.left; GitHub #2121). An agent
 /// with no nodes has nothing to wait for.
 fn canBeJudged(storage: *const isolate_templates.IsolateTemplates) callconv(hot) bool {
-    return storage.external_memory == null or storage.external_collection == storage.young_pace.collection;
+    if (storage.external_memory == null) return true;
+    if (storage.external_collection != storage.young_pace.collection) return false;
+    const queue = storage.deferred_teardown orelse return true;
+    return !queue.leftWaits() or !storage.young_pace.last.?.full;
+}
+
+/// The collection that a navigation owed is over (protocol_agents.payNavigationCollection). It found the page that was left, whose nodes go
+/// after it, and says nothing of what the page that is there now keeps: that one has the young collections which it is due.
+pub fn navigationPaid(isolate: *ffi.Isolate) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    storage.young_pace.last = null;
 }
 
 /// `betweenTasks` where the loop has waited, with something to look at: whether it waited for long enough, and a collection came of it.

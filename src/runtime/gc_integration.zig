@@ -940,6 +940,7 @@ pub const DeferredTeardown = struct {
             };
             if (request.dying) |of| {
                 if (self.memory == null) self.memory = of.memory;
+                if (self.memory == of.memory) item.dying = of.memory.decideDead(of.bytes);
             }
             item.weight = 0;
             self.left.append(item);
@@ -1601,10 +1602,12 @@ pub const DeferredTeardown = struct {
         var freed: usize = 0;
         while (freed < budget) {
             const item = self.popFront(&self.left) orelse break;
+            const before = if (self.memory) |memory| memory.live else 0;
             const progress = self.runSteps(item, budget - freed);
             self.freed_total += progress.freed;
             freed += @max(progress.freed, 1);
             if (progress.done) self.finish(item) else self.left.prepend(item);
+            if (self.memory) |memory| memory.leftWent(before);
         }
         return freed;
     }
@@ -2079,6 +2082,12 @@ pub const ExternalMemory = struct {
     /// What the page makes from here on is what the next collection may find dead (`grown`).
     pub fn countsFromHere(self: *ExternalMemory) void {
         self.after_collection = self.live;
+    }
+
+    /// A slice of a page that was left has gone (DeferredTeardown.runLeft), before which `live` was `before`. A collection had found the page
+    /// dead: what that one left moves with it, and what the pages have made since is what it was (GitHub #2121).
+    pub fn leftWent(self: *ExternalMemory, before: usize) void {
+        self.after_collection = self.after_collection +| self.live -| before;
     }
 
     /// How much more the page's nodes hold than the last collection left, a young one or a full one: what the next one may find dead,
