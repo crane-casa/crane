@@ -35,6 +35,7 @@ const platform = @import("platform");
 const browser_mod = @import("Browser.zig");
 const Browser = browser_mod.Browser;
 const BlockingWait = @import("fetch").internal.BlockingWait;
+const BesideScripts = @import("beside_scripts.zig").BesideScripts;
 const BrowserConfig = browser_mod.BrowserConfig;
 const Signal = runtime.task_sink.Signal;
 
@@ -107,6 +108,8 @@ pub const BrowserHost = struct {
     /// How another thread stops a tab's script that will not return (GH
     /// #130). Any thread, under its lock.
     script_abort: ScriptAbort = .{},
+    /// What the clients of the Browser's agent ask beside its scripts and at its breakpoints. Set as the host is made.
+    beside: BesideScripts = undefined,
     /// A test's give-up for this host's calls (GH #616), test builds only:
     /// null, each call's `timeout_ms` is real time, as in every build. Set
     /// before the calls, by the test that made the host.
@@ -360,6 +363,7 @@ pub const BrowserHost = struct {
         const own_profile = try @import("Profile.zig").Profile.ofItsOwn(allocator, &config);
         defer if (own_profile) |profile| profile.release();
         self.* = .{ .allocator = allocator, .config = config };
+        self.beside = .{ .abort = &self.script_abort, .blocking = &self.script_abort.blocking };
         self.thread = try platform.spawnThread(.{ .name = .from("crane-browser"), .stack_size = stack_size, .qos = .user_interactive }, threadMain, self);
         self.started.wait();
         if (self.start_error) |err| {
@@ -376,6 +380,7 @@ pub const BrowserHost = struct {
     pub fn withNoBrowser(allocator: std.mem.Allocator) std.mem.Allocator.Error!*BrowserHost {
         const self = try allocator.create(BrowserHost);
         self.* = .{ .allocator = allocator, .config = .{} };
+        self.beside = .{ .abort = &self.script_abort, .blocking = &self.script_abort.blocking };
         self.started.set();
         self.ended.set();
         return self;
@@ -594,7 +599,7 @@ pub const BrowserHost = struct {
     /// `postSessionMessage` for one that asks nothing of the page, which
     /// Chrome's browser process answers by itself: an open dialog does not
     /// hold it up (runtime.BrowserPause), nor a synchronous request, nor a
-    /// script that runs on and on (`besideScripts`). `run` runs no script and
+    /// script that runs on and on (`beside`). `run` runs no script and
     /// changes nothing of the page.
     pub fn postSessionMessageBesideDialogs(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
         if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, true);
@@ -650,54 +655,8 @@ pub const BrowserHost = struct {
         // The loop's turn for it: runs the oldest queued session message,
         // unless the nested loop of a pause already ran it.
         _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
-        if (beside_dialogs) self.script_abort.between(besideScripts, self, beside_after_ms);
+        if (beside_dialogs) self.beside.posted();
         return true;
-    }
-
-    /// How long a script holds up what goes beside it: that of a "long task" (Long Tasks API 2.1, "50 ms"). In this time the session's
-    /// messages keep their order, which most scripts leave them; and a client whose page has a loop in it waits no longer. (Chrome 160
-    /// answers most of these in its browser process at once, whatever the page has been told before, and has the page's thread
-    /// interrupted at once for the rest.)
-    const beside_after_ms = 50;
-
-    /// The Browser's thread, between two steps of a script that has run for a while (engine.requestInterruptLater): what goes beside a
-    /// dialog goes beside the script, which stands here as it would in one. Blink's thread takes its inspector's interrupting tasks the same way
-    /// (third_party/blink/renderer/core/inspector/inspector_task_runner.cc, V8InterruptCallback; BSD-3: the design, not the code).
-    fn besideScripts(agent: *engine.Agent, data: ?*anyopaque) callconv(.c) void {
-        const self: *BrowserHost = @ptrCast(@alignCast(data.?));
-        const pause = self.pause orelse return;
-        // The engine asks in the host's own calls too, with no script there: the next one may be the one that runs on.
-        if (engine.hasRunningScript(agent)) return self.runBeside();
-        if (pause.hasMessageBesideDialogs()) self.script_abort.between(besideScripts, self, beside_after_ms);
-    }
-
-    /// `script_abort.blocking`'s `meanwhile`: the thread waits for a synchronous request's answer.
-    fn besideAWait(context: *anyopaque) void {
-        const self: *BrowserHost = @ptrCast(@alignCast(context));
-        self.runBeside();
-    }
-
-    fn runBeside(self: *BrowserHost) void {
-        const pause = self.pause orelse return;
-        while (pause.takeMessageBesideDialogs()) |message| message.run(message.data);
-    }
-
-    /// runtime.BrowserPause's `around`: a message of a client's, inside the script that the debugger has paused. What it runs is another
-    /// script, which has its own requests (`ScriptAbort.turn`) and can be stopped (engine.runInPause; GitHub #1891).
-    fn runInPause(context: *anyopaque, message: runtime.task_sink.CrossThreadTask) void {
-        const self: *BrowserHost = @ptrCast(@alignCast(context));
-        const agent = (if (self.browser_ptr) |b| b.agent else null) orelse return message.run(message.data);
-        if (comptime engine.capabilities.script_interrupt == .unsupported) return message.run(message.data);
-        const Its = struct {
-            fn run(data: ?*anyopaque) callconv(.c) void {
-                const its: *const runtime.task_sink.CrossThreadTask = @ptrCast(@alignCast(data.?));
-                its.run(its.data);
-            }
-        };
-        const outer = self.script_abort.beginTurn();
-        defer self.script_abort.endTurn(outer);
-        var its = message;
-        engine.runInPause(agent, Its.run, &its);
     }
 
     fn runNextSessionMessage(data: ?*anyopaque) void {
@@ -1596,12 +1555,11 @@ pub const BrowserHost = struct {
             // What the thread waits in with a script of its own on the stack
             // ends with the script.
             self.script_abort.blocking.aborted = .{ .context = &self.script_abort, .ask = ScriptAbort.abortsWaiting };
-            self.script_abort.blocking.meanwhile = .{ .context = self, .run = besideAWait };
             b.agent_host.fetches.blocking = &self.script_abort.blocking;
         }
         self.scope = b.scope;
         self.pause = b.scope.of(runtime.BrowserPause) catch null;
-        if (self.pause) |pause| pause.around = .{ .context = self, .run = runInPause };
+        if (self.pause) |pause| self.beside.begin(pause);
         // A dialog that opens ends the waits of its tab's callers (WebDriver:
         // a navigation or a script that opened a prompt returns while it is
         // open).
@@ -1649,6 +1607,7 @@ pub const BrowserHost = struct {
             self.scope = null;
             self.pause = null;
         }
+        self.beside.end();
         self.browser_ptr = null;
         // No abort reaches the agent from now on: it goes with the Browser.
         self.script_abort.retire();
@@ -2101,6 +2060,8 @@ pub const ScriptAbort = struct {
     /// synchronous XMLHttpRequest's answer. No interrupt reaches the thread
     /// there, so each request and the kill wake it (GitHub #1820).
     blocking: BlockingWait = .{},
+    /// `microtask_bound_ns`, for an agent whose microtasks may be another tab's. A worker's are its own, and one that is asked for ends at once.
+    microtask_wait_ns: i64 = microtask_bound_ns,
 
     /// Whichever tab's script runs.
     pub const any_tab: u64 = 0;
@@ -2272,7 +2233,7 @@ pub const ScriptAbort = struct {
         if (self.count == 0) return .none;
         // In a checkpoint, another tab's microtask too: the asked tab's may
         // follow in it, before the thread is between tasks again.
-        if (in_microtask and (asked_since == null or now_ns - asked_since.? < microtask_bound_ns)) return .wait;
+        if (in_microtask and (asked_since == null or now_ns - asked_since.? < self.microtask_wait_ns)) return .wait;
         if (asked_since == null) return .none;
         for (0..self.count) |asked| if (self.isFor(asked, page)) {
             self.served[asked] = task;
@@ -2292,15 +2253,18 @@ pub const ScriptAbort = struct {
         return asked == its.tab and (self.documents[index] == null or self.documents[index] == its.leaves);
     }
 
-    /// Any thread: `callback(agent, data)` where the agent's script stands, if one still runs in `after_ms`, and at once where it waits
-    /// in `blocking`, whose `meanwhile` is to know of it.
+    /// Any thread: `callback(agent, data)` where the agent's script stands, if one still runs in `after_ms`.
     pub fn between(self: *ScriptAbort, callback: engine.InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
         if (comptime engine.capabilities.script_interrupt == .unsupported) return;
         self.acquire();
         defer self.release();
         const agent = self.agent orelse return;
         engine.requestInterruptLater(agent, callback, data, after_ms);
-        self.blocking.wake();
+    }
+
+    /// The agent's own thread, which alone writes it (`publish`, `retire`).
+    pub fn agentHere(self: *const ScriptAbort) ?*engine.Agent {
+        return self.agent;
     }
 
     /// The Browser's thread: the debugger's pause runs a message, and what is asked for from here on is for a script of that. The turn before it,
@@ -2417,7 +2381,7 @@ pub const ScriptAbort = struct {
         for (0..self.count) |i| {
             if (!self.isFor(i, page)) continue;
             if (self.served[i]) |met| if (met != task or !in_microtask) continue;
-            if (!in_microtask or now_ns - self.since[i] >= microtask_bound_ns) return true;
+            if (!in_microtask or now_ns - self.since[i] >= self.microtask_wait_ns) return true;
         }
         return false;
     }

@@ -839,12 +839,12 @@ pub const RemoteRenderer = struct {
     }
 
     /// `worker_session.MessageTask`.
-    pub fn workerMessage(self: *RemoteRenderer, session: *WorkerSession, at_once: bool, raw: []const u8) bool {
+    pub fn workerMessage(self: *RemoteRenderer, session: *WorkerSession, order: messages.ToPage.WorkerOrder, raw: []const u8) bool {
         if (session.line == 0) return false;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         self.noteHeaders(arena.allocator(), raw);
-        self.tell(.{ .worker_message = .{ .line = session.line, .at_once = at_once, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } }) catch return false;
+        self.tell(.{ .worker_message = .{ .line = session.line, .order = order, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } }) catch return false;
         return true;
     }
 

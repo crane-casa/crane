@@ -87,6 +87,24 @@ pub fn dispatchRaw(session: *WorkerSession, _: std.mem.Allocator, command: *cons
     return true;
 }
 
+/// The Debugger domain of a worker, the engine's as its Runtime (GitHub #1234). A worker that stands at a breakpoint runs its sessions' messages
+/// alone (WorkerRelay.standAtBreakpoint).
+pub const Debugger = struct {
+    pub const dispatchRaw = root.dispatchRaw;
+    const root = @import("worker_runtime.zig");
+};
+
+/// (InspectorClient's, whose host is the worker's relay.)
+fn standAtBreakpoint(host: ?*anyopaque, _: engine.InspectorGroup) void {
+    const relay: *WorkerRelay = @ptrCast(@alignCast(host orelse return));
+    relay.standAtBreakpoint();
+}
+
+fn leaveBreakpoint(host: ?*anyopaque) void {
+    const relay: *WorkerRelay = @ptrCast(@alignCast(host orelse return));
+    relay.leaveBreakpoint();
+}
+
 /// The worker's thread: `session` attached.
 pub fn sessionStarted(session: *WorkerSession) void {
     if (comptime !have_sessions) return;
@@ -131,6 +149,9 @@ fn connect(relay: *WorkerRelay, realm: runtime.Context, session: *WorkerSession)
     if (session.runtime.inspector != null) return;
     if (!relay.runtime.inspected) {
         relay.runtime.client = .{
+            .host = relay,
+            .runMessageLoopOnPause = standAtBreakpoint,
+            .quitMessageLoopOnPause = leaveBreakpoint,
             .valueSubtype = @import("browser").inspector_values.valueSubtype,
             .interfaceSubtype = @import("browser").inspector_values.interfaceSubtype,
             .descriptionForValueSubtype = @import("browser").inspector_values.description,

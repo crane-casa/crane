@@ -101,7 +101,12 @@ pub fn answeredInBrowser(method: []const u8) bool {
 /// GitHub #1952), and beside a script that runs on and on or waits in a synchronous request
 /// (BrowserHost.besideScripts; GitHub #1863).
 pub fn goesBesideDialogs(method: []const u8) bool {
-    return beside_dialogs.has(method) or beside_scripts.has(method);
+    return beside_dialogs.has(method) or goesBesideScripts(method);
+}
+
+/// Of those, what is done between two steps of a script: in a worker too (WorkerRelay.postBesideScripts; GitHub #2210).
+pub fn goesBesideScripts(method: []const u8) bool {
+    return beside_scripts.has(method);
 }
 
 /// What is done between two steps of a script, of what Blink takes there (`sent_on_io`; devtools_agent.cc

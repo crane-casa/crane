@@ -211,8 +211,7 @@ pub const ToPage = union(enum) {
     /// A worker's session, as `attach` is a page's. The page's process has given the worker its
     /// number.
     attach_worker: struct { line: Line, session_id: []const u8, worker: u64, is_local: bool },
-    /// `at_once`: a request that the session held is decided, on the thread that reads.
-    worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
+    worker_message: struct { line: Line, order: WorkerOrder, raw: []const u8 },
     detach_worker: Line,
 
     /// What a session of the browser's own target holds of the requests of every page (Fetch.enable
@@ -225,6 +224,8 @@ pub const ToPage = union(enum) {
     release_worker: u64,
     /// A client ended it (Target.closeTarget).
     close_worker: u64,
+    /// A client ends the script that it runs now (Runtime.terminateExecution).
+    end_worker_script: u64,
     /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
     worker_waiters: WorkerDoor.Waiters,
 
@@ -246,6 +247,14 @@ pub const ToPage = union(enum) {
     clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
+
+    pub const WorkerOrder = enum(u8) {
+        in_order,
+        /// It does not wait for the worker's script (WorkerRelay.postBesideScripts).
+        beside_scripts,
+        /// A request that the session held is decided, on the thread that reads.
+        at_once,
+    };
 
     pub const Order = enum(u8) {
         /// Behind all that was said before it.

@@ -1114,6 +1114,7 @@ pub fn getResponseBody(session: *WorkerSession, id_text: []const u8, reply: disp
 /// worker: closeWorker calls this under the relay's link lock.
 pub fn workerTerminated(context: *anyopaque) void {
     const relay = relayOf(context);
+    relay.noteTerminated();
     noteBrowserHolds(relay);
     relay.holds.table.lock();
     relay.holds.closed = true;
