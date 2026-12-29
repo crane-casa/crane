@@ -373,6 +373,7 @@ const RendererProcess = struct {
             .marker => |m| try Marker.post(self, host, m.tab, m.number),
             .abort_script => |its| host_bridge.abortTabScript(host, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
+            .abort_end => |its| host_bridge.abortTabEnd(host, its.tab, its.page_has_ms),
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
