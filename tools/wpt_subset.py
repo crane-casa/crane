@@ -851,6 +851,8 @@ INCLUDE = [
     ('web-locks/',                 'Web Locks'),
     ('compression/',               'Compression Streams'),
     ('permissions/',               'Permissions API'),
+    # In since December 2026 (GitHub #1565, #1618).
+    ('storage/',                   'the Storage standard: navigator.storage'),
     # Lane clip1 (GitHub #125, [ruling clip1-1], the integrator 2026-12-05): the
     # Clipboard API and events - navigator.clipboard, Clipboard, ClipboardItem
     # and the copy/cut/paste events. A W3C Working Draft all three browsers ship
@@ -1099,6 +1101,8 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # navigator.storage (#1565) is in without the buckets that a page makes beside the default one.
+    ('storage/buckets/', 'navigator.storageBuckets: only Chrome has it'),
     # Credential Management 1 (#223, [ruling parse2-120]): the files that pass whole are in.
     ('credential-management/otpcredential-', 'the code of a text message (WebOTP): only Chrome has it, and the files bring a telephone for Chrome alone'),
     ('credential-management/credentialscontainer-create-basics.https.html',
@@ -1953,7 +1957,6 @@ OUT_FOLDERS = {
     'secure-contexts': 'Secure Contexts',
     'server-timing': 'Server Timing',
     'speculation-rules': 'HTML: speculation rules; Chrome, and Safari in part',
-    'storage': 'the Storage standard; 14 of the 27 files are tentative',
     'timing-entrytypes-registry': 'PerformanceObserver.supportedEntryTypes',
     'touch-events': 'Touch Events, on a computer without the four handlers (#145)',
     'visual-viewport': 'CSSOM View: window.visualViewport',
