@@ -363,32 +363,36 @@ test "substituteWithTaint reports an empty tainted result as tainted (row 123 Q1
     try testing.expectEqual(@as(usize, 1), clean.nodes.len);
 }
 
-test "a presentation attribute's pending value re-parses in presentation mode (SVG2 4.2)" {
-    var list: std.ArrayList(css.properties.Assignment) = .empty;
-    defer {
-        for (list.items) |a| a.value.release();
-        list.deinit(testing.allocator);
+test "a presentation attribute's pending value is parsed as a style sheet's: a number without a unit is a length in quirks mode alone (docs/deviations.md)" {
+    for ([_]struct { bool, []const u8, ?[]const u8 }{ .{ false, "10px", "10px" }, .{ false, "10", null }, .{ true, "10", "10px" } }) |row| {
+        const quirks, const given, const wanted = row;
+        errdefer std.debug.print("{s}, quirks {}\n", .{ given, quirks });
+        var list: std.ArrayList(css.properties.Assignment) = .empty;
+        defer {
+            for (list.items) |a| a.value.release();
+            list.deinit(testing.allocator);
+        }
+        try testing.expect(try css.svg_presentation.parse(.{ .allocator = testing.allocator, .quirks = quirks }, "http://www.w3.org/2000/svg", "rect", "width", "var(--stroke1)", &list));
+        const pending = list.items[0].value.value.pending;
+        try testing.expect(pending.svg_presentation);
+        const vars = [_]Variable{.{ .name = "--stroke1", .value = .{ .text = given } }};
+        var t: TestHost = .{ .variables = &vars, .allocator = testing.allocator };
+        defer t.deinit();
+        const outcome = try pending.resolve(testing.allocator, t.host(null), null);
+        defer outcome.deinit(testing.allocator);
+        const as = wanted orelse {
+            try testing.expect(outcome == .invalid);
+            continue;
+        };
+        // As the attribute with that says itself.
+        var direct: std.ArrayList(css.properties.Assignment) = .empty;
+        defer {
+            for (direct.items) |a| a.value.release();
+            direct.deinit(testing.allocator);
+        }
+        try testing.expect(try css.svg_presentation.parse(.{ .allocator = testing.allocator }, "http://www.w3.org/2000/svg", "rect", "width", as, &direct));
+        try testing.expect(outcome.one.value.eql(direct.items[0].value.value));
     }
-    try testing.expect(try css.svg_presentation.parse(.{ .allocator = testing.allocator }, "http://www.w3.org/2000/svg", "rect", "width", "var(--stroke1)", &list));
-    const pending = list.items[0].value.value.pending;
-    try testing.expect(pending.svg_presentation);
-    const vars = [_]Variable{.{ .name = "--stroke1", .value = .{ .text = "10" } }};
-    var t: TestHost = .{ .variables = &vars, .allocator = testing.allocator };
-    defer t.deinit();
-    const outcome = try pending.resolve(testing.allocator, t.host(null), null);
-    defer outcome.deinit(testing.allocator);
-    // The substituted value parses exactly as the attribute "10" does (a
-    // unitless length is valid there; in a style declaration it is not).
-    var direct: std.ArrayList(css.properties.Assignment) = .empty;
-    defer {
-        for (direct.items) |a| a.value.release();
-        direct.deinit(testing.allocator);
-    }
-    try testing.expect(try css.svg_presentation.parse(.{ .allocator = testing.allocator }, "http://www.w3.org/2000/svg", "rect", "width", "10", &direct));
-    try testing.expect(outcome.one.value.eql(direct.items[0].value.value));
-    var style_list: std.ArrayList(css.properties.Assignment) = .empty;
-    defer style_list.deinit(testing.allocator);
-    try testing.expect(!try css.properties.parseDeclaration(.{ .allocator = testing.allocator }, .{ .longhand = .width }, "10", &style_list));
 }
 
 test "an empty tainted fallback keeps its taint flag (row 123 Q20)" {

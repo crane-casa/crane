@@ -181,6 +181,8 @@ const Pass = struct {
     /// source (`regenerateLevel`), for `regenerateOnce`. The pass's own: the
     /// next one starts with none.
     generated: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// A child of the root element came or went by itself (`noteRoot`).
+    root_changed: bool = false,
     /// The nodes the batch's reports say may have another style, or other
     /// attributes, of the first `noted` of them (`noteChanges`): the children
     /// of an element whose inherited values moved too. Read only where a box
@@ -261,11 +263,11 @@ const Pass = struct {
             // only change in the batch; otherwise its parent's children are
             // read as they are now, as a `.tree` report reads them.
             .inserted => if (report.child.id == 0) {} else if (report.alone)
-                try self.inserted(report.node, report.child)
+                try self.inserted(report.node, self.noteRoot(report))
             else
                 try self.childrenChanged(report.node),
             .removed => if (report.child.id == 0) {} else if (report.alone)
-                try self.removed(report.node, report.child)
+                try self.removed(report.node, self.noteRoot(report))
             else
                 try self.childrenChanged(report.node),
             .style => try self.recheck(report.node),
@@ -276,6 +278,13 @@ const Pass = struct {
             // (Heard as it was told: Layout.boxMoved.)
             .transform => {},
         }
+    }
+
+    /// The child that `report` is of. One of the root element may be its first body, and its level is not made again for it (`markBodies`).
+    fn noteRoot(self: *Pass, report: root_mod.Report) LayoutNode {
+        const root = self.tree.root;
+        if (root != none and self.tree.get(root).node.id == report.node.id) self.root_changed = true;
+        return report.child;
     }
 
     /// Something is another one in box `index`. A first letter, a first line and a ruby are arranged when all that is around them has its boxes, and by all of that (first_letter.zig, first_line.zig,
@@ -2445,7 +2454,7 @@ const Pass = struct {
         // (The page was laid out with nothing in it in the round before: its root element has no box.)
         if (tree.root == none) return;
         const root = tree.get(tree.root).node;
-        if (tree.get(tree.root).html_role == .root and self.generated.contains(root.id)) tree.body = self.reader.bodyAmong(try self.reader.children(root));
+        if (tree.get(tree.root).html_role == .root and (self.root_changed or self.generated.contains(root.id))) tree.body = self.reader.bodyAmong(try self.reader.children(root));
         // How the lines of the page run may be by another body now.
         const first = firstBody(tree, tree.root);
         const node = if (first == none) 0 else tree.get(first).node.id;
