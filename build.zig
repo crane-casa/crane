@@ -8777,6 +8777,22 @@ pub fn build(b: *std.Build) void {
     const merge_gate_tests_run = addSuiteRun(b, launch, merge_gate_tests, "tools-merge_gate", null);
     test_step.dependOn(&merge_gate_tests_run.step);
     b.step("test-merge-gate", "Run tools/merge_gate.zig's own tests").dependOn(&merge_gate_tests_run.step);
+    // When each change was started, proven, handed in and landed, and how long it
+    // waited (tools/change_times.zig, GitHub #2176). The program is copied from the
+    // machine that built it, as the merge gate's is.
+    const change_times_exe = b.addExecutable(.{ .name = "change_times", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/change_times.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_model = .baseline }),
+        .optimize = .ReleaseSafe,
+    }) });
+    b.step("change-times-exe", "Build only zig-out/bin/change_times: when each change was started, proven, handed in and landed, and what it waited for (tools/change_times.zig)").dependOn(&b.addInstallArtifact(change_times_exe, .{}).step);
+    const change_times_tests_run = addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/change_times.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-change_times", null);
+    test_step.dependOn(&change_times_tests_run.step);
+    b.step("test-change-times", "Run tools/change_times.zig's own tests").dependOn(&change_times_tests_run.step);
     // The rows and passes a lane's cost pair needs (tools/cost_rows.zig, lane
     // costfast1): merge_gate derives them, perf_bench checks the suite against
     // the map. A suite of its own, rooted at the file, so test-verify takes it.
