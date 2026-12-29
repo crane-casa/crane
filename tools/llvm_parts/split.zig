@@ -13,6 +13,10 @@
 //! address means nothing, a function that is only called and has the code of another
 //! (names.zig `findAlike`). LLVM would make its machine code twice.
 //!
+//! How such a file is written follows LLVM's own writer (llvm/lib/Bitcode/Writer/
+//! BitcodeWriter.cpp and ValueEnumerator.cpp, Apache-2.0 with LLVM Exceptions,
+//! THIRD_PARTY_NOTICES.md).
+//!
 //! What was private to the file and is defined in one part gets a hidden name that
 //! the link can see: LLVM makes the same code for a call of it, and it is in no table
 //! that another program reads. Such a name has a `#` for each `@`: to a linker of ELF

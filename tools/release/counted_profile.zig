@@ -15,7 +15,9 @@
 //! shape is another one today is compiled as without a profile, and one that no
 //! page ran is too: what the profile does not know costs speed, and where too
 //! much is unknown the build takes more memory and time (GitHub #1841). It never
-//! changes what a program computes, and no check goes with it.
+//! changes what a program computes, and no check goes with it. Its file and its
+//! summary follow LLVM's own writer of them (Apache-2.0 with LLVM Exceptions:
+//! THIRD_PARTY_NOTICES.md).
 //!
 //! In its file stands a second thing that the training pages say, for a program
 //! of Linux: which functions run at all, and when. The last link puts those in

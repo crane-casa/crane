@@ -1,6 +1,7 @@
 /* The predefined counter styles: the rules of CSS Counter Styles 3, sections 6 and 7, as the specification gives them (read by
    counter_representation.zig when a style is first used). The Chinese longhand styles and ethiopic-numeric are algorithms there, and are in that
-   file. The specification leaves the symbols of the two disclosure styles to the browser; these are the ones that it names as fitting. */
+   file. The specification leaves the symbols of the two disclosure styles to the browser; these are the ones that it names as fitting.
+   Copyright (c) 2015-2026 World Wide Web Consortium, W3C Software and Document License (THIRD_PARTY_NOTICES.md). */
 @counter-style decimal { system: numeric; symbols: '0' '1' '2' '3' '4' '5' '6' '7' '8' '9'; }
 @counter-style decimal-leading-zero { system: extends decimal; pad: 2 '0'; }
 @counter-style arabic-indic { system: numeric; symbols: "\660" "\661" "\662" "\663" "\664" "\665" "\666" "\667" "\668" "\669"; }

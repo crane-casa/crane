@@ -1,6 +1,7 @@
 //! A face's tables, checked as the OpenType Sanitizer checks the ones a face
 //! needs (OTS head.cc, maxp.cc, os2.cc, cmap.cc, metrics.cc, hhea.cc,
-//! vhea.cc, name.cc, post.cc, loca.cc, glyf.cc and cff.cc), and read into
+//! vhea.cc, name.cc, post.cc, loca.cc, glyf.cc and cff.cc at 869841bce158,
+//! BSD-3-Clause; the checks follow them, THIRD_PARTY_NOTICES.md), and read into
 //! the values a description needs - the values OTS's sanitized output holds,
 //! which is what Blink and Gecko hand their font engines: a negative hhea
 //! ascent or line gap reads 0, as do a negative sTypoLineGap, sxHeight and

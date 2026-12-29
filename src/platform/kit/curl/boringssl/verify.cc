@@ -3,8 +3,8 @@
 // trust.zig calls it through the C functions below, from the TLS
 // handshake's custom verify callback and from `verifyChain`).
 //
-// The algorithm and its parameters are reproduced, not copied, from
-// Chromium's net/cert/cert_verify_proc_builtin.cc (TryBuildPath,
+// The algorithm and its parameters follow Chromium's
+// net/cert/cert_verify_proc_builtin.cc (TryBuildPath,
 // kMinRsaModulusLengthBits, kPathBuilderIterationLimit, PathBuilderDelegateImpl's
 // SimplePathBuilderDelegate base) and net/cert/x509_util.cc
 // (DefaultParseCertificateOptions), at tag 157.0.8103.51: BSD-3-Clause,

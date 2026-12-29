@@ -3,8 +3,11 @@
 //! Scope-local search implements the flattened tabindex order without
 //! storing it or imposing a bound on the number of focusable elements.
 //! All cursors borrow nodes only during native reads, before focusing can
-//! dispatch script. Design reference: Blink FocusNavigation and
-//! ScopedFocusNavigation, focus_controller.cc at 8d5ba1795f0c50b90072399d0403389df6eebbd6.
+//! dispatch script. The search through the scopes follows Blink's FocusNavigation and
+//! ScopedFocusNavigation, third_party/blink/renderer/core/page/focus_controller.cc at
+//! 8d5ba1795f0c50b90072399d0403389df6eebbd6, and WebKit's
+//! Source/WebCore/page/FocusController.cpp at e40b37859cbe43e3c4fcdc858ade2f16be0ef7dc,
+//! both BSD-2-Clause (THIRD_PARTY_NOTICES.md).
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");

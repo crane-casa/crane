@@ -3,9 +3,8 @@
 //! getSnapshot, as Chrome 157.0.8103.78's renderer answers them - Blink's
 //! InspectorDOMSnapshotAgent (third_party/blink/renderer/core/inspector/
 //! inspector_dom_snapshot_agent.cc) and, for getSnapshot, its
-//! LegacyDOMSnapshotAgent (legacy_dom_snapshot_agent.cc); Chromium's
-//! BSD-licensed code, its algorithms reproduced here in Crane's own code,
-//! each function naming the Blink function it follows.
+//! LegacyDOMSnapshotAgent (legacy_dom_snapshot_agent.cc), both BSD-3-Clause:
+//! each function here names the one that it follows (THIRD_PARTY_NOTICES.md).
 //!
 //! Node ids are the DOM domain's backendNodeIds (dom.zig `nodeIds`, the
 //! Browser's NodeIds), frame ids the Page domain's.

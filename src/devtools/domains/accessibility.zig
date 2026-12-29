@@ -3,8 +3,8 @@
 //! Blink's InspectorAccessibilityAgent
 //! (third_party/blink/renderer/modules/accessibility/
 //! inspector_accessibility_agent.cc) and its node builder
-//! (inspector_type_builder_helper.cc), Chromium tag 157.0.8103.78, BSD-3:
-//! reproduced, each function citing the one it follows.
+//! (inspector_type_builder_helper.cc), Chromium tag 157.0.8103.78, BSD-3-Clause:
+//! each function names the one that it follows (THIRD_PARTY_NOTICES.md).
 //!
 //! The tree is dom.accessibility_tree's, built for the command and dropped
 //! with the command's arena; nothing here holds a node. An AX node with a DOM

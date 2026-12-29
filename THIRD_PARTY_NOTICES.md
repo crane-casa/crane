@@ -107,11 +107,11 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the role enumeration with its values, and the internal-role-to-ARIA-name table, as data.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2018 The Chromium Authors (`ax_enums.mojom`); `aria_properties.json5` carries no header of its own and is under Chromium's `LICENSE` (Copyright The Chromium Authors).
 
-### `src/devtools/mcp/schemas/tools.json`
+### `src/devtools/mcp/schemas/tools.json`, `src/devtools/mcp/schemas/slim.json`
 
 - Upstream project: chrome-devtools-mcp, https://github.com/ChromeDevTools/chrome-devtools-mcp
 - Revision: tag `chrome-devtools-mcp-v1.13.0` (commit `b1e35e3ab1774664dfc66a2cb813a392535fe160`)
-- Upstream files: `src/tools/*.ts` (the tool definitions: names, descriptions, input schemas, annotations), as its own server serializes them in its `tools/list` answer
+- Upstream files: `src/tools/*.ts` (the tool definitions: names, descriptions, input schemas, annotations; `slim.json`: those of `src/tools/slim/tools.ts`), as its own server serializes them in its `tools/list` answer
 - What was derived: the definitions, copied without change, so Crane's built-in MCP server offers the same tools with the same schemas (lane mcp1; design `tmp/plans/mcp1-design.md` 2.3).
 - License: Apache-2.0. Copyright lines: Copyright 2025 Google LLC, Copyright 2026 Google LLC. The license text is text G below, the Apache License 2.0 (and is kept beside the file in the source tree: `src/devtools/mcp/schemas/LICENSE`); the project has no NOTICE file.
 
@@ -136,7 +136,7 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the allowlist of header names whose values `--redactNetworkHeaders` keeps (copied, as data), and the rule that every other header's value reads `<redacted>` (reproduced).
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2025 The Chromium Authors.
 
-### `src/devtools/mcp/console.zig`, `network.zig`, `tools/script.zig`, `snapshot.zig`, `elements.zig`, `query.zig`, `tools/snapshot.zig`, `tools/input.zig`, `tools/emulation.zig` (translated)
+### `src/devtools/mcp/console.zig`, `src/devtools/mcp/network.zig`, `src/devtools/mcp/tools/script.zig`, `src/devtools/mcp/snapshot.zig`, `src/devtools/mcp/elements.zig`, `src/devtools/mcp/query.zig`, `src/devtools/mcp/tools/snapshot.zig`, `src/devtools/mcp/tools/input.zig`, `src/devtools/mcp/tools/emulation.zig` (translated)
 
 - Upstream project: Puppeteer, https://github.com/puppeteer/puppeteer, npm `puppeteer-core` 25.17.0
 - Upstream files: `src/cdp/utils.ts` (createConsoleMessage, valueFromJSHandle, valueFromRemoteObjectReference, valueFromPrimitiveRemoteObject, createEvaluationError, getErrorDetails), `src/cdp/Page.ts` (#onConsoleAPI, #onLogEntryAdded, captureHeapSnapshot), `src/cdp/ExecutionContext.ts` (#evaluate, rewriteError), `src/cdp/HTTPRequest.ts`, `src/cdp/HTTPResponse.ts`, `src/cdp/NetworkManager.ts` (setUserAgent, setExtraHTTPHeaders, emulateNetworkConditions), `src/cdp/PredefinedNetworkConditions.ts`, `src/cdp/EmulationManager.ts` (emulateViewport, emulateCPUThrottling, setGeolocation, emulateMediaFeatures), `src/util/httpUtils.ts` (normalizeHeaderValue), `src/cdp/Accessibility.ts` (snapshot, AXNode: isInteresting, isLeafNode, serialize), `src/cdp/ElementHandle.ts` (queryAXTree, contentFrame, uploadFile - its two evaluated callbacks copied from `lib/puppeteer/cdp/ElementHandle.js`), `src/cdp/IsolatedWorld.ts` (adoptBackendNode), `src/cdp/FrameManager.ts` (the worlds of a frame's contexts), `src/common/AriaQueryHandler.ts` (parseARIASelector), `src/common/QueryHandler.ts`, `src/api/locators/locators.ts` (RaceLocator's timeout, RETRY_DELAY, retryAndRaceWithSignalAndTimer; copied as page functions into `tools/input.zig`: #waitForEnabledIfNeeded's condition and #fill's classification, typeable step and fillDirectly), `src/api/ElementHandle.ts` (copied as page functions into `tools/input.zig`: select, focus), `src/cdp/TargetManager.ts` (#maybeSetupNetworkConditions, isUrlAllowed: the URL rules each attached session gets)
@@ -150,7 +150,7 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the code, copied without change but for its `export` keywords, joined into one expression that returns `textQuerySelectorAll` - what Puppeteer's `text/` query runs in a frame's utility world (wait_for).
 - License: Apache-2.0, text G below. Copyright line: Copyright 2022 Google Inc.
 
-### `tests/wpt_runner/resources/testdriver-vendor.js` and `testharnessreport.js` (wptrunner's testdriver client; copied)
+### `tests/wpt_runner/resources/testdriver-vendor.js` and `tests/wpt_runner/resources/testharnessreport.js` (wptrunner's testdriver client; copied)
 
 - Upstream project: web-platform-tests, https://github.com/web-platform-tests/wpt
 - Revision: `dbb019b7c929ad7a7f49ae83b06ac45f8bcc062b` (the revision of Crane's WPT checkout)
@@ -217,7 +217,7 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how the outline of a small letter is moved up or down until its edges are on whole pixels: which heights of a font count, how a letter's level edges are found and paired, and where each goes. Translated into Zig, with changes.
 - License: MIT, text F below. Copyright line: Copyright (c) 2026 Context.dev and Blood Browser contributors.
 
-### `tools/llvm_parts/lines.zig`, `cut.zig`, `split.zig`, `records.zig` and `tools/release/counted_profile.zig` (followed)
+### `tools/llvm_parts/lines.zig`, `tools/llvm_parts/cut.zig`, `tools/llvm_parts/split.zig`, `tools/llvm_parts/records.zig` and `tools/release/counted_profile.zig` (followed)
 
 - Upstream project: LLVM, https://github.com/llvm/llvm-project
 - Revision: tag `llvmorg-22.1.8`, commit `ca7933e47d3a3451d81e72ac174dcb5aa28b59d1`
@@ -227,7 +227,248 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
   - of `cut.zig`: `llvm/lib/Transforms/Utils/SplitModule.cpp` (`SplitModule`)
   - of `counted_profile.zig`: `llvm/include/llvm/ProfileData/InstrProfData.inc`, `llvm/include/llvm/ProfileData/InstrProf.h` (`IndexedInstrProf`), `llvm/include/llvm/Support/OnDiskHashTable.h`, `llvm/lib/ProfileData/ProfileSummaryBuilder.cpp` (`DefaultCutoffsData`, `computeDetailedSummary`)
 - What was derived: the numbers of the blocks, records and fields in LLVM's files, and which of them name a type, a value or another record; which records of the debug information the lines of a program need; how a program is divided into files, and what goes to which; the form of a profile of counts, and the shares for which its summary is made. Written in Zig over the files themselves, without LLVM's classes. These are tools of the build: no release has them in it.
-- License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below). The heads of the files name nobody: "Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions."
+- License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below). The heads of the files have no copyright line: "Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions."
+
+### `src/dom/smil/timed_element.zig`, `src/dom/smil/time_container.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: the commits below, the last to change each file before it was read on November 20, 2026
+- Upstream files:
+  - `third_party/blink/renderer/core/svg/animation/svg_smil_element.cc` at `33bd0efe06814ca49478e50fbd9c5665d28c1023`: `SVGSMILElement`: `ResolveInterval`, `ResolveActiveEnd`, `RepeatingDuration`, `UpdateInterval`, `HandleIntervalRestart`, `DiscardOrRevalidateCurrentInterval`, `UpdateActiveState`, `CalculateProgressState`, `ComputeSeekEvents`, `InstanceListChanged`, `AddedToTimeContainer`, `NotifyDependents` and the functions that they call
+  - `third_party/blink/renderer/core/svg/animation/smil_time_container.cc` at `41ed90601fba76b9bb7f719f6b6538eea67df10d`: `SMILTimeContainer`: `UpdateIntervals`, `UpdateTimedElements`, `PrepareSeek`, `Elapsed`, `SetElapsed`, `Pause`, `Unpause`
+- What was derived: how a timed element's intervals are found and looked at again, its active state and its progress, and how the elements of a timeline are visited, function by function.
+- License: BSD-2-Clause, text AU below. Copyright line (both files): Copyright (C) 2008 Apple Inc. All rights reserved.
+
+### `src/platform/kit/image_decoding/bmp.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: commit `531e7e7f7635598ff4f361abe06921ad0bb84402`, the last to change the file before it was read on October 12, 2026
+- Upstream file: `third_party/blink/renderer/platform/image-decoders/bmp/bmp_image_reader.cc`: `ReadInfoHeader`, `IsInfoHeaderValid`, `ProcessInfoHeader`, `ProcessBitmasks`, `ProcessRLEData`, `ProcessNonRLEData`
+- What was derived: which headers and formats of a bitmap are accepted, the order of the checks, and how the runs, the masks and the alpha are read.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2008 The Chromium Authors.
+
+### `src/devtools/domains/dom.zig`, `src/devtools/dom_search.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream file: `third_party/blink/renderer/core/inspector/inspector_dom_agent.cc`: `InspectorDOMAgent`: `BuildObjectForNode`, `BuildArrayForContainerChildren`, `NodeForPath`, `PushNodePathToFrontend`, `describeNode`, `resolveNode`, `getFrameOwner`, `setAttributesAsText`, `getContainerForNode`, `DidInsertDOMNode`, `DOMNodeRemoved`, `DidInvalidateStyleAttr`, `InvalidateFrameOwnerElement`, `PseudoElementDestroyed`, `performSearch`, and `NextNodeWithShadowDOMInMind`
+- What was derived: what a node is told as, which events a change of the document makes, and the three passes of a search, function by function.
+- License: BSD-3-Clause, text AW below. Copyright lines: Copyright (C) 2009 Apple Inc. All rights reserved. Copyright (C) 2011 Google Inc. All rights reserved. Copyright (C) 2009 Joseph Pecoraro.
+
+### `src/devtools/domains/dom_snapshot.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream files:
+  - `third_party/blink/renderer/core/inspector/inspector_dom_snapshot_agent.cc`: `InspectorDOMSnapshotAgent`, `VisitNode` among it
+  - `third_party/blink/renderer/core/inspector/legacy_dom_snapshot_agent.cc`: `LegacyDOMSnapshotAgent`
+- What was derived: the walk over a document and the form of both snapshots, function by function.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line (both files): Copyright 2017 The Chromium Authors.
+
+### `src/devtools/domains/css.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream files:
+  - `third_party/blink/renderer/core/inspector/inspector_css_agent.cc`: `InspectorCSSAgent`
+  - `third_party/blink/renderer/core/inspector/inspector_style_sheet.cc`: `InspectorStyleSheet`, `InspectorStyleSheetForInlineStyle`
+- What was derived: what each command answers and in which order it checks, and the texts of the errors.
+- License: BSD-2-Clause, text AV below. Copyright line (both files): Copyright (C) 2010, Google Inc. All rights reserved.
+
+### `src/devtools/domains/page.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: commit `0df9dbc6bf4b265f6df3f0070d8696d409825c6f`, the last to change both files before they were read on November 22, 2026
+- Upstream files:
+  - `content/browser/devtools/protocol/page_handler.cc`: `PageHandler`: `Navigate`, `GetNavigationHistory`, and the tables `TransitionTypeName`, `NotRestoredReasonToProtocol`, `BlocklistedFeatureToProtocol`, `MapNotRestoredReasonToType`
+  - `third_party/blink/renderer/core/inspector/inspector_page_agent.cc`: `InspectorPageAgent`: `setLifecycleEventsEnabled`, `getLayoutMetrics`, `FileChooserOpened`, `WindowOpen`, and the table `ClientNavigationReasonToProtocol`
+- What was derived: what the commands answer, the names in the tables and the texts of the errors.
+- License: BSD-3-Clause. `page_handler.cc`: Chromium's `LICENSE`, text C below (Copyright 2014 The Chromium Authors). `inspector_page_agent.cc`: text B below, with its own copyright line, Copyright (C) 2011 Google Inc. All rights reserved.
+
+### `src/devtools/domains/emulation.zig`, `src/devtools/domains/input.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: the commits below, the last to change each file before it was read on November 22, 2026
+- Upstream files:
+  - `content/browser/devtools/protocol/emulation_handler.cc` at `fd3e994ba46d1fa4097a44c20695f481849f7bf3`: `EmulationHandler`: `SetDeviceMetricsOverride`, `SetUserAgentOverride`, `SetGeolocationOverride`
+  - `third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc` at `77b2a3c590a27ff14e66c53d3fac36128cd47ca5`: `InspectorEmulationAgent`: `setEmulatedMedia`, `setUserAgentOverride`, `setTimezoneOverride`
+  - `content/browser/devtools/protocol/input_handler.cc` at `1573cd1f5f856a297a2071f6a1d3a563cad0e98b`: `CreateWebTouchEvents`, `CreateWebMouseEvent`, `ValidatePointerEventProperties`, `InputHandler::StartDragging`
+- What was derived: the checks of a command's parameters, their order, and the texts of the errors.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2015 The Chromium Authors (`emulation_handler.cc`, `inspector_emulation_agent.cc`), Copyright 2014 The Chromium Authors (`input_handler.cc`).
+
+### `src/devtools/domains/webauthn.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: commit `eee4adb4dbb6b75d4778f5a5e6d75cfa45e6e5d4`, the last to change the file before it was read in November 2026
+- Upstream file: `content/browser/devtools/protocol/webauthn_handler.cc`: `WebAuthnHandler`: `AddVirtualAuthenticator`, `SetCredentialProperties`, `SetResponseOverrideBits` and the other commands, and `BuildCredentialFromRegistration`
+- What was derived: what each command checks, what it does to the virtual authenticators, and the texts of the errors.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2019 The Chromium Authors.
+
+### `src/devtools/cookies.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream files:
+  - `content/browser/devtools/protocol/network_handler.cc`: `BuildCookie`, `MakeCookieFromProtocolValues`, `ComputeCookieURLs`, `FilterCookies`, and the cookie commands of `NetworkHandler`
+  - `net/cookies/cookie_util.cc`: `IsCookiePrefixValid`, `HasHiddenPrefixName`, `IsCookiePartitionedValid`, `GetCookieDomainWithString`
+  - `net/cookies/cookie_partition_key.cc`: `FromUntrustedInput`, `FromNetworkIsolationKey`
+  - `net/cookies/canonical_cookie.cc`: `CanonicalCookie::CreateSanitizedCookie`
+- What was derived: how a cookie that a client describes is made or refused, and which cookies a command reads and deletes, function by function.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`network_handler.cc`), Copyright 2012 The Chromium Authors (`cookie_util.cc`, `canonical_cookie.cc`), Copyright 2021 The Chromium Authors (`cookie_partition_key.cc`). The head of `canonical_cookie.cc` says that portions of that file are based on one of Mozilla's; `CreateSanitizedCookie` is Chromium's own.
+
+### `src/devtools/domains/permissions.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8a642643ed08b19b7070c354b5cad`)
+- Upstream file: `content/browser/devtools/protocol/browser_handler.cc`: `BrowserHandler`: `SetPermission`, `GrantPermissions`, `ResetPermissions`, and `PermissionDescriptorToPermissionType`
+- What was derived: the names of the permissions, the checks, their order, and the texts of the errors.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
+
+### `src/devtools/domains/accessibility.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream files:
+  - `third_party/blink/renderer/modules/accessibility/inspector_accessibility_agent.cc`: `InspectorAccessibilityAgent`
+  - `third_party/blink/renderer/modules/accessibility/inspector_type_builder_helper.cc`
+- What was derived: the commands, when a change is told and how a node of the tree is written, function by function.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`inspector_accessibility_agent.cc`), Copyright 2015 The Chromium Authors (`inspector_type_builder_helper.cc`).
+
+### `src/devtools/domains/network_rules.zig`, `src/fetch/network/observer.zig` (`netError`)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream files:
+  - `content/browser/devtools/protocol/network_handler.cc`: `NetworkHandler::EmulateNetworkConditionsByRule`, `EmulateNetworkConditions`, `SetExtraHTTPHeaders`, and the table `NetErrorToString`
+  - `third_party/blink/renderer/core/inspector/inspector_network_agent.cc`: `InspectorNetworkAgent`: `emulateNetworkConditions`, `setBlockedURLs`, `ShouldBlockRequest`, and the table `NetErrorToProtocolEnum`
+- What was derived: the rules of an emulated network, the check of a client's request headers, and the names of the network errors.
+- License: BSD-3-Clause. `network_handler.cc`: Chromium's `LICENSE`, text C below (Copyright 2014 The Chromium Authors). `inspector_network_agent.cc`: text B below, with its own copyright line, Copyright (C) 2011 Google Inc. All rights reserved.
+
+### `src/devtools/domains/fetch.zig`, `src/devtools/fetch_interception.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`); `fetch_handler.cc` was read at commit `44f204d7f52191b61129eb3e2aa93a6542f08f67`
+- Upstream files:
+  - `content/browser/devtools/protocol/fetch_handler.cc`: `FetchHandler`: `Enable`, `ContinueRequest`, `ContinueResponse`, `FulfillRequest`, `FailRequest`, and `ToInterceptionPatterns`, `ValidateHeaders`, `NetErrorFromString`
+  - `content/browser/devtools/devtools_url_loader_interceptor.cc`: `InterceptionJob`, `InnerContinueRequest` among it
+  - `content/browser/devtools/protocol/network_handler.cc`: `NetErrorToString`
+- What was derived: how the patterns of a client are read, what a held request may be answered with, the numbers of the requests, and the texts of the errors.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2018 The Chromium Authors (`fetch_handler.cc`, `devtools_url_loader_interceptor.cc`), Copyright 2014 The Chromium Authors (`network_handler.cc`).
+
+### `src/devtools/domains/dom_storage.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8a642643ed08b19b7070c354b5cad`)
+- Upstream file: `third_party/blink/renderer/modules/storage/inspector_dom_storage_agent.cc`: `InspectorDOMStorageAgent`, `DidDispatchDOMStorageEvent` among it
+- What was derived: which event tells of which change of a storage area, and the text of an error.
+- License: BSD-3-Clause, text AW below. Copyright lines: Copyright (C) 2010 Google Inc. All rights reserved. Copyright (C) 2013 Samsung Electronics. All rights reserved.
+
+### `src/devtools/issues.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8a642643ed08b19b7070c354b5cad`)
+- Upstream files:
+  - `third_party/blink/renderer/core/inspector/inspector_issue_conversion.cc`: `ConvertInspectorIssueToProtocolFormat`
+  - `third_party/blink/renderer/core/inspector/inspector_issue_storage.cc`: `kMaxIssueCount`
+  - `content/browser/devtools/protocol/network_handler.cc`: `GetBlockedReasonFor`
+- What was derived: the form of an issue, the names of the kinds and of the reasons, and how many are kept.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2021 The Chromium Authors (`inspector_issue_conversion.cc`), Copyright 2020 The Chromium Authors (`inspector_issue_storage.cc`), Copyright 2014 The Chromium Authors (`network_handler.cc`).
+
+### `src/html/navigation/idleness.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream file: `third_party/blink/renderer/core/loader/idleness_detector.cc`: `IdlenessDetector`
+- What was derived: when the network of a frame is quiet, function by function.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
+
+### `src/fetch/cache/persistence.zig` (`preferredCacheSize`, the eviction), `src/fetch/algorithms/fetch_job.zig` (`generateAcceptLanguageHeader`)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: the commits below, the last to change each file before it was read on November 22, 2026
+- Upstream files:
+  - `net/disk_cache/cache_util.cc` at `0bf95aaa316f64ce1dc132a33f9ca6a475e3e708`: `PreferredCacheSize`, `PreferredCacheSizeInternal`
+  - `net/disk_cache/simple/simple_index.cc` at `4373dfc5ccebd3829ad0f0d0b1ebd93550dd321a`: the constants and the order of the eviction
+  - `net/http/http_util.cc` at `3f93dceff7304f405e89013b288edc4419846c55`: `HttpUtil::GenerateAcceptLanguageHeader`
+- What was derived: how large the cache on disk may be, what goes first, and the weights of the languages.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2012 The Chromium Authors (`cache_util.cc`, `http_util.cc`), Copyright 2013 The Chromium Authors (`simple_index.cc`).
+
+### `src/html/parser/meta_charset_scan.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src; WebKit, https://github.com/WebKit/WebKit
+- Upstream files:
+  - `third_party/blink/renderer/core/html/parser/html_meta_charset_parser.cc` at `287ae1fe6efd3138dbdc5e244eda2abaffb57151`: `HTMLMetaCharsetParser::CheckForMetaCharset`
+  - WebKit's `Source/WebCore/html/parser/HTMLMetaCharsetParser.cpp`: `HTMLMetaCharsetParser::checkForMetaCharset`
+- What was derived: how far a document is looked through for its encoding, and which tags end that.
+- License: BSD-2-Clause, text AU below. Copyright lines: Copyright (C) 2010 Google Inc. All Rights Reserved. (both files), Copyright (C) 2015-2017 Apple Inc. All rights reserved. (WebKit's).
+
+### `src/html/speculative_css.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src; WebKit, https://github.com/WebKit/WebKit
+- Upstream files:
+  - `third_party/blink/renderer/core/html/parser/css_preload_scanner.cc` at `dcf5dc21419da561c2a46164a06a88d417b8e5c2`: `CSSPreloadScanner`: `Tokenize`, `HasFinishedRuleValue`, `ParseCSSStringOrURL`, `CanPreloadImportRule`, `EmitRule`
+  - WebKit's `Source/WebCore/html/parser/CSSPreloadScanner.cpp`: `CSSPreloadScanner::tokenize`, `hasValidImportConditions`
+- What was derived: the states in which the text of a style element is read for its `@import` rules.
+- License: BSD-2-Clause, text AU below. Copyright lines: Copyright (C) 2008, 2010 Apple Inc. All Rights Reserved. Copyright (C) 2009 Torch Mobile, Inc. http://www.torchmobile.com/ Copyright (C) 2010 Google Inc. All Rights Reserved. WebKit's file has the same three, to 2026 and 2020.
+
+### `src/html/focus_navigation.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src; WebKit, https://github.com/WebKit/WebKit
+- Upstream files:
+  - `third_party/blink/renderer/core/page/focus_controller.cc` at `8d5ba1795f0c50b90072399d0403389df6eebbd6`: `FocusNavigation`, `ScopedFocusNavigation`, `FindFocusableElementAcrossFocusScopes`
+  - WebKit's `Source/WebCore/page/FocusController.cpp` at `e40b37859cbe43e3c4fcdc858ade2f16be0ef7dc`: `FocusController::findFocusableElementAcrossFocusScope`, `nextFocusableElement`
+- What was derived: the order in which the scopes of a document are searched for the next element that takes the focus.
+- License: BSD-2-Clause, text A below (`focus_controller.cc`) and text AU below (WebKit's). Copyright lines: Copyright (C) 2006, 2007 Apple Inc. All rights reserved. (WebKit's: 2006, 2007, 2013) Copyright (C) 2008 Nuanti Ltd. (both files).
+
+### `src/platform/kit/curl/system_trust.zig` (`statusOf`, `statusAcrossDomains`, `anchorsOf`)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: commit `9521cd97d3f3`
+- Upstream file: `net/cert/internal/trust_store_mac.cc`: `IsTrustSettingsTrustedForPolicy`, `IsTrustDictionaryTrustedForPolicy`, `IsCertificateTrustedForPolicy`
+- What was derived: how macOS's trust settings of a certificate are read.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
+
+### `src/platform/kit/html_layout/table_columns.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: the commits below, the last to change each file before it was read on December 26, 2026
+- Upstream files:
+  - `third_party/blink/renderer/core/layout/table/table_layout_utils.cc` at `5a0afccdbac634d53e4c1c297283430dd9d97cae`: `ComputeColumnConstraints`, `DistributeInlineSizeToComputedInlineSizeAuto`, `DistributeColspanCellToColumnsFixed`, `SynchronizeAssignableTableInlineSizeAndColumnsFixed`
+  - `third_party/blink/renderer/core/layout/table/table_layout_algorithm_types.cc` at `c7b13a1285e09174a61d7657184c5748e915b7bd`: the record of a column
+- What was derived: how the width of a table is shared among its columns.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line (both files): Copyright 2020 The Chromium Authors.
+
+### `src/platform/kit/posix/meminfo.zig` (`cgroupLimit`, `cgroupUsage`)
+
+- Upstream project: WebKit, https://github.com/WebKit/WebKit
+- Revision: commit `9e896da4cf9fa821823b97132d6eaae23c0036d2`
+- Upstream file: `Source/WebKit/UIProcess/linux/MemoryPressureMonitor.cpp`: `CGroupMemoryController::getMemoryTotalWithCgroup`, `getMemoryUsageWithCgroup`, `getCgroupControllerPath`, `systemMemoryUsedAsPercentage`
+- What was derived: which files of a control group say how much memory it may have and has, in which order, and how the percentage is counted.
+- License: BSD-2-Clause, text AV below. Copyright line: Copyright (C) 2016, 2018, 2020 Igalia S.L.
+
+### `src/platform/kit/sfnt/woff2.zig`
+
+- Upstream project: woff2, https://github.com/google/woff2
+- Revision: commit `62ae7a4c1ec7fb38adbf1294924db5924489889a`
+- Upstream file: `src/woff2_dec.cc`: `TripletDecode`, `StorePoints`, `ComputeBbox`, `ReconstructGlyf`, `ReconstructTransformedHmtx`, `ReadWOFF2Header`, `ReadTableDirectory`
+- What was derived: how a font file of WOFF 2.0 is unpacked, and which of them are accepted.
+- License: MIT, text AX below. Copyright lines: Copyright (c) 2013-2017 by the WOFF2 Authors. Copyright 2014 Google Inc. All Rights Reserved. (`woff2_dec.cc`)
+
+### `src/platform/kit/sfnt/tables.zig`
+
+- Upstream project: OpenType Sanitizer, https://github.com/khaledhosny/ots
+- Revision: commit `869841bce1588839f17fe07626ce08a4befaf8ad`
+- Upstream file: `src/head.cc`, `maxp.cc`, `os2.cc`, `cmap.cc`, `metrics.cc`, `hhea.cc`, `vhea.cc`, `name.cc`, `post.cc`, `loca.cc`, `glyf.cc` and `cff.cc`
+- What was derived: which faults in the tables of a font refuse it, and which values are put right.
+- License: BSD-3-Clause, the words of text B below. Copyright line: Copyright (c) 2009-2017 The OTS Authors. All rights reserved.
+
+### `src/picture/glyphs/coverage.zig` (`line`)
+
+- Upstream project: font-rs, https://github.com/raphlinus/font-rs
+- Revision: commit `297f749066f874a8e4b63e3824d9b4a79a6f7b69`
+- Upstream file: `src/raster.rs`: `Raster::draw_line`
+- What was derived: how one side of an outline adds to the pixels of its rows. Translated into Zig, and changed: it keeps within the field, and counts downwards and upwards by one sign.
+- License: Apache-2.0, text G below. Copyright line: Copyright 2015 Google Inc. All rights reserved. The project has no NOTICE file.
 
 ## Compiled into Crane
 
@@ -458,6 +699,12 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 - Text of WHATWG standards incorporated into Crane's source code and compiled in: the HTML Standard's user agent style sheets (`src/dom/style/html.css`, `html-quirks.css` and `html-hints.css`, from https://html.spec.whatwg.org/multipage/rendering.html), the Fullscreen API Standard's (`src/dom/style/fullscreen.css`), and the Encoding Standard's indexes (`src/encoding/*/*_index.zig`, from https://encoding.spec.whatwg.org/).
 - Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 - License: BSD-3-Clause and CC BY 4.0: the WHATWG standards (text AM below).
+
+### The W3C's standards
+
+- Text of W3C standards incorporated into Crane's source code and compiled in: the predefined counter styles (`src/css/counter_styles.css`, from CSS Counter Styles Level 3, sections 6 and 7, https://www.w3.org/TR/css-counter-styles-3/), the rule for a marker in `src/dom/style/marker.css` (from CSS Lists and Counters Module Level 3, https://www.w3.org/TR/css-lists-3/), and the interfaces, dictionaries, enumerations and callbacks of `src/webidl/` that are generated from the interface definitions in the W3C's standards (`specs/idl/`, whose files each name their standard and its address in their first lines; `specs/idl/WEBREF.md` says which revision they are). Both style sheets and the definitions are changed: put together, and turned into Zig.
+- This software includes material copied from or derived from the documents named above. Copyright © 2015-2026 World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/
+- License: The W3C Software and Document License (text AY below).
 
 ## License texts
 
@@ -4197,4 +4444,148 @@ Alliance for Open Media Patent License 1.0
 2.12. Specification. “Specification” means the specification designated by
       the Alliance for Open Media as a Final Deliverable for which this
       License was issued.
+```
+
+### AU. BSD-2-Clause (Apple Inc.), as it appears in `svg_smil_element.cc`
+
+Source: the head of the file named in the title. The files that point here have the same words, each with its own copyright lines.
+
+```
+Copyright (C) 2008 Apple Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### AV. BSD-2-Clause (Apple Inc. and its contributors), as it appears in `MemoryPressureMonitor.cpp`
+
+Source: the head of the file named in the title. The files that point here have the same words, each with its own copyright lines.
+
+```
+Copyright (C) 2016, 2018, 2020 Igalia S.L.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### AW. BSD-3-Clause (Apple), as it appears in `inspector_dom_agent.cc`
+
+Source: the head of the file named in the title. The files that point here have the same words, each with its own copyright lines.
+
+```
+Copyright (C) 2009 Apple Inc. All rights reserved.
+Copyright (C) 2011 Google Inc. All rights reserved.
+Copyright (C) 2009 Joseph Pecoraro
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1.  Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+2.  Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+3.  Neither the name of Apple Computer, Inc. ("Apple") nor the names of
+    its contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY APPLE AND ITS CONTRIBUTORS "AS IS" AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL APPLE OR ITS CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### AX. woff2's LICENSE
+
+Source: `LICENSE` of https://github.com/google/woff2 at 116d85cea28f27754acda0d0469ff8c0cc92e593.
+
+```
+Copyright (c) 2013-2017 by the WOFF2 Authors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### AY. The W3C Software and Document License
+
+Source: https://www.w3.org/copyright/software-license-2023/, read on December 29, 2026.
+
+```
+This work is being provided by the copyright holders under the following license.
+
+License
+
+By obtaining and/or copying this work, you (the licensee) agree that you have read, understood, and will comply with the following terms and conditions.
+
+Permission to copy, modify, and distribute this work, with or without modification, for any purpose and without fee or royalty is hereby granted, provided that you include the following on ALL copies of the work or portions thereof, including modifications:
+
+- The full text of this NOTICE in a location viewable to users of the redistributed or derivative work.
+- Any pre-existing intellectual property disclaimers, notices, or terms and conditions. If none exist, the W3C software and document short notice should be included.
+- Notice of any changes or modifications, through a copyright statement on the new code or document such as "This software or document includes material copied from or derived from [title and URI of the W3C document]. Copyright © [$year-of-document] World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/"
+
+Disclaimers
+
+THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+The name and trademarks of copyright holders may NOT be used in advertising or publicity pertaining to the work without specific, written prior permission. Title to copyright in this work will at all times remain with copyright holders.
 ```

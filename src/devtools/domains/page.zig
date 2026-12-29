@@ -9,8 +9,10 @@
 //! open/write/close steps (Blink Document::SetContent). Events come from
 //! the Browser's navigation observer (lane life1's html.navigation.observer)
 //! at the spec step, as Blink's InspectorPageAgent probes do
-//! (third_party/blink/renderer/core/inspector/inspector_page_agent.cc;
-//! reproduced, not copied). Chrome's orders, which the runners depend on,
+//! (third_party/blink/renderer/core/inspector/inspector_page_agent.cc and, for
+//! what the browser process answers, content/browser/devtools/protocol/
+//! page_handler.cc, both at 0df9dbc6bf4b, BSD-3-Clause). This follows both
+//! (THIRD_PARTY_NOTICES.md). Chrome's orders, which the runners depend on,
 //! are the measured ones (tmp/plans/cdp1-evidence/seq-vue-e2e-one.txt,
 //! seq-svelte.txt):
 //! - Page.navigate answers when the navigation is ready to commit, before

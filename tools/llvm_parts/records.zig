@@ -4,7 +4,8 @@
 //!
 //! These are the records that Zig's compiler writes (std/zig/llvm/Builder.zig `toBitcode`,
 //! ir.zig), with LLVM's own meaning (llvm/Bitcode/LLVMBitCodes.h), and those of constants that
-//! LLVM writes itself (llvm/lib/Bitcode/Writer/BitcodeWriter.cpp, LLVM 22; cut.zig). A record that
+//! LLVM writes itself (llvm/lib/Bitcode/Writer/BitcodeWriter.cpp, LLVM 22, Apache-2.0 with LLVM
+//! Exceptions, THIRD_PARTY_NOTICES.md; cut.zig). A record that
 //! is not here is refused: with a number left as it was, a program would be another one without a
 //! word.
 

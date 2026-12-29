@@ -1,7 +1,8 @@
 //! How much of each pixel an outline covers, exactly, but for curves, which are straight lines short enough that nobody sees them.
 //!
 //! Each side of the outline adds to the pixels of its rows how much it covers of them to its right, and a sum along the row then says it of each pixel: the signed
-//! area way, as FreeType's smooth rasterizer keeps it in cells and font-rs in one field for each pixel (both read; no code taken). Where contours lie over one another
+//! area way, as FreeType's smooth rasterizer keeps it in cells and font-rs in one field for each pixel. `Field.line` follows font-rs (src/raster.rs at 297f749066f8,
+//! `draw_line`, Apache-2.0, changed: THIRD_PARTY_NOTICES.md); FreeType's ftgrays.c was read beside it. Where contours lie over one another
 //! the parts are added, so that a letter made of two that overlap is full there and not empty (nonzero), and a hole that runs the other way is one.
 
 const std = @import("std");
