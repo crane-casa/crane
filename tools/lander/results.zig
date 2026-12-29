@@ -49,8 +49,25 @@ pub const Course = struct {
 };
 
 pub fn courseOf(log: []const u8) ?Course {
-    _ = log;
-    return null;
+    // "linux-2 os linux mirror x job 1 at 12:10 AM ET 2026-12-29"
+    const line = change_times.lineAfter(log, "crane-remote: host ") orelse return null;
+    const at = std.mem.findLast(u8, line, " at ") orelse return null;
+    var waited: u32 = 0;
+    var placed: usize = 0;
+    // Whoever is sent elsewhere waits once more.
+    while (std.mem.findPos(u8, log, placed, "; waited ")) |i| {
+        placed = i + "; waited ".len;
+        waited += std.fmt.parseInt(u32, log[placed .. std.mem.findScalarPos(u8, log, placed, 's') orelse log.len], 10) catch 0;
+    }
+    const memory = change_times.lineAfter(log, "crane-remote: memory: ") orelse "";
+    const at_once = if (std.mem.find(u8, memory, " from the zig shim")) |end| if (std.mem.findLast(u8, memory[0..end], "-j")) |i| std.fmt.parseInt(u32, memory[i + 2 .. end], 10) catch null else null else null;
+    return .{
+        .host = line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len],
+        .waited = waited,
+        .began = change_times.timeOf(line[at + " at ".len ..]) orelse return null,
+        .ended = if (parseJob(log)) |job| job.ended else |_| null,
+        .at_once = at_once,
+    };
 }
 
 pub const Kind = enum {

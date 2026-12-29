@@ -119,7 +119,7 @@ pub const Lander = struct {
                 // What does not move now is tried again, and told only once it has.
                 if (self.moves_main) try self.moveMain(arena, state.round.main, state.round.head()) else if ((try self.git.run(arena, &.{ "update-ref", own_line, state.round.head() })) == null) return error.LineNotMoved;
                 try self.noteDown(arena, state.round.head(), state.number, notes);
-                try self.tell(arena, .{ .at = self.now, .what = .round_green, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} changes, {d} minutes", .{ state.round.members.len, @divFloor(self.now - state.began, 60) }) });
+                try self.tell(arena, .{ .at = self.now, .what = .round_green, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} changes, {d} minutes{s}", .{ state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
                 return self.finish(arena, state);
             },
             .red => |red| {
@@ -145,7 +145,7 @@ pub const Lander = struct {
                     try results.write(&text.writer, &.{out.failure});
                     try self.sendBack(arena, state.number, c.change, c.commit, text.written());
                 }
-                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60) }) });
+                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
                 try round_.clean(&d);
                 if (left.items.len == 0) {
                     try self.remove(arena, "round.json");
@@ -154,6 +154,40 @@ pub const Lander = struct {
                 return self.joinAgain(arena, state, left.items, base);
             },
         }
+    }
+
+    /// Where the time of a round went, for each check in front: "; tests: 116 (waited 2, 90 on
+    /// linux-2 at -j1, it was ended; ...)", in minutes, the first number from the round's begin.
+    fn course(self: *Lander, arena: Allocator, state: *const State) ![]const u8 {
+        const One = struct {
+            minutes: i64,
+            text: []const u8,
+            fn longer(_: void, a: @This(), b: @This()) bool {
+                return a.minutes > b.minutes;
+            }
+        };
+        var all: std.ArrayList(One) = .empty;
+        for (self.checks) |c| if (c.stands == .front or !self.behind) {
+            var text: std.ArrayList(u8) = .empty;
+            var last: i64 = 0;
+            for (1..4) |try_| {
+                const ask: jobs_.Ask = .{ .name = if (try_ == 1) c.name else try std.fmt.allocPrint(arena, "{s}-{d}", .{ c.name, try_ }), .commit = state.round.head(), .checkout = "", .place = "", .command = "" };
+                const exit = switch (try self.jobs.state(arena, ask)) {
+                    .ended => |exit| exit,
+                    else => break,
+                };
+                const of = results.courseOf(try self.jobs.log(arena, ask)) orelse continue;
+                last = of.ended orelse continue;
+                try text.print(arena, "{s}waited {d}, {d} on {s}", .{ if (text.items.len > 0) "; " else "", (of.waited + 30) / 60, @divFloor(last - of.began, 60), of.host });
+                if (of.at_once) |n| try text.print(arena, " at -j{d}", .{n});
+                if (exit >= 124) try text.appendSlice(arena, ", it was ended");
+            }
+            if (text.items.len > 0) try all.append(arena, .{ .minutes = @divFloor(last - state.began, 60), .text = try std.fmt.allocPrint(arena, "; {s}: {d} ({s})", .{ c.name, @divFloor(last - state.began, 60), text.items }) });
+        };
+        std.mem.sort(One, all.items, {}, One.longer);
+        var out: std.ArrayList(u8) = .empty;
+        for (all.items) |one| try out.appendSlice(arena, one.text);
+        return out.items;
     }
 
     pub fn desk(self: *Lander, arena: Allocator) !round_.Desk {
