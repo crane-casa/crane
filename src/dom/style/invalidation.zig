@@ -843,7 +843,7 @@ pub const Features = struct {
     argument_pseudo: [@typeInfo(PseudoGroup).@"enum".field_names.len]Arguments = @splat(0),
     /// The one that is being read.
     argument: Arguments = 0,
-    /// A :has() is in an @scope boundary: every change of the document's tree
+    /// A :has() that names :scope is in an @scope boundary: every change of the document's tree
     /// is the whole document's.
     has_in_scope: bool = false,
     /// Descendant invalidation sets (queue 233; Blink's
@@ -1185,9 +1185,10 @@ pub const Features = struct {
         for (contents.conditions.items) |condition| if (condition.container) |container| {
             if (container.style_queries.len != 0) self.asks_styles = true;
         };
+        // Whatever is below what a boundary matches may have a rule of the scope, and so may that itself: a rule with the boundary before `*`.
         for (contents.scopes.items) |scope| {
-            if (scope.start) |list| try self.addList(list, .self, .scope);
-            if (scope.end) |list| try self.addList(list, .self, .scope);
+            if (scope.start) |list| try self.addList(list, .ancestor, .scope);
+            if (scope.end) |list| try self.addList(list, .ancestor, .scope);
         }
     }
 
@@ -1304,6 +1305,11 @@ pub const Features = struct {
             };
         }
     };
+
+    fn namesScope(list: *const selector.SelectorList) bool {
+        for (list.selectors) |*complex| if (selector.nesting.containsScope(complex)) return true;
+        return false;
+    }
 
     /// `complex`, whose subject relates to the whole selector's subject by
     /// `outer`. `combinators[i]` joins compound i+1 (its `compound`, on the
@@ -1551,10 +1557,10 @@ pub const Features = struct {
                 },
                 .Has => |list| {
                     self.uses_has = true;
-                    // One in an @scope boundary: its scope's elements are no
-                    // anchors the walk finds. (A :has() inside a :has() argument
-                    // is invalid.)
-                    if (ctx != .plain) {
+                    // (A :has() inside a :has() argument is invalid.) One in an @scope boundary is asked of the elements around the one that is
+                    // styled, as one before a combinator is, and marks them (selector_matching.zig `scopeActivations`; GitHub #2271). One that names
+                    // the root of the scope is another one for each.
+                    if (ctx == .has or ctx == .scope and namesScope(list)) {
                         self.has_in_scope = true;
                         try self.addList(list, relation, .scope);
                     } else for (list.selectors) |*relative| {
