@@ -271,13 +271,15 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
     const after = block[leaf + 1 ..];
     var names: std.ArrayList([]const u8) = .empty;
     var kept: std.ArrayList([]const u8) = .empty;
-    if (compiling) {
+    // A large program is looked through by a step of its own, and made in parts from what that says.
+    if (compiling or std.mem.startsWith(u8, words, "analyse ")) {
         for (after) |line| {
             if (std.mem.startsWith(u8, line, "error: ") or std.mem.startsWith(u8, line, "referenced by:")) break;
             if (fileOfError(line)) |file| try addOnce(arena, &names, file);
             if (kept.items.len < lines_of_a_step) try kept.append(arena, line);
         }
-        return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
+        if (compiling or names.items.len > 0) return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
+        kept.clearRetainingCapacity();
     }
     var of_test: ?usize = null;
     for ([_][]const []const u8{ before, after }) |part| for (part) |line| {
@@ -527,6 +529,49 @@ test "a file that does not compile is one failure, however many programs have it
     try testing.expectEqual(4, found[0].lines.len);
     try testing.expectEqualStrings("tools/x.zig", fileOfError("/home/x/crane-work/y/tools/x.zig:7:35: error: expected type").?);
     try testing.expectEqual(null, fileOfError("error: 1 compilation errors"));
+}
+
+test "a file that the build looks through before it makes a program of it is a file that does not compile" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const log =
+        \\cannot delete non-empty directory: x
+        \\test-browser
+        \\+- test lib-exports
+        \\   +- compile test debug native
+        \\      +- LLVM src/lib_exports.zig, part 32 of 64
+        \\         +- analyse src/lib_exports.zig failure
+        \\src/devtools/domains/document_watch.zig:80:31: error: no field named 'notices' in struct 'domains.crane_content.State'
+        \\    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+        \\                              ^~~~~~~
+        \\src/devtools/domains/crane_content.zig:45:19: note: struct declared here
+        \\referenced by:
+        \\    watchDocument: src/devtools/domains/crane_content.zig:126:36
+        \\error: process exited with code 1 (expected exited with code 0)
+        \\failed command: llvm_parts --inputs=x
+        \\
+        \\test-browser
+        \\+- test crane-api
+        \\   +- analyse src/crane.zig failure
+        \\src/devtools/domains/document_watch.zig:80:31: error: no field named 'notices' in struct 'domains.crane_content.State'
+        \\    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+        \\                              ^~~~~~~
+        \\src/devtools/domains/crane_content.zig:45:19: note: struct declared here
+        \\error: process exited with code 1 (expected exited with code 0)
+        \\failed command: llvm_parts --inputs=y
+        \\test-browser
+        \\+- analyse src/other.zig failure
+        \\error: process exited with signal 9
+        \\failed command: llvm_parts --inputs=z
+        \\
+    ;
+    const found = try failures(arena_state.allocator(), log, 1);
+    try testing.expectEqual(2, found.len);
+    try testing.expectEqual(.compile, found[0].kind);
+    try expectNames(&.{"src/devtools/domains/document_watch.zig"}, found[0].names);
+    try testing.expectEqual(4, found[0].lines.len);
+    // What ended it otherwise is no fault of a file.
+    try testing.expectEqual(.step, found[1].kind);
 }
 
 test "a lint that failed says what it found, without the others that found nothing" {
