@@ -298,12 +298,31 @@ pub fn sandboxBlocksNavigation(source_document: ?*Instance, target: *const Brows
     });
 }
 
-/// Whether `context`, a frame, may navigate `top` without its user having touched it (HTML, "allowed by sandboxing to
-/// navigate"; what the three browsers block beyond that, asked from outside). TODO(lane anew).
+/// Whether `context`, a frame of `top` that its user has not touched, may navigate `top` for who shows it: it is of `top`'s own origin, or the document
+/// around it has given it leave and may do so itself. `top` may navigate itself. (html/semantics/embedded-content/the-iframe-element/
+/// sandbox-top-navigation-*.tentative.sub.window.js has each case, and crane/nf-top-navigation.sub.html those that are refused.)
 fn framebustingAllowed(context: *BrowsingContext, top: *BrowsingContext) bool {
-    _ = context;
-    _ = top;
-    @panic("TODO: written anew");
+    var frame = context;
+    // Up to the first of them that is of `top`'s origin, as long as each on the way was given leave.
+    while (frame != top) : (frame = frame.parent orelse return false) {
+        if (sameOriginDomainWith(frame, top)) return true;
+        if (!hasLeaveToNavigateTop(frame, top)) return false;
+    }
+    return true;
+}
+
+/// Whether the document around `context` lets it navigate `top` unasked: by `allow-top-navigation` in its iframe's `sandbox` (HTML 7.1.5, "sandboxed top-level
+/// navigation without user activation"), or, with no `sandbox` there, by the leave that this document has itself, as a frame inherits its flags. What a
+/// document's own Content-Security-Policy says counts for nothing: it would give itself leave.
+fn hasLeaveToNavigateTop(context: *BrowsingContext, top: *BrowsingContext) bool {
+    var frame = context;
+    while (frame != top) : (frame = frame.parent orelse return false) {
+        const container: *Instance = @ptrCast(@alignCast(frame.container orelse return false));
+        const data = dom.element_data.of(container) orelse return false;
+        const sandbox = data.findValue(null, "sandbox") orelse continue;
+        return !dom.sandboxing.parseSandboxingDirective(sandbox).top_level_navigation_without_user_activation;
+    }
+    return false;
 }
 
 /// Whether the active windows of `a` and `b` are same origin-domain (HTML
