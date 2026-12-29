@@ -244,6 +244,9 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// The person asks that their data be not sold or shared, or no more: for the page that is next
+    /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
+    privacy_control: bool,
     /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
     clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
     /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any

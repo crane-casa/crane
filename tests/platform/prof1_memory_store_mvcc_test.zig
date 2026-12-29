@@ -94,7 +94,7 @@ test "a reader keeps its snapshot while a writer commits, and sees nothing of an
     try expectValue(after, "d", null);
     try expectKeys(after, .all, .forward, &.{ "a", "c" });
     // Only what the latest commit holds counts toward the size.
-    try testing.expectEqual(@as(u64, 4), try platform.storeSize(store));
+    try testing.expectEqual(@as(u64, 4), try platform.storeSize(after, .all));
 }
 
 test "a cursor walks its snapshot in order, over ranges, while commits insert and delete under it" {

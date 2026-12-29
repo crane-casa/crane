@@ -24,7 +24,7 @@ const pages = [_]events.Page{
     .{ "/closed", "no", asks },
     .{ "/worker.js", script, "" },
 };
-const forms = [_]bool{ false, true };
+const all_ways = @import("page_ways.zig").ways;
 
 /// The head that the site sends (page_events.zig `Site.answer`), as a client reads it.
 fn headOf(tab: Tab, status: []const u8, length: usize, its_more: []const u8) ![]const u8 {
@@ -52,9 +52,9 @@ fn expectLoads(tab: Tab, from: usize, paths: []const []const u8, heads: []const 
 }
 
 test "a client is told the head of each response as it came, and it is what the load has beside its body" {
-    for (forms) |own| {
-        errdefer std.debug.print("a process for each page: {}\n", .{own});
-        var fx: events.Fixture = .{ .own_processes = own };
+    for (all_ways) |way| {
+        errdefer std.debug.print("pages in {t}\n", .{way});
+        var fx: events.Fixture = .{ .own_processes = way == .processes };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);
@@ -90,9 +90,9 @@ test "a client is told the head of each response as it came, and it is what the 
 }
 
 test "the head of a response that a dedicated worker asked for is told to its page's client" {
-    for (forms) |own| {
-        errdefer std.debug.print("a process for each page: {}\n", .{own});
-        var fx: events.Fixture = .{ .own_processes = own };
+    for (all_ways) |way| {
+        errdefer std.debug.print("pages in {t}\n", .{way});
+        var fx: events.Fixture = .{ .own_processes = way == .processes };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);

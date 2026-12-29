@@ -307,6 +307,13 @@ typedef struct {
                                    "203.0.113.0/24=local,127.0.0.1:80=public";
                                    NULL, the default, none. A list that is
                                    none is CRANE_ERR_INVALID_ARGUMENT */
+    bool global_privacy_control; /* the person asks that their data be not sold
+                                   or shared (Global Privacy Control): every
+                                   request says Sec-GPC: 1, and
+                                   navigator.globalPrivacyControl is true;
+                                   false, the default. For a setting of the
+                                   embedder's: see
+                                   crane_browser_set_global_privacy_control */
 } crane_browser_options_t;
 
 typedef enum {
@@ -324,6 +331,9 @@ typedef enum {
 crane_status crane_browser_create(const crane_browser_options_t *options, crane_browser_t **out);
 /* Every tab closed without prompting; the thread joined. */
 void crane_browser_destroy(crane_browser_t *browser);
+/* What the person asks from now on, for each page that is opened next: a page
+ * that stands keeps what it began with, until it is loaded again. */
+crane_status crane_browser_set_global_privacy_control(crane_browser_t *browser, bool asked);
 
 /* ---- Tabs ------------------------------------------------------------- */
 

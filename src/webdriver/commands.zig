@@ -94,8 +94,9 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
         // WebDriver 16.2): an open prompt is dismissed and the command fails
         // with "unexpected alert open" (the default unhandled prompt
         // behaviour, "dismiss and notify"). Not those that ask no page: the
-        // timeouts, Get Window Handle and Handles, and Switch To Window.
-        const asks_a_page = !(parts.len == 3 and std.mem.eql(u8, parts[2], "timeouts")) and
+        // timeouts, Get Window Handle and Handles, Switch To Window and Global
+        // Privacy Control's two.
+        const asks_a_page = !(parts.len == 3 and (std.mem.eql(u8, parts[2], "timeouts") or std.mem.eql(u8, parts[2], "privacy"))) and
             !(parts.len == 3 and std.mem.eql(u8, parts[2], "window") and ctx.method != .DELETE) and
             !(parts.len == 4 and std.mem.eql(u8, parts[2], "window") and std.mem.eql(u8, parts[3], "handles"));
         if (asks_a_page) {
@@ -148,6 +149,13 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
             }
             return errorResponse(ctx.allocator, .unknown_method, "Method not allowed");
         }
+
+        // /session/{sessionId}/privacy - Global Privacy Control's extension commands (8).
+        if (parts.len == 3 and std.mem.eql(u8, parts[2], "privacy")) return switch (ctx.method) {
+            .GET => privacyAnswer(ctx.allocator, session, session.globalPrivacyControl(null)),
+            .POST => handleSetPrivacyControl(ctx, session),
+            else => errorResponse(ctx.allocator, .unknown_method, "Method not allowed"),
+        };
 
         // /session/{sessionId}/webauthn/authenticator... - the WebAuthn
         // WebDriver extension commands (WebAuthn 11.3-11.10).
@@ -481,6 +489,24 @@ fn handleSetTimeouts(ctx: CommandContext, session: *Session) !CommandResult {
     // (Those that are not named stay, as the web platform tests have it and every driver does.)
     session.timeouts = capabilities.readTimeouts(parsed.value, session.timeouts) orelse return errorResponse(ctx.allocator, .invalid_argument, message);
     return .{ .status = .ok, .body = try protocol.Response.successNull(ctx.allocator) };
+}
+
+/// Set Global Privacy Control (specs/w3c/gpc.md, 8.1).
+fn handleSetPrivacyControl(ctx: CommandContext, session: *Session) !CommandResult {
+    const message = "gpc is to be true or false";
+    // Step 1: "Let gpc be the property gpc of parameters."
+    const parsed = std.json.parseFromSlice(std.json.Value, ctx.allocator, ctx.body, .{}) catch return errorResponse(ctx.allocator, .invalid_argument, message);
+    defer parsed.deinit();
+    const gpc = if (parsed.value == .object) parsed.value.object.get("gpc") else null;
+    // Step 2: "If gpc is undefined or is not a boolean, return error with error code invalid argument."
+    if (gpc == null or gpc.? != .bool) return errorResponse(ctx.allocator, .invalid_argument, message);
+    // Steps 3 to 5: recorded for this session, and given back.
+    return privacyAnswer(ctx.allocator, session, session.globalPrivacyControl(gpc.?.bool));
+}
+
+fn privacyAnswer(allocator: Allocator, session: *Session, said: SessionError!bool) !CommandResult {
+    const gpc = said catch |err| return refusal(allocator, session, err);
+    return .{ .status = .ok, .body = try protocol.Response.success(allocator, .{ .gpc = gpc }) };
 }
 
 /// The WebAuthn extension commands, as the remote end names them.

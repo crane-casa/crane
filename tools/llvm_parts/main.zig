@@ -175,7 +175,7 @@ pub fn main(init: std.process.Init) !void {
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
     if (stay_at) |socket| {
-        if (argv.items.len != 3) fail("usage: llvm_parts stay <socket> -- <zig> <build-exe|test> <file of the arguments>", .{});
+        if (argv.items.len < 3) fail("usage: llvm_parts stay <socket> -- <zig> <build-exe|test> <file of the arguments> [<flag> <directory>]...", .{});
         return stay.stay(arena, io, socket, argv.items);
     }
     if (question) |asked| {
@@ -607,6 +607,10 @@ pub fn hear(arena: Allocator, reader: *Io.Reader, given: []const []const u8) !Sa
             error.EndOfStream => break,
             else => |e| return e,
         };
+        if (header.tag == stay.begins_anew) {
+            std.debug.print("llvm_parts: {s}\n", .{body});
+            continue;
+        }
         switch (header.tag) {
             // The last of an update's, empty or not.
             .error_bundle => {
@@ -636,7 +640,7 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, by_build: []const []const u8,
     const here = try std.process.currentPathAlloc(io, arena);
     const place: stay.Place = try .of(arena, directory, try nameOf(arena, io, here, given));
     const tool = try std.process.executablePathAlloc(io, arena);
-    const stream = try stay.ask(io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
+    const stream = try stay.ask(arena, io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
     // Until then the file is this process's.
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
@@ -663,7 +667,7 @@ fn asAnother(arena: Allocator, io: Io, argv: []const []const u8, whole: []const 
 
 /// The paths of the compiler's message: each begins with a byte that says which
 /// directory it is relative to, and the compiler was told where each of them is.
-fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]const []const u8 {
+pub fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]const []const u8 {
     // Looked for once: a program has a hundred thousand arguments and thousands of files.
     const zig_lib = directoryOf(argv, "--zig-lib-dir");
     const local_cache = directoryOf(argv, "--cache-dir");
@@ -715,6 +719,7 @@ test {
     _ = linked;
     _ = reports;
     _ = stay;
+    _ = @import("layouts.zig");
     _ = patched;
     _ = @import("given_once.zig");
     _ = @import("settled.zig");

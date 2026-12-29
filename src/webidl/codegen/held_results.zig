@@ -38,8 +38,9 @@
 //! could tell. The promises are the same, under the other prefix: every impl on
 //! its chain declares `kept_<function>` with the node's instance in the
 //! receiver's place, a [CEReactions] one without its bracket, which codegen
-//! writes. The attribute's own getter stays: an isolated world's, a native
-//! caller's, and every call's in an engine that cannot keep an object so.
+//! writes. The node keeps one for each isolated world that asks as well. The
+//! attribute's own getter stays: a native caller's, that of an element whose realm
+//! has ended, and every call's in an engine that cannot keep an object so.
 //!
 //! What codegen writes for one: `kept_objects`, in each interface that has the
 //! attribute, and in each interface of the chain a `kept` struct with its

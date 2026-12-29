@@ -43,6 +43,8 @@ const browser_mod = @import("browser");
 const frames = @import("frames.zig");
 const host_bridge = @import("host_bridge.zig");
 const runtime_domain = @import("domains/runtime.zig");
+const json_rpc = @import("json_rpc.zig");
+const told_contexts = @import("told_contexts.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 
@@ -85,28 +87,25 @@ fn registerLive(session: *const PageSession, realm: runtime.Context, bc: *frames
 /// `registerLive` for a Browser whose devtools token is `token` (ids.zig:
 /// the first half of its frame ids).
 fn registerWithToken(token: u64, realm: runtime.Context, bc: *frames.BrowsingContext) ?i64 {
-    if (engine.inspectorContextId(realm)) |id| return id;
-    var buffer: [512]u8 = undefined;
+    if (engine.inspectorContextId(realm)) |known| return known;
+    const scope = realm.browser_scope orelse return null;
+    // Its clients may have been told of it before it was made (told_contexts.zig).
+    const world = if (engine.worldInfoOf(realm)) |info| info.world else engine.main_world;
+    const known_as = if (engine.mainRealmOf(realm) == frames.mainRealmOf(bc)) told_contexts.nameFor(scope, bc, world) else null;
+    defer if (known_as) |name| told_contexts.forget(scope, name.id);
+    var buffer: [1024]u8 = undefined;
     var arena_state = std.heap.FixedBufferAllocator.init(&buffer);
     const arena = arena_state.allocator();
-    const world_name = worldNameOf(realm);
-    // auxData's isDefault: every frame's main world, as Blink's
-    // MainThreadDebugger::ContextCreated says it.
-    const is_default = world_name == null;
+    const its = describe(arena, token, bc, worldNameOf(realm)) catch return null;
+    const aux = std.fmt.allocPrint(arena, "{{\"isDefault\":{},\"type\":\"{s}\",\"frameId\":\"{s}\"}}", .{ its.is_main, its.type, its.frame_id.slice() }) catch return null;
     const top = bc.getTop();
-    const frame_id = @import("ids.zig").frameId(token, bc.id);
-    const aux = std.fmt.allocPrint(arena, "{{\"isDefault\":{},\"type\":\"{s}\",\"frameId\":\"{s}\"}}", .{
-        is_default, if (is_default) "default" else "isolated", frame_id.slice(),
-    }) catch return null;
-    var origin_buffer: [256]u8 = undefined;
-    const origin = originOf(bc, &origin_buffer);
-    const scope = realm.browser_scope orelse return null;
     const id = engine.inspectorContextCreated(&.{
         .realm = realm,
         .group = frames.inspectorGroupOf(scope, top.id),
-        .name = world_name orelse "",
-        .origin = origin,
+        .name = its.name,
+        .origin = its.origin,
         .aux_data = aux,
+        .known_as = known_as,
         // The GROUP's default - where Runtime.evaluate, callFunctionOn
         // without objectId, compileScript and runScript run when they name
         // no context (V8's ensureContext asks ensureDefaultContextInGroup) -
@@ -119,22 +118,50 @@ fn registerWithToken(token: u64, realm: runtime.Context, bc: *frames.BrowsingCon
         // group - in a list every tab of the agent shares, whose removals
         // swap the last entry into the freed slot - could be a loading
         // frame's once another tab's realm went (GH #213).
-        .is_default = is_default and top == bc,
+        .is_default = its.is_main and top == bc,
     }) catch return null;
     // What names it when the frame leaves the document (`forgetDocument`).
-    if (is_default and top != bc) if (frames.ofScope(scope)) |records| records.noteContext(bc, id);
+    if (its.is_main and top != bc) if (frames.ofScope(scope)) |records| records.noteContext(bc, id);
     return id;
 }
 
-fn originOf(bc: *frames.BrowsingContext, buffer: []u8) []const u8 {
+/// What a client is told of a context (Runtime.ExecutionContextDescription), but for
+/// what names it.
+pub const Description = struct {
+    /// auxData's isDefault: every frame's main world, as Blink's
+    /// MainThreadDebugger::ContextCreated says it.
+    is_main: bool,
+    type: []const u8,
+    frame_id: @import("ids.zig").Token,
+    name: []const u8,
+    origin: []const u8,
+};
+
+/// The description of `bc`'s context: its main world's, or that of the world with the
+/// name `world`. In `arena`, but for the name.
+pub fn describe(arena: Allocator, token: u64, bc: *frames.BrowsingContext, world: ?[]const u8) Allocator.Error!Description {
+    return .{
+        .is_main = world == null,
+        .type = if (world == null) "default" else "isolated",
+        .frame_id = @import("ids.zig").frameId(token, bc.id),
+        .name = world orelse "",
+        .origin = try originOf(arena, bc),
+    };
+}
+
+fn originOf(arena: Allocator, bc: *frames.BrowsingContext) Allocator.Error![]const u8 {
     const window = frames.windowOf(bc) orelse return "";
     const text = @import("interfaces").Window.get_origin(window) catch return "";
     defer window.ctx.allocator.free(text);
     // Chrome gives an opaque origin as "://".
     if (std.mem.eql(u8, text, "null")) return "://";
-    const n = @min(text.len, buffer.len);
-    @memcpy(buffer[0..n], text[0..n]);
-    return buffer[0..n];
+    return arena.dupe(u8, text[0..@min(text.len, 256)]);
+}
+
+/// `realm`, `bc`'s, is made known, for told_contexts.zig: its number.
+pub fn registerTold(token: u64, realm: runtime.Context, bc: *frames.BrowsingContext) ?i64 {
+    if (comptime have_inspector) return registerWithToken(token, realm, bc);
+    return null;
 }
 
 /// Every live realm of `bc` and its frames - main worlds and world realms -
@@ -164,6 +191,7 @@ pub fn registerNavigable(session: *const PageSession, bc: *frames.BrowsingContex
 /// `registerNavigable` with the engine's inspector operations (lane cdpw's bridge):
 /// analysed only when the engine protocol has them.
 fn registerNavigableLive(session: *const PageSession, bc: *frames.BrowsingContext) void {
+    if (frames.mainRealmOf(bc)) |main| if (waits(session.side.?, main, bc)) return;
     registerOne(session.side.?.token, bc);
 }
 
@@ -186,6 +214,7 @@ fn beforeCommitLive(session: *const PageSession) void {
     const agent = browser.agent orelse return;
     const side = session.side orelse return;
     const turn = turnOf(browser, session.tab);
+    if (frames.navigable(session, session.tab)) |bc| told_contexts.leavePage(browser.scope, bc, turn);
     if (turn.left == turn.shown) {
         for (side.sessions.items) |other| if (other.tab == session.tab) runtime_domain.leaving(other, true);
         engine.inspectorResetGroup(agent, groupOf(session));
@@ -197,13 +226,15 @@ fn beforeCommitLive(session: *const PageSession) void {
     }
 }
 
-/// A frame has left the document whose main world is execution context
+/// Frame `navigable` has left the document whose main world is execution context
 /// `context`, or is gone with it: the context goes, and then those of its
 /// isolated worlds - executionContextDestroyed of each, and the answers of the
 /// commands that wait in it - as Blink disposes a frame's WindowProxies with
 /// the document. (The realms may live on: script may hold them.)
-pub fn forgetDocument(browser: *host_bridge.Browser, context: i64) void {
-    if (comptime have_inspector and @hasDecl(engine, "inspectorContextDestroyed") and @hasDecl(engine, "inspectorRealmOfContextId")) return forgetDocumentLive(browser, context);
+pub fn forgetDocument(side: *const BrowserSide, navigable: u64, context: i64) void {
+    if (comptime !(have_inspector and @hasDecl(engine, "inspectorContextDestroyed") and @hasDecl(engine, "inspectorRealmOfContextId"))) return;
+    if (side.browser) |browser| forgetDocumentLive(browser, context);
+    told_contexts.leaveFrame(side, navigable);
 }
 
 /// `forgetDocument` with the engine's inspector operations: analysed only when
@@ -229,58 +260,116 @@ fn worldsOf(main: runtime.Context) []runtime.Context {
     return worlds;
 }
 
-/// The isolated worlds that a frame had in the document it left are made for
-/// the next one, whose main world realm is `main`: Blink's frame keeps its
-/// WindowProxies, one for each world, and makes their contexts again with the
-/// document's. A tab's page has none of the last one's: Chrome shows it in a
+/// The isolated worlds that a frame had in the document it left are the next one's
+/// too, whose main world realm is `main`: Blink's frame keeps its WindowProxies, one
+/// for each world, and makes their contexts again with the document's. Here the clients
+/// are told of each. A tab's page has none of the last one's: Chrome shows it in a
 /// frame of its own.
-pub fn makeWorldsAgain(bc: *frames.BrowsingContext, main: runtime.Context) void {
+pub fn haveWorldsAgain(session: *const PageSession, bc: *frames.BrowsingContext, main: runtime.Context) void {
     const scope = main.browser_scope orelse return;
     const worlds = browser_mod.isolated_worlds.existing(scope) orelse return;
     const ids = worlds.idsOf(main.allocator, bc.id) catch return;
     defer main.allocator.free(ids);
-    // The world observer registers each (`worldCreated`).
-    for (ids) |id| {
-        _ = browser_mod.isolated_worlds.worldRealm(main, id) catch |err| {
-            log.warn("devtools: a frame's isolated world was not made again: {}", .{err});
-            continue;
-        };
-    }
+    for (ids) |id| _ = worldOf(session.side orelse return, bc, main, id);
+}
+
+/// The number of the execution context that world `id` has in `bc`'s document, whose main
+/// world realm is `main`: made known if it is there, else told (told_contexts.zig).
+fn worldOf(side: *const BrowserSide, bc: *frames.BrowsingContext, main: runtime.Context, id: engine.WorldId) ?i64 {
+    if (comptime !have_inspector) return null;
+    if (!main.waitsForEngine()) if (engine.worldRealmFor(main, id)) |realm| return registerWithToken(side.token, realm, bc);
+    return told_contexts.tell(side, bc, id);
 }
 
 /// The same commit after every session's Page events: the new document's
 /// realms made known (`Runtime.executionContextCreated`). Asked by the LAST
 /// session on the tab only.
 pub fn afterCommit(session: *const PageSession, bc: *frames.BrowsingContext) void {
-    if (frames.mainRealmOf(bc)) |main| if (waits(session.side.?, main, bc)) return;
     registerNavigable(session, bc);
 }
 
 /// Whether `main`, the realm of `bc`'s first document, waits for the engine, and so does
 /// what the inspector is told of it: Blink tells its own of a context as it makes one
 /// (LocalWindowProxy::Initialize). What asks for the realm later makes it known
-/// (BrowsingContext.touchedByScript). A client that has Runtime enabled in the tab has every
-/// context made at once, as in Blink (V8InspectorClient::beginEnsureAllContextsInGroup:
-/// Settings::SetForceMainWorldInitialization).
+/// (BrowsingContext.touchedByScript). A client that has Runtime enabled in the tab hears of
+/// it now, as it does in the other browsers, and it waits still (told_contexts.zig).
 fn waits(side: *const BrowserSide, main: runtime.Context, bc: *frames.BrowsingContext) bool {
     if (!main.waitsForEngine()) {
         // The document of a page has come in its place.
         if (bc.parent == null) bc.inspector_pending = false;
         return false;
     }
-    const tab = bc.getTop().id;
-    for (side.sessions.items) |session| if (session.tab == tab and session.states.Runtime.enabled) return false;
     bc.inspector_pending = true;
+    if (comptime have_inspector) for (side.sessions.items) |session| if (session.tab == bc.id and session.states.Runtime.enabled) {
+        _ = told_contexts.tell(side, bc, engine.main_world);
+        break;
+    };
     return true;
 }
 
-/// A command of `session`'s for the inspector may need a context that it does not name: V8
-/// takes the one that it knows for the tab's page, `bc`'s, which is made known first if it
-/// waits.
-pub fn registerWaiting(session: *const PageSession, bc: *frames.BrowsingContext) void {
-    if (!bc.inspector_pending) return;
-    bc.inspector_pending = false;
-    registerNavigable(session, bc);
+/// `session` enables Runtime, or takes it up again: the context of its tab's document,
+/// which waits, is one that clients are told of. (`tellAll` does.)
+pub fn tellWaiting(session: *const PageSession, bc: *frames.BrowsingContext) void {
+    if (comptime !have_inspector) return;
+    const main = frames.mainRealmOf(bc) orelse return;
+    if (main.waitsForEngine()) _ = told_contexts.tell(session.side.?, bc, engine.main_world);
+}
+
+/// `session` hears of the contexts that wait in the page that its tab shows, once the
+/// inspector has told it of the others.
+pub fn tellAll(session: *PageSession) void {
+    if (comptime have_inspector) told_contexts.tellAll(session);
+}
+
+/// `bc`'s own context is made, if it waits, and known to the inspector.
+pub fn makeWaiting(session: *const PageSession, bc: *frames.BrowsingContext) void {
+    const main = frames.mainRealmOf(bc) orelse return;
+    if (!main.waitsForEngine()) return;
+    // (It is made known by whom it wakes: BrowsingContext.touchedByScript.)
+    if (main.engineContext() != null) registerNavigable(session, bc);
+}
+
+/// `command`, for the inspector, finds the context that it needs in its tab `bc`: one that
+/// it names, by number or unique id, or the page's own, which V8 takes where it names
+/// none.
+pub fn makeFor(session: *const PageSession, bc: *frames.BrowsingContext, command: *const json_rpc.Command) void {
+    if (comptime !have_inspector) return;
+    if (!bc.inspector_pending and !told_contexts.any(session)) return;
+    // These are about the session, or about an object that has its context.
+    inline for (.{
+        "getProperties",                   "releaseObject", "releaseObjectGroup",  "awaitPromise",          "queryObjects",           "getHeapUsage",
+        "getIsolateId",                    "removeBinding", "getExceptionDetails", "discardConsoleEntries", "setAsyncCallStackDepth", "setMaxCallStackSizeToCapture",
+        "setCustomObjectFormatterEnabled",
+    }) |name| if (std.mem.eql(u8, command.method, "Runtime." ++ name)) return;
+    if (command.params == .object) {
+        const params = &command.params.object;
+        if (params.get("contextId") orelse params.get("executionContextId")) |id| if (id == .integer) return told_contexts.makeNumber(session, id.integer);
+        if (params.get("uniqueContextId")) |id| if (id == .string) return told_contexts.makeUnique(session, id.string);
+        // callFunctionOn takes the object's.
+        if (params.get("objectId") != null) return;
+    }
+    // What is bound for every context comes to each as it is made.
+    if (std.mem.eql(u8, command.method, "Runtime.addBinding")) return;
+    makeWaiting(session, bc);
+}
+
+/// The realm of execution context `id` of `session`'s tab, which is made if a client was
+/// only told of it.
+pub fn realmNamed(session: *const PageSession, id: i64) ?runtime.Context {
+    if (comptime !have_inspector) return null;
+    const agent = (session.browser orelse return null).agent orelse return null;
+    told_contexts.makeNumber(session, id);
+    return engine.inspectorRealmOfContextId(agent, id);
+}
+
+/// The execution context of the world `name` that `bc`'s frame has, or has from now on
+/// (browser.isolated_worlds), in its document: its number.
+pub fn worldContext(session: *const PageSession, bc: *frames.BrowsingContext, name: []const u8, universal_access: bool) ?i64 {
+    const main = frames.mainRealmOf(bc) orelse return null;
+    const side = session.side orelse return null;
+    _ = waits(side, main, bc);
+    const worlds = browser_mod.isolated_worlds.of(main.browser_scope orelse return null) catch return null;
+    return worldOf(side, bc, main, worlds.ensure(bc.id, name, universal_access) catch return null);
 }
 
 /// What the last commit in `tab` did to its inspector groups.
@@ -305,6 +394,7 @@ fn showAgainLive(session: *PageSession, bc: *frames.BrowsingContext) void {
     const browser = session.browser orelse return;
     const agent = browser.agent orelse return;
     const turn = turnOf(browser, session.tab);
+    if (isEdgeSession(session, .first)) told_contexts.leavePage(browser.scope, bc, turn);
     if (turn.left != turn.shown) {
         runtime_domain.goOnIn(session, groupOf(session));
     } else if (isEdgeSession(session, .first)) engine.inspectorResetGroup(agent, groupOf(session));
@@ -356,8 +446,12 @@ fn onServedMilestoneLive(side: *const BrowserSide, milestone: *const frames.Mile
         .navigable_destroyed => milestone.navigable_id,
         else => return,
     };
+    if (gone) |navigable| told_contexts.forgetTab(browser.scope, navigable);
     if (browser.agent) |agent| if (frames.of(browser)) |records| {
-        while (records.nextGone(gone)) |page| engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(page.tab, page.group));
+        while (records.nextGone(gone)) |page| {
+            told_contexts.forgetPage(browser.scope, page.tab, page.group);
+            engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(page.tab, page.group));
+        }
     };
     onServedCommitLive(side, milestone);
 }
@@ -373,7 +467,7 @@ pub fn onServedEnd(side: *const BrowserSide, navigable: u64, with: ?u64) void {
     const records = frames.of(browser) orelse return;
     const context = records.forget(navigable) orelse return;
     if (with) |left| if (frames.isTab(browser.scope, left)) return;
-    forgetDocument(browser, context);
+    forgetDocument(side, navigable, context);
 }
 
 fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milestone) void {
@@ -390,6 +484,7 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
     if (bc.id == tab) {
         const agent = browser.agent orelse return;
         const turn = turnOf(browser, tab);
+        told_contexts.leavePage(browser.scope, bc, turn);
         if (!turn.left_is_kept) engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(tab, turn.left));
         // The frames of a page that is shown again too, if they are not known.
         if (committed.restored) return registerShown(side, bc);

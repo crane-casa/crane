@@ -1608,7 +1608,9 @@ fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
                 const node = (if (slot) |main| nodeOfSlot(main) catch null else elsewhere(layout.signedPlatformLink(isolate, object))) orelse return gone;
                 if (comptime checks) invariant.assert(node.instance().implements(Interface.State), @src());
                 break :node node;
-            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return gone);
+            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch
+                // hasdecl: as above.
+                return if (comptime @hasDecl(Interface, "kept_views")) ofWorldsKept(isolate, object) else gone);
             protocol_agents.countReadPath(isolate, "direct_member_calls");
             protocol_agents.countReadPath(isolate, "fast_member_calls");
             return @call(page_call, read, .{of});
@@ -1618,8 +1620,17 @@ fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
 
         /// Of an object of the interface that its node keeps with no instance: what its view says of the node.
         inline fn ofKept(isolate: *ffi.Isolate, held: layout.Held) Answer {
-            const node = nodeOfSlot(held.slot) catch return gone;
-            inline for (Interface.kept_views) |View| if (held.kind == View.kept_view) {
+            return ofNode(isolate, held.kind, nodeOfSlot(held.slot) catch return gone);
+        }
+
+        /// Of one that its node keeps for an isolated world. Out of line: no page has one.
+        noinline fn ofWorldsKept(isolate: *ffi.Isolate, object: layout.Tagged) Answer {
+            const held = layout.heldInWorldOf(isolate, object) orelse return gone;
+            return ofNode(isolate, held.kind, world_members.nodeOf(held.link) orelse return gone);
+        }
+
+        fn ofNode(isolate: *ffi.Isolate, kind: u8, node: *const NodeBase) callconv(hot) Answer {
+            inline for (Interface.kept_views) |View| if (kind == View.kept_view) {
                 protocol_agents.countReadPath(isolate, "direct_member_calls");
                 protocol_agents.countReadPath(isolate, "fast_member_calls");
                 return @call(page_call, @field(View, declaration), .{node});
@@ -2054,7 +2065,7 @@ pub const Holder = enum {
     kept,
 
     /// What a direct member of `Interface` is given of the holder.
-    fn Of(comptime self: Holder, comptime Interface: type) type {
+    pub fn Of(comptime self: Holder, comptime Interface: type) type {
         return if (self == .kept) *const NodeBase else *const Interface.State;
     }
 };
@@ -2093,8 +2104,7 @@ pub inline fn answerIndexed(comptime Interface: type, comptime holder: Holder, c
     const is_text = comptime givesText(read);
     const list = holderState(Interface, holder, isolate, info, !is_text) catch |why| switch (why) {
         error.AskGeneric => return .ask_generic,
-        // A kept object is the page's.
-        error.Elsewhere => return if (comptime holder == .kept or is_text) .ask_generic else world_members.indexed(Interface, Definer, read, index, info),
+        error.Elsewhere => return if (comptime is_text) .ask_generic else world_members.indexed(Interface, holder, Definer, read, index, info),
     };
     const item = (askIndexed(page_call, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
     if (comptime is_text) {
@@ -2124,9 +2134,12 @@ pub inline fn answerIndexed(comptime Interface: type, comptime holder: Holder, c
 
 /// `Interface`'s State of the object an interceptor's holder - a list, a form; for `heir[i]` too - is the own wrapper of; with
 /// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment). Of a `kept`
-/// one, the node that keeps it.
+/// one, the node that keeps it, for the page or for an isolated world.
 pub inline fn holderState(comptime Interface: type, comptime holder: Holder, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) Unanswered!holder.Of(Interface) {
-    if (comptime holder == .kept) return nodeOfSlot(layout.holderKeptSlot(isolate, info) orelse return error.AskGeneric);
+    if (comptime holder == .kept) {
+        if (layout.holderKeptSlot(isolate, info)) |slot| return nodeOfSlot(slot);
+        return if (comptime main_world) error.Elsewhere else world_members.nodeOfKept(isolate, info) orelse error.AskGeneric;
+    }
     if (comptime Interface.vtable.counted != null) {
         const instance = (try nodeOfSlot(layout.holderNodeSlot(isolate, info) orelse return error.Elsewhere)).instance();
         // The interceptor is the interface's own template's, and it has no heirs that are nodes.
@@ -2360,7 +2373,7 @@ noinline fn largeNumber(info: *const ffi.FunctionCallbackInfo, index: c_int) Ask
 }
 
 /// What `read` answers with where it can.
-fn Payload(comptime read: anytype) type {
+pub fn Payload(comptime read: anytype) type {
     const Result = @typeInfo(@TypeOf(read)).@"fn".return_type.?;
     return if (@typeInfo(Result) == .error_union) @typeInfo(Result).error_union.payload else Result;
 }
@@ -2372,7 +2385,7 @@ fn isScripts(comptime T: type) bool {
 }
 
 /// Whether a direct member's result is one world's: a platform object, by its wrapper, or a value of script's.
-fn returnsWrapper(comptime Result: type) bool {
+pub fn returnsWrapper(comptime Result: type) bool {
     if (isScripts(Result)) return true;
     return switch (@typeInfo(Result)) {
         .error_union => |failable| returnsWrapper(failable.payload),

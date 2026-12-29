@@ -74,6 +74,7 @@ const calls = @import("calls.zig");
 const store_mod = @import("store.zig");
 const CacheChannel = @import("away.zig").CacheChannel;
 const records = @import("records.zig");
+const site_usage = @import("../site_usage.zig");
 const storage_mod = @import("storage");
 const Job = storage_mod.sequence.Job;
 
@@ -105,9 +106,13 @@ pub const CacheHandle = struct {
 /// the Browser shares one - the Cache Storage `Storage` is the Profile's then
 /// (lane conc1 B3) - else its Browser's own platform state.
 fn storePlatformOf(browser_scope: *runtime.BrowserScope) ?*platform.BrowserPlatform {
-    const owner = browser_scope.profile orelse browser_scope;
-    const state = owner.existing(html.platform_state.PlatformState) orelse return null;
+    const state = ownerOf(browser_scope).existing(html.platform_state.PlatformState) orelse return null;
     return state.browser;
+}
+
+/// The scope whose stores a Browser's pages have: its Profile's, or its own.
+fn ownerOf(browser_scope: *runtime.BrowserScope) *runtime.BrowserScope {
+    return browser_scope.profile orelse browser_scope;
 }
 
 const Scope = struct {
@@ -559,6 +564,54 @@ pub fn storageKeys(cache_storage: *runtime.Instance) !runtime.JSValue {
     var scope = try Scope.of(cache_storage.ctx);
     defer scope.deinit();
     return Call.start(&scope, .names, .names);
+}
+
+// ============================================================================
+// StorageManager (Storage 7), whose in-parallel steps run as a cache's do
+// ============================================================================
+
+/// persisted(): whether the site's default bucket has the mode "persistent" (step 5.1).
+pub fn isPersistent(manager: *runtime.Instance) !runtime.JSValue {
+    return ofSite(manager, .is_persistent, .boolean);
+}
+
+/// persist(), whose permission was `granted` (step 5.1): the bucket's mode is "persistent" from now on; else what it is.
+pub fn persist(manager: *runtime.Instance, granted: bool) !runtime.JSValue {
+    return ofSite(manager, if (granted) .persist else .is_persistent, .boolean);
+}
+
+/// estimate(): the site's usage and quota (site_usage.zig).
+pub fn estimate(manager: *runtime.Instance) !runtime.JSValue {
+    return ofSite(manager, .usage, .estimate);
+}
+
+/// Steps 3 and 4: a settings object with no storage shelf has the promise rejected with a TypeError.
+fn ofSite(manager: *runtime.Instance, work: Call.Work, answer: Call.Answer) !runtime.JSValue {
+    var scope = Scope.of(manager.ctx) catch |err| {
+        if (err != error.SecurityError) return err;
+        const reason = try engine.createSimpleException(manager.ctx, .TypeError, "This page's origin keeps no storage");
+        defer reason.release();
+        return (try engine.createRejectedPromise(manager.ctx, reason.borrow())).take();
+    };
+    defer scope.deinit();
+    return Call.start(&scope, work, answer);
+}
+
+/// A StorageEstimate. `usageDetails` is Chrome's (specs/supplementary/storage-estimate-usage-details.idl): the kinds that have something. Local
+/// storage has no name there, and is in the usage alone.
+fn estimateObject(realm: runtime.Context, its: site_usage.Usage) !engine.Owned {
+    var details: std.ArrayListUnmanaged(engine.DictionaryMember) = .empty;
+    defer details.deinit(realm.allocator);
+    for ([_]struct { []const u8, u64 }{ .{ "caches", its.caches }, .{ "indexedDB", its.databases }, .{ "serviceWorkerRegistrations", its.workers } }) |kind| {
+        if (kind[1] != 0) try details.append(realm.allocator, .{ .name = kind[0], .value = .fromNumber(@floatFromInt(kind[1])) });
+    }
+    const by_kind = try engine.createDictionaryObject(realm, details.items);
+    defer by_kind.release();
+    return engine.createDictionaryObject(realm, &.{
+        .{ .name = "quota", .value = .fromNumber(@floatFromInt(site_usage.quota)) },
+        .{ .name = "usage", .value = .fromNumber(@floatFromInt(its.total())) },
+        .{ .name = "usageDetails", .value = by_kind.borrow() },
+    });
 }
 
 // ============================================================================
@@ -1333,7 +1386,7 @@ const PendingCall = struct {
                 try self.resolve(array.borrow());
             },
             .boolean, .removed_any => try self.resolve(runtime.JSValue.fromBoolean(false)),
-            .cache, .names => return error.InvalidStateError,
+            .cache, .names, .estimate => return error.InvalidStateError,
         }
     }
 
@@ -1348,6 +1401,11 @@ const PendingCall = struct {
         }
         switch (self.answer) {
             .boolean => try self.resolve(runtime.JSValue.fromBoolean(outcome.boolean)),
+            .estimate => {
+                const object = try estimateObject(realm, outcome.usage);
+                defer object.release();
+                try self.resolve(object.borrow());
+            },
             // open() step 2.4: a new Cache object representing the cache.
             .cache => {
                 const object = try wrapNow(realm, try interfaces.Cache.initWith(realm.allocator, realm, .{ .cache = CacheHandle{ .storage = self.storage, .cache = outcome.cache } }));
@@ -1420,6 +1478,10 @@ const Call = struct {
     /// realm's loop (`runHere`), or the realm has no loop, and its caller
     /// waits (`barrier`) and settles.
     sink: ?*runtime.TaskSink,
+    /// Whose stores they are. BORROWED: it outlives the sequence.
+    scope: *runtime.BrowserScope,
+    /// site_usage.localOf's, for `usage`: asked before the sequence has it.
+    local: ?u64 = 0,
     /// OWNED.
     storage_key: []u8,
     work: Work,
@@ -1432,7 +1494,7 @@ const Call = struct {
     /// thread; a task queued again for a page in the back/forward cache).
     record: ?*PendingCall = null,
 
-    const Answer = enum { boolean, cache, names, first_response, responses, requests, removed_any, put };
+    const Answer = enum { boolean, cache, names, first_response, responses, requests, removed_any, put, estimate };
 
     const Work = calls.Work;
     const Outcome = calls.Outcome;
@@ -1497,11 +1559,13 @@ const Call = struct {
             // The sequence and the browser's process answer from a thread of their own, through the
             // realm's sink; run here, the answer is queued on the realm's loop.
             .sink = if (sequence != null or store.away != null) if (realm.task_sink) |sink| sink.retain() else null else null,
+            .scope = ownerOf(browser_scope),
             .storage_key = key,
             .work = work.*,
         };
         work.* = .names;
         if (store.away) |away| if (self.work != .nothing) return self.askAway(away);
+        if (self.work == .usage) self.local = site_usage.localOf(self.scope, key, realm.isWindow());
         const on_sequence = sequence orelse return self.runHere(realm);
         const answered_here = self.sink == null;
         on_sequence.post(&self.job);
@@ -1612,7 +1676,7 @@ const Call = struct {
     }
 
     fn perform(self: *Call) store_mod.Error!Outcome {
-        return calls.perform(self.storage, self.browser, self.allocator, self.storage_key, &self.work);
+        return calls.perform(self.scope, self.storage, self.browser, self.allocator, self.storage_key, &self.work, self.local);
     }
 
     /// The realm's thread: the pending call settled, if its realm still

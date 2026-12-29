@@ -416,6 +416,8 @@ pub const Client = struct {
         .{ "get_named_cookie", getNamedCookie },
         .{ "delete_all_cookies", deleteAllCookies },
         .{ "set_permission", setPermission },
+        .{ "get_global_privacy_control", getGlobalPrivacyControl },
+        .{ "set_global_privacy_control", setGlobalPrivacyControl },
         .{ "get_computed_role", getComputedRole },
         .{ "get_computed_label", getComputedLabel },
         .{ "add_virtual_authenticator", addVirtualAuthenticator },
@@ -1024,6 +1026,20 @@ pub const Client = struct {
         var answer = self.send(.set_permission, "", "", .{ .object = body });
         defer answer.deinit(self.allocator);
         return self.noneOf(&answer);
+    }
+
+    // Global Privacy Control's two commands are the browser's and no page's (src/webdriver/session.zig
+    // `globalPrivacyControl`): here that is this Browser.
+
+    fn getGlobalPrivacyControl(self: *Client, _: std.json.Value) Outcome {
+        return .{ .result = std.fmt.allocPrint(self.allocator, "{{\"gpc\":{}}}", .{self.browser.globalPrivacyControl()}) catch emptyText() };
+    }
+
+    fn setGlobalPrivacyControl(self: *Client, params: std.json.Value) Outcome {
+        const gpc = member(params, "gpc") orelse .null;
+        if (gpc != .bool) return self.failWords("invalid argument: gpc is to be true or false", .{});
+        self.browser.setGlobalPrivacyControl(gpc.bool);
+        return self.getGlobalPrivacyControl(.null);
     }
 
     fn getComputedRole(self: *Client, params: std.json.Value) Outcome {

@@ -2576,7 +2576,15 @@ pub const InspectorContext = struct {
     /// The group's default context: Runtime.evaluate with no contextId runs
     /// there.
     is_default: bool = false,
+    /// What the host has told the group's sessions of the realm already
+    /// (`inspectorReserveContext`), before it had a context: it is known by that,
+    /// and none of them is told again.
+    known_as: ?InspectorContextName = null,
 };
+
+/// What names one context of an agent's inspector: its ExecutionContextId, and the
+/// two halves of its uniqueId, which reads `<first>.<second>`.
+pub const InspectorContextName = struct { id: i64, unique: [2]i64 };
 
 /// The host's side of the agent's inspector (`installInspectorClient`).
 pub const InspectorClient = struct {
@@ -2757,6 +2765,15 @@ pub inline fn inspectorCanDispatch(method: []const u8) bool {
 pub inline fn inspectorContextCreated(context: *const InspectorContext) Error!i64 {
     comptime gate(.inspector_protocol, "inspectorContextCreated");
     return impl.inspectorContextCreated(context);
+}
+
+/// The name that a context will have which `agent`'s inspector does not know yet,
+/// for a host that tells its clients of a context before it is made
+/// (`InspectorContext.known_as`). No other context gets it, whether that one is ever
+/// made or not, and it is the context's from then on, whenever it is made.
+pub inline fn inspectorReserveContext(agent: *Agent) Error!InspectorContextName {
+    comptime gate(.inspector_protocol, "inspectorReserveContext");
+    return impl.inspectorReserveContext(agent);
 }
 
 /// Forget a registered realm: Runtime.executionContextDestroyed.

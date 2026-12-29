@@ -1244,6 +1244,8 @@ pub const Server = struct {
         // and whose its requests wait for.
         self.updateWorkerHolds();
         self.tellAllHolds(context.side.remote.?);
+        // And what its person asks for, which has changed perhaps since it was made ready.
+        if (config.global_privacy_control) @import("domains/privacy_control.zig").say(context.side, true);
         return context;
     }
 

@@ -162,7 +162,8 @@ const random_page =
 fn asInACopy() !void {
     const a = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x20320);
-    for (0..8) |_| {
+    // Four pages a run, each another one: with eight a busy machine did not get through in 300 s (GitHub #2202).
+    for (0..4) |_| {
         const seed = prng.random().int(u31) | 1;
         errdefer std.debug.print("a random page of seed {d}\n", .{seed});
         const page = try helpers.Page.open();

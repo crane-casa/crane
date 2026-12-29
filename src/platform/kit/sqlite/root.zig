@@ -716,14 +716,15 @@ pub fn closeCursor(handle: *platform.StoreCursor) void {
     cursor.allocator.destroy(cursor);
 }
 
-/// The bytes of the store's keys and values (Storage 6's usage), read on a
-/// connection of its own: any thread.
-pub fn storeSize(store: *platform.Store) StoreError!u64 {
-    const data = storeData(store);
-    var connection = try data.take();
-    defer data.give(connection);
-    const stmt = try connection.prepare("SELECT coalesce(sum(length(key) + length(value)), 0) FROM kv;");
+/// `length` of a blob is in its row's header: a value's pages are not read.
+pub fn storeSize(handle: *platform.StoreTransaction, range: platform.KeyRange) StoreError!u64 {
+    const transaction = transactionOf(handle);
+    const where = RangeSql.of(range);
+    var sql_buffer: [160]u8 = undefined;
+    const sql = std.fmt.bufPrint(&sql_buffer, "SELECT coalesce(sum(length(key) + length(value)), 0) FROM kv WHERE {s};", .{where.clause}) catch |err| invariant.unexpected(err, @src());
+    const stmt = try transaction.connection.prepare(sql);
     defer _ = c.sqlite3_finalize(stmt);
+    try where.bind(stmt, range);
     return switch (c.sqlite3_step(stmt)) {
         c.ROW => @intCast(@max(0, c.sqlite3_column_int64(stmt, 0))),
         else => |code| storeError(code),

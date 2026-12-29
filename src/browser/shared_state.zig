@@ -82,6 +82,7 @@ pub const Relays = struct {
                 *ipc.Channel => channel,
                 // (A Profile has its stores from its making on: Profile.create.)
                 *platform.BrowserPlatform => profile.scope.existing(@import("html").platform_state.PlatformState).?.browser.?,
+                *@import("runtime").BrowserScope => profile.scope,
                 else => |Other| if (comptime partOf(Relays, made, Other)) |part|
                     @field(self, part)
                 else
