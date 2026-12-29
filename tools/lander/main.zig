@@ -290,6 +290,7 @@ test {
     _ = @import("reaches.zig");
     _ = @import("round.zig");
     _ = single;
+    _ = @import("chance.zig");
 }
 
 test "the command line: what is unknown is refused, and a red and its absence do not go together" {

@@ -542,7 +542,7 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     const chance = (try t.verdict(arena, &.{fails})).green;
     try testing.expectEqual(.chance, chance[0].kind);
     try testing.expectEqualStrings("tests@words repeated@words alone@words", try t.started(arena));
-    try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=random -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
+    try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=0x1 -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
 
     const area = (try t.verdict(arena, &.{ fails, alone_fails })).red;
     try testing.expectEqual(1, area.out[0].member);

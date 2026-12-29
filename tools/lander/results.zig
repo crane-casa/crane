@@ -112,6 +112,19 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
     return out;
 }
 
+/// The tests of a log that the launcher asked again and again after they had failed once
+/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
+pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
+    _ = .{ arena, log };
+    return &.{};
+}
+
+/// The seed with which a test failed, where its launcher says it.
+pub fn seedOf(failure: Failure) ?[]const u8 {
+    _ = failure;
+    return null;
+}
+
 /// Whether a test ended its process or left memory behind. Such a fault is never one of
 /// the machine's, however seldom it comes.
 pub fn isNeverChance(failure: Failure) bool {
@@ -553,6 +566,13 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try testing.expectEqual(90 * 60, c.ended.? - c.began);
     try testing.expectEqual(1, c.at_once.?);
     try testing.expectEqual(null, courseOf("crane-pool: x's home is CLOSED for a timed window\n"));
+    const by_chance = try chances(arena, "+- test tests-dom stderr\nCHANCE a_test.test.one (first run: timeout, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\nx\ny\nCHANCE b_test.test.two (first run: fail, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\ntest_launcher: tests-dom: seed 0xab, batch 10: PASS 3 CHANCE 2; wall 1 s\nBuild Summary: 9/9\n");
+    try testing.expectEqual(2, by_chance.len);
+    try testing.expectEqualStrings("test tests-dom stderr", by_chance[1].step);
+    try expectNames(&.{"a_test.test.one"}, by_chance[0].names);
+    try testing.expectEqual(3, by_chance[0].lines.len);
+    try testing.expectEqualStrings("0xab", seedOf(by_chance[0]).?);
+    try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
 }

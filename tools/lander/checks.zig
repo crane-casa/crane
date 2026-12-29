@@ -1,6 +1,7 @@
 //! The table of checks (checks.zon): what runs, where, and whether it stands in front of a landing or behind it.
 
 const std = @import("std");
+const change_times = @import("change_times");
 const cost_rows = @import("ab_dirs").cost_rows;
 const jobs = @import("jobs.zig");
 const settings = @import("settings.zig");
@@ -91,6 +92,15 @@ fn filled(arena: Allocator, program: ?[]const u8, otherwise: []const u8, program
     return words[0];
 }
 
+const table_path = "tools/lander/checks.zon";
+
+/// The table that `commit` has: its commands name what the build of that commit knows, and
+/// this program may be older or newer. Null, and why, when it cannot be read.
+pub fn at(arena: Allocator, git: change_times.Git, commit: []const u8, why: *[]const u8) !?[]const Check {
+    _ = .{ arena, git, commit, why };
+    return table;
+}
+
 const testing = std.testing;
 
 test "the table is read from a file as it is built in" {
@@ -100,6 +110,30 @@ test "the table is read from a file as it is built in" {
     const read = try settings.readZon([]const Check, arena_state.allocator(), testing.io, "tools/lander/checks.zon", &why);
     try testing.expectEqualStrings("", why);
     try testing.expectEqualDeep(table, read.?);
+}
+
+test "the table is the one that a commit has, where it has one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const r: change_times.Repository = try .init(arena, &tmp.sub_path);
+    var why: []const u8 = "";
+    try testing.expectEqualDeep(table, (try at(arena, r.git, "HEAD", &why)).?);
+    try tmp.dir.createDirPath(testing.io, "tools/lander");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = table_path, .data = ".{ .{ .name = \"one\", .command = \"x\", .minutes = 3 } }" });
+    try r.do(&.{ "add", "--", table_path });
+    _ = try r.commit("a table", 1_700_000_200);
+    const own = (try at(arena, r.git, "HEAD", &why)).?;
+    try testing.expectEqual(1, own.len);
+    try testing.expectEqualStrings("one", own[0].name);
+    // One that this program does not understand is not guessed at.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = table_path, .data = ".{ .{ .name = \"one\", .colour = \"red\", .minutes = 3 } }" });
+    try r.do(&.{ "add", "--", table_path });
+    _ = try r.commit("a later table", 1_700_000_300);
+    try testing.expectEqual(null, try at(arena, r.git, "HEAD", &why));
+    try testing.expect(std.mem.find(u8, why, "colour") != null);
 }
 
 test "the table: every check has a name of its own, a command or a program, and a limit" {

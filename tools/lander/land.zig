@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const change_times = @import("change_times");
+const chance = @import("chance.zig");
 const checks_ = @import("checks.zig");
 const jobs_ = @import("jobs.zig");
 const join = @import("join.zig");
@@ -73,6 +74,8 @@ pub const Entry = struct {
         went_back,
         /// Nothing begins for now.
         held,
+        /// A test failed by chance (chance.zig).
+        chance,
         /// What a landing costs by itself (single.zig).
         alone,
         /// It lost something that the measurement which it shared did not show.
@@ -575,6 +578,7 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .goes_back => "main goes back",
         .went_back => "main went back",
         .held => "nothing begins",
+        .chance => "by chance",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
     }});
@@ -859,10 +863,13 @@ test "a change on a tree that main does not have waits for it, or for the change
     var d: Desk = undefined;
     try d.init(arena, &tmp.sub_path, true);
     try d.world.change("tree", "main", "src/t.zig", "1", 6);
-    try d.handIn("on-it", "lane/tree", "src/a.zig", "1", 7);
+    // It joined that with main by itself: main never gets that commit, but what is in it.
+    try d.world.repository.do(&.{ "switch", "-q", "-c", "lane/joined", "main" });
+    try d.world.repository.do(&.{ "merge", "-q", "--no-ff", "-m", "Merge lane/tree", "lane/tree" });
+    try d.handIn("on-it", "lane/joined", "src/a.zig", "1", 7);
     const path = try std.fmt.allocPrint(arena, "{s}/on-it.json", .{d.settings.ready});
     var paper = try std.json.parseFromSliceLeaky(prove.Paper, arena, try Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .unlimited), .{});
-    paper.base = try d.at("lane/tree");
+    paper.base = try d.at("lane/joined");
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = try std.json.Stringify.valueAlloc(arena, paper, .{}) });
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
@@ -898,6 +905,29 @@ test "a round that ends says where the time of its checks went" {
         if (e.what == .round_green) break e.text;
     } else unreachable;
     try testing.expectEqualStrings("1 changes, 120 minutes; tests: 116 (waited 2, 90 on linux-2 at -j1, it was ended; waited 2, 22 on linux-1 at -j10)", said);
+}
+
+test "a landing goes on over a test that failed by chance, and waits when the same one failed so three days ago" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    d.fake.ends = &.{.{ .name = "tests", .log = "crane-remote: tree {commit} clean\ntest\n+- test tests-fetch stderr\nCHANCE wait_test.test.a slot waits (first run: fail, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\nexpected 1, found 2\ntest_launcher: tests-fetch: seed 0xab, batch 10: PASS 3 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0 CHANCE 1; wall 1 s\nfailed command: x\n\nBuild Summary: 9/9 steps succeeded\ncrane-remote: exit 0 at 3:51 PM ET 2026-12-28\n" }};
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try d.work();
+    try testing.expectEqualStrings("began\nchance\nround_green\nlanded one\n", try d.told());
+    d.lander.now += 3 * std.time.s_per_day;
+    try d.handIn("two", "main", "src/b.zig", "2", 8);
+    try d.work();
+    // Looked at again, it is not said again.
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\nbegan\nchance\nstuck\n"));
+    try testing.expect(try chance.explain(&d.lander, arena, "wait_test.test.a slot waits", "it reads the clock"));
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "stuck\nround_green\nlanded two\n"));
 }
 
 test "a round begins when the integrator lets it, and why it does not is said once" {
