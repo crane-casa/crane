@@ -169,9 +169,13 @@ typedef enum {
                                                  networkidle0); once per document */
 } crane_event_kind;
 
-/* Why a Browser crashed (CRANE_EVENT_CRASHED). */
+/* Why a Browser crashed (CRANE_EVENT_CRASHED). A later version may know more
+ * reasons: a switch over them has a default. */
 typedef enum {
-    CRANE_CRASH_OUT_OF_MEMORY = 0   /* a page's script reached its memory limit */
+    CRANE_CRASH_OUT_OF_MEMORY = 0,  /* a page's script reached its memory limit */
+    CRANE_CRASH_ASKED = 1           /* the host sent a page to chrome://crash or
+                                       chrome://kill, or a DevTools client did, or
+                                       that sent Page.crash */
 } crane_crash_reason;
 
 typedef enum { CRANE_INITIATOR_BROWSER_UI = 0, CRANE_INITIATOR_DOCUMENT = 1 } crane_navigation_initiator;

@@ -78,6 +78,15 @@ const browser = await chromium.launch({ executablePath: "/Users/<you>/.local/bin
 const browser = await puppeteer.launch({ executablePath: "/Users/<you>/.local/bin/crane" });
 ```
 
+### A page that crashes on purpose
+
+To see what your own code does when a page has crashed, make one crash: send it to `chrome://crash`, as in Chrome, or send CDP's `Page.crash`. `chrome://kill` ends it as if the system had. The client hears `Inspector.targetCrashed` and `Target.targetCrashed` (Playwright's `page.on('crash')`, Puppeteer's `page.on('error')`), and a navigation brings the tab back. Without `--process-per-tab` tabs of one browser context may share a thread, and those that share the page's go with it. A page's own script gets to neither address.
+
+```js
+page.on("crash", () => console.log("it has crashed"));
+await page.goto("chrome://crash").catch(() => {}); // the navigation itself is aborted
+```
+
 ### What closes at once, and what a client waits for
 
 A client that closes a tab (`Target.closeTarget`, `page.close()`), disposes of a browser context or ends the browser is not held up by the page: a script that loops, a breakpoint, a dialog, a request to a server that says nothing and a worker that waits all end at once, and an endless chain of promise jobs after a second. A client that takes a tab elsewhere (`Page.navigate`, `Page.reload`, a step in its history, which it may ask for before) is not held up by a dialog or by a script that loops either: the dialog is answered no at once, and the script is stopped after a second.

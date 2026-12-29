@@ -121,6 +121,10 @@ pub const AgentHost = struct {
     /// thread by the memory hook, or by the host on any thread before it
     /// asks the engine's kill.
     killed: std.atomic.Value(bool) = .init(false),
+    /// Somebody has asked for the agent's pages to crash (GitHub #1308): how, in its Browser's words
+    /// (Browser.CrashReason), and one more than that. 0: nobody has. Set before `killed` is, by any
+    /// thread, once.
+    crash_asked: std.atomic.Value(u8) = .init(0),
     /// The process is a page's alone, whose window agent this is, and ends with
     /// it, with this for its status: at the memory limit at once, for a script
     /// that is killed there need not hear of it (GitHub #1612). Set before

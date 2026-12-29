@@ -880,6 +880,7 @@ pub const WptBrowser = struct {
         const reason = self.browser.crashed() orelse return;
         switch (reason) {
             .out_of_memory => log.warn("the page crashed: out of memory (its script reached the JavaScript memory limit)", .{}),
+            .by_command, .at_crash_address, .at_kill_address => log.warn("the page crashed: it was asked to ({t})", .{reason}),
         }
         return error.RendererCrashed;
     }
