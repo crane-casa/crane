@@ -48,9 +48,11 @@ pub const window_identifier = "window-fcc6-11e5-b4f8-330a88ab9d7f";
 
 /// Execute Async Script's steps 8.1-8.11 as a function of the body's
 /// function and its arguments, called with the window as `this`: its
-/// promise settles as the command's does.
+/// promise settles as the command's does. `awaits`: the function is an async
+/// one because its body awaits something. That it has come to its end without
+/// a value is no result then: the callback has it, now or later.
 const async_helper_source =
-    \\(function (fn, args) {
+    \\(function (fn, args, awaits) {
     \\  var resolve, reject;
     \\  var promise = new Promise(function (a, b) { resolve = a; reject = b; });
     \\  args.push(resolve);
@@ -60,7 +62,7 @@ const async_helper_source =
     \\  var then;
     \\  try { then = result.then; } catch (e) { reject(e); return promise; }
     \\  if (typeof then !== "function") return promise;
-    \\  Promise.resolve(result).then(resolve, reject);
+    \\  Promise.resolve(result).then(awaits ? function (v) { if (v !== undefined) resolve(v); } : resolve, reject);
     \\  return promise;
     \\})
 ;
@@ -197,13 +199,14 @@ pub fn execute(remote: *RemoteEnd, request: remote_end.Request, completion: Comp
     }
 
     // "Execute a function body", steps 4-8: the body as a function of the
-    // window's realm. A body that does not parse completes normally with
-    // null (step 4).
-    const source = std.mem.concat(allocator, u8, &.{ "(function() {\n", body, "\n})" }) catch return fail(completion, .unknown_error, "out of memory");
-    defer allocator.free(source);
-    const function = engine.evaluateClassicScript(realm, .{ .utf8 = source }, "", null, quiet) catch {
-        return completion.done(completion.context, .{ .success = "null" });
-    };
+    // window's realm. Step 4 has null for a body that does not parse, and no
+    // browser does (docs/deviations.md): javascript error, with the engine's
+    // words. A body that awaits is an async function's, as in Chrome and
+    // Safari (Firefox refuses it, and the specification has none).
+    var words: Words = .{};
+    const awaited: ?engine.Owned = if (std.mem.indexOf(u8, body, "await") == null) null else functionOf(realm, allocator, "(async function() {\n", body, &words) catch return fail(completion, .unknown_error, "out of memory");
+    // (`await` may be a name of the page's, or stand in a text.)
+    const function = awaited orelse (functionOf(realm, allocator, "(function() {\n", body, &words) catch return fail(completion, .unknown_error, "out of memory")) orelse return fail(completion, .javascript_error, words.text());
     var callback: engine.CallbackFunction = .{ .function = function, .context = null };
     defer callback.release();
 
@@ -226,7 +229,7 @@ pub fn execute(remote: *RemoteEnd, request: remote_end.Request, completion: Comp
         // 8.1-8.11, with the window as `this`.
         // The helper is a Function (callback Function = any (any...
         // arguments)): its generated invoker, the arguments as its any...
-        const called = callbacks.call.Function.invoke(realm, &helper_callback, .global_this, .{ .arguments = &.{ function.borrow(), list.borrow() } }, .rethrow, allocator) catch {
+        const called = callbacks.call.Function.invoke(realm, &helper_callback, .global_this, .{ .arguments = &.{ function.borrow(), list.borrow(), .fromBoolean(awaited != null) } }, .rethrow, allocator) catch {
             allocator.destroy(pending);
             return fail(completion, .javascript_error, "the script could not be run");
         };
@@ -293,6 +296,37 @@ pub fn execute(remote: *RemoteEnd, request: remote_end.Request, completion: Comp
     }
 }
 
+/// `head`, `body` and the end of a function's text, as a function of `realm`. Null: it does not parse, for `words`.
+fn functionOf(realm: runtime.Context, allocator: std.mem.Allocator, head: []const u8, body: []const u8, words: *Words) std.mem.Allocator.Error!?engine.Owned {
+    const source = try std.mem.concat(allocator, u8, &.{ head, body, "\n})" });
+    defer allocator.free(source);
+    return engine.evaluateClassicScript(realm, .{ .utf8 = source }, "", null, .{ .report = Words.report, .host = words }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
+}
+
+/// What the engine says of a body that does not parse. The first of them counts.
+const Words = struct {
+    buffer: [256]u8 = undefined,
+    len: usize = 0,
+
+    fn report(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
+        const self: *Words = @ptrCast(@alignCast(host.?));
+        if (self.len != 0) return;
+        const uncaught = "Uncaught ";
+        const said = if (std.mem.startsWith(u8, info.message, uncaught)) info.message[uncaught.len..] else info.message;
+        self.len = @min(said.len, self.buffer.len);
+        // (No half of a letter.)
+        while (self.len < said.len and self.len != 0 and said[self.len] & 0xC0 == 0x80) self.len -= 1;
+        @memcpy(self.buffer[0..self.len], said[0..self.len]);
+    }
+
+    fn text(self: *const Words) []const u8 {
+        return if (self.len != 0) self.buffer[0..self.len] else "the script does not parse";
+    }
+};
+
 /// What a throw or rejection answers: javascript error, described.
 fn answerThrow(completion: Completion, allocator: std.mem.Allocator, realm: runtime.Context, thrown: JSValue) void {
     const message = describe(allocator, realm, thrown);
@@ -312,7 +346,7 @@ const quiet: engine.Reporter = .{ .report = struct {
     fn report(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 }.report };
 
-fn cloneFailure(err: Clone.Error) Failure {
+pub fn cloneFailure(err: Clone.Error) Failure {
     return switch (err) {
         error.StaleElementReference => .{ .code = .stale_element_reference, .message = "the result holds an element that is stale" },
         error.DetachedShadowRoot => .{ .code = .detached_shadow_root, .message = "the result holds a detached shadow root" },
@@ -390,9 +424,10 @@ pub const Clone = struct {
                 return;
             }
         }
-        // "has an own property named toJSON that is a Function": the value
-        // it returns.
-        if (engine.hasOwnProperty(realm, v, "toJSON") catch return error.JavascriptError) {
+        // "has an own property named toJSON that is a Function": the value it
+        // returns. An inherited one too, as in Firefox: a Date is its text, and a
+        // rectangle its eight numbers (docs/deviations.md).
+        {
             const to_json = engine.getProperty(realm, v, "toJSON") catch return error.JavascriptError;
             if (engine.isCallable(realm, to_json.borrow())) {
                 var callback: engine.CallbackFunction = .{ .function = to_json, .context = null };
@@ -481,22 +516,38 @@ pub const Clone = struct {
             try w.writeByte(']');
             return;
         }
-        // Otherwise a new Object, with each enumerable own property.
-        const keys = engine.enumerableOwnPropertyKeys(realm, v, allocator) catch return error.JavascriptError;
+        // Otherwise a new Object, with each enumerable own property, and each inherited one: the members of a browser's own object are
+        // its prototype's, and a client that asks for `screen` wants them (docs/deviations.md). But a node's are not walked: each leads to
+        // the whole document.
+        const is_node = if (engine.convertToPlatformObject(realm, v)) |instance| instance.implements(interfaces.Node.State) else false;
+        const keys = (if (is_node) engine.enumerableOwnPropertyKeys(realm, v, allocator) else engine.forInPropertyKeys(realm, v, allocator)) catch return error.JavascriptError;
         defer {
             for (keys) |key| allocator.free(key);
             allocator.free(keys);
         }
-        try w.writeByte('{');
+        const is_list = try self.isArguments(v, keys);
+        try w.writeByte(if (is_list) '[' else '{');
         for (keys, 0..) |key, i| {
             if (i > 0) try w.writeByte(',');
-            try std.json.Stringify.encodeJsonString(key, .{}, w);
-            try w.writeByte(':');
+            if (!is_list) {
+                try std.json.Stringify.encodeJsonString(key, .{}, w);
+                try w.writeByte(':');
+            }
             const property = engine.getProperty(realm, v, key) catch return error.JavascriptError;
             defer property.release();
             try self.value(property.borrow());
         }
-        try w.writeByte('}');
+        try w.writeByte(if (is_list) ']' else '}');
+    }
+
+    /// Whether `v` is a function's `arguments`, a collection too (13.2): an object with a `length` and a `callee` of its own that no
+    /// loop over its properties (`keys`) sees, and its values under their numbers. (Those that the function has deleted leave no gap.)
+    fn isArguments(self: *Clone, v: JSValue, keys: []const []const u8) Error!bool {
+        for ([_][]const u8{ "callee", "length" }) |name| {
+            if (!(engine.hasOwnProperty(self.realm, v, name) catch return error.JavascriptError)) return false;
+            for (keys) |key| if (std.mem.eql(u8, key, name)) return false;
+        }
+        return true;
     }
 
     /// A collection (13.2): an Array, or an instance of DOMTokenList,
@@ -504,6 +555,8 @@ pub const Clone = struct {
     /// controls collections derive from it) or NodeList.
     fn isCollection(self: *Clone, v: JSValue) bool {
         if (engine.isArrayExoticObject(self.realm, v)) return true;
+        // An object that is false: document.all alone is that ([[IsHTMLDDA]]), and as it can be called, it has no instance here.
+        if (!engine.toBoolean(self.realm, v)) return true;
         // An element's class list has no instance.
         const instance = engine.convertToPlatformObject(self.realm, v) orelse
             return std.mem.eql(u8, engine.keptInterface(self.realm, v) orelse return false, interfaces.DOMTokenList.Meta.name);

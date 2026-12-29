@@ -70,14 +70,17 @@ const StubHost = struct {
     pub fn abortTabScript(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
+    pub fn abortDocumentScript(self: *StubHost, tab: TabId, document: u64) void {
+        _ = .{ self, tab, document };
+    }
     pub fn abortAnyScript(self: *StubHost) void {
         _ = self;
     }
     pub fn forgetTabAbort(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
-    pub fn abortTabEnd(self: *StubHost, tab: TabId) void {
-        _ = .{ self, tab };
+    pub fn abortTabEnd(self: *StubHost, tab: TabId, page_has_ms: i64) void {
+        _ = .{ self, tab, page_has_ms };
     }
     pub fn renewTabAbort(self: *StubHost, tab: TabId) bool {
         _ = .{ self, tab };
@@ -98,6 +101,7 @@ const StubHost = struct {
     }
     // No host, no watch: nothing waits on these.
     pub const navigate_hang_ms: i64 = 0;
+    pub const follow_ms: i64 = 0;
     pub const abort_renew_ms: i64 = 0;
     pub const abort_renew_for_ms: i64 = 0;
     pub const abort_takes_ms: i64 = 0;
@@ -139,6 +143,8 @@ pub fn postSessionMessageUrgent(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn
 /// stopping it, and how its undecided abort is renewed: BrowserHost's
 /// (GH #130, #220).
 pub const navigate_hang_ms: i64 = BrowserHost.navigate_hang_ms;
+/// How long after one look at a tab that is on its way the next one is (BrowserHost.follow_ms).
+pub const follow_ms: i64 = BrowserHost.follow_ms;
 pub const abort_renew_ms: i64 = BrowserHost.abort_renew_ms;
 pub const abort_renew_for_ms: i64 = BrowserHost.abort_renew_for_ms;
 pub const abort_takes_ms: i64 = BrowserHost.abort_takes_ms;
@@ -178,15 +184,17 @@ pub fn reserveTabId() TabId {
 }
 
 /// Any thread: stop the script `tab` runs now, if it runs one - never
-/// another tab's (BrowserHost.abortTabScript; GH #130).
-pub fn abortTabScript(host: *BrowserHost, tab: TabId) void {
-    host.abortTabScript(tab);
+/// another tab's (BrowserHost.abortTabScript; GH #130). `document`: only while the tab is on
+/// its way from that one (`shownBy`); null: whichever it shows.
+pub fn abortTabScript(host: *BrowserHost, tab: TabId, document: ?u64) void {
+    if (document) |number| host.abortDocumentScript(tab, number) else host.abortTabScript(tab);
 }
 
-/// Any thread: stop the handler that `tab`'s page runs as it ends
-/// (BrowserHost.abortTabEnd).
-pub fn abortTabEnd(host: *BrowserHost, tab: TabId) void {
-    host.abortTabEnd(tab);
+/// Any thread, for one who closes `tab`: stop what keeps its page from its
+/// end, and the page itself once it has had `page_has_ms` for what it does
+/// about it (BrowserHost.abortTabEnd).
+pub fn abortTabEnd(host: *BrowserHost, tab: TabId, page_has_ms: i64) void {
+    host.abortTabEnd(tab, page_has_ms);
 }
 
 /// Any thread: an abort asked for `tab` until now stops nothing any more
@@ -266,6 +274,17 @@ pub fn endOpenWaits(b: *Browser, tab: TabId) bool {
 pub fn standsAtBreakpoint(b: *const Browser, tab: TabId) bool {
     if (comptime @hasField(Browser, "debugged_tab")) return b.debugged_tab == tab;
     return false;
+}
+
+/// What a tab shows: a number that no other document of its Browser has (0: none), and whether the
+/// tab is on its way to another page - a navigation has begun, or a traversal or a reload is queued, and has not ended.
+pub const Shown = struct { document: u64 = 0, leaves: bool = false };
+
+/// Browser thread. What `tab` shows now.
+pub fn shownBy(b: *Browser, tab: TabId) Shown {
+    if (comptime !@hasDecl(Browser, "traversableState")) return .{};
+    const state = b.traversableState(tab) orelse return .{};
+    return .{ .document = state.document_generation, .leaves = state.navigating };
 }
 
 /// Browser thread. Make `tab` the active one (Target.activateTarget).

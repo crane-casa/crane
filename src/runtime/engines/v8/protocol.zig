@@ -1031,6 +1031,10 @@ pub fn enumerableOwnPropertyKeys(realm: Context, object: JSValue, allocator: All
     return webidl_conversions.enumerableOwnPropertyKeys(realm, object, allocator) catch |err| protocolError(err);
 }
 
+pub fn forInPropertyKeys(realm: Context, object: JSValue, allocator: Allocator) Error![][]u8 {
+    return webidl_conversions.forInPropertyKeys(realm, object, allocator) catch |err| protocolError(err);
+}
+
 pub fn getCopyOfBufferSourceBytes(realm: Context, value: JSValue, allocator: Allocator) Error!?[]u8 {
     return webidl_conversions.getCopyOfBufferSourceBytes(realm, value, allocator) catch |err| protocolError(err);
 }

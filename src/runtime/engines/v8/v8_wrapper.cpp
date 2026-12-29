@@ -28941,6 +28941,34 @@ Global<Value>* v8_Object_OwnPropertyKeysCatching(Global<Context>* context, Globa
     return trackHandle(new Global<Value>(isolate, keys.ToLocalChecked().As<Value>()));
 }
 
+/// EnumerateObjectProperties(O) (ECMA-262 14.7.5.9): the names that a for-in loop over
+/// `object` visits, its own and its prototypes', as Strings. Returns a new Global of an
+/// Array, or of the value that script threw (a Proxy's trap), which the caller owns;
+/// `*threw` says which. Null: neither, and `*threw` where V8 cannot go on.
+Global<Value>* v8_Object_ForInKeysCatching(Global<Context>* context, Global<Value>* object, bool* threw) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    *threw = true;
+    if (!context || !object || object->IsEmpty()) return nullptr;
+    Local<Value> value = object->Get(isolate);
+    if (!value->IsObject()) return nullptr;
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+
+    TryCatch try_catch(isolate);
+    MaybeLocal<Array> keys = value.As<Object>()->GetPropertyNames(
+        ctx, KeyCollectionMode::kIncludePrototypes,
+        static_cast<PropertyFilter>(PropertyFilter::ONLY_ENUMERABLE | PropertyFilter::SKIP_SYMBOLS),
+        IndexFilter::kIncludeIndices, KeyConversionMode::kConvertToString);
+    if (try_catch.HasCaught()) {
+        if (!try_catch.CanContinue()) return nullptr;
+        return trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    }
+    if (keys.IsEmpty()) return nullptr;
+    *threw = false;
+    return trackHandle(new Global<Value>(isolate, keys.ToLocalChecked().As<Value>()));
+}
+
 /// The names that EnumerableOwnProperties(O, key) (ECMA-262 7.3.24) lists, as Strings in
 /// order, asked at once: of an object whose [[OwnPropertyKeys]] and [[GetOwnProperty]]
 /// nobody can hear, no Proxy and no platform object with members of its own by name or by

@@ -80,9 +80,10 @@ fn counts() !void {
         try hears(&harness, .mouse, "mouse", row[0], row[1]);
         try letGo(&harness);
     }
-    // One command after the other: the mouse is the same one, until its actions are released.
+    // One command after the other are two clicks, as in Chrome 160 and, where the pointer moves first, in Firefox 162 (GitHub #2168): a client
+    // clicks as fast as it hears of the last one, and means no double click by it.
     try hears(&harness, .mouse, "mouse", place ++ click, "click 1; 1 1; ");
-    try hears(&harness, .mouse, "mouse", click, "click 2, dblclick 2; 2 2; one");
+    try hears(&harness, .mouse, "mouse", click, "click 1; 1 1; ");
     try letGo(&harness);
     try hears(&harness, .mouse, "mouse", place ++ click, "click 1; 1 1; ");
     // Another mouse of the client's is another one.

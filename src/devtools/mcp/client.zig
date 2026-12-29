@@ -12,8 +12,8 @@ const Allocator = std.mem.Allocator;
 const LocalLink = @import("../server.zig").LocalLink;
 const SessionLink = @import("../outbound.zig").SessionLink;
 const held_commands = @import("../held_commands.zig");
-const platform = @import("platform");
 const invariant = @import("invariant");
+const platform = @import("platform");
 const json_reader = @import("../json_reader.zig");
 
 /// A command's answer: the whole message, parsed. `deinit` frees it.
@@ -174,7 +174,7 @@ pub const Client = struct {
     /// snapshot's cost over the tree).
     pub fn callText(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!TextResponse {
         const never = false;
-        return self.asked(TextResponse, method, params_json, session_id, timeout_ms, &never) catch |err| switch (err) {
+        return self.callTextOrAbort(method, params_json, session_id, timeout_ms, &never) catch |err| switch (err) {
             error.Aborted => invariant.fail(@src(), "a call that nobody ends was ended"),
             else => |other| other,
         };
@@ -187,6 +187,11 @@ pub const Client = struct {
     /// interactive action). Any reply that arrives later is ignored by `take`.
     pub fn callOrAbort(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Response {
         return self.asked(Response, method, params_json, session_id, timeout_ms, abort);
+    }
+
+    /// `callOrAbort` whose answer is kept as its text (`callText`).
+    pub fn callTextOrAbort(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!TextResponse {
+        return self.asked(TextResponse, method, params_json, session_id, timeout_ms, abort);
     }
 
     fn asked(self: *Client, comptime Kept: type, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Kept {
@@ -322,7 +327,7 @@ pub const Client = struct {
         if (self.is_over.load(.acquire)) return error.Closed;
         const id = self.next_id;
         self.next_id += 1;
-        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        var out: std.Io.Writer.Allocating = try .initCapacity(self.allocator, 128 + method.len + params_json.len + session_id.len);
         defer out.deinit();
         const w = &out.writer;
         w.print("{{\"id\":{d},\"method\":", .{id}) catch return error.OutOfMemory;
@@ -334,7 +339,9 @@ pub const Client = struct {
             std.json.Stringify.encodeJsonString(session_id, .{}, w) catch return error.OutOfMemory;
         }
         w.writeAll("}") catch return error.OutOfMemory;
-        self.link.send(out.written()) catch |err| return switch (err) {
+        // Crane's own domain is the page's, whatever it is asked.
+        const is_pages = session_id.len != 0 and std.mem.startsWith(u8, method, "Crane.");
+        (if (is_pages) self.link.sendToPage(session_id, id, out.written()) else self.link.send(out.written())) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.Closed,
         };
@@ -365,7 +372,7 @@ pub const Client = struct {
     /// all that is there by then: for a caller whose condition only a message can change.
     /// Whether any came.
     pub fn pumpNext(self: *Client, wait_ns: u64) Error!bool {
-        const text = self.link.receive(wait_ns) orelse return false;
+        const text = try self.receive(wait_ns) orelse return false;
         try self.dispatchStray(text);
         _ = try self.pumpQueued();
         return true;

@@ -2012,7 +2012,8 @@ pub inline fn resumeScripts(agent: *Agent) void {
 /// How often a callback or a microtask checkpoint of `agent` did not run to
 /// its end because of its host: an abort ended it (`abortRunningScript`,
 /// `abortInterruptedScript`, `killAgent`, its memory limit), or it was not
-/// begun, the agent being killed or the scripts of its tab switched off. What
+/// begun, the agent being killed, the scripts of its tab switched off, or a
+/// page that goes having had its time for that. What
 /// script itself ends early, by a throw, does not count. On the agent's own
 /// thread.
 ///
@@ -3975,6 +3976,18 @@ pub inline fn hasOwnProperty(realm: Context, object: JSValue, property: []const 
 /// names this way: a custom property (`--x`) is found only by enumerating.
 pub inline fn enumerableOwnPropertyKeys(realm: Context, object: JSValue, allocator: std.mem.Allocator) Error![][]u8 {
     return impl.enumerableOwnPropertyKeys(realm, object, allocator);
+}
+
+/// ECMAScript EnumerateObjectProperties(O) (14.7.5.9), what `for (key in O)`
+/// visits: the enumerable String-keyed names of O and of its prototypes, O's
+/// own first, each once, and one that a property nearer to O hides not at all.
+/// No property is Got. What script throws (a Proxy's trap) is left pending:
+/// ExceptionPending. TypeError when `object` is not an Object. OWNED by
+/// `allocator`: the slice and each name.
+/// WebDriver's clone of an object reads the members of a browser's objects so,
+/// which are their prototypes' (GitHub #2168).
+pub inline fn forInPropertyKeys(realm: Context, object: JSValue, allocator: std.mem.Allocator) Error![][]u8 {
+    return impl.forInPropertyKeys(realm, object, allocator);
 }
 
 /// Type(V).

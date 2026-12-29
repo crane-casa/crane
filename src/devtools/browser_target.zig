@@ -1017,7 +1017,7 @@ pub fn closePage(server: *Server, target: *targets.Target) void {
     server.watchAbort(target.context, target.tab);
     browser_side.TabClosesTask.post(side, target.tab);
     CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-    server.watchClosing(target.context, target.tab, false);
+    server.watchClosing(target.context, target.tab);
 }
 
 /// Page.stopLoading: what the tab is on its way to, and what its page loads, ends

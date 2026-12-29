@@ -164,6 +164,10 @@ pub const BrowserConfig = struct {
     /// seconds where an administrator says so (its policy FetchKeepaliveDurationSecondsOnShutdown): it closes when somebody closes it, long
     /// after the page was read, and a run of crane's ends as soon as the page is printed, and a client's context as soon as its test is over.
     send_wait_ms: u32 = 1000,
+    /// How long a page that its embedder closes (`BrowserHost.closeTab`) has for what it does as it is asked whether it may go, and again for what it
+    /// does as it ends. Then the tab goes without the rest of that. Half a second in Chrome too (render_frame_host_impl.cc kUnloadTimeout), a
+    /// twentieth in WebKit (WebPageProxy.cpp tryCloseTimeoutDelay).
+    close_wait_ms: u32 = 500,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging
@@ -846,7 +850,10 @@ pub const Browser = struct {
         // its host at shutdown (BrowserHost.endPages, GH #161): the loop runs
         // and waits for nothing more, nor does a pause.
         event_loop.agent_killed = &agent_host.killed;
-        if (scope.of(runtime.BrowserPause)) |pause| pause.agent_killed = &agent_host.killed else |_| {}
+        if (scope.of(runtime.BrowserPause)) |pause| {
+            pause.agent_killed = &agent_host.killed;
+            pause.scope = scope;
+        } else |_| {}
         // The Browser's heap: its quarantine runs while the loop runs a
         // task, and its empty spans go back when the loop is idle
         // (allocator-hardening batch A).
@@ -1837,8 +1844,6 @@ pub const Browser = struct {
         const bc = self.openTraversable(id) orelse return null;
         const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
         const integration = integrationOf(bc);
-        const navigating = if (integration) |i| i.ongoing_navigation != .none else false;
-        const queued = if (bc.traversal_queue) |queue| !queue.isIdle() else false;
         const loaded = if (document) |d| ((interfaces.Document.get_readyState(d) catch ._loading_) == ._complete_) else false;
         var navigating_to: ?[]const u8 = null;
         if (integration) |i| switch (i.ongoing_navigation) {
@@ -1852,9 +1857,15 @@ pub const Browser = struct {
             .document = if (document) |d| @ptrCast(d) else null,
             .document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0,
             .initial_about_blank = if (document) |d| @import("dom").document_lifecycle.isInitialAboutBlank(d) else false,
-            .navigating = navigating or queued,
+            .navigating = isOnItsWay(bc),
             .loaded = loaded,
         };
+    }
+
+    /// `TraversableState.navigating` of the traversable `bc`. Reads only (`pageOfRealm`).
+    fn isOnItsWay(bc: *html_mod.BrowsingContext) bool {
+        if (integrationOf(bc)) |integration| if (integration.ongoing_navigation != .none) return true;
+        return if (bc.traversal_queue) |queue| !queue.isIdle() else false;
     }
 
     /// Traversable `id`'s active document's URL ("about:blank" while it has
@@ -2680,11 +2691,18 @@ pub const Browser = struct {
     /// Browser (a worklet's, a realm with no global). Reads only: callable
     /// inside an engine interrupt (BrowserHost.ScriptAbort).
     pub fn tabOfRealm(realm: runtime.Context) ?TabId {
+        return if (pageOfRealm(realm)) |page| page.tab else null;
+    }
+
+    /// `tabOfRealm`, and the document that the tab is on its way from (`TraversableState.document_generation`,
+    /// `.navigating`): null while it stays where it is.
+    pub fn pageOfRealm(realm: runtime.Context) ?struct { tab: TabId, leaves: ?u64 } {
         const record = realm.getRealm() orelse return null;
         const global = record.global_object orelse return null;
         const window: *runtime.Instance = @ptrCast(@alignCast(global));
-        const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
-        return bc.getTop().id;
+        const top = (@import("dom").browser_state.browsingContextOf(window) orelse return null).getTop();
+        const document: ?*const runtime.Instance = if (top.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
+        return .{ .tab = top.id, .leaves = if (document) |d| if (isOnItsWay(top)) runtime.SlabAllocator.generationOf(d) else null else null };
     }
 
     /// `listener` hears the Browser's events from now on (host_events), on
