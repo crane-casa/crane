@@ -709,11 +709,28 @@ pub fn isInUseTree(element: *Instance) bool {
     return useHostOfRoot(node.getRoot()) != null;
 }
 
-/// Whether a `use` that shows `target` would show itself (SVG 2, 5.5, "invalid circular references"). TODO(lane anew).
+/// SVG 2, 5.5: "If the referenced element is a (shadow-including) ancestor of the use element, then this is an invalid circular reference"; and 5.5.1: the
+/// "element instance whose shadow tree would create the circular reference is in error". So a use, or an instance of one, may not show what it is in
+/// already: an ancestor of it, up through the use elements that show it, that is `target` or an instance of `target`. Two groups that name each other are
+/// then shown once each (Chrome 160 the same; Firefox 162 goes round once more).
+///
+/// An instance is told by its ID, which it has from its element: `target` was found by its own, and the same document has to be where both come from.
 fn hasCycle(use: *Instance, target: *Instance) !bool {
-    _ = use;
-    _ = target;
-    @panic("TODO: written anew");
+    const id = idOf(target);
+    const document = try interfaces.Node.get_ownerDocument(target);
+    var at: ?*Instance = use;
+    while (at) |element| : (at = parentOrHost(element)) {
+        if (element == target) return true;
+        if (id.len == 0 or !std.mem.eql(u8, idOf(element), id)) continue;
+        const root = (instance_bridge.getNodeBase(element) orelse continue).getRoot();
+        const source = switch (ruleSourceOf(root) orelse continue) {
+            .document => |external| external,
+            .tree => try interfaces.Node.get_ownerDocument(element),
+            .none => continue,
+        };
+        if (source == document) return true;
+    }
+    return false;
 }
 
 fn idOf(element: *Instance) []const u8 {
