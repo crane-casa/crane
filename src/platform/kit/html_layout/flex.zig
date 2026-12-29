@@ -263,7 +263,7 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
         .width = box.width,
         .height = box.height,
         // (A fieldset's have its legend above them: so high is it of itself, and at the least.)
-        .contents = if (style_mod.holdsHeight(box.style)) @max(0, box.style.contain_intrinsic_height) else record.contents.height + ctx.tree.legendRoom(index),
+        .contents = if (style_mod.holdsHeight(box.style)) block.Midway.contained(ctx.tree, index, @max(0, box.style.contain_intrinsic_height)) else record.contents.height + ctx.tree.legendRoom(index),
         .baseline = ctx.tree.baselineOf(index),
         .tracks = ctx.tree.subgridNumber(index),
     });

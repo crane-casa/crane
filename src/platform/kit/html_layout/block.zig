@@ -1928,11 +1928,12 @@ pub const Midway = struct {
 
     /// CSS Contain 2 3.2: size containment lays the contents out but sizes the box
     /// as if it had none - its auto height is contain-intrinsic-height (CSS Sizing
-    /// 4 5.1), else 0, and that of a list box is of its rows.
+    /// 4 5.1), else 0; that of a list box is of its rows, and that of a grid of those that it has.
     pub fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
         const box = tree.get(index);
         if (!box_tree.StyleStore.Shared.around(box.style).rare.holds_height or box.replaced != .no) return contents;
         const said = box.style.contain_intrinsic_height;
+        if (said < 0) if (grid.sizeOfNone(tree, index, @intFromBool(!crossesLines(box.style)))) |own| return own.max;
         return if (said < 0 and box.html_role == .list_box) (if (crossesLines(box.style)) list_box.besideLines(box) else list_box.heightOfNone(tree, index)) else @max(0, said);
     }
 };
@@ -3404,8 +3405,10 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     if (!style_mod.holdsWidth(style)) return false;
     const width = if (style.contain_intrinsic_width < 0) (if (box.html_role == .list_box and crossesLines(style)) list_box.heightOfNone(ctx.tree, index) else list_box.beside(box)) else style.contain_intrinsic_width;
     out.* = .{ .min = width, .max = width };
-    // (The columns of an empty one are as many and as wide all the same.)
-    if (style.contain_intrinsic_width < 0 and columns.asksFor(style)) columns.widen(ctx.tree, index, out);
+    if (style.contain_intrinsic_width >= 0) return true;
+    // (The columns of an empty one are as many and as wide all the same, and those of a grid. One whose lines go down is as wide as its rows are high.)
+    if (columns.asksFor(style)) columns.widen(ctx.tree, index, out);
+    if (grid.sizeOfNone(ctx.tree, index, @intFromBool(crossesLines(style)))) |own| out.* = if (crossesLines(style)) .{ .min = own.max, .max = own.max } else own;
     return true;
 }
 

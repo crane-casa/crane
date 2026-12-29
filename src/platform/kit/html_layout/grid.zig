@@ -242,6 +242,26 @@ pub const Side = struct {
         for (self.tracks) |*track| self.sum += track.base;
     }
 
+    /// What the container says of track `i`; null for one that is `auto`.
+    fn specOf(side: *const Side, i: usize) ?*const LayoutTrack {
+        const template = side.template;
+        const tracks = template.explicit();
+        const implicit = template.implicit();
+        if (i < side.before) {
+            // "The last implicit grid track before the explicit grid receives the last specified
+            // size, and so on backwards."
+            if (implicit.len == 0) return null;
+            return &implicit[implicit.len - 1 - (side.before - 1 - i) % implicit.len];
+        }
+        const own = i - side.before;
+        if (own >= side.sized) return if (implicit.len == 0) null else &implicit[(own - side.sized) % implicit.len];
+        const first = template.repeat_first;
+        if (template.repeat_count == 0 or own < first) return &tracks[own];
+        const repeated = side.times * template.repeat_count;
+        if (own < first + repeated) return &tracks[first + (own - first) % template.repeat_count];
+        return &tracks[own - repeated + template.repeat_count];
+    }
+
     /// How many gaps are between `tracks`, one less than those that are not collapsed.
     fn gaps(self: *const Side, tracks: []const Track) f64 {
         var count: usize = 0;
@@ -473,6 +493,51 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
         .layout => _ = try block.layoutBlockLevel(ctx, grid.current.box, grid.offer, .shrink),
         .nothing => return grid.widths,
     };
+}
+
+/// How large grid container `index` is on side `s` with nothing in it, at the least and at the most: as the tracks of its explicit grid are, with the gaps between them. A box that size
+/// containment sizes "as if it was empty" has these all the same (CSS Contain 2 3.2; GitHub #1488). What is a part of a size is of none here, as in one that goes by its contents. Null for a box
+/// that is no grid container.
+pub noinline fn sizeOfNone(tree: *const Tree, index: Index, s: usize) ?block.Intrinsic {
+    // (Of one whose lines go down the box in it has the grid.)
+    const inside = tree.get(tree.insideOf(index));
+    if (!inside.isGridContainer()) return null;
+    const style = inside.style;
+    const definition = style.grid orelse return .{ .min = 0, .max = 0 };
+    const is_across = s == 0;
+    // (Lanes have tracks on one axis.)
+    if (definition.lanes != .none and (definition.lanes == .columns) != is_across) return .{ .min = 0, .max = 0 };
+    const template = if (is_across) &definition.columns else &definition.rows;
+    if (template.subgrid) return .{ .min = 0, .max = 0 };
+    var side: Side = .{ .axis = if (is_across) .columns else .rows, .far = false, .template = template, .gap = style_mod.gapOf(style, if (is_across) style.column_gap else style.row_gap, null) };
+    if (template.repeat_count != 0) if (Grid.knownTracks(style, &side)) |known| {
+        const box = tree.get(index);
+        side.times = Grid.timesOf(box, &side, if (block.crossesLines(box.style)) s ^ 1 else s, !is_across, .{ null, null }, known[0], known[1]);
+    };
+    side.sized = @min(template.track_count + (side.times - 1) * template.repeat_count, most_lines);
+    // `auto-fit`: nothing is in them.
+    const collapsed: [2]usize = if (template.fits) .{ template.repeat_first, template.repeat_first + side.times * template.repeat_count } else .{ 0, 0 };
+    var count: usize = 0;
+    var out: block.Intrinsic = .{ .min = 0, .max = 0 };
+    // 12.7.1: an `fr` is as large as the track needs that needs the most.
+    var fr: f64 = 0;
+    for (0..2) |round| for (0..@max(side.sized, if (is_across) definition.area_columns else definition.area_rows)) |i| {
+        if (i >= collapsed[0] and i < collapsed[1]) continue;
+        const track = Grid.trackIn(style, &side, side.specOf(i) orelse &Grid.automatic_track);
+        if (round == 0) {
+            if (track.max == .flexible) fr = @max(fr, track.base / @max(1, track.flex));
+            continue;
+        }
+        count += 1;
+        out.min += track.base;
+        out.max += switch (track.max) {
+            .flexible => @max(track.base, fr * track.flex),
+            .fixed => track.limit,
+            else => track.base,
+        };
+    };
+    const gaps = side.gap * @as(f64, @floatFromInt(count -| 1));
+    return .{ .min = out.min + gaps, .max = out.max + gaps };
 }
 
 /// Whether `box` is a grid container that has as many tracks on side `s` as there is room for
@@ -1368,38 +1433,47 @@ pub const Grid = struct {
 
     /// 7.2.3.2: how often the tracks of `repeat(auto-fill)` or `repeat(auto-fit)` repeat.
     fn repetitions(self: *Grid, side: *const Side, s: usize) u32 {
-        const template = side.template;
-        var others: f64 = 0;
-        var each: f64 = 0;
-        for (template.explicit(), 0..) |*track, i| {
-            const size_of = definiteOf(self.style, track, side.size) orelse {
-                // Of lanes it is counted once the items have said how large they are.
-                if (self.lanes) |*lanes| lanes.counts = true;
-                return 1;
-            };
-            if (i >= template.repeat_first and i < template.repeat_first + template.repeat_count) each += @max(1, size_of) + side.gap else others += size_of + side.gap;
-        }
+        const others, const each = knownTracks(self.style, side) orelse {
+            // Of lanes it is counted once the items have said how large they are.
+            if (self.lanes) |*lanes| lanes.counts = true;
+            return 1;
+        };
         return self.timesIn(side, s, others, each);
+    }
+
+    /// How large the explicit tracks of `side` are that do not repeat, and those that do, with a gap for each; null where one of them does not say.
+    fn knownTracks(style: *const LayoutStyle, side: *const Side) ?[2]f64 {
+        const template = side.template;
+        var out: [2]f64 = .{ 0, 0 };
+        for (template.explicit(), 0..) |*track, i| {
+            const size_of = definiteOf(style, track, side.size) orelse return null;
+            if (i >= template.repeat_first and i < template.repeat_first + template.repeat_count) out[1] += @max(1, size_of) + side.gap else out[0] += size_of + side.gap;
+        }
+        return out;
     }
 
     /// The same where `each` is how large the repeated tracks are, and `others` the others, with a gap for each of them.
     pub fn timesIn(self: *const Grid, side: *const Side, s: usize, others: f64, each: f64) u32 {
-        const box = self.ctx.tree.get(self.index);
-        const style = self.style;
+        return timesOf(self.ctx.tree.get(self.index), side, s, self.sides[0].size != null, self.around, others, each);
+    }
+
+    /// The same of the grid container `box`, whose width is known or not, in a room of `around`.
+    fn timesOf(box: *const Box, side: *const Side, s: usize, has_width: bool, around: [2]?f64, others: f64, each: f64) u32 {
+        const style = box.style;
         // (Asked how wide its contents are, its paddings in percent are none: CSS Sizing 3 5.2.1.)
-        const pad = if (self.sides[0].size == null) style_mod.paddings(style, 0) else box.padding;
+        const pad = if (has_width) box.padding else style_mod.paddings(style, 0);
         const extra = style_mod.sizingExtra(style, pad, box.border(), s == 0);
         // "If the grid container has a definite preferred size or maximum size ... the largest
         // possible positive integer that does not cause the grid to overflow the content box";
         // else for a definite minimum size "the smallest possible positive integer that
         // fulfills that minimum requirement".
-        var least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
-        var largest = style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra);
+        var least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, around[s], extra);
+        var largest = style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, around[s], extra);
         // (A least or a largest height is one of the width too, by the ratio of the two: CSS Sizing 4 4.4.)
         if (s == 0 and style.aspect_ratio > 0) {
             const extra_v = style_mod.sizingExtra(style, pad, box.border(), false);
-            if (style_mod.contentSize(style, style.min_height, self.around[1], extra_v)) |height| least = @max(least orelse 0, block.ratioWidth(style, height, extra, extra_v));
-            if (style_mod.contentSize(style, style.max_height, self.around[1], extra_v)) |height| largest = @min(largest orelse inf, block.ratioWidth(style, height, extra, extra_v));
+            if (style_mod.contentSize(style, style.min_height, around[1], extra_v)) |height| least = @max(least orelse 0, block.ratioWidth(style, height, extra, extra_v));
+            if (style_mod.contentSize(style, style.max_height, around[1], extra_v)) |height| largest = @min(largest orelse inf, block.ratioWidth(style, height, extra, extra_v));
         }
         // ("Definite size ... uses intrinsic-size for the available space": what `contain: size` holds the box to is its size here, CSS Sizing 4 5.1.)
         if (side.size == null and style.size_containment == .size) {
@@ -1622,29 +1696,17 @@ pub const Grid = struct {
 
     /// What the container says of track `i`; null for one that is `auto`.
     pub fn specOf(_: *const Grid, side: *const Side, i: usize) ?*const LayoutTrack {
-        const template = side.template;
-        const tracks = template.explicit();
-        const implicit = template.implicit();
-        if (i < side.before) {
-            // "The last implicit grid track before the explicit grid receives the last specified
-            // size, and so on backwards."
-            if (implicit.len == 0) return null;
-            return &implicit[implicit.len - 1 - (side.before - 1 - i) % implicit.len];
-        }
-        const own = i - side.before;
-        if (own >= side.sized) return if (implicit.len == 0) null else &implicit[(own - side.sized) % implicit.len];
-        const first = template.repeat_first;
-        if (template.repeat_count == 0 or own < first) return &tracks[own];
-        const repeated = side.times * template.repeat_count;
-        if (own < first + repeated) return &tracks[first + (own - first) % template.repeat_count];
-        return &tracks[own - repeated + template.repeat_count];
+        return side.specOf(i);
     }
 
     /// 12.4: a track at the beginning, its percentages of the size of the side where that is
     /// known ("if the size of the grid container depends on the size of its tracks, then the
     /// percentage must be treated as auto").
     pub fn trackOf(self: *const Grid, side: *const Side, spec: *const LayoutTrack) Track {
-        const style = self.style;
+        return trackIn(self.style, side, spec);
+    }
+
+    fn trackIn(style: *const LayoutStyle, side: *const Side, spec: *const LayoutTrack) Track {
         var track: Track = .{ .min = .automatic, .max = .automatic };
         switch (spec.min.kind) {
             .length => if (style_mod.resolve(style, spec.min, side.size)) |length| {
