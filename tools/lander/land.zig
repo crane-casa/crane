@@ -420,7 +420,6 @@ pub const Lander = struct {
         const here: Git = .{ .io = self.io, .dir = s.main_checkout };
         const branch = try here.run(arena, &.{ "branch", "--show-current" });
         if (branch == null or !std.mem.eql(u8, branch.?, s.main)) return error.MainIsNotCheckedOut;
-        if ((try here.run(arena, &.{ "diff", "--quiet", "--ignore-submodules=all", "HEAD" })) == null) return error.MainCheckoutHasChanges;
         const remote = (try here.run(arena, &.{ "ls-remote", s.remote, try std.fmt.allocPrint(arena, "refs/heads/{s}", .{s.main}) })) orelse return error.RemoteNotReached;
         const there = remote[0..@min(40, remote.len)];
         if (!std.mem.eql(u8, there, from) and !std.mem.eql(u8, there, head)) return error.RemoteHasMoved;
@@ -430,6 +429,7 @@ pub const Lander = struct {
         if (after) |commit| if (before == null or !std.mem.eql(u8, before.?, commit)) if (self.tests) |tests| {
             if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) return error.WebTestsNotPushed;
         };
+        // Somebody may work there. git goes on over that, but for a file that the landing changes too.
         if ((try here.run(arena, &.{ "merge", "-q", "--ff-only", head })) == null) return error.MainNotMoved;
         if ((try here.run(arena, &.{ "push", "-q", s.remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ head, s.main }) })) == null) return error.MainNotPushed;
         if (after) |commit| if (self.tests) |tests| if (before == null or !std.mem.eql(u8, before.?, commit)) {
