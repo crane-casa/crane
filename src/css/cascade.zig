@@ -3720,10 +3720,9 @@ const Builder = struct {
         // establish an independent formatting context. Contain 2 §§3.3,
         // 3.5 and §4: layout/paint containment, including content-visibility.
         const content_visibility = s.keyword(.content_visibility);
-        const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden or
-            @import("container_values.zig").sizeType(s.get(.container_type)) != null;
         s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
-            (parent_box != .grid or out_of_flow or independent);
+            (parent_box != .grid or out_of_flow or containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden or
+                @import("container_values.zig").sizeType(s.get(.container_type)) != null);
 
         // Contain 2 §4 `auto` and Sizing 4 §5.2 by the resolution of csswg-drafts #8407: an element that skips its contents while nobody sees them remembers how large
         // it was, so its intrinsic size gains an `auto`, whatever its box is and also where it is `none` (Chrome 160, Firefox 162 and Safari 27.3).
@@ -3749,7 +3748,7 @@ const Builder = struct {
         // an element that supports base appearance and has it, inherited,
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
-        s.flags.zoomed = (if (self.ctx.parent) |p| p.flags.zoomed else false) or zooms(s.get(.zoom));
+        s.flags.zoomed = (if (self.ctx.parent) |p| p.flags.zoomed else false) or (s.held.isSet(comptime computed_mod.groups.location[@backingInt(Longhand.zoom)].group) and zooms(s.get(.zoom)));
         s.flags.has_own_look = if (self.ctx.highlight) self.declares(highlight_colors) or (if (self.ctx.highlight_parent) |p| p.flags.has_own_look else false) else s.keyword(.appearance) != .none and self.declares(appearance_disabling);
 
         // A drop-down box with native appearance has the line of its font,
