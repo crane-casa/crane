@@ -5417,12 +5417,13 @@ pub fn asksForContainers(document: *runtime.Instance) bool {
 /// The open layout of `document` says that the content box of `element`, whose number
 /// it is, is `size` now, or that it has none (null): the styles in it that asked for
 /// it are stale where they may be others, and the layout reads those that waited.
-pub fn layoutSaid(document: *runtime.Instance, element: *runtime.Instance, id: u64, size: ?container_sizes.Size) Error!void {
+/// `zoom`: how many px of the page one of `size` is.
+pub fn layoutSaid(document: *runtime.Instance, element: *runtime.Instance, id: u64, size: ?container_sizes.Size, zoom: f64) Error!void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     const containers = rare.containers orelse return;
     const is_first = size != null and !containers.records.contains(id);
-    const moved = try containers.told(engine.allocator, id, size);
+    const moved = try containers.told(engine.allocator, id, size, zoom);
     if (containers.unkept and (moved or is_first)) {
         containers.unkept = false;
         containers.outdated = true;
@@ -5441,7 +5442,24 @@ pub fn containerWent(document: *runtime.Instance, id: u64) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     const containers = rare.containers orelse return;
-    _ = containers.told(engine.allocator, id, null) catch false;
+    _ = containers.told(engine.allocator, id, null, 1) catch false;
+}
+
+/// A `zoom` moved in `document` (`container_sizes.Containers.zoom_moved`).
+pub fn containersZoomed(document: *runtime.Instance) void {
+    const engine = hooks.engineOf(document) orelse return;
+    const rare = engine.rare orelse return;
+    if (rare.containers) |containers| containers.zoom_moved = true;
+}
+
+/// The size containers of `document`, once after its `zoom` moved; null else.
+pub fn takeZoomedContainers(document: *runtime.Instance) ?*std.AutoArrayHashMapUnmanaged(u64, container_sizes.Record) {
+    const engine = hooks.engineOf(document) orelse return null;
+    const rare = engine.rare orelse return null;
+    const containers = rare.containers orelse return null;
+    if (!containers.zoom_moved) return null;
+    containers.zoom_moved = false;
+    return &containers.records;
 }
 
 /// What the open layout of `document`, which has nothing else to read, has left
@@ -6035,7 +6053,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 false;
             // The same box to the layout, and seen somewhere else (GitHub #513).
             const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(state.cached.?.style, resolved.style);
-            const is_zoomed_anew = laid_out and (if (state.cached) |*old| old.style.flags.zoomed or resolved.style.flags.zoomed else false) and !state.cached.?.style.get(.zoom).eql(resolved.style.get(.zoom));
+            const is_zoomed = laid_out and if (state.cached) |*old| zoomDiffers(old.style, resolved.style) else false;
             // (One that is not displayed, and was not, has no box. One that never
             // had a style never had a box, and below an element that is shown now,
             // and was not, it gets its own with that one's.)
@@ -6063,7 +6081,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .font_figures = res.measured,
             };
             if (res.answers != null) if (state.cached) |*old| if (reader) |r| if (r.lineage.items.len != 0 and !reads.@"volatile" and !is_focused_now and !parent_volatile)
-                keepOutcome(&res, prepared, r, &r.lineage.items[r.lineage.items.len - 1], entry.node, e, state, path, old, &resolved, event != null, layout_same, is_moved);
+                keepOutcome(&res, prepared, r, &r.lineage.items[r.lineage.items.len - 1], entry.node, e, state, path, old, &resolved, event != null, layout_same, is_moved, is_zoomed);
             state.setCached(.{
                 .style = resolved.style,
                 .base = resolved.base,
@@ -6098,18 +6116,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                     state.walk.resolved = true;
                 },
             };
-            if (layout_same) state.layout.own = layout_was.own;
-            if (is_moved) @import("../layout_source.zig").changed(e, .transform);
-            if (is_zoomed_anew) if (entry.node.documentBase()) |document_base| @import("../layout_source.zig").zoomMoved(document_base, entry.node);
-            if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
-            if (laid_out and !told_alone) {
-                // A read by itself: no update comes to it again. (A layout's own
-                // is of the element that it asks about.)
-                if (!layout_same and !res.in_layout) @import("../layout_source.zig").changed(e, .style);
-                if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
-                // (One that had no style before has no box either: the layout asks for its style when it makes one.)
-                if (res.counts) |counts| if (serial_before != 0 and (!layout_same or reaches_layout)) try counts.wentBy(e, reaches_layout);
-            }
+            // (A read by itself: no update comes to it again.)
+            tellLayout(e, entry.node, state, layout_was.own, .{ .same = layout_same, .is_moved = is_moved, .is_zoomed = is_zoomed, .reaches = reaches_layout, .generated = res.generated }, if (alone) .update else if (!laid_out or told_alone) .nobody else if (res.in_layout) .layout else .script);
+            // (One that had no style before has no box either: the layout asks for its style when it makes one.)
+            if (laid_out and !told_alone) if (res.counts) |counts| if (serial_before != 0 and (!layout_same or reaches_layout)) try counts.wentBy(e, reaches_layout);
             if (builtin.mode == .debug) if (known) |*it| {
                 checkKnown(engine, &it.outcome, &state.cached.?, "an element that was read");
                 Known.noteKnown(engine);
@@ -6682,13 +6692,11 @@ const Known = struct {
             .parent_base_serial = above.parent_base_serial,
             .generated = outcome.generated,
         });
-        if (outcome.layout_same) state.layout.own = layout_was.own;
-        if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
-        if (!laid_out) return;
-        const layout_source = @import("../layout_source.zig");
-        if (by == .update) return layout_source.restyled(element, node, !outcome.layout_same, reaches_layout, outcome.generated);
-        if (!outcome.layout_same and by == .script) layout_source.changed(element, .style);
-        if (reaches_layout) layout_source.inheritedChanged(element, node, outcome.generated);
+        tellLayout(element, node, state, layout_was.own, .{ .same = outcome.layout_same, .is_moved = outcome.is_moved, .is_zoomed = outcome.is_zoomed, .reaches = reaches_layout, .generated = outcome.generated }, if (!laid_out) .nobody else switch (by) {
+            .update => .update,
+            .layout => .layout,
+            .script => .script,
+        });
     }
 
     /// The same by a read that is no update's.
@@ -6852,6 +6860,42 @@ fn isPlainAbove(above: *const LineageState) bool {
         above.path != match_sharing.unknown and above.root != null and above.root.?.node_type == NodeBase.DOCUMENT_NODE;
 }
 
+/// Whether the `zoom` of an element is another one. The lengths of all that is in it are too then, whose styles are as they were.
+fn zoomDiffers(old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    return (old.flags.zoomed or new.flags.zoomed) and !old.get(.zoom).eql(new.get(.zoom));
+}
+
+/// How the style of an element differs from its last one, to the layout.
+const ForLayout = struct {
+    /// Every value that its box is made from is the one that it was.
+    same: bool,
+    /// The same box is seen somewhere else.
+    is_moved: bool,
+    is_zoomed: bool,
+    /// What inherits from it may have another style.
+    reaches: bool,
+    generated: element_style.Generated,
+};
+
+/// The layout is told of the new style of `element`: all that it hears of one, whether the style was made from its rules or what came of them was known. `own`: the mark
+/// that the element's box had to be read again, before it. `by`: whoever made the style, where that says who else comes to what is in the element; `.nobody`: a style that
+/// no layout is told of, as nothing is laid out, or the element has no box and had none.
+fn tellLayout(element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, own: bool, now: ForLayout, by: enum { update, layout, script, nobody }) void {
+    const layout_source = @import("../layout_source.zig");
+    if (now.same) state.layout.own = own;
+    if (now.is_moved) layout_source.changed(element, .transform);
+    if (now.is_zoomed) if (node.documentBase()) |document_base| layout_source.zoomMoved(document_base, node);
+    switch (by) {
+        .nobody => {},
+        .update => layout_source.restyled(element, node, !now.same, now.reaches, now.generated),
+        // (A layout's own is of the element that it asks about.)
+        .layout, .script => {
+            if (!now.same and by == .script) layout_source.changed(element, .style);
+            if (now.reaches) layout_source.inheritedChanged(element, node, now.generated);
+        },
+    }
+}
+
 /// Whether the style that is made for `cached` keeps its serial where what is below reads the same in it (`readStyleIn`'s `keep_eligible`).
 fn keepsSerial(cached: *const element_style.Cached, key: *const Key, parent_serial: u32) bool {
     return cached.invalidated and cached.keep_serial and !cached.@"volatile" and cached.inputsHold(key.*, false) and cached.parent_serial == parent_serial;
@@ -6899,7 +6943,7 @@ fn outcomeInputs(prepared: *const Prepared, root: RootMetrics) matched_propertie
 
 /// An update made the style of the element that it is at, the full way: what came of it is written down for the next one that is as this one was.
 /// `above`: its flat parent's entry; `cached`: its style before, which it has yet.
-noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reader: *TreeStyleReader, above: *const LineageState, node: *NodeBase, element: *runtime.Instance, state: *const ElementStyle, path: match_sharing.Path, cached: *const element_style.Cached, resolved: *const Resolved, had_event: bool, layout_same: bool, is_moved: bool) void {
+noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reader: *TreeStyleReader, above: *const LineageState, node: *NodeBase, element: *runtime.Instance, state: *const ElementStyle, path: match_sharing.Path, cached: *const element_style.Cached, resolved: *const Resolved, had_event: bool, layout_same: bool, is_moved: bool, is_zoomed: bool) void {
     Known.noteAsked(res.engine);
     const said = res.answers orelse return;
     if (said.unfit or !res.from_cache or res.own_blocks or res.starting or res.smil_entry != null or res.smil_computed) return;
@@ -6916,6 +6960,7 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
         .parent_non_inherited = res.parent_non_inherited,
         .layout_same = layout_same,
         .is_moved = is_moved,
+        .is_zoomed = is_zoomed,
         .same_below = same_below and same_customs,
         .customs_moved = same_below and !same_customs,
     });
