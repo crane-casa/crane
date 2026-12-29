@@ -2326,10 +2326,13 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // (navigate_steps.resolveHistoryHandlingWithResource).
     const active_url = documentUrlOf(active, allocator) catch return;
     defer allocator.free(active_url);
+    // (A page that could not be loaded is asked for again in its own entry,
+    // whose address is the one that failed; a fragment is no place in it.)
+    const entry_url = html_core.window.unreachableUrl(browsing_context) orelse active_url;
     const history_handling = navigate_steps.resolveHistoryHandlingWithResource(options.history_behavior, url, .{
-        .url = active_url,
+        .url = entry_url,
         .is_initial_about_blank = if (active) |doc| document_lifecycle.isInitialAboutBlank(doc) else false,
-    }, initiatorSameOrigin(source, active_url), options.post_resource != null);
+    }, initiatorSameOrigin(source, entry_url), options.post_resource != null);
 
     // Step 14's condition. (A traversal's navigation repopulates a document, and
     // is never a fragment navigation.) A navigation with a response the embedder
@@ -5880,6 +5883,7 @@ fn activeDocumentCoopResult(allocator: std.mem.Allocator, browsing_context: *htm
             if (openerDocumentUrl(browsing_context, origin, allocator)) |url| break :blk url;
         }
         if (reporter) |r| break :blk try allocator.dupe(u8, r.url);
+        if (html_core.window.unreachableUrl(browsing_context)) |url| break :blk try allocator.dupe(u8, url);
         break :blk try documentUrlOf(active, allocator);
     };
     const active_coop: fetch_mod.internal.OpenerPolicy = if (active_container) |c| c.openerPolicy().* else .{};
@@ -8006,7 +8010,8 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     // Steps 9-12: the new document's URL is the active entry's URL - a
     // javascript: URL is never a document's URL.
     const active = activeDocumentOf(integration);
-    const url = documentUrlOf(active, integration.allocator) catch return endLoadDelayOfScript(integration);
+    const failed = if (integration.browsing_context) |bc| html_core.window.unreachableUrl(bc) else null;
+    const url = (if (failed) |its| integration.allocator.dupe(u8, its) else documentUrlOf(active, integration.allocator)) catch return endLoadDelayOfScript(integration);
     defer integration.allocator.free(url);
     // Step 11: the new document state's about base URL is oldDocState's -
     // which only an about:blank or about:srcdoc document has, and the new
@@ -10600,6 +10605,7 @@ const KeptRecord = struct {
     /// The last commit's URL and content type.
     loaded_url: ?[]u8 = null,
     loaded_content_type: ?[]u8 = null,
+    shows_error_page: bool = false,
     /// The page's frames and its parked iframe navigables (KeptDocument's),
     /// handed over by `storeKeptPage`: KeptPage.frames borrows `frames`.
     frames: std.ArrayListUnmanaged(dom_module.bfcache.KeptFrame) = .empty,
@@ -10630,6 +10636,7 @@ const KeptRecord = struct {
         }
         self.loaded_url = if (integration.loaded_url) |u| try allocator.dupe(u8, u) else null;
         self.loaded_content_type = if (integration.loaded_content_type) |t| try allocator.dupe(u8, t) else null;
+        self.shows_error_page = integration.shows_error_page;
         return self;
     }
 
@@ -10647,6 +10654,7 @@ const KeptRecord = struct {
         if (integration.loaded_content_type) |old| integration.allocator.free(old);
         integration.loaded_content_type = self.loaded_content_type;
         self.loaded_content_type = null;
+        integration.shows_error_page = self.shows_error_page;
     }
 
     fn destroy(self: *KeptRecord) void {
