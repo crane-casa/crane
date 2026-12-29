@@ -544,7 +544,6 @@ test "what stands in a function that the program does not have has the number of
         .{ .name = "main.visit__func_4000.Walk.each", .adds = 2 },
         .{ .name = "main.visit__func_7100", .adds = 3, .calls = 2 },
         .{ .name = "main.visit__func_7200", .adds = 4, .calls = 3 },
-        .{ .name = "main.says", .says = "visit__func_900.Walk" },
     };
     const before = try walksOf(arena, &functions);
     try testing.expect(!std.mem.eql(u8, before[0], before[1]));
@@ -554,10 +553,10 @@ test "what stands in a function that the program does not have has the number of
     for (&turned) |*f| if (f.calls) |other| {
         f.calls = functions.len - 1 - other;
     };
-    turned[3] = .{ .name = "main.visit__func_61.Walk.each", .adds = 2 };
-    turned[4] = .{ .name = "main.visit__func_77.Walk.each", .adds = 1 };
-    turned[0].says = "visit__func_77.Walk";
-    turned[0].name = "main.says";
+    turned[2] = .{ .name = "main.visit__func_61.Walk.each", .adds = 2 };
+    turned[3] = .{ .name = "main.visit__func_77.Walk.each", .adds = 1 };
+    turned[4].name = "main.visit__func_61";
+    turned[5].name = "main.visit__func_77";
     const after = try walksOf(arena, &turned);
     for (before, after) |a, b| try testing.expectEqualStrings(a, b);
     // One alone has the number of its place, and a text that names it has the same.
