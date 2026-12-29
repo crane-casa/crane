@@ -217,7 +217,7 @@ const Setup = struct {
                 }
             };
             var read: Read = .{ .side = side };
-            try self.fx.host.call(&read, Read.run);
+            try (try self.fx.browserHost()).call(&read, Read.run);
             return read.count;
         } else return 0;
     }
@@ -243,7 +243,7 @@ const Blocker = struct {
 
     /// Post it, and wait until it holds the thread.
     fn hold(self: *Blocker, setup: *Setup) !void {
-        if (!setup.fx.host.post(self, run, drop)) return error.BrowserGone;
+        if (!(try setup.fx.browserHost()).post(self, run, drop)) return error.BrowserGone;
         const deadline: give_up.Deadline = .default();
         while (!self.entered.load(.acquire)) {
             deadline.check("the blocking task to start") catch return error.BlockerNeverRan;

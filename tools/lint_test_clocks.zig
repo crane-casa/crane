@@ -151,6 +151,10 @@ const host_reads = [_][]const u8{
     "clock_gettime",   "mach_absolute_time", "getrusage",
 };
 
+/// What `getrusage` counts beside times: asked for by name in the same
+/// expression, `getrusage(who).maxrss`, it is no clock.
+const counts_of_usage = [_][]const u8{ "maxrss", "minflt", "majflt" };
+
 /// `<receiver>.<name>(` pairs that read the host clock.
 const qualified_reads = [_][2][]const u8{
     .{ "platform", "monotonicNow" },
@@ -264,7 +268,7 @@ pub fn scan(gpa: std.mem.Allocator, source: [:0]const u8, scope: Scope) !std.Arr
             }
             break :blk false;
         };
-        if (!counted) continue;
+        if (!counted or asksForACount(&tree, t)) continue;
         if (markedAbove(source, tree.tokens.items(.start)[t])) continue;
         const location = tree.tokenLocation(0, t);
         try found.append(gpa, .{ .line = @intCast(location.line + 1), .column = @intCast(location.column + 1), .kind = .host_clock });
@@ -273,6 +277,23 @@ pub fn scan(gpa: std.mem.Allocator, source: [:0]const u8, scope: Scope) !std.Arr
     try scanCountedWaits(gpa, &tree, scope, test_blocks.items, &found);
     std.mem.sort(Found, found.items, {}, foundLessThan);
     return found;
+}
+
+/// Whether the call at the token `name` is one of `getrusage` for one of
+/// `counts_of_usage`.
+fn asksForACount(tree: *const Ast, name: u32) bool {
+    if (!std.mem.eql(u8, tree.tokenSlice(name), "getrusage")) return false;
+    var depth: usize = 0;
+    var t = name + 1;
+    while (t + 2 < tree.tokens.len) : (t += 1) switch (tree.tokenTag(t)) {
+        .l_paren => depth += 1,
+        .r_paren => {
+            depth -= 1;
+            if (depth == 0) return tree.tokenTag(t + 1) == .period and isOneOf(tree.tokenSlice(t + 2), &counts_of_usage);
+        },
+        else => if (depth == 0) return false,
+    };
+    return false;
 }
 
 fn foundLessThan(_: void, a: Found, b: Found) bool {
@@ -812,6 +833,21 @@ test "every spelling of a host clock read counts: std.Io timestamps, timers, lib
         .{ .line = 8, .column = 15, .kind = .host_clock },
         .{ .line = 9, .column = 33, .kind = .host_clock },
         .{ .line = 10, .column = 19, .kind = .host_clock },
+    });
+}
+
+test "what getrusage says of memory is no clock, and what it says of time is" {
+    try expectScan(
+        \\fn f() void {
+        \\    _ = std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss;
+        \\    _ = std.posix.getrusage(who(self)).minflt;
+        \\    _ = std.posix.getrusage(0).utime;
+        \\    const read = std.posix.getrusage;
+        \\}
+        \\
+    , .whole, &.{
+        .{ .line = 4, .column = 19, .kind = .host_clock },
+        .{ .line = 5, .column = 28, .kind = .host_clock },
     });
 }
 

@@ -97,6 +97,18 @@ fn expect(h: *Harness, tool: []const u8, arguments: []const u8, text: []const u8
     try testing.expect(std.mem.indexOf(u8, said.text, text) != null);
 }
 
+/// `tool` says `text` before long.
+fn comesTo(h: *Harness, tool: []const u8, arguments: []const u8, text: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const said = try h.tool(tool, arguments);
+        if (std.mem.indexOf(u8, said.text, text) != null) return;
+        errdefer std.debug.print("{s} {s}\n{s}\n", .{ tool, arguments, said.text });
+        try waiting.check(text);
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+}
+
 test "two clients that close a page each leave the last one open" {
     var h: Harness = .{};
     try h.start();
@@ -327,6 +339,9 @@ test "back says that its time is over where the page does not say in it where it
     errdefer std.debug.print("{s}\n", .{said.text});
     try testing.expect(std.mem.startsWith(u8, said.text, "Unable to navigate back in the selected page: Navigation timeout of 300 ms exceeded."));
     site.letGo();
+    // Where each page has a process, the browser knows by itself where a page has been, and has asked for the step within the time, as Chrome has: the page
+    // takes it once its script has ended.
+    if (h.way == .processes) return comesTo(&h, "list_pages", "{}", "\n1: a (");
     try expect(&h, "navigate_page", "{\"pageId\":1,\"type\":\"back\"}", "Successfully navigated back");
 }
 

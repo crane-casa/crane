@@ -127,6 +127,7 @@ const Fixture = struct {
 };
 
 test "a lock is held by one page at a time, in whichever process, and a query sees them all" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -154,6 +155,7 @@ test "a lock is held by one page at a time, in whichever process, and a query se
 }
 
 test "a request that is aborted is heard of no more, and holds nothing where its grant was on its way" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -171,6 +173,7 @@ test "a request that is aborted is heard of no more, and holds nothing where its
 }
 
 test "a page's process that ends has let go of its locks, and of its requests" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var browser: Registry = .init(allocator);
     defer browser.deinit();
     var two: PageProcess = undefined;
@@ -192,6 +195,7 @@ test "a page's process that ends has let go of its locks, and of its requests" {
 }
 
 test "a lock whose page is kept in the back/forward cache breaks for another process's request, with ifAvailable too" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();

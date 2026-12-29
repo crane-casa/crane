@@ -1494,6 +1494,7 @@ pub const Runner = struct {
                     .names = l.names,
                     .started_after = launched_abs,
                     .counters = if (p.counted.instructions != null) p.counted.source() else null,
+                    .shares = self.config.collected,
                 };
                 self.live.selector_count += 1;
             }

@@ -88,7 +88,7 @@ test "a client that connects once the tabs are there is told who opened them as 
         }
     }
     fx.stopServer();
-    fx.server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = fx.host });
+    fx.server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = (try fx.browserHost()) });
     var path_buffer: [96]u8 = undefined;
     fx.client = try cdp.Client.openWebSocket(allocator, fx.server.?.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{fx.server.?.browser_id.slice()}), null);
     const listed = try fx.call("Target.getTargets", "{}", "");

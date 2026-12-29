@@ -431,7 +431,7 @@ pub const IDBServer = struct {
     backing_mutex: std.Io.Mutex = .init,
     /// In a page's process: the browser's server. BORROWED
     /// (`DatabaseChannel.serve`, before any realm).
-    away: ?*away_mod.DatabaseChannel = null,
+    away: ?@import("ipc").Only(*away_mod.DatabaseChannel) = null,
 
     const Key = struct { storage_key: StorageKey, name: []const u8 };
     const KeyContext = struct {

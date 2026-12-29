@@ -239,6 +239,49 @@ pub const URLPattern = struct {
         };
     }
 
+    /// The names of the components, in the order `expressions` has them.
+    pub const component_names = [_][]const u8{ "protocol", "username", "password", "hostname", "port", "pathname", "search", "hash" };
+
+    /// Each component's regular expression, BORROWED: with `ignore_case` it is all
+    /// that matching reads of a pattern.
+    pub fn expressions(self: *const Self) [component_names.len][]const u8 {
+        var all: [component_names.len][]const u8 = undefined;
+        inline for (component_names, &all) |name, *expression| expression.* = @field(self, name).regexp.source;
+        return all;
+    }
+
+    /// The pattern of another process, which said its `expressions` and its `ignore_case`,
+    /// to be matched with no engine (a null realm): it has no pattern strings and no
+    /// names. NotSupported: an expression is none of the generated grammar (direct.zig),
+    /// which a pattern with no regexp group never has.
+    pub fn ofExpressions(allocator: Allocator, all: *const [component_names.len][]const u8, ignore_case: bool) error{ OutOfMemory, NotSupported }!Self {
+        var self: Self = undefined;
+        self.ignore_case = ignore_case;
+        var made: usize = 0;
+        errdefer inline for (component_names, 0..) |name, i| if (i < made) @field(self, name).deinit();
+        inline for (component_names, all) |name, expression| {
+            const ignores = ignore_case and comptime (std.mem.eql(u8, name, "pathname") or std.mem.eql(u8, name, "search") or std.mem.eql(u8, name, "hash"));
+            const source = try allocator.dupe(u8, expression);
+            errdefer allocator.free(source);
+            @field(self, name) = .{
+                .pattern_string = "",
+                .regexp = Regexp.create(null, source, ignores) catch |err| return switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.NotSupported, error.InvalidPattern => error.NotSupported,
+                },
+                .regex_string = source,
+                .group_names = &.{},
+                .has_regexp_groups = false,
+                ._allocator = allocator,
+                ._owned_pattern_string = null,
+                ._owned_regex_string = source,
+                ._owned_group_names = null,
+            };
+            made += 1;
+        }
+        return self;
+    }
+
     /// A deep copy of the pattern, made with `allocator`, that lives on its
     /// own: what a Service Workers router rule keeps of a URLPattern object
     /// (Parse URL Pattern: "its associated URL pattern").
