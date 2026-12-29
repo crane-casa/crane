@@ -1365,3 +1365,28 @@ test "a round stops at the second test of that kind, at one that fails with ever
         try testing.expectEqualStrings("", if (case == 4) "" else (try d.lander.fileText(arena, "back/bad.txt")) orelse "");
     }
 }
+
+test "who goes back hears of every suite that failed, whether or not it was asked about" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("good", "main", "src/a.zig", "1", 1);
+    try d.handIn("bad", "main", "src/b.zig", "2", 2);
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    const round = (try d.lander.read(arena, State, "round.json")).?.round;
+    const port = "canonicalize_test.test.canonicalizePort - default port for ftp removed";
+    d.fake.ends = &.{
+        try Seeds.end(arena, "tests", "", round.head(), 1, comptime Seeds.failed("tests-url", Seeds.url, "fail") ++ Seeds.failed("tests-urlpattern", port, "fail")),
+        try Seeds.end(arena, "alone", Seeds.url, round.head(), 1, Seeds.failed("tests-url", Seeds.url, "fail")),
+        try Seeds.end(arena, "alone", port, round.head(), 1, Seeds.failed("tests-urlpattern", port, "fail")),
+    };
+    try d.work();
+    try testing.expectEqualStrings("began\nback bad\nround_red\nbegan\nround_green\nlanded good\n", try d.told());
+    const why = (try d.lander.fileText(arena, "back/bad.txt")).?;
+    try testing.expect(std.mem.find(u8, why, Seeds.url ++ "' failed:") != null);
+    try testing.expect(std.mem.endsWith(u8, why, "This failed in the same round, and may be its doing too; nobody was asked:\n  tests-urlpattern: " ++ port ++ "\n"));
+}
