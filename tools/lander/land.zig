@@ -422,7 +422,23 @@ pub const Lander = struct {
     /// Makes the tags that a nightly may not make itself (GitHub #2207): only those of a night,
     /// at a commit that main has, and none that is there already. Asked for now and then.
     pub fn makeNightTags(self: *Lander, arena: Allocator) !void {
-        _ = .{ self, arena };
+        const s = self.settings;
+        if (s.night_tags.len == 0 or !self.moves_main) return;
+        const Asked = struct { at: i64 };
+        if (try self.read(arena, Asked, "night-tags.json")) |a| if (self.now - a.at < 5 * std.time.s_per_min) return;
+        try self.write(arena, "night-tags.json", Asked{ .at = self.now });
+        const r = try std.process.run(arena, self.io, .{ .argv = s.night_tags });
+        if (!r.term.success()) return;
+        var lines = std.mem.tokenizeAny(u8, r.stdout, "\r\n");
+        while (lines.next()) |line| {
+            const tag, const commit = std.mem.cutScalar(u8, line, ' ') orelse continue;
+            if (!isOfANight(tag) or commit.len != 40 or !try self.git.isAncestor(arena, commit, s.main)) continue;
+            const ref = try std.fmt.allocPrint(arena, "refs/tags/{s}", .{tag});
+            const there = (try self.git.run(arena, &.{ "ls-remote", s.remote, ref })) orelse return error.RemoteNotReached;
+            if (there.len > 0) continue;
+            if ((try self.git.run(arena, &.{ "push", "-q", s.remote, try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, ref }) })) == null) return error.TagNotPushed;
+            try self.tell(arena, .{ .at = self.now, .what = .tagged, .commit = commit, .text = tag });
+        }
     }
 
     /// Everything that follows the landing; what of it was done before is not done twice.
@@ -606,6 +622,14 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
     if (e.change.len > 0) try w.print(": {s} {s}", .{ e.change, e.commit[0..@min(9, e.commit.len)] });
     if (e.text.len > 0) try w.print(": {s}", .{e.text});
     try w.writeByte('\n');
+}
+
+/// "nightly-2026-12-30" and "libcrane-nightly-2026-12-30".
+fn isOfANight(tag: []const u8) bool {
+    const date = std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, tag, "libcrane-") orelse tag, "nightly-") orelse return false;
+    if (date.len != "2026-12-30".len) return false;
+    for (date, "0000-00-00") |c, form| if (if (form == '-') c != '-' else !std.ascii.isDigit(c)) return false;
+    return true;
 }
 
 fn hasLine(text: []const u8, line: []const u8) bool {
