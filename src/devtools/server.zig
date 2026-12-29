@@ -4734,10 +4734,15 @@ pub const Connection = struct {
             threadEndedOn(server);
         }
         const allocator = self.server.allocator;
-        while (true) switch (self.outbound.next()) {
-            .item => |item| {
-                defer allocator.free(item.bytes);
-                self.write(item) catch break;
+        // What a page says in one go goes out in one write: each is a call of the
+        // system, a wake of the client, and there are thirty for a small page.
+        var together: std.ArrayList(u8) = .empty;
+        defer together.deinit(allocator);
+        var few: [64]outbound.Item = undefined;
+        while (true) switch (self.outbound.next(&few, piece_bytes)) {
+            .items => |items| {
+                defer for (items) |item| allocator.free(item.bytes);
+                self.write(items, &together) catch break;
             },
             .ended => break,
             .overrun => {
@@ -4767,33 +4772,31 @@ pub const Connection = struct {
         try self.put(frame);
     }
 
-    fn write(self: *Connection, item: outbound.Item) !void {
+    /// `items` in one write, with what frames each, put together in `together`; one
+    /// larger than a piece as it is, without a second copy of it.
+    fn write(self: *Connection, items: []const outbound.Item, together: *std.ArrayList(u8)) !void {
         const allocator = self.server.allocator;
-        switch (item.kind) {
-            .raw => try self.put(item.bytes),
-            .message => switch (self.mode.load(.acquire)) {
-                .websocket => if (item.bytes.len <= piece_bytes) {
-                    const frame = try ws.encodeFrame(allocator, .text, item.bytes);
-                    defer allocator.free(frame);
-                    try self.put(frame);
-                } else {
-                    // Without a second copy of what may be large.
-                    var head: [ws.max_head_bytes]u8 = undefined;
-                    try self.put(ws.encodeHead(&head, .text, item.bytes.len));
-                    try self.put(item.bytes);
+        together.clearRetainingCapacity();
+        for (items) |item| {
+            var head: [ws.max_head_bytes]u8 = undefined;
+            const before: []const u8, const after: []const u8 = switch (item.kind) {
+                .raw => .{ "", "" },
+                .message => switch (self.mode.load(.acquire)) {
+                    .websocket => .{ ws.encodeHead(&head, .text, item.bytes.len), "" },
+                    .pipe => .{ "", "\x00" },
+                    // A message before an upgrade completed: nothing to send it on.
+                    .http => continue,
                 },
-                .pipe => if (item.bytes.len <= piece_bytes) {
-                    const whole = try std.mem.concat(allocator, u8, &.{ item.bytes, "\x00" });
-                    defer allocator.free(whole);
-                    try self.put(whole);
-                } else {
-                    try self.put(item.bytes);
-                    try self.put("\x00");
-                },
-                // A message before an upgrade completed: nothing to send it on.
-                .http => {},
-            },
+            };
+            if (item.bytes.len <= piece_bytes) {
+                try together.ensureUnusedCapacity(allocator, before.len + item.bytes.len + after.len);
+                for ([_][]const u8{ before, item.bytes, after }) |part| together.appendSliceAssumeCapacity(part);
+                continue;
+            }
+            for ([_][]const u8{ together.items, before, item.bytes, after }) |part| try self.put(part);
+            together.clearRetainingCapacity();
         }
+        try self.put(together.items);
     }
 
     /// What is written at a time: a stop, and a pipe's end, are seen between two.
