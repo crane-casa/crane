@@ -815,7 +815,10 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
         const now = InputType.fromAttribute(value);
         if (previous != now) typeChangeSteps(instance, previous, now);
     } else if (name == .src) {
-        if (typeOf(instance) == .image) updateImageResource(instance, value, true);
+        // The parser gives an element all of its attributes and tells of each then: with `type` before it, this one was read for that already. (While a button
+        // has none, none is recorded.)
+        const is_read = old_value == null and value != null and if (imageOf(instance)) |image| (if (image.src) |src| std.mem.eql(u8, src, value.?) else false) else false;
+        if (typeOf(instance) == .image and !is_read) updateImageResource(instance, value, true);
     } else if (name == .multiple) {
         // HTML 4.10.5.1.5: setting or removing multiple runs the Email
         // state's value sanitization algorithm. A clean value is derived
