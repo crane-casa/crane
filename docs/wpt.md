@@ -295,7 +295,6 @@ These categories require rendering engines, graphics APIs, or browser-specific f
 | `visual/` | Visual regression tests |
 | `intersection-observer/` | Requires layout |
 | `resize-observer/` | Requires layout |
-| `scroll-animations/` | Requires layout/rendering |
 | `paint-timing/` | Requires rendering |
 
 ### Additional Exclusions

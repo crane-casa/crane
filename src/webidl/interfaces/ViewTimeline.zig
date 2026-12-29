@@ -200,12 +200,12 @@ pub const ViewTimeline = struct {
         return try ViewTimelineImpl.get_subject(instance);
     }
 
-    pub fn get_startOffset(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    pub fn get_startOffset(instance: *runtime.Instance) anyerror!?*runtime.Instance {
         if (comptime !implemented.get_startOffset) @compileError("ViewTimelineImpl declares no get_startOffset: ViewTimeline.startOffset is not implemented");
         return try ViewTimelineImpl.get_startOffset(instance);
     }
 
-    pub fn get_endOffset(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    pub fn get_endOffset(instance: *runtime.Instance) anyerror!?*runtime.Instance {
         if (comptime !implemented.get_endOffset) @compileError("ViewTimelineImpl declares no get_endOffset: ViewTimeline.endOffset is not implemented");
         return try ViewTimelineImpl.get_endOffset(instance);
     }
@@ -216,8 +216,8 @@ pub const ViewTimeline = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_subject = @hasDecl(ViewTimelineImpl, "get_subject"),
-        .get_startOffset = false, // ViewTimelineImpl.get_startOffset is a NotImplemented stub
-        .get_endOffset = false, // ViewTimelineImpl.get_endOffset is a NotImplemented stub
+        .get_startOffset = @hasDecl(ViewTimelineImpl, "get_startOffset"),
+        .get_endOffset = @hasDecl(ViewTimelineImpl, "get_endOffset"),
         .call_constructor = @hasDecl(ViewTimelineImpl, "call_constructor"),
     };
 };

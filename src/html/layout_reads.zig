@@ -67,7 +67,7 @@ pub fn clientRects(element: *runtime.Instance, allocator: std.mem.Allocator) ![]
 }
 
 /// Whether `element` is an SVG element with an svg element around it.
-fn isDrawn(element: *runtime.Instance) bool {
+pub fn isDrawn(element: *runtime.Instance) bool {
     const data = dom.element_data.of(element) orelse return false;
     if (data.name.namespace != .svg) return false;
     return dom.svg_fragments.ownerSvg(dom.instance_bridge.getNodeBase(element) orelse return false) != null;
@@ -481,7 +481,7 @@ pub fn boxesMoved(document: *runtime.Instance) bool {
 
 /// The layout that a read of a box of `document` made now would answer from (platform.currentLayout), 0 where the read would
 /// lay the document out first or no renderer can say.
-fn currentLayout(document: *runtime.Instance) u32 {
+pub fn currentLayout(document: *runtime.Instance) u32 {
     if (platform.capabilities.layout == .unsupported) {
         return 0;
     } else {

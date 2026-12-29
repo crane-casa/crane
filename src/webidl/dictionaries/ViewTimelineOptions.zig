@@ -11,7 +11,7 @@ pub const ViewTimelineOptions = struct {
     pub const webidl_dictionary = true;
     subject: *runtime.Instance,
     axis: ?enums.ScrollAxis = null,
-    inset: ?typedefs.DOMStringOrSequenceOfCSSNumericValueOrCSSKeywordValue = null,
+    inset: ?typedefs.DOMStringOrSequenceOfCSSNumericValueOrCSSKeywordValueOrDOMString = null,
 
     /// Optional members' IDL default values: a member the value leaves
     /// unset is written with its default when converted to script.
