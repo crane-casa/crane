@@ -166,12 +166,15 @@ A change waited ten hours for a landing after it was proven. A program lands now
 
 **A test that fails once and then passes twenty times** is a CHANCE: the round goes on, and the test gets an issue the first time. The same test again within seven days, without a repair, holds the landing until its owner has said why (`lander explain '<test>' '<why>'`).
 
+**What fails** is asked alone, three times with its seed, at the round's commit, at the commit of main below it, and at the commits around the change whose files say that it is his. It is a change's when it fails with that change and not before. A change that is found goes back at once; the others are joined again when everything is answered. A test that fails for its seed at main's commit too, and whose file passes with another seed, is an old bug of main's: no change waits for it, and it gets an issue. The second one in a round stops the round, and so does one that crashes, leaks or fails with every seed.
+
 **The integrator** starts it (`lander run --land --take-out`), reads `lander status`, and answers what only a person can:
 
 | It says | What to do |
 |---|---|
 | `stuck` | nobody's change was found for a failure. `lander failures <log>` shows it. Take a change out of `ready/`, or repair the check |
 | `chance`, with a text in `issues/` of its state | file it, and write `<test><TAB>#<number>` into `known.txt` of its state |
+| `of_main`, with a text in `issues/` of its state | a test that main fails for one seed. File it and give it an owner within the hour; the round goes on by itself |
 | a web test or a row that is lost and shall be | the finding's line as printed, a TAB and the ruling into `accepted.txt`; a web test only with the user's word |
 | `takes_out` | tell the lane. The settings' `reopen` opens the issue |
 | `held` | `may-begin.sh` of the settings says why: a nightly, a benchmark, a `HOLD` file |
