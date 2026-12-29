@@ -12,7 +12,8 @@
 //!   V8InspectorClient::runIfWaitingForDebugger reaches the same);
 //! - Runtime.enable first makes every live realm of the tab known
 //!   (contexts.registerTree), so V8's replay of executionContextCreated has
-//!   them all;
+//!   them all - but for a first document's that wait: Crane tells of those,
+//!   and a command that needs one has it made (told_contexts.zig);
 //! - at each cross-document commit, the last session on the tab registers
 //!   the new document's realms after every session's Page events
 //!   (contexts.zig); each session's new-document scripts then run at the
@@ -47,9 +48,11 @@ pub const State = struct {
     /// The session's own inspector session (Blink: a V8InspectorSession per
     /// DevToolsSession), connected while the page session is attached.
     inspector: SessionHandle = null,
-    /// The client has Runtime enabled: it hears of each context of its tab, so
-    /// none waits for something else to ask for it (contexts.zig, `waits`).
+    /// The client has Runtime enabled: it hears of each context of its tab, of
+    /// one that waits too (contexts.zig, `waits`).
     enabled: bool = false,
+    /// It has Debugger enabled: it hears of each script.
+    is_debugging: bool = false,
     /// The commands that the inspector has not answered: their script's
     /// promise is not settled yet.
     waiting: std.ArrayListUnmanaged(i64) = .empty,
@@ -103,14 +106,17 @@ fn sessionStartedLive(session: *PageSession) void {
     if (comptime @hasDecl(engine, "inspectorConnectWithState")) {
         var arena_state = std.heap.ArenaAllocator.init(session.allocator);
         defer arena_state.deinit();
-        const saved = if (session.kept.get(.Runtime, arena_state.allocator())) |kept| kept.state else "";
-        if (saved.len > 0) {
-            session.states.Runtime.enabled = true;
-            if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-            session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
+        const kept: Kept = session.kept.get(.Runtime, arena_state.allocator()) orelse .{};
+        if (kept.state.len > 0) {
+            const top = frames.navigable(session, session.tab);
+            if (top) |bc| contexts.registerTree(session, bc);
+            session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, kept.state) catch |err| blk: {
                 log.warn("devtools: no inspector session for a page session that goes on: {}", .{err});
                 break :blk null;
             };
+            if (kept.enabled) if (top) |bc| contexts.tellWaiting(session, bc);
+            session.states.Runtime.enabled = kept.enabled;
+            session.states.Runtime.is_debugging = kept.is_debugging;
             return;
         }
     }
@@ -271,12 +277,14 @@ pub fn runIfWaitingForDebugger(session: *PageSession, params: R.runIfWaitingForD
 
 /// Every other Runtime method: the inspector's.
 pub fn dispatchRaw(session: *PageSession, _: Allocator, command: *const json_rpc.Command) bool {
+    const s = &session.states.Runtime;
     if (std.mem.eql(u8, command.method, "Runtime.disable")) {
-        session.states.Runtime.enabled = false;
+        s.enabled = false;
     } else if (frames.navigable(session, session.tab)) |top| if (std.mem.eql(u8, command.method, "Runtime.enable")) {
-        session.states.Runtime.enabled = true;
         contexts.registerTree(session, top);
-    } else contexts.registerWaiting(session, top);
+        if (!s.enabled) contexts.tellWaiting(session, top);
+        s.enabled = true;
+    } else contexts.makeFor(session, top, command);
     return passToInspector(session, command);
 }
 
@@ -381,12 +389,13 @@ pub const DevtoolsThread = struct {
 /// HeapProfiler, what is enabled, bindings, breakpoints), which the session
 /// on the tab's next page connects with (`sessionStartedLive`), as Chrome
 /// hands a new renderer the session's state cookie. Empty: a new session's.
-pub const Kept = struct { state: []const u8 = "" };
+pub const Kept = struct { state: []const u8 = "", enabled: bool = false, is_debugging: bool = false };
 
 pub fn keep(session: *PageSession, arena: Allocator) Allocator.Error!Kept {
     if (comptime have_sessions and @hasDecl(engine, "inspectorSessionState")) {
         const inspector = session.states.Runtime.inspector orelse return .{};
-        return .{ .state = engine.inspectorSessionState(inspector, arena) catch return error.OutOfMemory };
+        const s = &session.states.Runtime;
+        return .{ .state = engine.inspectorSessionState(inspector, arena) catch return error.OutOfMemory, .enabled = s.enabled, .is_debugging = s.is_debugging };
     }
     return .{};
 }
