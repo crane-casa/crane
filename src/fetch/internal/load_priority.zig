@@ -11,18 +11,16 @@
 //! dependency (kit/curl options.zig) - and nothing on HTTP/1.1, as Chrome
 //! does.
 //!
-//! The model is Blink's, reproduced (BSD; algorithm only, never the code):
-//! - ResourceFetcher's TypeToPriority (resource type -> load priority) and
-//!   ComputeLoadPriority: a link-preloaded font is High, a classic script
-//!   that is not parser-inserted, or is async or defer, is Low (kLazyLoad:
-//!   script_loader.cc ScriptLoader::PrepareScript, "!parser_inserted_ ||
-//!   async || defer"), a beacon or ping VeryLow
-//!   (third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc);
-//! - AdjustPriorityWithPriorityHintAndRenderBlocking: fetchpriority high
-//!   raises to at least High, low lowers to at most Low (a VeryHigh
-//!   stylesheet only to High), render-blocking raises to at least High;
-//!   ShouldLoadIncremental: stylesheets, scripts, fonts, XSL and manifests
-//!   are not incremental, everything else is (resource_request_utils.cc);
+//! The model is Chrome's, as its requests show it:
+//! - each type of resource has the level that it begins with: a font that is
+//!   preloaded High, a classic script that the parser did not insert, or that
+//!   is async or defer, Low, a beacon or a ping VeryLow;
+//! - fetchpriority high raises to at least High, low lowers to at most Low (a
+//!   VeryHigh stylesheet only to High), and what blocks the rendering is at
+//!   least High. Stylesheets, scripts, fonts, XSL and manifests are not
+//!   incremental, everything else is. These two (`adjust`, `loadsIncrementally`)
+//!   follow Blink's platform/loader/fetch/resource_request_utils.cc at
+//!   157.0.8103.51 (BSD-3-Clause, changed: THIRD_PARTY_NOTICES.md);
 //! - Blink's load priority to net's request priority: VeryHigh HIGHEST, High
 //!   MEDIUM, Medium LOW, Low LOWEST, VeryLow IDLE, which is urgency 0 to 4
 //!   (net/spdy/spdy_http_utils.cc ConvertRequestPriorityToQuicPriority).

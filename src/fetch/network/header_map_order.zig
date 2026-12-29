@@ -15,9 +15,9 @@
 //! `iterationOrder` reproduces that table: the hash of a name and the
 //! table's probing and growth, so the order a set of names leaves in is
 //! Chrome's for every set, collisions and table growth included (all 93
-//! renderer header groups of the probe match). Only the algorithm is
-//! reproduced from WTF's hash_table.h, case_folding_hash.h and
-//! string_hasher.h, which are LGPL - no code of theirs is copied.
+//! renderer header groups of the probe match). Of the map three facts are
+//! taken, on which the order depends: how many buckets it begins with, when
+//! it has more, and where a name goes that finds its bucket taken.
 //! The hash itself is rapidhash, copied below under its BSD-2 licence.
 
 const std = @import("std");
@@ -39,9 +39,8 @@ pub fn iterationOrder(allocator: std.mem.Allocator, names: []const []const u8) !
     return out;
 }
 
-/// An open-addressing table of indices into the caller's names, growing as
-/// WTF's HashTable grows (the algorithm reproduced from its description, not
-/// its LGPL code): the first insertion makes 8 buckets; a name goes to bucket
+/// An open-addressing table of indices into the caller's names, which grows as
+/// Chrome's does: the first insertion makes 8 buckets; a name goes to bucket
 /// `hash & mask`, else to the next free one along the triangular probe
 /// i, i+1, i+3, i+6, ...; after an insertion that leaves half the buckets or
 /// more used, the table doubles and its names go in again in bucket order.
