@@ -1285,7 +1285,8 @@ const HostWork = struct {
             if (err != error.CommandFailed) c.log.line("FAILED: {t}", .{err});
             return false;
         };
-        if (held_mb > b.memory_mb) c.log.line("WARNING: its processes held {d} MB together, and {d} MB are kept free for it: tools/release/targets.zig says too little", .{ held_mb, b.memory_mb });
+        const remark = phases.remarkOn(c.arena, w.names[index], b, held_mb) catch null;
+        if (remark) |r| if (r.alert) c.alert(r.text) else c.log.line("{s}", .{r.text});
         return true;
     }
 
