@@ -1191,9 +1191,8 @@ pub fn whiteSpaceAround(node: *Instance) !WhiteSpace {
     return whiteSpaceOf(p);
 }
 
-/// The two longhands of `white-space` an element computes (CSS Text 4:
-/// white-space-collapse and text-wrap-mode), as Gecko's editor reads them
-/// (EditorUtils::GetComputedWhiteSpaceStyles).
+/// What an element computes for the two inherited longhands of `white-space` (CSS Text 4, 3 "White Space Processing: the white-space property"): whether
+/// its white space collapses, and whether its lines wrap.
 pub const WhiteSpaceStyles = struct {
     collapse: Collapse,
     nowrap: bool,
@@ -1204,17 +1203,17 @@ pub const WhiteSpaceStyles = struct {
         return a.collapse == b.collapse and a.nowrap == b.nowrap;
     }
 
-    /// The value of the `white-space` shorthand that sets exactly this pair,
-    /// as Gecko's HTMLEditor::MoveNodeOrChildrenWithTransaction writes it
-    /// (its GetWhiteSpaceStyleValue); null where Gecko writes none
-    /// (preserve-spaces) or the shorthand has no form (discard).
-    pub fn shorthandValue(self: WhiteSpaceStyles) ?[]const u8 {
+    /// The shortest value of `white-space` that sets this pair. The grammar has one for each: "normal | pre | pre-wrap | pre-line |
+    /// <'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>", where a longhand that is left out has its initial value, "collapse" or
+    /// "wrap".
+    pub fn shorthandValue(self: WhiteSpaceStyles) []const u8 {
         return switch (self.collapse) {
             .collapse => if (self.nowrap) "nowrap" else "normal",
             .preserve => if (self.nowrap) "pre" else "pre-wrap",
-            .preserve_breaks => if (self.nowrap) "nowrap preserve-breaks" else "pre-line",
-            .break_spaces => if (self.nowrap) "nowrap break-spaces" else "break-spaces",
-            .preserve_spaces, .discard => null,
+            .preserve_breaks => if (self.nowrap) "preserve-breaks nowrap" else "pre-line",
+            .preserve_spaces => if (self.nowrap) "preserve-spaces nowrap" else "preserve-spaces",
+            .break_spaces => if (self.nowrap) "break-spaces nowrap" else "break-spaces",
+            .discard => if (self.nowrap) "discard nowrap" else "discard",
         };
     }
 };
@@ -1884,4 +1883,17 @@ test "UTF-16 code units over UTF-8" {
     try std.testing.expectEqual(@as(usize, 4), byteOffsetOfUnits("\u{1F600}x", 2));
     try std.testing.expectEqual(@as(usize, 1), byteOffsetOfUnits("a\u{A0}b", 1));
     try std.testing.expectEqual(@as(usize, 3), byteOffsetOfUnits("a\u{A0}b", 2));
+}
+
+test "each pair has a value of its own, and it is the one that the shorthand's table and grammar give it" {
+    const Said = struct { []const u8, WhiteSpaceStyles.Collapse, bool };
+    for ([_]Said{
+        .{ "normal", .collapse, false },                 .{ "nowrap", .collapse, true },
+        .{ "pre-wrap", .preserve, false },               .{ "pre", .preserve, true },
+        .{ "pre-line", .preserve_breaks, false },        .{ "preserve-breaks nowrap", .preserve_breaks, true },
+        .{ "preserve-spaces", .preserve_spaces, false }, .{ "break-spaces nowrap", .break_spaces, true },
+    }) |said| {
+        const pair: WhiteSpaceStyles = .{ .collapse = said[1], .nowrap = said[2] };
+        try std.testing.expectEqualStrings(said[0], pair.shorthandValue());
+    }
 }

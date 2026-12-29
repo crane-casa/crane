@@ -2527,28 +2527,18 @@ pub fn set_designMode(instance: *runtime.Instance, value: runtime.DOMString) any
     if (!was_on and is_on) placeInitialCaret(instance);
 }
 
-/// The caret a document made editable by designMode gets when its selection
-/// has no range. No spec defines one. Integrator rulings (lane blk9,
-/// 2026-11-28 6:44 AM and 7:04 AM ET): Gecko's, a shipping browser's whole
-/// behaviour. When designMode turns on, HTMLEditor::InitEditorContentAndSelection
-/// (editor/libeditor/HTMLEditSubActionHandler.cpp) sets up a selection with
-/// no range, and the caret goes where HTMLEditor::
-/// MaybeCollapseSelectionAtFirstEditableNode (editor/libeditor/HTMLEditor.cpp)
-/// puts it (Firefox 161 headless probe, lane blk9). Chrome reaches the same
-/// result in WPT only through when its renderer learns of frame focus
-/// (FrameSelection::FocusedOrActiveStateChanged -> SetSelectionFromNone),
-/// which no page can order. Collapsing schedules selectionchange
-/// (editing/crashtests/designMode-caret-change.html waits for it).
+/// The caret a document made editable by designMode gets when its selection has no range: at the first place where a user can write, the one that an editable
+/// element gets when it is focused (html.focus.firstCaretPosition). No spec defines one. Firefox 162 makes it now, and Chrome 160 when the frame first has
+/// the focus; of 90 bodies that were asked of both (December 29, 2026) they agree on 65, and where they differ the head of firstCaretPosition says which
+/// is ours. Now is better: a page's script that writes at once has a caret to write at (editing/crashtests/designMode-caret-change.html waits for its
+/// selectionchange). Safari 27.3 made none in a window without the focus.
 fn placeInitialCaret(document: *runtime.Instance) void {
     const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
     if ((interfaces.Selection.get_rangeCount(selection) catch return) != 0) return;
     const root = documentElementOf(document) orelse return;
     // The editing host of a document in design mode: its body.
     const body = firstChildNamed(root, html_namespace, "body") orelse return;
-    const point = firstEditablePoint(document.ctx.allocator, body) catch |err| {
-        log.debug("designMode caret: {}", .{err});
-        return;
-    };
+    const point = @import("html").focus.firstCaretPosition(body);
     // The editor's own collapse, as Gecko's HTMLEditor makes it: the
     // selection's range set (selectionchange scheduled) with none of
     // Selection.collapse()'s editable-focus step - placing the caret focuses
@@ -2576,132 +2566,6 @@ fn placeInitialCaret(document: *runtime.Instance) void {
     if ((interfaces.Selection.get_rangeCount(selection) catch 0) != 0) {
         kept = (interfaces.Selection.call_getRangeAt(selection, 0) catch null) == range;
     }
-}
-
-const CaretPoint = struct { node: *runtime.Instance, offset: u32 };
-
-/// Gecko's MaybeCollapseSelectionAtFirstEditableNode over `host`'s leaves,
-/// with non-editable elements and child blocks as leaves
-/// (TreatNonEditableNodeAsLeafNode, TreatChildBlockAsLeafNode) and blocks as
-/// computed display decides (UseComputedDisplayStyle): the first visible
-/// character of an editable text node; before a void element (one that
-/// cannot contain text, or whose contents are never editable); the start of
-/// the closest block (or the host) holding a non-editable element that comes
-/// first; empty inline elements, empty blocks, white-space-only text and
-/// comments passed over; else the host's start ("XXX This may not make
-/// sense, but Chromium behaves so").
-fn firstEditablePoint(allocator: std.mem.Allocator, host: *runtime.Instance) !CaretPoint {
-    const Frame = struct { container: *runtime.Instance, next: ?*runtime.Instance, index: u32 };
-    var stack: std.ArrayListUnmanaged(Frame) = .empty;
-    defer stack.deinit(allocator);
-    try stack.append(allocator, .{ .container = host, .next = try interfaces.Node.get_firstChild(host), .index = 0 });
-    while (stack.items.len != 0) {
-        const frame = &stack.items[stack.items.len - 1];
-        const child = frame.next orelse {
-            _ = stack.pop();
-            continue;
-        };
-        const index = frame.index;
-        frame.next = try interfaces.Node.get_nextSibling(child);
-        frame.index += 1;
-        const node_type = try interfaces.Node.get_nodeType(child);
-        if (node_type == interfaces.Node.get_TEXT_NODE()) {
-            if (try firstVisibleOffset(child, frame.container)) |offset| return .{ .node = child, .offset = offset };
-            continue;
-        }
-        if (node_type != interfaces.Node.get_ELEMENT_NODE()) continue;
-        if (!isEditableInDesignMode(child)) {
-            // "If we meet a non-editable node first, we should move caret to
-            // start of the container block or editing host."
-            var block = frame.container;
-            for (0..stack.items.len) |back| {
-                const candidate = stack.items[stack.items.len - 1 - back].container;
-                if (candidate == host or try isBlockElement(candidate)) {
-                    block = candidate;
-                    break;
-                }
-            }
-            return .{ .node = block, .offset = 0 };
-        }
-        // "If there is editable <br> or something void element like <img>,
-        // <input>, <hr> etc, move caret before it."
-        if (cannotContainText(child)) return .{ .node = frame.container, .offset = index };
-        // A block or an inline container: its own leaves are next (an empty
-        // one yields nothing and is passed over).
-        try stack.append(allocator, .{ .container = child, .next = try interfaces.Node.get_firstChild(child), .index = 0 });
-    }
-    return .{ .node = host, .offset = 0 };
-}
-
-/// The UTF-16 offset of `text`'s first visible character, as Gecko's
-/// WSRunScanner::ScanInclusiveNextVisibleNodeOrBlockBoundary finds it from
-/// the text's start: collapsible white space (per the parent's computed
-/// white-space-collapse) is invisible; null when the whole text is.
-fn firstVisibleOffset(text: *runtime.Instance, parent: *runtime.Instance) !?u32 {
-    const dom = @import("dom");
-    const data = dom.character_data.dataOf(text) orelse return null;
-    if (data.len == 0) return null;
-    const mode = blk: {
-        const hold = (try dom.style.computedStyle(parent, null)) orelse break :blk .collapse;
-        defer hold.release();
-        break :blk hold.style.keyword(.white_space_collapse);
-    };
-    const collapses_spaces = mode == .collapse or mode == .preserve_breaks or mode == .discard;
-    const collapses_breaks = mode == .collapse or mode == .discard;
-    if (!collapses_spaces and !collapses_breaks) return 0;
-    var unit: u32 = 0;
-    var points = infra.wtf8.codePoints(data);
-    while (points.next()) |cp| {
-        const invisible = switch (cp) {
-            ' ', '\t', '\r', 0x0C => collapses_spaces,
-            '\n' => collapses_breaks,
-            else => false,
-        };
-        if (!invisible) return unit;
-        unit += if (cp >= 0x10000) 2 else 1;
-    }
-    return null;
-}
-
-/// In a document in design mode every element is editable but a
-/// contenteditable="false" one (and what it holds).
-fn isEditableInDesignMode(element: *runtime.Instance) bool {
-    const data = @import("dom").element_data.of(element) orelse return true;
-    const value = data.findAttribute(null, "contenteditable") orelse return true;
-    return !std.ascii.eqlIgnoreCase(value.value, "false");
-}
-
-/// Gecko's !HTMLEditUtils::CanNodeContain(leaf, #text) ||
-/// IsNeverElementContentsEditableByUser(leaf): the void elements, the
-/// replaced and form-control elements whose contents the user never edits,
-/// and every element outside HTML (no HTML content model holds text there).
-fn cannotContainText(element: *runtime.Instance) bool {
-    const element_names = @import("dom").node_creation.elementNames(element) orelse return true;
-    if (!std.mem.eql(u8, element_names.namespace orelse "", html_namespace)) return true;
-    const never = [_][]const u8{
-        "area",   "base",   "br",     "col",      "embed", "hr",     "img",      "input",  "keygen", "link",
-        "meta",   "param",  "source", "track",    "wbr",   "select", "textarea", "iframe", "video",  "audio",
-        "object", "canvas", "meter",  "progress",
-    };
-    for (never) |name| {
-        if (std.mem.eql(u8, element_names.local_name, name)) return true;
-    }
-    return false;
-}
-
-/// Whether `element` is a block by its computed display (Gecko's
-/// HTMLEditUtils::IsBlockElement with UseComputedDisplayStyle: block-outside
-/// boxes and table parts).
-fn isBlockElement(element: *runtime.Instance) !bool {
-    const dom = @import("dom");
-    const hold = (try dom.style.computedStyle(element, null)) orelse return false;
-    defer hold.release();
-    const display = hold.style.display();
-    return switch (display.box) {
-        .normal => display.outer == .block,
-        .internal => true,
-        else => false,
-    };
 }
 
 /// Setter for fgColor
