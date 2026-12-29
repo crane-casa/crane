@@ -52,6 +52,9 @@ pub const Error = error{
     OutOfMemory,
 };
 
+/// How a server starts its pages' processes. Always null in a build that has every page in its one process.
+pub const PageProcesses = @FieldType(devtools.ServerOptions, "page_processes");
+
 pub const Session = struct {
     allocator: Allocator,
     id: []const u8,
@@ -95,7 +98,7 @@ pub const Session = struct {
         accept_insecure_certs: bool = false,
         /// Every window has a process of its own, started as this says. Null: all of them are
         /// threads of this process.
-        page_processes: ?devtools.remote_renderer.Program = null,
+        page_processes: PageProcesses = null,
     };
 
     /// Where the session's pages are.
@@ -928,7 +931,7 @@ pub const SessionManager = struct {
     /// --enable-test-utils.
     enable_test_utils: bool = false,
     /// How each window's process is started (Session.Options.page_processes).
-    page_processes: ?devtools.remote_renderer.Program = null,
+    page_processes: PageProcesses = null,
 
     pub fn init(allocator: Allocator) SessionManager {
         return .{ .allocator = allocator };

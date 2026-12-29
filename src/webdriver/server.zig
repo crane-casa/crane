@@ -126,7 +126,9 @@ pub const Server = struct {
         var sessions = SessionManager.init(allocator);
         // Every session's Browser takes the command line's TestUtils switch.
         sessions.enable_test_utils = config.enable_test_utils;
-        if (config.process_per_tab) sessions.page_processes = .{};
+        if (comptime platform.capabilities.page_processes != .unsupported) if (config.process_per_tab) {
+            sessions.page_processes = .{};
+        };
         return .{ .allocator = allocator, .config = config, .sessions = sessions };
     }
 
