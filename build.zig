@@ -1660,10 +1660,7 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
-/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
-/// none: the second optimization of a release where it makes the machine code as well
-/// (kit_build.zig `linkTimeParts`). It takes 13 to 20 GB, as the counted profile fits, and
-/// runs when the others are over.
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`).
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -8275,7 +8272,7 @@ pub fn build(b: *std.Build) void {
     // How this tree links the crane it is frozen beside, for BUILD_INFO
     // (`perf_bench toolchain`'s link=, GitHub #805).
     const crane_link_options = b.addOptions();
-    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{kit_build.linkTimeParts(target.result)}));
+    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{machine_code_parts}));
     const perf_bench_module = b.createModule(.{
         .root_source_file = b.path("tools/perf_bench/main.zig"),
         .target = target,
@@ -11515,19 +11512,21 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
 /// object of each part of that, each made by a process of its own, as many beside each other
 /// as the build's memory holds; and what the last link has to know of the objects.
 fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_build.LinkedCode, machine_code: MachineCode) kit_build.Optimized {
-    const parts = kit_build.linkTimeParts(linked.target);
-    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker or parts == 1) .objects else .code);
+    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker) .objects else .code);
     const objects = switch (whole.leaves) {
-        .code => |code| apart.machineCode(linked.name, linked.target, code, parts, kit_build.machineCodeFlags(b, linked)),
+        .code => |code| apart.machineCode(linked.name, linked.target, code, machine_code_parts, kit_build.machineCodeFlags(b, linked)),
         .objects => |made| made,
     };
     return kit_build.finish(b, linked, whole, objects);
 }
 
+/// In how many parts that is, on every system. For an ELF program they are those that the linker
+/// would make (kit_build.zig `linkTimeParts`), and a test holds the two to be the same files.
+const machine_code_parts = 8;
+
 /// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
-/// process that optimizes it. It does where a program is made in one part, as a Mac's is: a
-/// process of its own for that part would hold as much (23.1 GB where the two in one hold 24.4,
-/// GitHub #2039). And a test holds the parts to what it makes.
+/// process that optimizes it, and holds both then: 13.3 GB for a Mac's program, where the
+/// optimization alone holds 6.0 and each part 2.0 (GitHub #2039). Only a test has it do so.
 const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its

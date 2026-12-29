@@ -175,7 +175,7 @@ test "a program that is optimized as one has the system's memcpy, and none of it
 }
 
 test "the machine code that a process makes of each part of a program is the linker's own of the whole (GitHub #2039)" {
-    // A Mac's program is one part, and the linker makes it (kit_build.zig `linkTimeParts`).
+    // Of a Mac's program the linker makes one part, and it is divided otherwise (kit_build.zig `linkTimeParts`).
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();

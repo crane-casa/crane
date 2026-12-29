@@ -91,6 +91,8 @@ pub const linkage = struct {
     pub const private = 9;
     pub const weak_odr = 10;
     pub const linkonce_odr = 11;
+    /// Here for what it says: the link has it from elsewhere.
+    pub const available_externally = 12;
 };
 pub const hidden = 1;
 pub const dso_local = 1;
