@@ -732,7 +732,7 @@ fn reifyAssignments(out: *Reified, property: properties.Property, assignments: [
                     try reifyNumber(out.ctx, range.offset)
                 else
                     try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
-                .timeline => try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
+                .timeline, .insets => try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
             };
             try out.appendNew(object);
         }
