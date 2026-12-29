@@ -194,6 +194,11 @@ pub const BrowserConfig = struct {
     proxy: Proxy = .system,
     /// WebDriver's acceptInsecureCerts: TLS certificates are not verified.
     accept_insecure_certs: bool = false,
+    /// Whether the Browser's person asks that their data be not sold or shared
+    /// (Global Privacy Control, GitHub #2183): every request says `Sec-GPC: 1`, and
+    /// `navigator.globalPrivacyControl` is true. Off until somebody asks;
+    /// `setGlobalPrivacyControl` changes it for the pages that are opened next.
+    global_privacy_control: bool = false,
     /// Whether a page of the public web may ask the network around this
     /// machine, and the machine itself, only with a permission (Local Network
     /// Access, GitHub #1168; dom.local_network): `permission`, the default,
@@ -801,6 +806,7 @@ pub const Browser = struct {
                 .pac, .autodetect => invariant.fail(@src(), "init refused pac and autodetect proxies"),
             },
             .accept_insecure_certs = config.accept_insecure_certs,
+            .global_privacy_control = config.global_privacy_control,
             .local_network = config.local_network,
             .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
@@ -2636,6 +2642,20 @@ pub const Browser = struct {
             html_mod.focus.setSystemFocus(bc, true);
         }
         self.active_tab = tab;
+    }
+
+    /// What the Browser's person asks from now on (BrowserConfig
+    /// .global_privacy_control): the next navigation of each tab hears it, and a page
+    /// that stands keeps what it began with. The host's setting, for it to keep.
+    pub fn setGlobalPrivacyControl(self: *Browser, asked: bool) void {
+        const network = self.scope.of(@import("fetch").network.NetworkContext) catch return;
+        network.setPrivacyControl(asked);
+    }
+
+    /// What it is now.
+    pub fn globalPrivacyControl(self: *Browser) bool {
+        const network = self.scope.of(@import("fetch").network.NetworkContext) catch return false;
+        return network.privacyControl();
     }
 
     /// Whether the host narrowed system focus to its active tab
