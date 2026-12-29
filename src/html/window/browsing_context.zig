@@ -586,6 +586,10 @@ pub const BrowsingContext = struct {
     /// queued. `window.closed` is true from here.
     is_closing: bool = false,
 
+    /// Of a tab whose page was asked whether it may go, and whose user let it stay: when it was asked, the last time (the monotonic
+    /// clock, ns). Who had asked for its end before that has their answer (BrowserHost.abortTabEnd; GitHub #2240). 0: never.
+    stayed_ns: u64 = 0,
+
     /// HTML "is created by web content" of its traversable: made by "the
     /// rules for choosing a navigable" for a new top-level traversable -
     /// window.open(), or a link's or form's target - not by the host.

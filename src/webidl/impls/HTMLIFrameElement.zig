@@ -11347,6 +11347,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
+        const asked_ns = @import("platform").monotonicNow().ns;
         leaving.* = .{ .step = .asked, .tab = bc.id, .since_ms = @import("platform").monotonicMillis(), .out_of_time = was.out_of_time };
         // At most one unload prompt per check: each document is told
         // whether one was shown (the steps to fire beforeunload's
@@ -11360,6 +11361,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         }
         if (canceled) {
             bc.is_closing = false;
+            bc.stayed_ns = asked_ns;
             return .canceled;
         }
     }

@@ -137,11 +137,14 @@ const LateWord = struct {
     target: []const u8,
     was_said: *std.Io.Event,
 
+    /// When the page's end was asked for: at some time before it was asked whether it may go.
+    const since_ns = 0;
+
     pub fn run(self: *const LateWord, server: *devtools.Server) void {
         for (server.target_list.items) |t| if (t.type == .page and t.id.eql(self.target)) {
             if (t.context.side.remote) |remote| {
-                remote.tell(.{ .abort_end = .{ .tab = t.tab, .page_has_ms = 0 } }) catch {};
-            } else devtools.host_bridge.abortTabEnd(t.context.side.host, t.tab, 0);
+                remote.tell(.{ .abort_end = .{ .tab = t.tab, .page_has_ms = 0, .since_ns = since_ns } }) catch {};
+            } else devtools.host_bridge.abortTabEnd(t.context.side.host, t.tab, 0, since_ns);
         };
         self.was_said.set(testing.io);
     }
