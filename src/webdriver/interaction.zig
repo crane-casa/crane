@@ -442,12 +442,14 @@ pub const ActionsRun = struct {
         if (form_associated.isInput(element)) {
             var buffer: [16]u8 = undefined;
             if (std.mem.eql(u8, form_associated.inputType(element, &buffer), "file")) {
-                // Step 7, "strict file interactability is true": as any other element.
-                if (self.strict and !focus.isFocusableArea(element)) return .{ .code = .element_not_interactable, .message = "a user could not reach the file input" };
-                // Who has chosen its files has been there: it has the focus (Chrome 160 and Firefox 162).
-                const failure = self.selectFiles(element);
-                if (failure == null and focus.isFocusableArea(element) and focus.currentlyFocusedArea(document) != element) focus.focusingSteps(element, null, .other);
-                return failure;
+                // Step 7, "strict file interactability is true": as any other element, which is scrolled to and has the focus. Without it
+                // nobody has been there, and the page hears of its files alone.
+                if (self.strict) {
+                    if (!focus.isFocusableArea(element)) return .{ .code = .element_not_interactable, .message = "a user could not reach the file input" };
+                    scrollIntoView(element);
+                    if (focus.currentlyFocusedArea(document) != element) focus.focusingSteps(element, null, .other);
+                }
+                return self.selectFiles(element);
             }
         }
         // Step 7.6: "If element is not keyboard-interactable": an element
