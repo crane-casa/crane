@@ -297,6 +297,8 @@ pub fn landings(arena: Allocator, git: Git, known: []const Record, main_ref: []c
                 // It may have been handed in under another name.
                 if (r.event == .@"handed-in" and std.mem.eql(u8, r.commit, commit)) break r.change;
             } else changeName(branch);
+            // An earlier call wrote it down.
+            if (has(known, .{ .change = change, .commit = commit, .event = .landed, .at = move.at })) continue;
             if (!has(known, .{ .change = change, .commit = commit, .event = .started, .at = 0 })) {
                 if (try startOf(arena, git, branch, commit, before, &.{})) |s| try out.append(arena, .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from });
             }
@@ -997,6 +999,8 @@ test "main's own history says when each change was begun, joined and landed, and
     const young_start = recordOf(first, "young", .started).?;
     try testing.expect(young_start.at >= born and young_start.at < born + 100);
     try testing.expectEqualStrings("the branch's birth", young_start.from);
+
+    try testing.expectEqual(0, (try landings(arena, r.git, first, "main", &.{"lane/t9-"}, 0)).len);
 
     // The branch goes on after its landing: its birth is no start any more. What was handed in under a name keeps it.
     try r.do(&.{ "switch", "-q", "lane/young" });
