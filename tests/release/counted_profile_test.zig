@@ -104,6 +104,38 @@ fn countsOf(arena: std.mem.Allocator, text: []const u8, name: []const u8) ![]con
     return error.NotInTheProfile;
 }
 
+test "what the tool has read of a program and its profile is given back before the linker starts (GitHub #2039)" {
+    const io = testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    // As a profile of a release is, and ten times as long: 20 MB of text.
+    const functions = 200_000;
+    var text: std.Io.Writer.Allocating = .init(arena);
+    try text.writer.print("crane counted profile 1\ntarget: x86_64-linux\ncommit: 0\nfunctions: {d}\n", .{functions});
+    for (0..functions) |n| try text.writer.print("module.Structure.a_function_with_a_name_like_most_{d}\t1/1\t{x}\t1 2 3 4 5 6 7 8\n", .{ n, n });
+    try tmp.dir.writeFile(io, .{ .sub_path = "profile", .data = text.written() });
+    // The linker of this test asks the system what the process that started it holds.
+    const ran = try std.process.run(arena, io, .{ .argv = &.{
+        fixtures.counted_profile_tool,                                   "optimize",
+        try std.fmt.allocPrint(arena, "--profile={s}/profile", .{here}), try std.fmt.allocPrint(arena, "--indexed={s}/indexed", .{here}),
+        try std.fmt.allocPrint(arena, "--report={s}/report", .{here}),   "--least=90",
+        "--",                                                            "/bin/sh",
+        "-c",                                                            "ps -o rss= -p $PPID > \"$0\"",
+        try std.fmt.allocPrint(arena, "{s}/held", .{here}),
+    } });
+    errdefer std.debug.print("{s}\n", .{ran.stderr});
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, ran.term);
+    const held = try std.fmt.parseInt(usize, std.mem.trim(u8, try tmp.dir.readFileAlloc(io, "held", arena, .limited(64)), " \n"), 10);
+    errdefer std.debug.print("the tool holds {d} KB while the linker works\n", .{held});
+    try testing.expect(held < 16 << 10);
+    // And its report is of the whole profile all the same.
+    try testing.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(io, "report", arena, .limited(1 << 20)), "0 of 200000 functions") != null);
+}
+
 test "a profile says how often each block of a program ran" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
