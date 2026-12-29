@@ -259,6 +259,8 @@ pub const HTMLInputElement = struct {
             "scrollTo",
             "scrollBy",
             "scrollBy",
+            "webkitRequestFullscreen",
+            "webkitRequestFullScreen",
             "requestFullscreen",
             "streamHTML",
             "streamAppendHTML",
