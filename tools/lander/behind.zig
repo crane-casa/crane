@@ -136,6 +136,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             try l.noteDown(arena, at, 0, notes);
             try l.tell(arena, .{ .at = l.now, .what = .passed, .commit = at, .text = try std.fmt.allocPrint(arena, "{s}, {d} landings, {d} minutes", .{ c.name, range.members.len, @divFloor(l.now - p.since, 60) }) });
             try pass(arena, p, at);
+            try stay(l, arena, c);
             return false;
         },
         .red => |red| {
@@ -153,6 +154,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
                 }
             }
             if (all_out) {
+                try stay(l, arena, c);
                 p.waits_for = names.items;
                 p.at = null;
                 p.failed = null;
@@ -349,18 +351,25 @@ fn refs(arena: Allocator, numbers: []const []const u8) ![]const u8 {
 
 // Main goes back.
 
+/// The commit that main would go back with. It is made once, and found again by whoever asks next.
+const WayBack = struct { commit: []const u8, from: []const u8, to: []const u8, check: []const u8 = "" };
+
+/// What `c` found has its answer: main need not go back for it. Nothing lands as long as it is about to.
+fn stay(l: *Lander, arena: Allocator, c: *const Check) !void {
+    const state = (try l.read(arena, WayBack, "wayback.json")) orelse return;
+    if (std.mem.eql(u8, state.check, c.name)) try l.remove(arena, "wayback.json");
+}
+
 fn wayBack(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, range: *const round_.Round, c: *const Check) !bool {
     const main = chain[0];
     const to = lastGood(chain, passes) orelse {
         try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = main, .text = "main has to go back, and no commit has passed everything" });
         return false;
     };
-    // The commit is made once, and found again by whoever asks next.
-    const State = struct { commit: []const u8, from: []const u8, to: []const u8 };
-    const state = (try l.read(arena, State, "wayback.json")) orelse blk: {
+    const state = (try l.read(arena, WayBack, "wayback.json")) orelse blk: {
         const text = try std.fmt.allocPrint(arena, "main is again as it was at {s}\n\n{s} fails since then, and within an hour nobody found the change that it fails with. The changes that nothing speaks against come again.\n", .{ to[0..12], c.name });
         const commit = (try l.git.run(arena, &.{ "commit-tree", try std.fmt.allocPrint(arena, "{s}^{{tree}}", .{to}), "-p", main, "-m", text })) orelse return error.NotCommitted;
-        const s: State = .{ .commit = commit, .from = main, .to = to };
+        const s: WayBack = .{ .commit = commit, .from = main, .to = to, .check = c.name };
         // Something has to name it until main does.
         if ((try l.git.run(arena, &.{ "update-ref", "refs/lander/wayback", commit })) == null) return error.NotCommitted;
         try l.write(arena, "wayback.json", s);
