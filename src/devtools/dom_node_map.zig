@@ -34,6 +34,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
+const dom = @import("dom");
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 const RefHold = @import("dom").node_holds.RefHold;
 const NodeIds = @import("node_ids.zig").NodeIds;
@@ -173,15 +174,15 @@ pub const NodeMap = struct {
         return id;
     }
 
-    /// NodeForId: the node bound to `id` in any map, while it lives (none
-    /// for a pseudo-element's id).
+    /// NodeForId: the node bound to `id` in any map, while it lives and
+    /// something holds its tree (dom.refcount.weakLinkLive; none for a
+    /// pseudo-element's id).
     pub fn nodeOf(self: *const NodeMap, id: i64) ?*runtime.Instance {
         if (id == 0) return null;
         const entry = self.by_id.get(id) orelse return null;
         if (entry.node & 7 != 0) return null;
         const node: *runtime.Instance = @ptrFromInt(entry.node);
-        if (runtime.SlabAllocator.generationOf(node) != entry.generation) return null;
-        return node;
+        return if (dom.refcount.weakLinkLive(node, entry.generation)) node else null;
     }
 
     /// id_to_nodes_map_.at(id): the map `id` is bound in.

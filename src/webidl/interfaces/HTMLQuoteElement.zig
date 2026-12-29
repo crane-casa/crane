@@ -171,6 +171,8 @@ pub const HTMLQuoteElement = struct {
             "scrollTo",
             "scrollBy",
             "scrollBy",
+            "webkitRequestFullscreen",
+            "webkitRequestFullScreen",
             "requestFullscreen",
             "streamHTML",
             "streamAppendHTML",

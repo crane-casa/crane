@@ -52,7 +52,7 @@ const Claimer = struct {
         const self: *Claimer = @ptrCast(@alignCast(context));
         switch (event.*) {
             .dialog_opening => |opening| {
-                opening.claim.* = true;
+                opening.claim.* = .host;
                 self.last_kind.store(@backingInt(opening.kind), .release);
                 _ = self.opened.fetchAdd(1, .acq_rel);
                 // The test thread waits on the count (waitForPrompt).
@@ -199,7 +199,7 @@ const Answerer = struct {
         const self: *Answerer = @ptrCast(@alignCast(context));
         switch (event.*) {
             .dialog_opening => |opening| {
-                opening.claim.* = true;
+                opening.claim.* = .host;
                 if (opening.kind == .beforeunload) _ = self.beforeunload.fetchAdd(1, .acq_rel);
                 _ = opening.answer.call(true, "");
             },
@@ -326,7 +326,7 @@ const Wanderer = struct {
         const self: *Wanderer = @ptrCast(@alignCast(context));
         switch (event.*) {
             .dialog_opening => |opening| {
-                opening.claim.* = true;
+                opening.claim.* = .host;
                 if (self.asked.fetchAdd(1, .acq_rel) == 0) {
                     const outcome = self.browser.navigateNavigable(self.tab, "data:text/html,<title>the address</title>", .{}) catch .none;
                     self.begun.store(outcome == .started, .release);

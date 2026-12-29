@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Answers</title>
+<!-- A small page that asks the server 24 times and makes a list of the answers, loaded in a tab that comes from a page of
+     12,000 rows (four elements and three texts each): each page makes the rows once it has been timed, and goes on to the
+     next. An agent that reads a long list and opens another page has this each time; what the browser does with the page
+     that was left is in the time of the one that comes (GitHub #2121). -->
+<script src="../harness.js"></script>
+</head>
+<body>
+<ul id="answers"></ul>
+<ul id="rows"></ul>
+<script>
+(function () {
+  'use strict';
+  const ask = async (i) => (await fetch('/__perf/json?n=1&answer=' + i, { cache: 'no-store' })).json();
+  const ready = Promise.all(Array.from({ length: 24 }, (_, i) => ask(i))).then((answers) => {
+    document.getElementById('answers').append(...answers.map((rows, i) => {
+      const item = document.createElement('li');
+      item.textContent = i + ': ' + rows[0].name;
+      return item;
+    }));
+    return performance.now();
+  });
+  perf.chain('load.after-rows', () => ready.then((at) => {
+    let html = '';
+    for (let i = 0; i < 12000; i++) html += '<li><a href="#' + i + '">row ' + i + '</a><b>' + (i * 7) % 100 + '</b><i>text</i></li>';
+    document.getElementById('rows').innerHTML = html;
+    return at;
+  }));
+})();
+</script>
+</body>
+</html>

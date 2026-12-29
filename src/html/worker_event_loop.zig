@@ -288,6 +288,7 @@ pub const WorkerEventLoop = struct {
                     _ = queue.runSlice(runtime.gc.DeferredTeardown.slice_budget);
                     if (queue.pendingNodes() <= runtime.gc.DeferredTeardown.loop_low_water) break;
                 }
+                _ = queue.runLeft(runtime.gc.DeferredTeardown.slice_budget);
                 did_work = true;
             }
         }

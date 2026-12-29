@@ -3,6 +3,7 @@ const std = @import("std");
 const infra = @import("infra");
 const invariant = @import("invariant");
 const encoding = @import("encoding.zig");
+const simd_validation = @import("utf8/simd_validation.zig");
 pub const Error = error{ OutOfMemory, InvalidData };
 
 /// DOMString arrives as WTF-8, preserving isolated UTF-16 surrogates. Only
@@ -59,6 +60,16 @@ pub const Decoder = struct {
 
     pub fn init(allocator: std.mem.Allocator, enc: *const encoding.Encoding, fatal: bool, ignore_bom: bool) Decoder {
         return .{ .allocator = allocator, .encoding = enc, .decoder = enc.newDecoder(), .fatal = fatal, .ignore_bom = ignore_bom };
+    }
+
+    /// `push` where the text is `input` itself, less a BOM: UTF-8 that is valid from end to end, with nothing of a sequence before it.
+    /// BORROWED from `input`. Null for any other, with nothing done.
+    pub fn pushWhole(self: *Decoder, input: []const u8, final: bool) ?[]const u8 {
+        if (self.finished or self.encoding != &encoding.UTF_8 or !self.decoder.isBetweenSequences() or !simd_validation.utf8ValidateSlice(input)) return null;
+        self.finished = final;
+        if (self.ignore_bom or self.bom_seen or input.len == 0) return input;
+        self.bom_seen = true;
+        return if (std.mem.startsWith(u8, input, "\u{FEFF}")) input["\u{FEFF}".len..] else input;
     }
 
     pub fn push(self: *Decoder, input: []const u8, final: bool) Error![]u8 {

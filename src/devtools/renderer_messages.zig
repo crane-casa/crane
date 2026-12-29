@@ -182,6 +182,10 @@ pub const ToPage = union(enum) {
     /// The session's tab closes: what it said and did not run is dropped.
     closing: Line,
     detach: Line,
+    /// Its client has sent Page.disable, which may wait behind the page's dialog (PageSession.disables_page).
+    disables_page: Line,
+    /// One that heard of the tab's dialog may have gone (browser_side.DialogLeftTask).
+    dialog_left: TabId,
     /// The tab stands in for one whose process went, and Page.reload, the session's `command`,
     /// asked for it: it goes on, reloaded if it took over the other's history
     /// (browser_side.ReviveReloadTask). A line of 0: the session has gone.
@@ -221,6 +225,8 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
+    clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
     /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any
     /// more, what they put off until their end is done (Browser.leave), and the process ends itself (RemoteRenderer.leave).
     leave,
@@ -234,6 +240,8 @@ pub const ToPage = union(enum) {
         beside_dialogs,
         /// It starts a navigation: ahead of what the page has queued.
         navigation,
+        /// Its client's input: ahead of what the page's own scheduler has raised.
+        input,
         /// It is about what the page's thread may stand in: the thread that reads answers it
         /// (Server.handleMessage says which these are).
         at_once,
@@ -283,6 +291,8 @@ pub const ToBrowser = union(enum) {
     download: struct { guid: [36]u8, navigable: u64, tab: TabId, url: []const u8, suggested_filename: []const u8, state: Download.State, received: u64, total: u64, refused: ?Download.Limit },
 
     tab_created: struct { tab: TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool },
+    /// The tab closes, and its page's `pagehide` comes now (`Server.watchClosing`).
+    tab_closes: TabId,
     tab_destroyed: TabId,
     navigated: struct { navigable: u64, url: []const u8, cross_document: bool, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
     title_changed: struct { tab: TabId, title: []const u8 },

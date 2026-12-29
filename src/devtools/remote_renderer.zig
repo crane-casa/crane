@@ -366,6 +366,11 @@ pub const RemoteRenderer = struct {
         /// OWNED.
         kept: page_domains.Kept = .{},
 
+        /// Whether it is a session on the page of `tab`.
+        fn isOfPage(self: *const Waiting, tab: TabId) bool {
+            return self.whose == .tab and self.whose.tab == tab;
+        }
+
         fn letGo(self: Waiting, allocator: Allocator) void {
             var kept = self.kept;
             kept.deinit(allocator);
@@ -1052,7 +1057,8 @@ pub const RemoteRenderer = struct {
             },
             .navigated => |e| {
                 const url = try self.allocator.dupe(u8, e.url);
-                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .page = e.page, .held = if (e.page != null) self.committing.toOwnedSlice(self.allocator) catch self.goOn() else &.{} } });
+                const held: []*outbound.SessionLink = if (e.page != null) self.committing.toOwnedSlice(self.allocator) catch self.goOn() else &.{};
+                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .page = e.page, .held = self.holdForTarget(e.navigable, held) } });
             },
             .commits => |c| if (c.holds) try self.holdForWorkers(c.line) else {
                 _ = self.goOn();
@@ -1061,6 +1067,7 @@ pub const RemoteRenderer = struct {
             .run_if_waiting => |e| self.post(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |tab| self.post(.{ .dialog_opening = .{ .tab = tab, .answer = .{ .context = self, .answer = answeredByTab } } }),
             .dialog_closed => |tab| self.post(.{ .dialog_closed = .{ .tab = tab } }),
+            .tab_closes => |tab| self.post(.{ .tab_closes = .{ .tab = tab } }),
             .hears_network => |h| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
@@ -1135,6 +1142,27 @@ pub const RemoteRenderer = struct {
         if (!link.has_workers.load(.acquire) or std.mem.indexOfScalar(*outbound.SessionLink, self.committing.items, link) != null) return link.release();
         link.hold();
         self.committing.appendAssumeCapacity(link);
+    }
+
+    /// BrowserSide.holdForTarget, on this side of the channel: what the page says behind this waits here.
+    fn holdForTarget(self: *RemoteRenderer, navigable: u64, held: []*outbound.SessionLink) []*outbound.SessionLink {
+        const side = self.side;
+        if (!side.is_discovered.load(.acquire)) return held;
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        var on_it: usize = 0;
+        for (self.lines.values()) |*its| on_it += @intFromBool(its.isOfPage(navigable));
+        if (on_it == 0) return held;
+        const all = self.allocator.alloc(*outbound.SessionLink, held.len + on_it) catch return held;
+        @memcpy(all[0..held.len], held);
+        self.allocator.free(held);
+        var at = held.len;
+        for (self.lines.values()) |*its| if (its.isOfPage(navigable)) {
+            all[at] = its.link.retain();
+            its.link.hold();
+            at += 1;
+        };
+        return all;
     }
 
     /// BrowserSide.holdForOpened, on this side of the channel: what the pages of that process say behind this waits here.
