@@ -76,11 +76,32 @@ const Error = platform.Error;
 // 6.1 Process and identity
 // ---------------------------------------------------------------------------
 
-/// The platform's part of the process start before any thread (6.1): the C
-/// library's allocator gets its two shared arenas (`shareMallocArenas`) before
-/// the engine's step starts the engine's workers, which allocate as they start.
+/// The platform's part of the process start before any thread (6.1): the
+/// program has its three standard streams before it opens a file
+/// (`openMissingStreams`), and the C library's allocator gets its two shared
+/// arenas (`shareMallocArenas`) before the engine's step starts the engine's
+/// workers, which allocate as they start.
 pub fn initializeBeforeThreadCreation() void {
+    openMissingStreams();
     shareMallocArenas();
+}
+
+/// A program may be started with one of its standard streams closed, as by
+/// `crane 2>&-`. The next file that it opens has that number then, and what is
+/// written to the stream goes into it: the log into the pipe by which the
+/// program hears of signals, which ended it, or into its profile's lock file.
+/// And no page's process starts, which is given the error stream
+/// (page_processes.zig). So `/dev/null` is there first. Where there is no
+/// such file, nothing is changed.
+///
+/// (Go's and Rust's runtimes do the same at the start of each program. Chrome
+/// 160 and Firefox 162 load a page whichever of the three are closed.)
+fn openMissingStreams() void {
+    for (0..3) |stream| {
+        if (std.c.fcntl(@as(c_int, @intCast(stream)), std.c.F.GETFD) != -1) continue;
+        // (It gets the lowest number that is free, and those below this one are taken.)
+        _ = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+    }
 }
 
 /// `_exit(2)`: exit(3) would run the destructors of V8's C++ library and what
