@@ -1015,6 +1015,14 @@ pub const Departure = struct {
         return side.departures.has(.{ .tab = tab, .how = how });
     }
 
+    /// Stop the script that `tab` runs now, for a navigation that its page's thread does not come to: while the tab is on its way from
+    /// `document` (host_bridge.shownBy; null: in any case) - or while the navigation still waits for the thread, and the tab is not on
+    /// its way at all. A script may begin to stand behind the word that goes ahead of a navigation and before the navigation itself
+    /// (server.zig `watchNavigate`): then nothing had begun yet, and nobody stopped it (GitHub #2275).
+    pub fn abortScript(side: *BrowserSide, tab: host_bridge.TabId, document: ?u64) void {
+        host_bridge.abortTabScript(side.host, tab, if (isBegun(side, tab, .goes)) null else document);
+    }
+
     /// The Browser's thread has come to it, or never will.
     pub fn end(self: *Departure) void {
         const side = self.side orelse return;
