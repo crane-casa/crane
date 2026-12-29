@@ -225,6 +225,8 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
+    clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
 
