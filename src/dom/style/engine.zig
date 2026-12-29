@@ -68,6 +68,7 @@ const navigable_container = @import("../navigable_container.zig");
 const frame_reads = @import("../frame_reads.zig");
 const container_sizes = @import("container_sizes.zig");
 const remembered_sizes = @import("remembered_sizes.zig");
+const scroll_snaps = @import("scroll_snaps.zig");
 const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
 const view_transition_tree = @import("../view_transitions.zig");
@@ -937,6 +938,8 @@ pub const StyleEngine = struct {
         /// How large the document's elements were that remember it, from the first
         /// declaration on that asks for it. Owned.
         remembered: ?*remembered_sizes.RememberedSizes = null,
+        /// Which of the document's elements snap when they are scrolled, and which they snap to, from the first declaration on that has one snap. Owned.
+        snaps: ?*scroll_snaps.ScrollSnaps = null,
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
@@ -1110,6 +1113,7 @@ pub const StyleEngine = struct {
             }
             if (self.containers) |containers| containers.destroy(allocator);
             if (self.remembered) |sizes| sizes.destroy();
+            if (self.snaps) |snaps| snaps.destroy();
             if (self.generated_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
@@ -2696,6 +2700,16 @@ pub const StyleEngine = struct {
         @import("../update_the_rendering.zig").watchStyle(document);
     }
 
+    /// A declaration reached this document by which a scroll container snaps: from now on who asks where something is, or how far it is scrolled, is told after
+    /// what its layout may have scrolled (html.scroll_snap).
+    fn noteScrollSnaps(self: *StyleEngine, document: *runtime.Instance) void {
+        const rare = self.ensureRare() catch return;
+        if (rare.snaps != null) return;
+        const counts = @import("../refcount.zig").documentCounts(document) orelse return;
+        rare.snaps = scroll_snaps.ScrollSnaps.create(self.allocator) catch return;
+        counts.may_snap = true;
+    }
+
     /// `record` is a sheet of this document, or one of its sheets with other rules: what one of them says that only an update of the rendering finds.
     fn sheetJoins(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
         self.noteSaid(document, record.says(self.notYetSaid()));
@@ -2703,14 +2717,15 @@ pub const StyleEngine = struct {
 
     /// What only an update of the rendering finds of a declaration, as long as none of the document's has said it.
     fn notYetSaid(self: *const StyleEngine) Says {
-        const rare = self.rare orelse return .{ .animates = true, .remembers = true };
-        return .{ .animates = !rare.animations.declares, .remembers = rare.remembered == null };
+        const rare = self.rare orelse return .{ .animates = true, .remembers = true, .snaps = true };
+        return .{ .animates = !rare.animations.declares, .remembers = rare.remembered == null, .snaps = rare.snaps == null };
     }
 
     /// A declaration of `document`, whose engine this is, said so.
     fn noteSaid(self: *StyleEngine, document: *runtime.Instance, said: Says) callconv(hot) void {
         if (said.animates) self.noteAnimationDeclaration(document);
         if (said.remembers) self.noteRememberedSizes(document);
+        if (said.snaps) self.noteScrollSnaps(document);
     }
 
     fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
@@ -10817,7 +10832,7 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
 /// engine to tell: a parsed inline block that declares a transition or
 /// an animation opens the gate, and one that has a size remembered says so.
 fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
-    noteElementSaid(element, sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }));
+    noteElementSaid(element, sheet_says.ofBlock(block, .{ .animates = true, .remembers = true, .snaps = true }));
 }
 
 /// `StyleEngine.noteSaid` for the style attribute of `element`.
@@ -11030,6 +11045,19 @@ pub fn rememberSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedS
     return rememberedSizes(document);
 }
 
+/// What in `document` snaps when it is scrolled (scroll_snaps.zig); null where nothing in it says so.
+pub fn scrollSnaps(document: *runtime.Instance) ?*scroll_snaps.ScrollSnaps {
+    const engine = hooks.engineOf(document) orelse return null;
+    return if (engine.rare) |rare| rare.snaps else null;
+}
+
+/// `scrollSnaps` for a style of `document` that its layout reads, by which an element snaps. Null where the document has no engine, or there is no memory for it.
+pub fn keepScrollSnaps(document: *runtime.Instance) ?*scroll_snaps.ScrollSnaps {
+    const engine = hooks.engineOf(document) orelse return null;
+    engine.noteScrollSnaps(document);
+    return scrollSnaps(document);
+}
+
 /// What of `open` a rule of one of the sheets of `active` says.
 fn activeSays(active: *const Active, open: Says) Says {
     var found: Says = .{};
@@ -11147,7 +11175,7 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (open.isNone()) return;
     const block = if (state.inline_block) |*b| b else return;
     if (!block.kind.animated) {
-        if (builtin.mode == .debug and !sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }).isNone()) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
+        if (builtin.mode == .debug and !sheet_says.ofBlock(block, .{ .animates = true, .remembers = true, .snaps = true }).isNone()) invariant.fail(@src(), "a block with a declaration that animates, snaps or has a size remembered does not say so");
         return;
     }
     const document = write.document.registeredInstance() orelse return;
@@ -11158,8 +11186,8 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
 /// `element`'s, is what the steps of a changed style attribute read in its
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
-    const asked: Says = .{ .animates = true, .remembers = true };
-    if (!sheet_says.ofBlock(block, asked).without(css.block_text.says(text, asked)).isNone()) invariant.fail(@src(), "a style attribute's declarations animate, or have a size remembered, and its text does not say so");
+    const asked: Says = .{ .animates = true, .remembers = true, .snaps = true };
+    if (!sheet_says.ofBlock(block, asked).without(css.block_text.says(text, asked)).isNone()) invariant.fail(@src(), "a style attribute's declarations animate, snap or have a size remembered, and its text does not say so");
     if (resource_loading.namesResource(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text names a resource that its declarations do not");
 }
 
@@ -11222,7 +11250,7 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 /// opens its node document's gate, and one that may have a size remembered says
 /// so. One scan, of style attribute values only.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
-    noteElementSaid(element, css.block_text.says(value orelse return, .{ .animates = true, .remembers = true }));
+    noteElementSaid(element, css.block_text.says(value orelse return, .{ .animates = true, .remembers = true, .snaps = true }));
 }
 
 /// The generation a style read keys its cached styles on: the engine's,

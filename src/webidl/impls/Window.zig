@@ -2512,11 +2512,14 @@ fn scrollsOf(window: *runtime.Instance) @import("dom").window_globals.Scrolls {
 /// "perform a scroll" of the viewport) - or the Window's own fields with no
 /// layout capability, which know no end but the origin. Whether the position
 /// moved - "if position is the same as the viewport's current scroll position
-/// ... abort" (step 10): no scroll event then.
+/// ... abort" (step 10): no scroll event then. A page that snaps comes to rest
+/// at a snap position (html.scroll_snap).
 fn setViewportScroll(internal: *InternalState, x: f64, y: f64) bool {
     const old = viewportScroll(internal);
     if (internal.document) |document| {
-        if (@import("html").layout_reads.scrollViewportTo(document, x, y)) |point| return point.x != old[0] or point.y != old[1];
+        const html = @import("html");
+        const rest = html.scroll_snap.restingPlace(document, .{ .x = old[0], .y = old[1] }, .{ .x = x, .y = y }, .to);
+        if (html.layout_reads.scrollViewportTo(document, rest.x, rest.y)) |point| return point.x != old[0] or point.y != old[1];
     }
     internal.scroll_x = @max(0, x);
     internal.scroll_y = @max(0, y);
@@ -3744,7 +3747,13 @@ pub fn call_scrollBy__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!ru
 fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const current = viewportScroll(internal);
-    return scrollViewportTo(instance, current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy));
+    var to = [2]f64{ current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy) };
+    // One that snaps goes in this direction, or stays.
+    if (internal.document) |document| if (!internal.closed) {
+        const rest = @import("html").scroll_snap.restingPlace(document, .{ .x = current[0], .y = current[1] }, .{ .x = to[0], .y = to[1] }, .by);
+        to = .{ rest.x, rest.y };
+    };
+    return scrollViewportTo(instance, to[0], to[1]);
 }
 
 // spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).
