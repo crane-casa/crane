@@ -387,7 +387,11 @@ fn mayBeAbsent(comptime State: type) bool {
 /// `base`, ... down to the root. `State` sits this many entries from the END of every
 /// ancestry it appears in (`Instance.stateAs`).
 pub fn depthOf(comptime State: type) usize {
-    return comptime ancestorsOf(State).len - 1;
+    return comptime depth: {
+        // (The call alone may be the one that is too many: `ancestorsOf`.)
+        @setEvalBranchQuota(100_000);
+        break :depth ancestorsOf(State).len - 1;
+    };
 }
 
 /// Walk `State` and every `base` beneath it, accumulating byte offsets.
@@ -409,6 +413,9 @@ pub fn depthOf(comptime State: type) usize {
 /// a scan finds (`faultOf`).
 pub fn ancestorsOf(comptime State: type) Ancestry {
     comptime {
+        // Whoever asks first for a State's table pays for those of all States below it, out of the one allowance that its own caller began with: which caller that is goes by
+        // the order in which the compiler meets them.
+        @setEvalBranchQuota(100_000);
         var list: []const Level = &.{};
         var Cur: type = State;
         var off: usize = 0;
