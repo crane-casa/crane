@@ -1648,6 +1648,33 @@ test "a pass that runs out of memory at any of its allocations keeps no referenc
     }
 }
 
+test "a space between two elements is a space without another look at any text: each is read once for its lines (GitHub #2257)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", test_tree.block());
+    // <p><span>X</span> <span>X</span> <span>X</span></p>
+    var words: [3]u64 = undefined;
+    for (&words, 0..) |*word, i| {
+        if (i != 0) _ = try f.tree.text(p, " ");
+        word.* = try f.tree.text(try f.tree.element(p, "span", test_tree.inlineBox()), "X");
+    }
+    try f.start();
+    for ([_]struct { []const u8, u64 }{
+        // The one that changed, as the pass hears of it, and the five texts for the lines.
+        .{ "XX", 1 + 5 },
+        // Between it and an ideograph a space is one as well: it is no end of a line.
+        .{ "\u{4E00}", 1 + 5 },
+    }) |case| {
+        f.tree.at(words[1]).text = case[0];
+        const before = f.tree.texts_read;
+        f.mutated(words[1], .text);
+        _ = try f.rect(p);
+        try testing.expectEqual(case[1], f.tree.texts_read - before);
+        try f.expectWhole();
+    }
+}
+
 test "a list cleared and filled again takes the places its old boxes had: the tree's lists hold one generation of them, not two (GitHub #821)" {
     var f = try Fixture.init();
     defer f.deinit();
