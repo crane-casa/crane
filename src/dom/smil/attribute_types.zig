@@ -240,10 +240,49 @@ fn entryOf(element: []const u8, local_name: []const u8) ?Entry {
     return null;
 }
 
-/// The type in which <animate> animates the CSS property `name` (SVG Animations 2, 2.6, "attributeName ... a CSS property"),
-/// or null for one that it does not animate.
-/// TODO(lane anew): written anew from SVG 2's presentation attributes and each property's grammar.
+/// The type in which <animate> animates the CSS property that has the presentation attribute `name` (SVG Animations 2, 2.6: "attributeName ... a CSS property"), or null for one that it does not
+/// animate.
+///
+/// Written from SVG 2, 6.6, whose list of presentation attributes has every property here, and the value that the grammar of each makes (SVG Animations 2,
+/// 2.17): a color, a number or a percentage, and a length are gone through and added up, "all other data types" take one value after the other, and so
+/// `.string` is here a value that is not looked into. Not in the table are `direction`, `unicode-bidi` and `writing-mode`, "Animatable: no". Asked of Chrome
+/// 160, Firefox 162 and Safari 27.3 on December 29, 2026: all three animate each of the others so, but for these. `font-weight`, `font-stretch` and
+/// `font-size-adjust` are numbers by their grammar: Firefox goes through them, Chrome and Safari take the first two for keywords and have not the third.
+/// `transform-origin`, `white-space` and `text-overflow`, which are in the list, none of the three animates; here they are what their grammar says.
+/// `filter` and `clip-path` are other data types: Firefox goes through them all the same.
 pub fn ofCssProperty(name: []const u8) ?Type {
-    _ = name;
-    @panic("TODO: written anew");
+    return css_properties.get(name);
 }
+
+const css_properties: std.StaticStringMap(Type) = made: {
+    @setEvalBranchQuota(20_000);
+    const Of = struct { Type, []const []const u8 };
+    const by_type = [_]Of{
+        .{ .color, &.{ "color", "fill", "flood-color", "lighting-color", "stop-color", "stroke" } },
+        .{ .number, &.{ "fill-opacity", "flood-opacity", "font-size-adjust", "font-stretch", "font-weight", "opacity", "stop-opacity", "stroke-miterlimit", "stroke-opacity" } },
+        .{ .length, &.{ "baseline-shift", "cx", "cy", "font-size", "height", "letter-spacing", "r", "rx", "ry", "stroke-dashoffset", "stroke-width", "width", "word-spacing", "x", "y" } },
+        .{ .length_list, &.{ "stroke-dasharray", "transform-origin" } },
+        .{ .path, &.{"d"} },
+        // `transform`, by the names that it has as an attribute.
+        .{ .transform_list, &.{ "gradientTransform", "patternTransform", "transform" } },
+        // Keywords, names, references and functions.
+        .{ .string, &.{
+            "alignment-baseline", "clip-path",         "clip-rule",       "color-interpolation", "color-interpolation-filters", "cursor",
+            "display",            "dominant-baseline", "fill-rule",       "filter",              "font-family",                 "font-style",
+            "font-variant",       "image-rendering",   "marker-end",      "marker-mid",          "marker-start",                "mask",
+            "mask-type",          "overflow",          "paint-order",     "pointer-events",      "shape-rendering",             "stroke-linecap",
+            "stroke-linejoin",    "text-anchor",       "text-decoration", "text-overflow",       "text-rendering",              "vector-effect",
+            "visibility",         "white-space",
+        } },
+    };
+    var count = 0;
+    for (by_type) |of| count += of[1].len;
+    var pairs: [count]struct { []const u8, Type } = undefined;
+    var next = 0;
+    for (by_type) |of| for (of[1]) |property| {
+        pairs[next] = .{ property, of[0] };
+        next += 1;
+    };
+    const all_of_them = pairs;
+    break :made .initComptime(&all_of_them);
+};
