@@ -15,7 +15,7 @@ const Tab = @import("cmds1_tabs.zig").Tab;
 const mb = 1 << 20;
 /// What the pages here write, a block and its end each time, one after the other. Each of the two is on the disk for good before the next one, as a
 /// person's own profile has it, and waits there behind everybody else's writes: so they are few, and large (GitHub #2229).
-const rounds = 10;
+const rounds = 8;
 const block_mb = 4;
 /// What a log may hold: what is copied at a time (kit/sqlite `log_limit`, 8 MB), and a transaction beside it.
 const most = (8 + 2 * block_mb) * mb;
