@@ -1546,7 +1546,10 @@ fn insertWithBuffer(
     // Step 9: Run the children changed steps for parent - for a clone's detached copies the clone's
     // own, after the parent's last child (childrenCopied).
     if (steps != .cloned_detached) {
-        if (node_steps.runChildrenChangedIn(parent_node, .inserted, around.seen)) post_connection_due = true else around.stands(false);
+        // One that tells nobody runs no script and changes no tree: it gives no node of the batch a post-connection step. In a page whose
+        // styles have a picture there is one for each insertion, and every list that came was walked once more for it (GitHub #2251).
+        const quiet = !post_connection_due and node_steps.childrenChangedTelling(parent_node, around.seen) != .telling;
+        if (node_steps.runChildrenChangedIn(parent_node, .inserted, around.seen)) post_connection_due = !quiet else around.stands(false);
     }
 
     // Steps 10-12: Post-connection steps
