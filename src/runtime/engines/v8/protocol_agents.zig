@@ -296,6 +296,8 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,
+    /// Of those, the ones in the second of the two places that a String has there.
+    argument_strings_beside: DebugCount = debug_zero,
     result_string_hits: DebugCount = debug_zero,
     /// GitHub #621: a generic callback's receivers, and arguments, asked of
     /// the C++ API because the call's own words did not answer
