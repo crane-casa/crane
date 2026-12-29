@@ -70,6 +70,10 @@ const StubHost = struct {
     pub fn abortTabScript(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
+    pub fn setGlobalPrivacyControl(self: *StubHost, asked: bool) bool {
+        _ = .{ self, asked };
+        return false;
+    }
     pub fn abortAnyScript(self: *StubHost) void {
         _ = self;
     }
@@ -157,6 +161,11 @@ pub fn createTab(b: *Browser, options: CreateTabOptions) !TabId {
 /// reserved_id`) - a top-level traversable's, which names its page target.
 pub fn reserveTabId() TabId {
     return @import("html").window.browsing_context.reserveContextId();
+}
+
+/// Any thread: what the person asks from now on (BrowserHost.setGlobalPrivacyControl). False: the Browser has ended.
+pub fn setGlobalPrivacyControl(host: *BrowserHost, asked: bool) bool {
+    return host.setGlobalPrivacyControl(asked);
 }
 
 /// Any thread: stop the script `tab` runs now, if it runs one - never

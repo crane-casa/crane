@@ -29,38 +29,20 @@ pub fn set(session: *targets.Session, params: B.setGlobalPrivacyControl.Params) 
     const server: *Server = @ptrCast(@alignCast(session.server));
     server.options.context_config.global_privacy_control = params.gpc;
     for (server.contexts.items) |context| {
-        if (!context.disposed) Task.post(context.side, params.gpc);
+        if (!context.disposed) say(context.side, params.gpc);
     }
     return .{ .gpc = params.gpc };
 }
 
-/// Says it on a Browser's thread, among what its sessions are sent: a navigation that is asked for behind it
-/// hears it.
-pub const Task = struct {
-    side: *BrowserSide,
-    asked: bool,
-
-    pub fn post(side: *BrowserSide, asked: bool) void {
-        if (side.remote) |remote| {
-            // The requests that no page makes are this process's.
-            if (remote.profile.scope.existing(fetch.network.NetworkContext)) |network| network.setPrivacyControl(asked);
-            return remote.tell(.{ .privacy_control = asked }) catch {};
-        }
-        const task = side.allocator.create(Task) catch return;
-        task.* = .{ .side = side.retain(), .asked = asked };
-        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
-    }
-
-    fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
-        const task: *Task = @ptrCast(@alignCast(context.?));
-        browser.setGlobalPrivacyControl(task.asked);
-        drop(context);
-    }
-
-    fn drop(context: ?*anyopaque) void {
-        const task: *Task = @ptrCast(@alignCast(context.?));
-        const side = task.side;
-        side.allocator.destroy(task);
-        side.release();
-    }
-};
+/// Any thread: the Browser of `side` hears it here and now, and one that is a process of its own by the next message
+/// on its channel, before anything that comes behind the client's answer: a navigation, or an event for a
+/// service worker, which another page's process may send.
+pub fn say(side: *BrowserSide, asked: bool) void {
+    const remote = side.remote orelse {
+        _ = host_bridge.setGlobalPrivacyControl(side.host, asked);
+        return;
+    };
+    // The requests that no page makes are this process's.
+    if (remote.profile.scope.existing(fetch.network.NetworkContext)) |network| network.setPrivacyControl(asked);
+    remote.tell(.{ .privacy_control = asked }) catch {};
+}
