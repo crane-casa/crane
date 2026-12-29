@@ -111,9 +111,9 @@ const Judging = struct {
                 .checkout = "",
                 // As many trees on the machines as may run at once, whatever the rounds are about.
                 // What a landing waits for goes first there, by this name.
-                // The whole check once more takes the tree that it had: what it built is there.
-                .place = if (std.mem.startsWith(u8, name, "whole-") and std.mem.eql(u8, commit, self.round.head()))
-                    try std.fmt.allocPrint(d.arena, "{s}-{s}", .{ stands, name["whole-".len..] })
+                // What is asked at the round's own commit takes the tree that the check had: what it built is there.
+                .place = if (std.mem.eql(u8, commit, self.round.head()))
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, check.name, if (try_ == 1) "" else "-2" })
                 else if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-") or std.mem.startsWith(u8, name, "whole-"))
                     try std.fmt.allocPrint(d.arena, "{s}-q{d}", .{ stands, std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8 })
                 else
@@ -272,6 +272,11 @@ const Judging = struct {
         }
     }
 
+    /// The directories of tests that the build of the round's commit knows by a name.
+    fn specs(self: *const Judging) ![]const []const u8 {
+        return reaches.specsOf(self.d.arena, (try reaches.textAt(self.d.arena, self.d.git, self.round.head(), "build.zig")) orelse return &.{});
+    }
+
     fn isKnown(self: *const Judging, failure: Failure) bool {
         return for (self.d.known) |k| {
             if (std.mem.eql(u8, k, failure.names[0])) break true;
@@ -286,7 +291,7 @@ const Judging = struct {
         const all = try std.mem.join(arena, ",", names.items);
         const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, &.{}, blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
@@ -346,14 +351,17 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
 fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
-    _ = specs;
     const dash = std.mem.findScalar(u8, suite, '-');
     const directory = if (dash) |i| suite[i + 1 ..] else "";
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "end=0; for i in 1 2 3; do zig build ");
     if (std.mem.eql(u8, suite, "tests-browser")) {
         try out.appendSlice(arena, "test-browser");
-    } else if (std.mem.startsWith(u8, suite, "tests-") or std.mem.startsWith(u8, suite, "src-")) {
+    } else if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) {
+        try out.appendSlice(arena, "test-tools");
+    } else if (for (specs) |s| {
+        if (std.mem.eql(u8, s, directory)) break true;
+    } else false) {
         try out.print(arena, "test-launch -Dspec={s}", .{directory});
     } else try out.appendSlice(arena, "test-launch");
     for (names) |name| {
@@ -520,6 +528,8 @@ const Trial = struct {
 
     fn init(arena: Allocator, sub_path: []const u8) !Trial {
         var w: join.World = try .init(arena, sub_path);
+        try join.World.write(arena, w.repository.git, "build.zig", "const valid_specs = [_][]const u8{ \"all\", \"dom\", \"fetch\", \"html\", \"storage\" };\n");
+        w.main = try w.repository.commit("the build", 1_700_000_150);
         try w.change("layout", "main", "tests/html/snap_test.zig", "test \"snap\" {}\n", 1);
         try w.change("network", "main", "src/fetch/scheduler.zig", "", 2);
         try w.change("dom", "main", "src/dom/node.zig", "", 3);

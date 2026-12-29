@@ -71,13 +71,16 @@ pub fn specsOf(arena: Allocator, build: []const u8) ![]const []const u8 {
     return out.items;
 }
 
+/// A file as `commit` has it, or null when it has none. An error when git does not answer.
+pub fn textAt(arena: Allocator, git: Git, commit: []const u8, path: []const u8) !?[]const u8 {
+    if (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, path }) })) |text| return text;
+    const there = (try git.run(arena, &.{ "ls-tree", "--name-only", commit, "--", path })) orelse return error.GitFailed;
+    return if (there.len == 0) null else error.GitFailed;
+}
+
 /// The titles of the tests in the file at `path`, as `commit` has it.
 pub fn titlesOf(arena: Allocator, git: Git, commit: []const u8, path: []const u8) ![]const []const u8 {
-    const text = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, path }) })) orelse {
-        // It was deleted, or git did not answer.
-        const there = (try git.run(arena, &.{ "ls-tree", "--name-only", commit, "--", path })) orelse return error.GitFailed;
-        return if (there.len == 0) &.{} else error.GitFailed;
-    };
+    const text = (try textAt(arena, git, commit, path)) orelse return &.{};
     return (try written.titlesOf(arena, text)).keys();
 }
 
