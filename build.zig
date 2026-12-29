@@ -6224,6 +6224,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "storage", .module = testing_graph.storage },
         .{ .name = "platform", .module = testing_graph.platform },
         .{ .name = "devtools", .module = testing_graph.devtools },
+        // What a client grants a site (tests/browser/cmds1_estimate_kept_test.zig).
+        .{ .name = "permissions", .module = testing_graph.permissions },
     };
     if (addTestFilesFromDirCompile(b, test_browser_step, "tests/browser", target, &browser_test_imports, true, test_selection) catch |err| blk: {
         std.debug.print("Warning: Failed to add browser test files: {}\n", .{err});
@@ -13054,6 +13056,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)
         devtools_mod.addImport("permissions", permissions_mod); // Browser.grantPermissions and its kin (GitHub #1001)
+        devtools_mod.addImport("service_worker", service_worker_mod); // how much a site keeps (site_storage.zig; GitHub #2161)
+        devtools_mod.addImport("storage", storage_mod); // and the sequence of a Profile, where that is counted
         // The page-side domains read documents and nodes through their
         // generated interfaces (DOM.describeNode, Page.getFrameTree), as the
         // console does - never an impl.

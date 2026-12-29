@@ -8,6 +8,7 @@ const platform = @import("platform");
 const sw = @import("service_worker");
 const cache = sw.cache;
 const Storage = cache.store.Storage;
+const BrowserScope = @import("runtime").BrowserScope;
 const Work = cache.calls.Work;
 
 const site = "https://example.com https://example.com 0";
@@ -18,8 +19,10 @@ fn noEvent(_: ?*anyopaque, _: *const platform.PlatformEvent) callconv(.c) void {
 const Home = struct {
     browser: *platform.BrowserPlatform,
     caches: Storage,
+    scope: BrowserScope,
 
     fn start(self: *Home) !void {
+        self.scope = .init(testing.allocator);
         self.browser = try platform.createBrowserPlatform(testing.allocator, &.{}, .{ .context = null, .post = noEvent });
         self.caches = .init(testing.allocator);
     }
@@ -27,6 +30,7 @@ const Home = struct {
     fn stop(self: *Home) void {
         self.caches.deinit();
         platform.destroyBrowserPlatform(self.browser);
+        self.scope.deinit();
     }
 };
 
@@ -46,7 +50,7 @@ const Page = struct {
         self.home = home;
         self.runs = true;
         self.far_end = try .create(testing.allocator, ends[0], .browser);
-        self.relay = try .create(testing.allocator, &home.caches, home.browser, self.far_end);
+        self.relay = try .create(testing.allocator, &home.scope, &home.caches, home.browser, self.far_end);
         self.near_end = try .create(testing.allocator, ends[1], .page);
         self.channel = try .create(testing.allocator, self.near_end);
         self.caches = .init(testing.allocator);
