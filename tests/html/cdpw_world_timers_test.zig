@@ -86,11 +86,13 @@ test "a world's timers are its Window's: one map of ids, cleared from either wor
 }
 
 test "a world realm's end takes its timers and leaves the page's: a frame's world, ended with its frame" {
-    // A world realm ends only with its main realm - at its detach or its end
-    // (lane rc9 removed the host-only engine.destroyWorldRealms; Blink ends a
-    // frame's worlds with the frame, WindowProxyManager::ClearForClose) - so
-    // the world here is a FRAME's, and its end comes with the frame's
-    // removal while the page lives on: the page's own timer, set on its own
+    // What a world's script would still do ends only with its main realm - at
+    // its detach or its end (lane rc9 removed the host-only
+    // engine.destroyWorldRealms; Blink ends a frame's worlds with the frame,
+    // WindowProxyManager::ClearForClose) - so the world here is a FRAME's, and
+    // that comes with the frame's removal while the page lives on (GitHub
+    // #2215: the realm itself goes when nothing reaches it, as the frame's
+    // own does): the page's own timer, set on its own
     // Window before, must still run, and none of the world's may.
     const browser = try makeBrowser(testing.allocator);
     defer browser.deinit();
@@ -123,12 +125,16 @@ test "a world realm's end takes its timers and leaves the page's: a frame's worl
     try expect(page, "globalThis.pageRan = false; setTimeout(() => { globalThis.pageRan = true; }, 20); frameObject = null; 'ok'", "ok");
 
     // The frame goes before any timer is due: its realm detaches, and its
-    // world realm ends first (protocol_realms.detach).
+    // world realm with it (protocol_realms.detach).
     try expect(page, "frame.remove(); frame = null; 'ok'", "ok");
-    try testing.expectEqual(@as(?runtime.Context, null), engine.worldRealmFor(frame_realm, 2));
 
     // The page's timer runs: the world's end left the page's Window's alone.
     try loop_settle.waitForAnswer(browser, page, "String(pageRan)", "true");
-    // The world's, due before it, never ran: its end took them.
+    // The world's, due before it, never ran: the frame's end took them.
     try expect(page, "String(document.body.dataset.worldTimerRan)", "undefined");
+    // And nothing of them kept its realm.
+    for (0..2) |_| engine.requestGarbageCollection(browser.getAgent() orelse return error.NoAgent);
+    try expect(page, "globalThis.pageRan = false; setTimeout(() => { globalThis.pageRan = true; }, 0); 'ok'", "ok");
+    try loop_settle.waitForAnswer(browser, page, "String(pageRan)", "true");
+    try testing.expectEqual(@as(?runtime.Context, null), engine.worldRealmFor(frame_realm, 2));
 }
