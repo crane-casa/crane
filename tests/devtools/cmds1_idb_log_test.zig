@@ -13,15 +13,22 @@ const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 
 const mb = 1 << 20;
-/// What the pages here write, one after the other, and what a log may hold: the least that is copied at a time, and a transaction beside it.
-const rounds = 40;
-const most = 12 * mb;
+/// What the pages here write, a block and its end each time, one after the other. Each of the two is on the disk for good before the next one, as a
+/// person's own profile has it, and waits there behind everybody else's writes: so they are few, and large (GitHub #2229).
+const rounds = 8;
+const block_mb = 4;
+/// What a log may hold: what is copied at a time (kit/sqlite `log_limit`, 8 MB), and a transaction beside it.
+const most = (8 + 2 * block_mb) * mb;
+comptime {
+    // What was ever written is far more than that.
+    std.debug.assert(rounds * block_mb * mb >= 2 * most);
+}
 
 const pages = [_]events.Page{.{
     "/page",
     \\<!doctype html><title>page</title><script>
     \\const opened = new Promise(done => { const q = indexedDB.open('d'); q.onupgradeneeded = () => { q.result.createObjectStore('queue'); q.result.createObjectStore('kept'); }; q.onsuccess = () => done(q.result); });
-    \\const block = new Uint8Array(1 << 20); for (let i = 0; i < 16; i++) crypto.getRandomValues(block.subarray(i << 16, (i + 1) << 16));
+    \\const block = new Uint8Array(4 << 20); for (let i = 0; i < 64; i++) crypto.getRandomValues(block.subarray(i << 16, (i + 1) << 16));
     \\const run = async (store, act) => { const t = (await opened).transaction(store, 'readwrite'); act(t.objectStore(store)); return new Promise((done, fail) => { t.oncomplete = done; t.onabort = () => fail(t.error); }); };
     \\const queue = async (times, store = 'queue') => { for (let i = 0; i < times; i++) { await run(store, s => s.put(block, i)); await run(store, s => s.delete(i)); } return 'done'; };
     \\// Transactions of another store that read without an end, two of them at least at every moment.
@@ -140,7 +147,7 @@ test "a log that is large already, as another version left it, is emptied as the
         const reader = try platform.beginTransaction(store, .read);
         defer platform.abortTransaction(reader);
         try testing.expectEqual(null, try platform.storeGet(reader, testing.allocator, .from(key)));
-        const block = try testing.allocator.alloc(u8, mb);
+        const block = try testing.allocator.alloc(u8, block_mb * mb);
         defer testing.allocator.free(block);
         @memset(block, 'x');
         for (0..rounds) |_| {

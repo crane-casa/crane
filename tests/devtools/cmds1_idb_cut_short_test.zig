@@ -33,7 +33,8 @@ const lib =
     \\const counts = async names => { const all = []; for (const name of names) all.push(name + ': ' + await count(name)); return all.join('; '); };
 ;
 
-const pages = [_]events.Page{.{ "/page", "<!doctype html><title>page</title><script>" ++ lib ++ "</script>", "" }};
+/// (No cache keeps the page: nothing here asks one, and each write of it is one more that waits for the disk.)
+const pages = [_]events.Page{.{ "/page", "<!doctype html><title>page</title><script>" ++ lib ++ "</script>", "Cache-Control: no-store\r\n" }};
 
 /// What a page is stopped in, what its database has then, and what the page hears of it where it goes on.
 const Case = struct {
@@ -73,25 +74,51 @@ const Profile = struct {
         self.tmp.cleanup();
     }
 
-    /// What a Browser that opens the directory next has for a page of `url`'s origin, whose server is gone: `expression`'s string.
-    fn expectNext(self: *const Profile, url: []const u8, expression: []const u8, want: []const u8) !void {
+    /// The Browser that opens the directory next.
+    fn next(self: *const Profile) !Next {
         const host = try browser_mod.BrowserHost.start(testing.allocator, .{ .profile_dir = self.path });
-        defer host.stop();
+        errdefer host.stop();
         const tabs = try host.listTabs(testing.allocator);
         defer browser_mod.Browser.freeTabs(testing.allocator, tabs);
+        return .{ .host = host, .tab = tabs[0].id };
+    }
+};
+
+/// A Browser on a profile that others have had. One is asked for all that they left: a Browser's start and its end write to the disk for good,
+/// each some ten times, and on a busy disk each write waits behind everybody else's (GitHub #2229).
+const Next = struct {
+    host: *browser_mod.BrowserHost,
+    tab: browser_mod.Browser.TabId,
+    /// The page that it has. BORROWED.
+    at: []const u8 = "",
+
+    fn stop(self: Next) void {
+        self.host.stop();
+    }
+
+    /// To a page of `url`. The one that is there stays, if it is one: nobody could tell by its address when the next had come.
+    fn go(self: *Next, url: []const u8) !void {
+        if (std.mem.eql(u8, self.at, url)) return;
+        const host = self.host;
         var load: Load = .{ .url = url };
         try host.call(&load, Load.run);
         try load.result;
         // The document comes in the tasks behind that one.
         const waiting: give_up.Deadline = .default();
         while (waiting.on(url)) {
-            const at = try evaluated(host, tabs[0].id, "location.href");
+            const at = try evaluated(host, self.tab, "location.href");
             defer testing.allocator.free(at);
             if (std.mem.eql(u8, at, url)) break;
         }
+        self.at = url;
+    }
+
+    /// What it has for a page of `url`'s origin, whose server is gone: `expression`'s string.
+    fn expect(self: *Next, url: []const u8, expression: []const u8, want: []const u8) !void {
+        try self.go(url);
         const source = try std.mem.concat(testing.allocator, u8, &.{ "(async () => {", lib, "return ", expression, "; })().catch(e => 'threw ' + e)" });
         defer testing.allocator.free(source);
-        const said = try evaluated(host, tabs[0].id, source);
+        const said = try evaluated(self.host, self.tab, source);
         defer testing.allocator.free(said);
         try testing.expectEqualStrings(want, said);
     }
@@ -174,8 +201,10 @@ test "a tab that is closed in the middle of an IndexedDB event leaves a transact
         try page.expect("no database, kept kept", "Promise.all([count('elsewhere'), others('elsewhere')]).then(a => a.join(', '))");
         break :origin try std.fmt.allocPrint(arena, "{s}/page", .{fx.origin});
     };
-    try profile.expectNext(origin, all.asked, all.want);
-    try profile.expectNext(origin, "Promise.all([count('elsewhere'), others('elsewhere')]).then(a => a.join(', '))", "no database, kept kept");
+    var next = try profile.next();
+    defer next.stop();
+    try next.expect(origin, all.asked, all.want);
+    try next.expect(origin, "Promise.all([count('elsewhere'), others('elsewhere')]).then(a => a.join(', '))", "no database, kept kept");
 }
 
 test "a page whose script a client ends in the middle of an IndexedDB event hears that the transaction is aborted" {
@@ -226,27 +255,36 @@ test "a page whose scripts a client switches off in the middle of a transaction 
 }
 
 test "a browser that ends while a page is in the middle of an IndexedDB event leaves a transaction whole or not at all" {
-    const End = enum { stopped, pages_ended };
+    try endsInAnEvent(.stopped);
+}
+
+test "a browser whose pages are ended in the middle of an IndexedDB event leaves a transaction whole or not at all" {
+    try endsInAnEvent(.pages_ended);
+}
+
+/// One Browser after the other ends so, on the same profile, each with a database and an origin of its own.
+fn endsInAnEvent(end: enum { stopped, pages_ended }) !void {
     var strings: std.heap.ArenaAllocator = .init(testing.allocator);
     defer strings.deinit();
     const arena = strings.allocator();
+    var profile = try Profile.make();
+    defer profile.remove();
+    var urls: [cases.len][]const u8 = undefined;
+    for (cases, &urls) |case, *url| {
+        var fx: events.Fixture = undefined;
+        const page = try start(&fx, &profile);
+        defer fx.stop();
+        try hangIn(page, case.code, case.name);
+        // As a daemon does that is told to stop.
+        if (end == .pages_ended) (try fx.browserHost()).endPages();
+        url.* = try std.fmt.allocPrint(arena, "{s}/page", .{fx.origin});
+    }
+    var next = try profile.next();
+    defer next.stop();
     var wrong: usize = 0;
-    for ([_]End{ .stopped, .pages_ended }) |end| for (cases) |case| {
-        var profile = try Profile.make();
-        defer profile.remove();
-        const origin = origin: {
-            var fx: events.Fixture = undefined;
-            const page = try start(&fx, &profile);
-            defer fx.stop();
-            try hangIn(page, case.code, case.name);
-            // As a daemon does that is told to stop.
-            if (end == .pages_ended) (try fx.browserHost()).endPages();
-            break :origin try std.fmt.allocPrint(arena, "{s}/page", .{fx.origin});
-        };
-        profile.expectNext(origin, try std.fmt.allocPrint(arena, "count({f})", .{std.json.fmt(case.name, .{})}), case.left) catch |err| {
-            std.debug.print("{t}, {s}: {t}\n", .{ end, case.name, err });
-            wrong += 1;
-        };
+    for (cases, urls) |case, url| next.expect(url, try std.fmt.allocPrint(arena, "count({f})", .{std.json.fmt(case.name, .{})}), case.left) catch |err| {
+        std.debug.print("{s}: {t}\n", .{ case.name, err });
+        wrong += 1;
     };
     try testing.expectEqual(@as(usize, 0), wrong);
 }
