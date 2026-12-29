@@ -44,6 +44,21 @@ fn echo(channel: platform.PageChannel) u8 {
     }
 }
 
+/// Ten megabytes and nine, used and given back. The C library has the first block of such a length in a mapping of its own; once that one
+/// has gone the next ones of its length are a heap's, and these two are the end of it.
+fn freeMuch() void {
+    for ([_][2]usize{ .{ 10 << 20, 0 }, .{ 10 << 20, 9 << 20 } }) |lengths| {
+        var blocks: [2]?[*]u8 = @splat(null);
+        for (lengths, &blocks) |length, *block| if (length != 0) {
+            block.* = @ptrCast(c.malloc(length) orelse continue);
+            var at: usize = 0;
+            while (at < length) : (at += 4096) @as(*volatile u8, &block.*.?[at]).* = 1;
+        };
+        c.free(blocks[1]);
+        c.free(blocks[0]);
+    }
+}
+
 pub fn main(init: std.process.Init) !u8 {
     // (Nobody starts it then.)
     if (comptime platform.capabilities.page_processes == .unsupported) return 1;
@@ -70,6 +85,17 @@ pub fn main(init: std.process.Init) !u8 {
         _ = platform.waitForPageCopy(inherited.copier) catch return 5;
         return 4;
     };
+    if (std.mem.eql(u8, what, "freed")) {
+        // How many megabytes a browser's process whose pages are others still holds of what another thread has freed.
+        platform.initializeBeforeThreadCreation();
+        try platform.initializePlatform(&.{ .without_pages = true });
+        const before = platform.residentMemory().?.resident_bytes;
+        (try std.Thread.spawn(.{}, freeMuch, .{})).join();
+        _ = platform.releaseFreeMemory(.idle);
+        const held = platform.residentMemory().?.resident_bytes -| before;
+        try say(channel, &.{@intCast(@min(held >> 20, 255))});
+        return 0;
+    }
     if (std.mem.eql(u8, what, "abort")) c.abort();
     if (std.mem.eql(u8, what, "open")) {
         // Which descriptors are open, a byte for each.

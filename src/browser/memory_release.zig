@@ -476,6 +476,75 @@ test "holdOff: 20 times the release's duration, at least 5 seconds - whatever th
     try testing.expectEqual(@as(i64, 5 * s), holdOff(-1, 0));
 }
 
+test "OthersWatch: the gate is asked once those who work have rested for 200 ms, once for each such stretch, and one wake is enough for all of it" {
+    const ms = std.time.ns_per_ms;
+    var fake: Fake = .{};
+    const gate = fake.gate();
+    var watch: OthersWatch = .{};
+    // Nobody has worked: there is nothing to look for.
+    try testing.expectEqual(null, watch.look(gate, fake.now_ns));
+    // The first word wakes who looks, and none behind it does while that one waits.
+    try testing.expect(watch.worked());
+    for (0..100) |_| try testing.expect(!watch.worked());
+    const began = fake.now_ns;
+    try testing.expectEqual(began + 200 * ms, watch.look(gate, began));
+    fake.now_ns = began + 150 * ms;
+    try testing.expect(!watch.worked());
+    try testing.expectEqual(began + 200 * ms, watch.look(gate, fake.now_ns));
+    // They have worked since: another 200 ms from here.
+    fake.now_ns = began + 200 * ms;
+    try testing.expectEqual(began + 400 * ms, watch.look(gate, fake.now_ns));
+    try testing.expectEqual(0, fake.asked);
+    fake.now_ns = began + 400 * ms;
+    try testing.expectEqual(null, watch.look(gate, fake.now_ns));
+    try testing.expectEqual(1, fake.asked);
+    try testing.expectEqual(platform.MemoryRelease.idle, fake.last_level.?);
+    try testing.expectEqual(1, watch.rests.load(.monotonic));
+    // Not again before they have worked again.
+    fake.now_ns += 60 * std.time.ns_per_s;
+    try testing.expectEqual(null, watch.look(gate, fake.now_ns));
+    try testing.expect(watch.worked());
+    const again = watch.look(gate, fake.now_ns).?;
+    fake.now_ns = again;
+    try testing.expectEqual(null, watch.look(gate, again));
+    try testing.expectEqual(2, fake.asked);
+    try testing.expectEqual(2, watch.rests.load(.monotonic));
+}
+
+test "OthersWatch: held off by the last release it asks again when that is over, and while another one runs a little later" {
+    const ms = std.time.ns_per_ms;
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{};
+    const gate = fake.gate();
+    try testing.expect(gate.release(.idle));
+    const opens = fake.now_ns + 5 * s;
+    var watch: OthersWatch = .{};
+    try testing.expect(watch.worked());
+    fake.now_ns = watch.look(gate, fake.now_ns).?;
+    try testing.expectEqual(opens, watch.look(gate, fake.now_ns));
+    // (One rest, however often the gate is asked.)
+    try testing.expectEqual(1, watch.rests.load(.monotonic));
+    fake.now_ns = opens;
+    fake.hold_open = true;
+    try testing.expect(gate.release(.idle));
+    try testing.expectEqual(opens + running_recheck_ns, watch.look(gate, opens));
+    fake.finish();
+    fake.hold_open = false;
+    fake.now_ns = opens + running_recheck_ns;
+    const next = watch.look(gate, fake.now_ns).?;
+    try testing.expectEqual(opens + 5 * s, next);
+    // They work while it waits for the gate: from there on it is another rest.
+    fake.now_ns = next - 1;
+    try testing.expect(!watch.worked());
+    try testing.expectEqual(next, watch.look(gate, fake.now_ns));
+    fake.now_ns = next;
+    try testing.expectEqual(next + 200 * ms, watch.look(gate, fake.now_ns));
+    fake.now_ns = next + 200 * ms;
+    try testing.expectEqual(null, watch.look(gate, fake.now_ns));
+    try testing.expectEqual(2, watch.rests.load(.monotonic));
+    try testing.expectEqual(3, fake.asked);
+}
+
 test "Gate: the first release is started, at the level asked" {
     var fake: Fake = .{ .release_returns = 64 * 1024 * 1024 };
     const gate = fake.gate();
