@@ -113,7 +113,7 @@ test "a document is another one when its Markdown is, and not for each change in
     const page = session.pages.items[0];
     const allocator = h.gpa.allocator();
     // A second session on the page, by hand: what it is told, in the order in which it is told.
-    _ = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.innerHTML = '<p id=a>text</p>'; }\"}");
+    _ = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.innerHTML = '<p id=a>text</p>' + '<p>and <b>more</b> of it</p>'.repeat(20000); }\"}");
     const link = try h.server.openLocal();
     defer link.close();
     const attach = try std.fmt.allocPrint(allocator, "{{\"id\":1,\"method\":\"Target.attachToTarget\",\"params\":{{\"targetId\":\"{s}\",\"flatten\":true}}}}", .{page.target_id});
