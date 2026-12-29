@@ -691,10 +691,16 @@ pub const Transform = struct {
         return .{ m[geometry.index(1, 1)], m[geometry.index(1, 2)], m[geometry.index(2, 1)], m[geometry.index(2, 2)], m[geometry.index(4, 1)], m[geometry.index(4, 2)] };
     }
 
-    /// TODO(lane anew): the point that a rotation turns about, read back from its matrix.
+    /// The point that a rotation turns about, read back from its matrix: the one that it leaves where it is. For the point c, the rotation R and the
+    /// matrix's translation t, R c + t = c. Solved for c, with the half of the angle: c = t / 2 + cot(angle / 2) / 2 * (t, turned by a right angle). A
+    /// whole turn moves nothing, and any point is its centre: the origin is said.
     pub fn rotationCenter(self: Transform) [2]f32 {
-        _ = self;
-        @panic("TODO: written anew");
+        const half = std.math.degreesToRadians(@mod(@as(f64, self.angle), 360)) / 2;
+        const sin = @sin(half);
+        if (sin == 0) return .{ 0, 0 };
+        const cot = @cos(half) / sin;
+        const m = self.components();
+        return .{ @floatCast((m[4] - cot * m[5]) / 2), @floatCast((m[5] + cot * m[4]) / 2) };
     }
 };
 
@@ -940,12 +946,26 @@ pub fn appendPoint(out: *std.ArrayList(u8), allocator: std.mem.Allocator, point:
     try appendPrecision6(out, allocator, point.y);
 }
 
-/// TODO(lane anew): the text of one transform, as it is written in the attribute.
+/// The text of one transform in a `transform` attribute (SVG 2, 8.5 and 8.15.2 "reflect"; the grammar is CSS Transforms 1's, 8): its function, with the
+/// numbers that say it, a space between two. A rotation about the origin says its angle alone, any other its centre too.
 pub fn appendTransform(out: *std.ArrayList(u8), allocator: std.mem.Allocator, transform: Transform) std.mem.Allocator.Error!void {
-    _ = out;
-    _ = allocator;
-    _ = transform;
-    @panic("TODO: written anew");
+    const m = transform.components();
+    const around: [2]f64 = if (transform.type == .rotate) .{ transform.rotationCenter()[0], transform.rotationCenter()[1] } else .{ 0, 0 };
+    const name: []const u8, const numbers: []const f64 = switch (transform.type) {
+        .matrix => .{ "matrix", &m },
+        .translate => .{ "translate", m[4..6] },
+        .scale => .{ "scale", &.{ m[0], m[3] } },
+        .rotate => .{ "rotate", if (around[0] == 0 and around[1] == 0) &.{transform.angle} else &.{ transform.angle, around[0], around[1] } },
+        .skew_x => .{ "skewX", &.{transform.angle} },
+        .skew_y => .{ "skewY", &.{transform.angle} },
+        .unknown => return,
+    };
+    try out.appendSlice(allocator, name);
+    for (numbers, 0..) |number, i| {
+        try out.append(allocator, if (i == 0) '(' else ' ');
+        try appendPrecision6(out, allocator, number);
+    }
+    try out.append(allocator, ')');
 }
 
 /// A string list's attribute text: its items joined by ", " when
@@ -959,6 +979,18 @@ pub fn appendStringList(out: *std.ArrayList(u8), allocator: std.mem.Allocator, i
 }
 
 const testing = std.testing;
+
+test "a rotation's centre is read back from its matrix, whatever the angle" {
+    for ([_]f32{ 90, 180, -90, 30, 270, 359, 0.01, 450, -720.5 }) |angle| {
+        for ([_][2]f32{ .{ 1, 2 }, .{ -300, 45.5 }, .{ 0, 7 } }) |center| {
+            const read = Transform.rotate(angle, center[0], center[1]).rotationCenter();
+            try testing.expectApproxEqAbs(center[0], read[0], 1e-3);
+            try testing.expectApproxEqAbs(center[1], read[1], 1e-3);
+        }
+        try testing.expectEqual([2]f32{ 0, 0 }, Transform.rotate(angle, 0, 0).rotationCenter());
+    }
+    for ([_]f32{ 0, 360, -720 }) |angle| try testing.expectEqual([2]f32{ 0, 0 }, Transform.rotate(angle, 5, 6).rotationCenter());
+}
 
 test "parseNumber: CSS <number> with whitespace around it, nothing else" {
     try testing.expectEqual(@as(?f32, 5), parseNumber(" 5 "));
