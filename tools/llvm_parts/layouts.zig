@@ -15,8 +15,9 @@
 //! no type another layout, unless one of those names it. Of the functions that an edit may be in, that
 //! is one of 250.
 //!
-//! What it does not see: what a function does that is called by one that gives a number to a type, and
-//! a new declaration that `@hasDecl` asks for. For these there is the comparison with a program that was
+//! What it does not see: what a function does that is called by one that gives a number to a type, a
+//! new declaration that `@hasDecl` asks for, and a file that is saved twice while the compiler reads the
+//! program and is what it was the second time. For these there is the comparison with a program that was
 //! made from nothing.
 
 const std = @import("std");
@@ -119,8 +120,17 @@ const Changed = struct {
     }
 };
 
-/// The place in a source that gave a type another layout, as far as can be told.
-pub const Found = struct { path: []const u8, line: usize };
+/// Why a compiler has to begin from nothing.
+pub const Found = struct {
+    path: []const u8,
+    /// Where in that file something is another now that may give a type another layout, as far as can be
+    /// told. Null for a file that was saved while the compiler read the program: nobody knows which of the
+    /// two texts it has.
+    line: ?usize,
+};
+
+/// The most that read files at a time.
+const most_threads = 8;
 
 pub const Layouts = struct {
     gpa: Allocator,
@@ -139,26 +149,59 @@ pub const Layouts = struct {
     /// clock of the file system; what was saved since then is read again before the next answer, and
     /// counts as changed. Not so what is in `written`: nobody saves files there (`savedMeanwhile`).
     pub fn learn(self: *Layouts, io: Io, paths: []const []const u8, written: []const ?[]const u8, since: i96) !void {
-        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
-        defer arena_state.deinit();
-        for (paths) |path| {
-            if (self.files.contains(path)) continue;
-            _ = arena_state.reset(.{ .retain_with_limit = 64 << 20 });
-            const seen = seenOf(io, path) orelse continue;
-            const is_read = seen.mtime < since or for (written) |directory| {
-                if (std.mem.startsWith(u8, path, directory orelse continue)) break true;
-            } else false;
-            var file: File = if (is_read) (try self.read(io, arena_state.allocator(), path)) orelse .{} else .{};
-            errdefer file.deinit(self.gpa);
-            if (is_read) file.seen = seen;
-            const name = try self.gpa.dupe(u8, path);
-            errdefer self.gpa.free(name);
-            try self.files.put(self.gpa, name, file);
-        }
+        const before = self.files.count();
+        try self.files.ensureUnusedCapacity(self.gpa, paths.len);
+        for (paths) |path| if (!self.files.contains(path)) self.files.putAssumeCapacity(try self.gpa.dupe(u8, path), .{});
+        const files = self.files.values()[before..];
+        var next: std.atomic.Value(usize) = .init(0);
+        var learners: [most_threads]Learner = @splat(.{ .layouts = self, .io = io, .paths = self.files.keys()[before..], .files = files, .written = written, .since = since, .next = &next });
+        // The first answer has ten thousand files, one after an edit mostly none.
+        const others: usize = @min(files.len / 64, std.Thread.getCpuCount() catch 1, most_threads - 1);
+        for (learners[1..][0..others]) |*learner| learner.thread = std.Thread.spawn(.{}, Learner.run, .{learner}) catch null;
+        learners[0].run();
+        for (learners) |learner| if (learner.thread) |thread| thread.join();
+        for (learners) |learner| if (learner.failed) |err| return err;
     }
 
-    /// Reads the files that were saved since they were read last. A place where one of them may have
-    /// given a type another layout, or null.
+    /// One of the threads of `learn`: it reads a file, and then the next one that nobody has.
+    const Learner = struct {
+        layouts: *const Layouts,
+        io: Io,
+        paths: []const []const u8,
+        files: []File,
+        written: []const ?[]const u8,
+        since: i96,
+        next: *std.atomic.Value(usize),
+        thread: ?std.Thread = null,
+        failed: ?anyerror = null,
+
+        fn run(self: *Learner) void {
+            self.readAll() catch |err| {
+                self.failed = err;
+            };
+        }
+
+        fn readAll(self: *Learner) !void {
+            var arena_state: std.heap.ArenaAllocator = .init(self.layouts.gpa);
+            defer arena_state.deinit();
+            while (true) {
+                const n = self.next.fetchAdd(1, .monotonic);
+                if (n >= self.paths.len) return;
+                const path = self.paths[n];
+                const seen = seenOf(self.io, path) orelse continue;
+                const is_read = seen.mtime < self.since or for (self.written) |directory| {
+                    if (std.mem.startsWith(u8, path, directory orelse continue)) break true;
+                } else false;
+                if (!is_read) continue;
+                _ = arena_state.reset(.{ .retain_with_limit = 16 << 20 });
+                self.files[n] = try self.layouts.read(self.io, arena_state.allocator(), path) orelse .{};
+                self.files[n].seen = seen;
+            }
+        }
+    };
+
+    /// Reads the files that were saved since they were read last. One of them that may have given a type
+    /// another layout, or null.
     pub fn changed(self: *Layouts, io: Io) !?Found {
         var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena_state.deinit();
@@ -175,9 +218,10 @@ pub const Layouts = struct {
             if (std.meta.eql(file.seen, seen)) continue;
             const known = file.seen != null;
             file.seen = seen;
-            if (!known or !std.mem.endsWith(u8, path, ".zig")) {
-                found = found orelse .{ .path = path, .line = 1 };
-                if (!std.mem.endsWith(u8, path, ".zig")) continue;
+            const is_source = std.mem.endsWith(u8, path, ".zig");
+            if (!known or !is_source) {
+                found = found orelse .{ .path = path, .line = if (known) 1 else null };
+                if (!is_source) continue;
             }
             try pairs.ensureUnusedCapacity(arena, 1);
             // One that does not parse is none to the compiler either: it goes on with the last one that did.
@@ -803,7 +847,7 @@ test "a file is read when it was saved, and what is no source counts as changed"
     try save(tmp.dir, "two.zig", "// Below.\npub const size = 33;\npub const other = 5;\n");
     const found = (try layouts.changed(io)).?;
     try testing.expectEqualStrings(paths[1], found.path);
-    try testing.expectEqual(2, found.line);
+    try testing.expectEqual(2, found.line.?);
     try testing.expectEqual(null, try layouts.changed(io));
     // One that does not parse is compared when it does again, with the last one that did.
     try save(tmp.dir, "two.zig", "pub const size = ;\npub const other = 5;\n");
@@ -811,15 +855,40 @@ test "a file is read when it was saved, and what is no source counts as changed"
     try save(tmp.dir, "two.zig", "pub const size = 34;\npub const other = 5;\n");
     try testing.expect(try layouts.changed(io) != null);
     try save(tmp.dir, "three.txt", "four");
-    try testing.expectEqualStrings(paths[2], (try layouts.changed(io)).?.path);
+    try testing.expectEqualDeep(Found{ .path = paths[2], .line = 1 }, (try layouts.changed(io)).?);
     // What was saved while the compiler read the program counts as changed.
     var late: Layouts = .{ .gpa = testing.allocator };
     defer late.deinit();
     try late.learn(io, &paths, &.{ null, "nowhere" }, 0);
-    try testing.expect(try late.changed(io) != null);
+    try testing.expectEqualDeep(Found{ .path = paths[0], .line = null }, (try late.changed(io)).?);
     try testing.expectEqual(null, try late.changed(io));
     var made: Layouts = .{ .gpa = testing.allocator };
     defer made.deinit();
     try made.learn(io, &paths, &.{work}, 0);
     try testing.expectEqual(null, try made.changed(io));
+}
+
+test "many files are read by several threads, each of them once" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var paths: [most_threads * 64][]const u8 = undefined;
+    for (&paths, 0..) |*path, n| {
+        const name = try std.fmt.allocPrint(arena, "{d}.zig", .{n});
+        path.* = try std.fs.path.join(arena, &.{ work, name });
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = try std.fmt.allocPrint(arena, "pub const size = {d};\npub const One = struct {{ x: [size]u8 }};\n", .{n}) });
+    }
+    var layouts: Layouts = .{ .gpa = testing.allocator };
+    defer layouts.deinit();
+    // The compiler names a file twice when two modules have it.
+    try layouts.learn(io, &(paths ++ paths), &.{}, std.math.maxInt(i96));
+    try testing.expectEqual(paths.len, layouts.files.count());
+    for (paths) |path| try testing.expect(layouts.files.get(path).?.entries.len > 0);
+    try testing.expectEqual(null, try layouts.changed(io));
+    try tmp.dir.writeFile(io, .{ .sub_path = "77.zig", .data = "pub const size = 7;\npub const One = struct { x: [size]u8 };\n" });
+    try testing.expectEqualDeep(Found{ .path = paths[77], .line = 1 }, (try layouts.changed(io)).?);
 }

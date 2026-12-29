@@ -186,9 +186,9 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
             const whole = try says(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "whole-{d}", .{number}), null);
             if ((patched == null) != edit.wrong or (whole == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" the program is there where it should not be, or is not", .{edit.said});
             if (!edit.wrong and !std.mem.eql(u8, patched.?.text, whole.?.text)) return try std.fmt.allocPrint(arena, "after \"{s}\" the program that was patched says \"{s}\", and one from nothing \"{s}\"", .{ edit.said, patched.?.text, whole.?.text });
-            if (!edit.wrong and patched.?.anew != edit.anew) return try beganOrNot(arena, edit);
+            if (!edit.wrong and (patched.?.anew != null) != edit.anew) return try beganOrNot(arena, edit, patched.?.anew);
         }
-        if (!edit.wrong and stayed.?.anew != edit.anew) return try beganOrNot(arena, edit);
+        if (!edit.wrong and (stayed.?.anew != null) != edit.anew) return try beganOrNot(arena, edit, stayed.?.anew);
         // Each edit is told to the compilers that the first one left behind.
         const there = try compilersIn(io, stay_in);
         if (number == 0) compilers = there;
@@ -212,8 +212,8 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
     return twice(arena, io, tool, work, argv, said);
 }
 
-fn beganOrNot(arena: Allocator, edit: Edit) ![]const u8 {
-    return std.fmt.allocPrint(arena, "after \"{s}\" the compiler that stays {s}", .{ edit.said, if (edit.anew) "went on, with the constants of a type that has another layout now" else "began from nothing, and no type has another layout" });
+fn beganOrNot(arena: Allocator, edit: Edit, why: ?[]const u8) ![]const u8 {
+    return if (why) |line| std.fmt.allocPrint(arena, "after \"{s}\" the compiler that stays began from nothing, and no type has another layout: {s}", .{ edit.said, line }) else std.fmt.allocPrint(arena, "after \"{s}\" the compiler that stays went on, with the constants of a type that has another layout now", .{edit.said});
 }
 
 /// A command of the build is given again when it is told something else, and then the compiler has
@@ -264,10 +264,9 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
     try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
 }
 
-/// Waits until a file that is saved now has a later time than those that were saved before. Of a file
-/// with the time at which a compiler begins nobody knows whether it read the old text or the new one,
-/// so the next question begins from nothing (layouts.zig `learn`). An edit of a person's is never so
-/// close; the ones here were, in two of seven runs.
+/// Waits until a file that is saved now has a later time than those that were saved before. A new file
+/// with the time of the question may have been saved before it or after it, so it counts as saved in the
+/// middle of the build, and the next question begins from nothing (layouts.zig `learn`).
 fn nextTick(arena: Allocator, io: Io, work: []const u8) !void {
     const saved = try clock(arena, io, work);
     while (try clock(arena, io, work) <= saved) try io.sleep(.fromMilliseconds(1), .awake);
@@ -306,12 +305,19 @@ fn makeUnused(arena: Allocator, io: Io, work: []const u8, argv: []const []const 
     }
 }
 
-/// The parts' sums, how many of them were written now, and whether the compiler that stays began from
-/// nothing.
-const Made = struct { sums: [parts][]const u8, made: usize, anew: bool };
+/// The parts' sums, how many of them were written now, and why the compiler that stays began from
+/// nothing, when it did.
+const Made = struct { sums: [parts][]const u8, made: usize, anew: ?[]const u8 };
 
-/// How the tool begins to say that.
-const anew = "this may have given a type another layout";
+/// Words of the two reasons that the tool gives (stay.zig `tell`).
+const reasons = [_][]const u8{ "this may have given a type another layout", "nobody knows which text the compiler has" };
+
+/// The line of `text` that has one of the reasons, or null.
+fn reasonIn(text: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| for (reasons) |words| if (std.mem.indexOf(u8, line, words) != null) return line;
+    return null;
+}
 
 const Asked = struct {
     /// Where the compiler that stays is; without, one begins from nothing.
@@ -349,7 +355,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []
         if (!asked.wrong) std.debug.print("{s}", .{ran.stderr});
         return null;
     }
-    var made: Made = .{ .sums = undefined, .made = 0, .anew = std.mem.indexOf(u8, ran.stderr, anew) != null };
+    var made: Made = .{ .sums = undefined, .made = 0, .anew = reasonIn(ran.stderr) };
     for (&made.sums, 0..) |*sum, i| {
         sum.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/part{d}.sum", .{ out, i }), arena, .limited(1024));
         made.made += @intFromBool((try Io.Dir.cwd().statFile(io, try std.fmt.allocPrint(arena, "{s}/part{d}.bc", .{ out, i }), .{})).mtime.nanoseconds >= before);
@@ -359,7 +365,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []
 
 /// What the program says when it runs: with `stay_in` the one that is patched, else one that the
 /// compiler makes from nothing. Null when it did not compile.
-fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?struct { text: []const u8, anew: bool } {
+fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?struct { text: []const u8, anew: ?[]const u8 } {
     const out = try std.fs.path.join(arena, &.{ work, name });
     defer Io.Dir.cwd().deleteTree(io, out) catch {};
     try Io.Dir.cwd().createDirPath(io, out);
@@ -379,7 +385,7 @@ fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: [
     if (made.term != .exited) return error.ToolEnded;
     if (made.term.exited != 0) return null;
     const ran = try std.process.run(arena, io, .{ .argv = &.{program} });
-    return .{ .text = try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term }), .anew = std.mem.indexOf(u8, made.stderr, anew) != null };
+    return .{ .text = try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term }), .anew = reasonIn(made.stderr) };
 }
 
 /// Ends the compiler that stays.

@@ -23,7 +23,8 @@
 //! program with the thread checker is always made from nothing.
 //!
 //! And it keeps constants of a type that has another layout now, as they were (layouts.zig). After
-//! an edit that may have given a type another one it begins from nothing, and that is said.
+//! an edit that may have given a type another one it begins from nothing, and that is said. So it does
+//! after one in the middle of its work, when nobody knows which text it read.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -32,7 +33,9 @@ const Allocator = std.mem.Allocator;
 const Server = std.zig.Server;
 const Client = std.zig.Client;
 const main = @import("main.zig");
-const Layouts = @import("layouts.zig").Layouts;
+const layouts_of = @import("layouts.zig");
+const Layouts = layouts_of.Layouts;
+const Found = layouts_of.Found;
 
 const idle = 20 * std.time.ns_per_min;
 const least_memory = 4 << 30;
@@ -184,7 +187,7 @@ pub fn stay(arena: Allocator, io: Io, socket: []const u8, argv: []const []const 
             if (compiler) |*before| if (try layouts.changed(io)) |found| {
                 before.kill(io);
                 compiler = null;
-                tell(once.allocator(), io, stream, found.path, found.line) catch {};
+                tell(once.allocator(), io, stream, found) catch {};
             };
             if (compiler == null) {
                 compiler = try std.process.spawn(io, .{
@@ -213,8 +216,11 @@ pub fn stay(arena: Allocator, io: Io, socket: []const u8, argv: []const []const 
     std.process.exit(0);
 }
 
-fn tell(arena: Allocator, io: Io, stream: Io.net.Stream, path: []const u8, line: usize) !void {
-    const text = try std.fmt.allocPrint(arena, "{s}:{d}: this may have given a type another layout, and a compiler that stays keeps constants of the old one: the program is made from nothing", .{ path, line });
+fn tell(arena: Allocator, io: Io, stream: Io.net.Stream, found: Found) !void {
+    const text = if (found.line) |line|
+        try std.fmt.allocPrint(arena, "{s}:{d}: this may have given a type another layout, and a compiler that stays keeps constants of the old one: the program is made from nothing", .{ found.path, line })
+    else
+        try std.fmt.allocPrint(arena, "{s} was saved in the middle of the last build, and nobody knows which text the compiler has: the program is made from nothing", .{found.path});
     var writer = stream.writer(io, &.{});
     try writer.interface.writeStruct(Server.Message.Header{ .tag = begins_anew, .bytes_len = @intCast(text.len) }, .little);
     try writer.interface.writeAll(text);
@@ -231,7 +237,6 @@ fn update(arena: Allocator, io: Io, compiler: Pipes, client: *Io.Writer, argv: [
     try compiler.to.writeStruct(Client.Message.Header{ .tag = .update, .bytes_len = 0 }, .little);
     const from = compiler.from;
     var there = true;
-    var inputs: []const []const u8 = &.{};
     while (true) {
         const header = try from.takeStruct(Server.Message.Header, .little);
         if (there) {
@@ -241,7 +246,8 @@ fn update(arena: Allocator, io: Io, compiler: Pipes, client: *Io.Writer, argv: [
         }
         if (header.tag == .file_system_inputs) {
             const body = try from.readAlloc(arena, header.bytes_len);
-            inputs = try main.pathsOf(arena, body, argv);
+            // Before who waits has the answer. What he saves from then on is another text than the compiler's.
+            try learner.layouts.learn(io, try main.pathsOf(arena, body, argv), learner.written, learner.since);
             if (there) client.writeAll(body) catch {
                 there = false;
             };
@@ -255,8 +261,6 @@ fn update(arena: Allocator, io: Io, compiler: Pipes, client: *Io.Writer, argv: [
         if (header.tag == .error_bundle) break;
     }
     if (there) client.flush() catch {};
-    // While the client works on the compiler's file.
-    try learner.layouts.learn(io, inputs, learner.written, learner.since);
 }
 
 fn now(io: Io) i64 {
