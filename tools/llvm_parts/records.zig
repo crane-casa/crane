@@ -3,8 +3,10 @@
 //! another number there, and every other number stays what it is.
 //!
 //! These are the records that Zig's compiler writes (std/zig/llvm/Builder.zig `toBitcode`,
-//! ir.zig), with LLVM's own meaning (llvm/Bitcode/LLVMBitCodes.h). A record that is not here
-//! is refused: with a number left as it was, a program would be another one without a word.
+//! ir.zig), with LLVM's own meaning (llvm/Bitcode/LLVMBitCodes.h), and those of constants that
+//! LLVM writes itself (llvm/lib/Bitcode/Writer/BitcodeWriter.cpp, LLVM 22; cut.zig). A record that
+//! is not here is refused: with a number left as it was, a program would be another one without a
+//! word.
 
 const std = @import("std");
 
@@ -91,7 +93,7 @@ pub fn isText(code: u64) bool {
 /// does not.
 pub fn isOfOthers(code: u64) bool {
     return switch (code) {
-        2, 3, 4, 5, 6, 8, 9, 26 => false,
+        2, 3, 4, 5, 6, 8, 9, 22, 26 => false,
         else => true,
     };
 }
@@ -100,8 +102,9 @@ pub fn isOfOthers(code: u64) bool {
 pub fn ofConstant(values: []u64, visitor: anytype) !void {
     const of = values[1..];
     switch (values[0]) {
-        // null, undef, integer, wide integer, float, string, string with its end, poison
-        2, 3, 4, 5, 6, 8, 9, 26 => {},
+        // null, undef, integer, wide integer, float, string, string with its end, a list of
+        // numbers, poison
+        2, 3, 4, 5, 6, 8, 9, 22, 26 => {},
         constant_code.set_type => try visitor.one(.type, try at(of, 0)),
         constant_code.aggregate => for (of) |*v| try visitor.one(.value, v),
         // An operation of two.
@@ -117,6 +120,34 @@ pub fn ofConstant(values: []u64, visitor: anytype) !void {
             for (0..(of.len - 1) / 2) |i| {
                 try visitor.one(.type, &of[1 + 2 * i]);
                 try visitor.one(.value, &of[2 + 2 * i]);
+            }
+        },
+        // An element of a vector, and one put into it; elements of two vectors, of the same length
+        // or of another; an operation of one.
+        14 => for (0..2) |i| {
+            try visitor.one(.type, try at(of, 2 * i));
+            try visitor.one(.value, try at(of, 2 * i + 1));
+        },
+        15 => {
+            for ([_]usize{ 0, 1, 3 }) |i| try visitor.one(.value, try at(of, i));
+            try visitor.one(.type, try at(of, 2));
+        },
+        16 => for (0..3) |i| try visitor.one(.value, try at(of, i)),
+        19 => {
+            try visitor.one(.type, try at(of, 0));
+            for (1..4) |i| try visitor.one(.value, try at(of, i));
+        },
+        25 => try visitor.one(.value, try at(of, 1)),
+        // An address in something as LLVM writes it, and one with a range that it stays in.
+        31, 32 => {
+            const first: usize = if (values[0] == 32) 2 else 5;
+            if (of.len < first or (of.len - first) % 2 != 0) return error.Malformed;
+            if (values[0] == 31 and of[2] > 64) return error.UnknownRecord;
+            try visitor.one(.type, &of[0]);
+            var i = first;
+            while (i < of.len) : (i += 2) {
+                try visitor.one(.type, &of[i]);
+                try visitor.one(.value, &of[i + 1]);
             }
         },
         // The address of a block, a function that a call goes to directly, one without its check.

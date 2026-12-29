@@ -76,11 +76,30 @@ pub const LoadedFont = struct {
     refs: usize = 1,
     metrics: platform.FontMetrics,
     letters: ?*platform.FontLetters,
+    /// Which letters of ASCII it has, by their numbers.
+    ascii: u128 = std.math.maxInt(u128),
 
     fn make(allocator: Allocator, decoded: *platform.DecodedFont) Allocator.Error!*LoadedFont {
         const self = try allocator.create(LoadedFont);
         self.* = .{ .allocator = allocator, .metrics = decoded.metrics, .letters = decoded.takeLetters() };
+        for (0..0x80) |letter| if (!self.has(@intCast(letter))) {
+            self.ascii &= ~(@as(u128, 1) << @intCast(letter));
+        };
         return self;
+    }
+
+    /// Whether it shows `letter`: with a glyph of its own, or with one that says the same. A space of another width is as wide as its name says, and a hyphen is a hyphen: no
+    /// browser looks for another font for a hyphen of another name; for a space of another width Firefox 162 and Safari 27.3 do, and Chrome 160 does not. One that nothing is known
+    /// of has everything.
+    fn has(self: *const LoadedFont, letter: u21) bool {
+        const letters = self.letters orelse return true;
+        const advances = letters.at(.{}) catch return true;
+        if (advances.of(letter) != null) return true;
+        return switch (letter) {
+            0xA0, 0x2000...0x200A, 0x202F, 0x205F => advances.of(' ') != null,
+            0x2010, 0x2011 => advances.of('-') != null or advances.of(0x2010) != null,
+            else => false,
+        };
     }
 
     pub fn retain(self: *LoadedFont) *LoadedFont {
@@ -120,6 +139,8 @@ pub const Face = struct {
     retired: bool = false,
     /// The font that it loaded.
     font: ?*LoadedFont = null,
+    /// The letters of texts that wait for it, until it is there, where the page has others that nobody asked for.
+    awaited: std.AutoArrayHashMapUnmanaged(u21, void) = .empty,
     memberships: std.ArrayList(InstanceLink) = .empty,
 
     pub const Failure = enum { syntax, network };
@@ -141,6 +162,7 @@ pub const Face = struct {
         self.loaded.deinit(self.owner, self.ownerLive());
         if (self.font) |font| font.release();
         self.font = null;
+        self.awaited.deinit(self.allocator);
         self.memberships.deinit(self.allocator);
         self.descriptors.deinit();
     }
@@ -373,6 +395,15 @@ pub const Face = struct {
         for (self.memberships.items) |link| if (link.isLive()) {
             if (hooks.fontSetOf(link.instance)) |set| set.faceStatusChanged(self);
         };
+        // (The sets have asked.)
+        if (self.status == .loaded or self.status == .failure) self.awaited.clearAndFree(self.allocator);
+    }
+
+    /// Whether a text waited for it with a letter that it has not.
+    fn lacks(self: *const Face) bool {
+        const font = self.font orelse return false;
+        for (self.awaited.keys()) |letter| if (!font.has(letter)) return true;
+        return false;
     }
 };
 
@@ -2508,38 +2539,44 @@ const UsedFonts = struct {
 
     const List = struct {
         families: *css.font_family.Families,
-        /// Which of `described`'s families it names, in its order.
-        known: []const usize,
+        /// Its families that have a face of the page's, in its order, and whether an installed font stands between them. None where it names none of the page's.
+        known: []const Known,
 
         const most = 32;
     };
 
-    /// The faces of a family that a request chooses, until one of them is asked for.
-    const Chosen = struct {
+    const Known = union(enum) {
+        /// Of `described`'s.
         family: usize,
+        /// One that is installed, or a generic one: it has the letters of `hasEveryFont`.
+        installed,
+    };
+
+    /// The faces that a request chooses of a list's families, as long as one of them is not asked for.
+    const Chosen = struct {
+        list: []const Known,
         request: MatchRequest,
-        /// By their places in `Described.faces`, as `Described.choose` has them.
-        faces: []const usize,
+        /// By their places in `Described.faces`, as `Described.choose` has them, for each of `list`; none for an installed one.
+        faces: []const []const usize,
         /// None of them is left that nobody asked for.
-        all_asked: bool,
-        /// The letters of ASCII, by their numbers, that need none that is left: with `unicode-range`, as every web font service has it, a page
-        /// nearly always has some for letters that it does not use, and each letter of each text was held against every range.
-        quiet: u128,
+        all_asked: bool = false,
+        /// The first available font (CSS Fonts 4 5.1) was looked for.
+        has_first: bool = false,
+        /// The letters of ASCII, by their numbers, that need nothing that is not there, or were looked at. With the first font there it is all of them for nearly every page, and
+        /// its texts are passed over sixteen bytes at a time.
+        seen: u128 = 0,
+        /// All others that were looked at: nearly every text has the letters of the texts before it.
+        others: std.AutoHashMapUnmanaged(u21, void) = .empty,
 
-        /// Whether no letter of `text` needs one that is left.
-        fn isQuietFor(self: *const Chosen, text: []const u8) bool {
-            if (self.all_asked) return true;
-            var rest = text;
-            if (self.quiet == std.math.maxInt(u128)) while (rest.len >= 16) : (rest = rest[16..]) {
-                const bytes: @Vector(16, u8) = rest[0..16].*;
-                if (@reduce(.Max, bytes) >= 0x80) return false;
-            };
-            for (rest) |byte| if (byte >= 0x80 or !self.isQuiet(byte)) return false;
-            return true;
-        }
-
-        fn isQuiet(self: *const Chosen, codepoint: u21) bool {
-            return codepoint < 128 and self.quiet >> @intCast(codepoint) & 1 != 0;
+        /// How much of `text`, from its beginning, is ASCII that needs no look.
+        fn past(self: *const Chosen, text: []const u8) usize {
+            if (self.seen != std.math.maxInt(u128)) return 0;
+            var at: usize = 0;
+            while (text.len - at >= 16) : (at += 16) {
+                const bytes: @Vector(16, u8) = text[at..][0..16].*;
+                if (@reduce(.Max, bytes) >= 0x80) break;
+            }
+            return at;
         }
     };
 
@@ -2553,16 +2590,26 @@ const UsedFonts = struct {
         self.lists.clearRetainingCapacity();
     }
 
-    /// Which of `described`'s families a text whose list is `families` names, in its order. The room's.
-    fn knownIn(self: *UsedFonts, families: *css.font_family.Families) Allocator.Error![]const usize {
+    /// What a text whose list is `families` looks for its letters in. The room's.
+    fn knownIn(self: *UsedFonts, families: *css.font_family.Families) Allocator.Error![]const Known {
         for (self.lists.items) |*list| if (list.families.eql(families)) return list.known;
         const arena = self.room.allocator();
-        var known: std.ArrayList(usize) = .empty;
+        const document = self.set.liveDocument();
+        var known: std.ArrayList(Known) = .empty;
+        var past: usize = 0;
         for (families.items) |family| switch (family) {
-            .named => |named| if (self.familyOf(named.name)) |index| try known.append(arena, index),
-            // CSS Fonts 4 §5.2 steps 1-3: a platform's generic is no face of the page's; a quoted generic name is a named reference.
-            .generic => {},
+            // CSS Fonts 4 §5.2 steps 1-3: a quoted generic name is a named reference.
+            .named => |named| if (self.familyOf(named.name)) |index| {
+                try known.append(arena, .{ .family = index });
+                past = known.items.len;
+            } else if (document) |its| if (hooks.knowsFamily(its, named.name)) try known.append(arena, .installed),
+            .generic => |generic| switch (generic) {
+                .serif, .sans_serif, .cursive, .fantasy, .monospace, .system_ui => try known.append(arena, .installed),
+                // (No system has all of these.)
+                .math, .ui_serif, .ui_sans_serif, .ui_monospace, .ui_rounded => {},
+            },
         };
+        known.shrinkRetainingCapacity(past);
         if (self.lists.items.len == List.most) self.forgetLists();
         try self.lists.append(arena, .{ .families = families, .known = known.items });
         families.ref();
@@ -2576,33 +2623,62 @@ const UsedFonts = struct {
         return Described.indexIn(self.described.families, name);
     }
 
-    fn chosenOf(self: *UsedFonts, index: usize, request: MatchRequest) Allocator.Error!*const Chosen {
-        for (self.chosen.items) |*one| if (one.family == index and std.meta.eql(one.request, request)) return one;
+    fn chosenOf(self: *UsedFonts, list: []const Known, request: MatchRequest) Allocator.Error!*Chosen {
+        for (self.chosen.items) |*one| if (one.list.ptr == list.ptr and one.list.len == list.len and std.meta.eql(one.request, request)) return one;
         const described = self.described;
         const arena = self.room.allocator();
-        const faces = try arena.dupe(usize, described.choose(&described.families[index], request));
-        // Fonts 4 §5.2 step 5: a letter's face is the last one whose ranges have it.
-        var undecided: u128 = std.math.maxInt(u128);
-        var needs: u128 = 0;
-        var all_asked = true;
-        var i = faces.len;
-        while (i > 0) {
-            i -= 1;
-            var has: u128 = 0;
-            for (described.faces[faces[i]].ranges) |range| if (range.first < 128) {
-                const past = @as(u128, std.math.maxInt(u128)) << @intCast(range.first);
-                has |= if (range.last >= 127) past else past & ~(@as(u128, std.math.maxInt(u128)) << @intCast(range.last + 1));
-            };
-            if (described.isUnasked(faces[i])) {
-                all_asked = false;
-                needs |= undecided & has;
-            }
-            undecided &= ~has;
-        }
+        const faces = try arena.alloc([]const usize, list.len);
+        for (faces, list) |*its, known| its.* = switch (known) {
+            .family => |index| try arena.dupe(usize, described.choose(&described.families[index], request)),
+            .installed => &.{},
+        };
         // (A page that makes a font for each element is asked each time.)
         if (self.chosen.items.len == 64) self.chosen.clearRetainingCapacity();
-        try self.chosen.append(arena, .{ .family = index, .request = request, .faces = faces, .all_asked = all_asked, .quiet = ~needs });
-        return &self.chosen.items[self.chosen.items.len - 1];
+        try self.chosen.append(arena, .{ .list = list, .request = request, .faces = faces });
+        const chosen = &self.chosen.items[self.chosen.items.len - 1];
+        self.noteAsked(chosen);
+        if (!chosen.all_asked) chosen.seen = ~self.awaiting(chosen);
+        return chosen;
+    }
+
+    /// The letters of ASCII whose first font is not there yet, as `selectLetter` would find it for each.
+    fn awaiting(self: *const UsedFonts, chosen: *const Chosen) u128 {
+        const described = self.described;
+        var needs: u128 = 0;
+        var undecided: u128 = std.math.maxInt(u128);
+        for (chosen.list, chosen.faces) |known, places| {
+            if (known == .installed) break;
+            var i = places.len;
+            while (i > 0) {
+                i -= 1;
+                const face = described.faceAt(places[i]) orelse continue;
+                if (face.status == .failure) continue;
+                var has: u128 = 0;
+                for (described.faces[places[i]].ranges) |range| if (range.first < 0x80) {
+                    const from = @as(u128, std.math.maxInt(u128)) << @intCast(range.first);
+                    has |= if (range.last >= 0x7F) from else from & ~(@as(u128, std.math.maxInt(u128)) << @intCast(range.last + 1));
+                };
+                if (face.status == .loaded) {
+                    undecided &= ~(has & if (face.font) |font| font.ascii else std.math.maxInt(u128));
+                } else {
+                    needs |= undecided & has;
+                    undecided &= ~has;
+                }
+            }
+        }
+        // The controls: four of them are shown as a space, and nobody sees the others.
+        const controls: u128 = (1 << 0x20) - 1 | 1 << 0x7F;
+        const white: u128 = 1 << '\t' | 1 << '\n' | 1 << '\r' | 1 << 0x0C;
+        return needs & ~controls | if (needs >> ' ' & 1 != 0) white else 0;
+    }
+
+    fn noteAsked(self: *const UsedFonts, chosen: *Chosen) void {
+        chosen.all_asked = for (chosen.faces) |faces| {
+            const has_unasked = for (faces) |place| {
+                if (self.described.isUnasked(place)) break true;
+            } else false;
+            if (has_unasked) break false;
+        } else true;
     }
 
     /// The faces that what is shown in the element `node` needs: its own texts and generated ones and a control's value, and with
@@ -2679,7 +2755,95 @@ const UsedFonts = struct {
         // CSS Fonts 4 §5.2 steps 1–3: preserve family order. (One without a
         // list has the initial value, a generic family.)
         const list = style.get(.font_family);
-        if (list == .font_family) for (try self.knownIn(list.font_family)) |family| try self.selectFamily(family, request, content);
+        if (list != .font_family) return;
+        const known = try self.knownIn(list.font_family);
+        if (known.len == 0) return;
+        const chosen = try self.chosenOf(known, request);
+        if (chosen.all_asked) return;
+        // What is shown of it has the letters of its case, and small capitals are those of the capitals.
+        const transform = style.get(.text_transform);
+        const transformed = transform == .text_transform and !transform.text_transform.isNone();
+        const variant = style.get(.font_variant_caps);
+        const caps = variant == .text and !std.mem.eql(u8, variant.text.bytes, "titling-caps");
+        if (!transformed and !caps) return self.selectLetters(chosen, content);
+        const allocator = self.set.allocator;
+        var shown: @import("../shown_text.zig").Shown = .{};
+        defer shown.deinit(allocator);
+        if (transformed) try shown.of(allocator, content, transform.text_transform, "", .{});
+        const text = if (transformed) shown.text.items else content;
+        try self.selectLetters(chosen, text);
+        if (!caps or chosen.all_asked) return;
+        var capitals: @import("../shown_text.zig").Shown = .{};
+        defer capitals.deinit(allocator);
+        try capitals.of(allocator, text, .{ .case = .uppercase }, "", .{});
+        try self.selectLetters(chosen, capitals.text.items);
+    }
+
+    /// CSS Fonts 4 5.3, "cluster matching", letter by letter: each is shown in the first font of the list that has it, and the faces before that one, and it, are
+    /// the ones that a text needs. (4.8.1 would let a browser ask for every family that the list names. The three browsers do not: a list goes on with a family for
+    /// each script, or with one for the case that the first cannot be had.)
+    fn selectLetters(self: *UsedFonts, chosen: *Chosen, text: []const u8) !void {
+        // 5.1, the first available font, whose lines the text has: "the first available font ... given the character U+0020", by the ranges alone.
+        if (!chosen.has_first) {
+            chosen.has_first = true;
+            try self.selectLetter(chosen, ' ', .line);
+        }
+        var points = @import("infra").wtf8.codePoints(text[chosen.past(text)..]);
+        while (points.next()) |codepoint| {
+            if (codepoint < 0x80) {
+                const bit = @as(u128, 1) << @intCast(codepoint);
+                if (chosen.seen & bit != 0) continue;
+                chosen.seen |= bit;
+                switch (codepoint) {
+                    '\t', '\n', '\r', 0x0C => try self.selectLetter(chosen, ' ', .text),
+                    0...8, 0x0B, 0x0E...0x1F, 0x7F => {},
+                    else => try self.selectLetter(chosen, codepoint, .text),
+                }
+            } else {
+                if (isUnseen(codepoint)) continue;
+                if ((try chosen.others.getOrPut(self.room.allocator(), codepoint)).found_existing) continue;
+                try self.selectLetter(chosen, codepoint, .text);
+            }
+            if (chosen.all_asked) return;
+        }
+    }
+
+    /// The faces that `letter` is looked for in, up to the first font that has it. One that is not there yet is the last: it may have it, and nobody shows another font's
+    /// before that is known. When it is there and has it not, the texts are looked at again (`Face.lacks`), as they are when it cannot be had.
+    fn selectLetter(self: *UsedFonts, chosen: *Chosen, letter: u21, whose: enum { text, line }) !void {
+        const described = self.described;
+        for (chosen.list, chosen.faces) |known, places| {
+            if (known == .installed) {
+                if (hasEveryFont(letter)) return;
+                continue;
+            }
+            // Fonts 4 §5.2 step 5: later rules win overlapping composite ranges, and an earlier one has what the later one lacks.
+            var i = places.len;
+            while (i > 0) {
+                i -= 1;
+                const place = places[i];
+                const covers = for (described.faces[place].ranges) |range| {
+                    if (range.contains(letter)) break true;
+                } else false;
+                if (!covers) continue;
+                const face = described.faceAt(place) orelse continue;
+                switch (face.status) {
+                    .failure => continue,
+                    .loaded => if (whose == .line or face.font == null or face.font.?.has(letter)) return else continue,
+                    .loading => {},
+                    .unloaded => if (!face.binary) {
+                        if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+                        try face.start();
+                        for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                    },
+                }
+                if (whose == .line or chosen.all_asked) return;
+                if (self.auditing) {
+                    if (!face.awaited.contains(letter)) invariant.fail(@src(), "a letter waits for a font face that does not know of it: its element was not touched");
+                } else try face.awaited.put(face.allocator, letter, {});
+                return;
+            }
+        }
     }
 
     fn selectControl(self: *UsedFonts, selection: ?*ResourceSelection, element: *runtime.Instance) !void {
@@ -2746,45 +2910,25 @@ const UsedFonts = struct {
             }
         }
     }
-
-    fn selectFamily(self: *UsedFonts, family: usize, request: MatchRequest, text: []const u8) !void {
-        const described = self.described;
-        const chosen = try self.chosenOf(family, request);
-        if (chosen.isQuietFor(text)) return;
-        const selected = chosen.faces;
-        const needed = described.marks[0..selected.len];
-        @memset(needed, false);
-        var points = @import("infra").wtf8.codePoints(text);
-        while (points.next()) |codepoint| if (!chosen.isQuiet(codepoint)) {
-            // Fonts 4 §5.2 step 5: later rules win overlapping composite
-            // ranges. A failed selected face is reconsidered next turn.
-            var i = selected.len;
-            while (i > 0) {
-                i -= 1;
-                const covers = for (described.faces[selected[i]].ranges) |range| {
-                    if (range.contains(codepoint)) break true;
-                } else false;
-                if (!covers) continue;
-                needed[i] = true;
-                break;
-            }
-        };
-        var started = false;
-        var i = selected.len;
-        while (i > 0) {
-            i -= 1;
-            if (!needed[i]) continue;
-            const face = described.faceAt(selected[i]) orelse continue;
-            if (self.auditing and face.status == .unloaded and !face.binary) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
-            started = started or face.status == .unloaded;
-            try face.start();
-        }
-        if (started) self.chosen.clearRetainingCapacity();
-        // §4.8.1 permits requesting a computed fallback family even when
-        // a preceding installed font might cover the run. Q2 supplies no
-        // character map yet; do not invent glyph/cluster coverage here.
-    }
 };
+
+/// Whether every font that shows a text has `letter`, as far as a page's own fonts behind an installed one go by it: Latin and what stands between its words. For another
+/// script, a sign or an emoji they are looked at, for an installed font may not have it. (Chrome 160 asks its font of the system, letter by letter.)
+fn hasEveryFont(letter: u21) bool {
+    return switch (letter) {
+        0...0x24F, 0x2000...0x206F, 0x20AC, 0x2122 => true,
+        else => false,
+    };
+}
+
+/// A character that nobody sees, whatever font has a glyph for it (Unicode's Default_Ignorable_Code_Point, and the controls): no other font is looked for because of it.
+/// Chrome 160 and Firefox 162 the same, but for a soft hyphen in Firefox and a control in Chrome. Safari 27.3 asks for the next font of the list for each of them.
+fn isUnseen(codepoint: u21) bool {
+    return switch (codepoint) {
+        0x80...0x9F, 0xAD, 0x34F, 0x61C, 0x115F...0x1160, 0x17B4...0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x2028...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0xE0000...0xE0FFF => true,
+        else => false,
+    };
+}
 
 /// CSS Fonts 4 §5.2: discover only fonts needed by rendered text. Read
 /// borrowed text through the owning DOM hook, never another impl's state.
@@ -3474,7 +3618,7 @@ pub const Set = struct {
             self.queueEvent(.loading);
         }
         // The next family of the texts that chose it, or the next face of its own, may have been asked for by nobody.
-        if (face.status == .failure) {
+        if (face.status == .failure or face.status == .loaded and face.lacks()) {
             self.othersMayBeNeeded(face);
             self.environmentChanged();
         }

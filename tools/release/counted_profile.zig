@@ -802,7 +802,7 @@ pub fn main(init: std.process.Init) !u8 {
     const argv = try init.minimal.args.toSlice(arena);
     const args: []const []const u8 = @ptrCast(argv[@min(argv.len, 2)..]);
     const verb: []const u8 = if (argv.len > 1) argv[1] else "";
-    if (std.mem.eql(u8, verb, "optimize")) return runOptimize(init.gpa, arena, init.io, args);
+    if (std.mem.eql(u8, verb, "optimize")) return runOptimize(arena, init.io, args);
     if (std.mem.eql(u8, verb, "finish")) return runFinish(arena, init.io, args);
     if (std.mem.eql(u8, verb, "record")) return runRecord(init, args);
     if (std.mem.eql(u8, verb, "merge")) {
@@ -830,7 +830,7 @@ const with_counts = [_][]const u8{
 };
 const for_recording = [_][]const u8{ "--lto-newpm-passes=pgo-instr-gen,instrprof,lto<O3>", "-mllvm", "-disable-vp=true" };
 
-fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8) !u8 {
+fn runOptimize(arena: Allocator, io: Io, all: []const []const u8) !u8 {
     const divide = for (all, 0..) |arg, i| {
         if (std.mem.eql(u8, arg, "--")) break i;
     } else fail("optimize: name the linker after --", .{});
@@ -842,53 +842,8 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     const profile_path = option(args, "profile");
     const records = option(args, "record") != null;
     if (profile_path != null and records) fail("optimize: either --profile= or --record=", .{});
-    var functions: Functions = .{};
-    for (args) |arg| {
-        const path = std.mem.cutPrefix(u8, arg, "--code=") orelse continue;
-        var file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| fail("{s}: {t}", .{ path, err });
-        defer file.close(io);
-        const buffer = try arena.alloc(u8, 1 << 20);
-        var reader = file.reader(io, buffer);
-        addDefined(gpa, arena, &reader.interface, &functions) catch |err| fail("{s}: not LLVM code that this reads ({t})", .{ path, err });
-    }
-    functions.sort();
-
     if (records) try command.appendSlice(arena, &for_recording);
-    if (option(args, "functions")) |path| {
-        var names: Io.Writer.Allocating = .init(arena);
-        var it = functions.exact.keyIterator();
-        var sorted: std.ArrayList([]const u8) = .empty;
-        while (it.next()) |name| try sorted.append(arena, name.*);
-        std.mem.sortUnstable([]const u8, sorted.items, {}, struct {
-            fn before(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.lessThan(u8, a, b);
-            }
-        }.before);
-        for (sorted.items) |name| try names.writer.print("{s}\n", .{name});
-        write(io, path, names.written());
-    }
-    var profile: ?Profile = null;
-    var fitted: Fitted = .{ .records = &.{}, .given = &.{} };
-    if (profile_path) |path| {
-        profile = parseProfile(arena, read(arena, io, path)) catch |err| fail("{s}: not a counted profile ({t})", .{ path, err });
-        fitted = try fit(arena, profile.?, &functions);
-        const indexed_path = need(args, "indexed");
-        var bytes: Io.Writer.Allocating = .init(gpa);
-        defer bytes.deinit();
-        try writeIndexed(gpa, fitted.records, &bytes.writer);
-        write(io, indexed_path, bytes.written());
-        try command.appendSlice(arena, &with_counts);
-        try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
-    }
-
-    const taken, _ = try librariesOf(arena, io, args);
-    if (option(args, "taken")) |path| {
-        var text: Io.Writer.Allocating = .init(arena);
-        var at: usize = 0;
-        while (taken.next(&at, format)) |name| try text.writer.print("-u\n{s}\n", .{name});
-        write(io, path, text.written());
-        try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
-    }
+    try prepare(arena, io, args, format, &command);
     var unread: ?Unread = if (format == .macho) .{} else null;
 
     var child = std.process.spawn(io, .{ .argv = command.items, .stdin = .ignore, .stderr = .pipe }) catch |err| fail("{s}: {t}", .{ command.items[0], err });
@@ -914,11 +869,72 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
     }
-    if (profile) |p| {
+    if (profile_path) |path| {
         const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
-        write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused), least));
+        const profile = profileIn(arena, io, path);
+        const fitted = try fit(arena, profile, &definedIn(arena, io, args));
+        write(io, need(args, "report"), try reportText(arena, profile, try measure(arena, profile, fitted, &refused), least));
     }
     return 0;
+}
+
+/// The files that the linker reads besides the program, and what it is told of them at the end of
+/// `command`. What this reads for that, 0.4 GB for a release, goes back to the system: no process of a
+/// build holds as much as the linker that comes now (GitHub #2039).
+fn prepare(arena: Allocator, io: Io, args: []const []const u8, format: taken_symbols.Format, command: *std.ArrayList([]const u8)) !void {
+    var own_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer own_state.deinit();
+    const own = own_state.allocator();
+    const functions = definedIn(own, io, args);
+    if (option(args, "functions")) |path| {
+        var names: Io.Writer.Allocating = .init(own);
+        var it = functions.exact.keyIterator();
+        var sorted: std.ArrayList([]const u8) = .empty;
+        while (it.next()) |name| try sorted.append(own, name.*);
+        std.mem.sortUnstable([]const u8, sorted.items, {}, struct {
+            fn before(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.before);
+        for (sorted.items) |name| try names.writer.print("{s}\n", .{name});
+        write(io, path, names.written());
+    }
+    if (option(args, "profile")) |path| {
+        const fitted = try fit(own, profileIn(own, io, path), &functions);
+        const indexed_path = need(args, "indexed");
+        var bytes: Io.Writer.Allocating = .init(own);
+        try writeIndexed(own, fitted.records, &bytes.writer);
+        write(io, indexed_path, bytes.written());
+        try command.appendSlice(arena, &with_counts);
+        try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
+    }
+    const taken, _ = try librariesOf(own, io, args);
+    if (option(args, "taken")) |path| {
+        var text: Io.Writer.Allocating = .init(own);
+        var at: usize = 0;
+        while (taken.next(&at, format)) |name| try text.writer.print("-u\n{s}\n", .{name});
+        write(io, path, text.written());
+        try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
+    }
+}
+
+/// The functions that the program's code defines, in the files that `args` name.
+fn definedIn(arena: Allocator, io: Io, args: []const []const u8) Functions {
+    var functions: Functions = .{};
+    const buffer = arena.alloc(u8, 1 << 20) catch @panic("OOM");
+    for (args) |arg| {
+        const path = std.mem.cutPrefix(u8, arg, "--code=") orelse continue;
+        var file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| fail("{s}: {t}", .{ path, err });
+        defer file.close(io);
+        var reader = file.reader(io, buffer);
+        addDefined(arena, arena, &reader.interface, &functions) catch |err| fail("{s}: not LLVM code that this reads ({t})", .{ path, err });
+    }
+    functions.sort();
+    return functions;
+}
+
+fn profileIn(arena: Allocator, io: Io, path: []const u8) Profile {
+    return parseProfile(arena, read(arena, io, path)) catch |err| fail("{s}: not a counted profile ({t})", .{ path, err });
 }
 
 /// Reads the machine code of a program before its last link.

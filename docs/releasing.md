@@ -437,6 +437,7 @@ A run has nine builds: the package check, and the program and the library of eac
 - **Memory decides.** A build starts when what it takes at its peak is free (the last column below; `program_memory_gb` and `library_memory_gb`, [`tools/release/targets.zig`](../tools/release/targets.zig)). What is free is what the host says it has available, less what the builds under way have yet to take of theirs ([`tools/release/host_memory.zig`](../tools/release/host_memory.zig)). A build that does not fit waits, and the log says for what. The host is asked again when another build ends and every minute, because the lanes' builds give memory back too; a host that has room for none of them makes one at a time. The programs start before the libraries: a program is optimized as a whole after its compile, and takes longer.
 - **What a build takes is what all of its processes hold together**, not the largest one: a program is made by several, some of them beside each other ([docs/building.md](building.md), "A release in five steps").
 - **The figures are kept true by the log.** The tool looks at each build's processes every second, and the build's last line has its time, the most that they held together and what the largest one held; a `WARNING` says when the first is more than is kept free for it.
+- **A release's program may hold 12 GB** (`most_program_mb`, phases.zig), so that who builds one needs a computer with 16 ([building.md](building.md#how-much-memory-a-build-takes)). When a build of the night held more, the night is published all the same, and an ALERT on its host's window queue names the target (GitHub #2039).
 - **A target's two builds share its cache**, `/opt/crane/cache/<target>`: what both need - the generator of the startup snapshot, the C and C++ objects - is made by the one that comes first, and the other waits for it. Each target's files go to a directory of its own, `/opt/crane/src/zig-out/<target>`.
 - **A host is given back when its last build is over.** The checks, the smoke, the archives, the symbols and the upload come after, one target at a time, and hold no window up. The macOS host's part is one command over there, `crane_release build-target macos-arm64,macos-x86_64 --hold`, which gives that host's window queue back itself.
 - **A failure stops nothing else**: the other builds go on, and nothing is published.
@@ -516,6 +517,14 @@ The user decided this on 2026-12-09 ("go 1+2"; lane drain1). Before, a dry run h
   - Linux: linux-1, and linux-2 (root made `/opt/crane`; its Sentry files and sentry-cli were copied from linux-1, host to host, mode 0600).
   - macOS: macos-1.local, and macos-2 (root made `/opt/crane`; its V8 archives and `sentry-dsn` were copied from macos-1.local).
   - A new host needs the same: the release root `sudo install -d -o $USER /opt/crane`, then the files above.
+
+### What a release's symbols say, and what not
+
+The `-symbols` asset says of each address in Crane's own code the function, its file, line and column, and each function that was copied there, with the same of it. A crash report, `crash-symbols` and Sentry ask for nothing else (GitHub #2039).
+
+**It has no types and no variables of Crane's Zig code and of the C libraries.** A debugger shows a release's functions and lines, and stops at them, but nobody can look at a variable there. For that, build the commit in Debug (`zig build crane -j2 -Dstrip-programs=false`). They were nearly half of the file and most of what LLVM held of a release while it was built, and nobody read them. V8's wrapper, which is C++, keeps all of it: with less, clang would say the last name alone of a function that was copied, `New` for `v8::Local<v8::Object>::New`.
+
+What says it: [`tools/llvm_parts/lines.zig`](../tools/llvm_parts/lines.zig) for the Zig code, `linesOnly` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig) for the C.
 
 ### No build machine's path in a published file
 

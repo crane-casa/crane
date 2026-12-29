@@ -287,7 +287,8 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 //   animations: a style that changed may start one.
 // - 16.2.5 and 19: Resize Observer gathers and Intersection Observer computes;
 //   19 also the lazy load observer: a box that moved, came or went. The page
-//   under a mouse that stands still waits for the same (html/still_pointer.zig).
+//   under a mouse that stands still waits for the same (html/still_pointer.zig),
+//   and so do the timelines that go by the scrolling (dom.scroll_timelines).
 // - 17, the focus fixup, which designates the viewport when the focused area
 //   "is no longer a focusable area": a `:focus { display: none }` rule,
 //   `disabled`, `hidden`, `inert`.
@@ -371,7 +372,7 @@ fn observed(document: *runtime.Instance) bool {
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else: an element of it that remembers its size too.
 pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or @import("html").still_pointer.isOver(document);
+    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
@@ -583,6 +584,10 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    (LocalFrameView::RunResizeObserverSteps). What else was found of the viewport's
 ///    proximity takes effect behind them, for the next frame.
 ///
+/// 5. The scroll and the view progress timelines whose places moved since step 11
+///    are looked at again, and their animations go with them
+///    (animations.registry.sampleAgain).
+///
 /// The steps may run script (a ready
 /// promise's `then` getter, an observer's callback): the list checks every
 /// document again before the next one.
@@ -615,6 +620,9 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     while (html.relevant_contents.look(document)) {}
     html.layout_reads.rememberSizes(document);
     @import("resize_observations.zig").run(document);
+    // 5. The timelines that go by the scrolling, where a box of theirs has moved in all this (Scroll-driven Animations 1 5.1: "we check for layout changes after dispatching any
+    // ResizeObservers intentionally to take programmatically sized elements into account").
+    animations.sampleAgain(document);
     html.relevant_contents.settle(document);
 }
 
@@ -656,6 +664,7 @@ pub fn styleAsItLoads(document: *runtime.Instance) void {
 fn recalculateStyles(context: ?*anyopaque) void {
     const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
     style_engine.recalculateStyles(document);
+    @import("animations/css_animations.zig").settleNames(document);
     animations.sweep(document);
 }
 

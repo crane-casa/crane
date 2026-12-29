@@ -161,7 +161,9 @@ src/webidl/*/TaskPriority*.zig	scheduler	the page's own scheduler
 src/dom/task_signals.zig	scheduler,dom/abort	the page's own scheduler
 src/dom/scheduling_state.zig	scheduler	the page's own scheduler
 src/streams/internal/scheduled_tasks.zig	scheduler,html/webappapis	the page's own scheduler
-src/webidl/*/Animation*.zig	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions	animations
+src/webidl/*/ScrollTimeline*.zig	scroll-animations,web-animations	scroll-driven animations
+src/webidl/*/ViewTimeline*.zig	scroll-animations,web-animations	scroll-driven animations
+src/webidl/*/Animation*.zig	web-animations,scroll-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions	animations
 src/webidl/*/Animatable.zig	web-animations,css/css-animations,css/css-transitions	animations
 src/webidl/*/KeyframeEffect*.zig	web-animations,css/css-animations,css/css-transitions	animations
 src/webidl/*/DocumentTimeline.zig	web-animations,css/css-animations,css/css-transitions	animations
@@ -426,8 +428,9 @@ src/dom/shadow_hosts.zig	*	shadow trees
 src/dom/slot_helpers.zig	*	slots
 src/dom/designated_elements.zig	*	designated elements
 src/dom/fetch_objects.zig	*	fetch's objects for documents
+src/dom/style/timeline_names.zig	scroll-animations,css,web-animations	the names of scroll and view progress timelines
 src/dom/style/**	css,html,dom,shadow-dom,custom-elements,web-animations,editing,selection,fullscreen,forced-colors-mode,mathml,html-aam,accname,wai-aria,svg	computed style is read everywhere
-src/dom/animations/**	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions,css/css-typed-om	animations
+src/dom/animations/**	web-animations,scroll-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions,css/css-typed-om	animations
 src/dom/smil/**	svg,sanitizer-api,html/dom,web-animations	SMIL
 src/dom/xpath/**	domxpath	XPath
 src/dom/svg_*.zig	svg,html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css,shadow-dom	SVG
@@ -489,6 +492,7 @@ src/dom/script_timing.zig	long-animation-frame,performance-timeline	script timin
 src/dom/focus_matching.zig	html/interaction,shadow-dom,css/selectors,html/semantics,editing	focus
 src/dom/focused_area.zig	html/interaction,shadow-dom,css/selectors,html/semantics,editing	focus
 src/dom/fragment_scroll.zig	html/browsers,dom/events,css/cssom-view,html/semantics/links,navigation-api	fragments
+src/dom/scroll_timelines.zig	scroll-animations,web-animations,css/css-animations	scroll-driven animations
 src/dom/scroll_*.zig	dom/events,css/cssom-view,html/browsers	scrolling
 src/dom/target_element.zig	css/selectors,html/browsers	:target
 src/dom/heading_offsets.zig	css/selectors,html/semantics,html/dom	headings
@@ -607,6 +611,7 @@ src/html/find_in_page.zig	html/dom	find in page
 src/html/origin_domain.zig	html/browsers	document.domain
 src/html/permissions_policy.zig	html/semantics/embedded-content,html/browsers,permissions,geolocation,clipboard-apis,fullscreen,screen-orientation	permissions policy
 src/html/user_agent_override.zig	html/webappapis,html/dom	the user agent string
+src/html/scroll_progress.zig	scroll-animations,web-animations	scroll-driven animations: how far a scroller is
 src/html/**	*	script execution, the parser, navigation, the window, workers, the microtask checkpoint: every page
 #
 # ---- The tests/wpt gitlink: merge_gate resolves it to the WPT files it changes; one it cannot is WIDE ----

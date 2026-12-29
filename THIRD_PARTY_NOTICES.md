@@ -73,6 +73,30 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the texts of the messages, and which of them is for what.
 - License: BSD-3-Clause. `content_security_policy.cc` in Blink and `mixed_content_checker.cc`: text B below, with their own copyright lines, Copyright (C) 2011 Google, Inc. All rights reserved. and Copyright (C) 2012 Google Inc. All rights reserved. The others: Chromium's `LICENSE`, text C below (Copyright 2014, 2016, 2018 and 2019 The Chromium Authors).
 
+### `src/browser/beside_scripts.zig`, and the messages of a worker in `src/devtools/worker_relay.zig` and `src/devtools/domains/worker_runtime.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19`
+- Upstream files, in `third_party/blink/renderer/core/inspector/`: `inspector_task_runner.cc`, `worker_thread_debugger.cc` and `worker_inspector_controller.cc`
+- What was derived: the design. A client's message interrupts the script that runs on the thread it is for; while the debugger has a script paused, the thread runs such messages and nothing else; a worker's session has an inspector session of the worker's own thread, whose context is made known to it as the worker's realm is made.
+- License: BSD-3-Clause. `worker_thread_debugger.cc` and `worker_inspector_controller.cc`: text B below, with their own copyright lines, Copyright (c) 2011 Google Inc. All rights reserved. and Copyright (C) 2011 Google Inc. All rights reserved. `inspector_task_runner.cc`: Chromium's `LICENSE`, text C below (Copyright 2015 The Chromium Authors).
+
+### `src/webdriver/input.zig` (`countPress`)
+
+- Upstream project: Chromium (ChromeDriver), https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19`
+- Upstream file: `chrome/test/chromedriver/window_commands.cc` (`GetMouseClickCount`)
+- What was derived: which presses are counted as one click after the other: the same button, 2 pixels away and 500 ms later at most.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2013 The Chromium Authors.
+
+### `src/webdriver/element_state.zig` (`textOf`, `Lines`)
+
+- Upstream project: Selenium, https://github.com/SeleniumHQ/selenium
+- Revision: `5d90b1dce34154446da111e0c510d4c7e13f18ca`
+- Upstream file: `javascript/atoms/dom.js` (`bot.dom.getVisibleText` and the functions that it takes its lines from)
+- What was derived: the steps by which the text of an element is made: where a line begins and ends, what is shown, which white space stays. The W3C WebDriver standard names that function for "Get Element Text" (12.4.5).
+- License: Apache-2.0, text G below. From the project's NOTICE file: Copyright 2011-2026 Software Freedom Conservancy, Copyright 2004-2011 Selenium committers.
+
 ### `src/dom/accessibility_roles.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
@@ -192,6 +216,18 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - Upstream file: `pkg/paint/grid_fit.blood`
 - What was derived: how the outline of a small letter is moved up or down until its edges are on whole pixels: which heights of a font count, how a letter's level edges are found and paired, and where each goes. Translated into Zig, with changes.
 - License: MIT, text F below. Copyright line: Copyright (c) 2026 Context.dev and Blood Browser contributors.
+
+### `tools/llvm_parts/lines.zig`, `cut.zig`, `split.zig`, `records.zig` and `tools/release/counted_profile.zig` (followed)
+
+- Upstream project: LLVM, https://github.com/llvm/llvm-project
+- Revision: tag `llvmorg-22.1.8`, commit `ca7933e47d3a3451d81e72ac174dcb5aa28b59d1`
+- Upstream files:
+  - of all five: `llvm/include/llvm/Bitcode/LLVMBitCodes.h`, `llvm/lib/Bitcode/Writer/BitcodeWriter.cpp`, `llvm/lib/Bitcode/Writer/ValueEnumerator.cpp`
+  - of `lines.zig`: `llvm/lib/IR/DebugInfo.cpp` (`stripNonLineTableDebugInfo`), `llvm/include/llvm/IR/DebugInfoMetadata.h` (`DICompileUnit::DebugEmissionKind`), `llvm/lib/CodeGen/AsmPrinter/DwarfUnit.cpp` (`applySubprogramAttributes`)
+  - of `cut.zig`: `llvm/lib/Transforms/Utils/SplitModule.cpp` (`SplitModule`)
+  - of `counted_profile.zig`: `llvm/include/llvm/ProfileData/InstrProfData.inc`, `llvm/include/llvm/ProfileData/InstrProf.h` (`IndexedInstrProf`), `llvm/include/llvm/Support/OnDiskHashTable.h`, `llvm/lib/ProfileData/ProfileSummaryBuilder.cpp` (`DefaultCutoffsData`, `computeDetailedSummary`)
+- What was derived: the numbers of the blocks, records and fields in LLVM's files, and which of them name a type, a value or another record; which records of the debug information the lines of a program need; how a program is divided into files, and what goes to which; the form of a profile of counts, and the shares for which its summary is made. Written in Zig over the files themselves, without LLVM's classes. These are tools of the build: no release has them in it.
+- License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below). The heads of the files name nobody: "Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions."
 
 ## Compiled into Crane
 

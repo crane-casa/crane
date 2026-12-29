@@ -18,6 +18,7 @@ const AnimationTimeline = @import("interfaces").AnimationTimeline;
 const Observable = @import("interfaces").Observable;
 const Event = @import("interfaces").Event;
 const AnimationEffect = @import("interfaces").AnimationEffect;
+const TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString = @import("typedefs").TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString;
 const EventListenerOptionsOrBoolean = @import("typedefs").EventListenerOptionsOrBoolean;
 const AnimationReplaceState = @import("enums").AnimationReplaceState;
 const EventListener = @import("interfaces").EventListener;
@@ -57,6 +58,8 @@ pub const Animation = struct {
             .{ "onfinish", "get_onfinish", "set_onfinish" },
             .{ "oncancel", "get_oncancel", "set_oncancel" },
             .{ "onremove", "get_onremove", "set_onremove" },
+            .{ "rangeStart", "get_rangeStart", "set_rangeStart" },
+            .{ "rangeEnd", "get_rangeEnd", "set_rangeEnd" },
             .{ "startTime", "get_startTime", "set_startTime" },
             .{ "currentTime", "get_currentTime", "set_currentTime" },
             .{ "trigger", "get_trigger", "set_trigger" },
@@ -110,6 +113,8 @@ pub const Animation = struct {
             .{ "onfinish", "get_onfinish", "set_onfinish" },
             .{ "oncancel", "get_oncancel", "set_oncancel" },
             .{ "onremove", "get_onremove", "set_onremove" },
+            .{ "rangeStart", "get_rangeStart", "set_rangeStart" },
+            .{ "rangeEnd", "get_rangeEnd", "set_rangeEnd" },
             .{ "startTime", "get_startTime", "set_startTime" },
             .{ "currentTime", "get_currentTime", "set_currentTime" },
             .{ "trigger", "get_trigger", "set_trigger" },
@@ -122,6 +127,8 @@ pub const Animation = struct {
         pub const has_constructor = implemented.call_constructor;
         /// Member-level [Exposed] overrides; unlisted members inherit the interface.
         pub const exposed_members = .{
+            .{ "rangeStart", .{"Window"} },
+            .{ "rangeEnd", .{"Window"} },
             .{ "startTime", .{"Window"} },
             .{ "currentTime", .{"Window"} },
             .{ "trigger", .{"Window"} },
@@ -149,6 +156,8 @@ pub const Animation = struct {
         .get_pending = if (implemented.get_pending) &get_pending else null,
         .get_playState = if (implemented.get_playState) &get_playState else null,
         .get_playbackRate = if (implemented.get_playbackRate) &get_playbackRate else null,
+        .get_rangeEnd = if (implemented.get_rangeEnd) &get_rangeEnd else null,
+        .get_rangeStart = if (implemented.get_rangeStart) &get_rangeStart else null,
         .get_ready = if (implemented.get_ready) &get_ready else null,
         .get_replaceState = if (implemented.get_replaceState) &get_replaceState else null,
         .get_startTime = if (implemented.get_startTime) &get_startTime else null,
@@ -162,6 +171,8 @@ pub const Animation = struct {
         .set_onfinish = if (implemented.set_onfinish) &set_onfinish else null,
         .set_onremove = if (implemented.set_onremove) &set_onremove else null,
         .set_playbackRate = if (implemented.set_playbackRate) &set_playbackRate else null,
+        .set_rangeEnd = if (implemented.set_rangeEnd) &set_rangeEnd else null,
+        .set_rangeStart = if (implemented.set_rangeStart) &set_rangeStart else null,
         .set_startTime = if (implemented.set_startTime) &set_startTime else null,
         .set_timeline = if (implemented.set_timeline) &set_timeline else null,
         .set_trigger = if (implemented.set_trigger) &set_trigger else null,
@@ -394,6 +405,30 @@ pub const Animation = struct {
     }
 
     /// Extended attributes: [Exposed=Window]
+    pub fn get_rangeStart(instance: *runtime.Instance) anyerror!TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString {
+        if (comptime !implemented.get_rangeStart) @compileError("AnimationImpl declares no get_rangeStart: Animation.rangeStart is not implemented");
+        return try AnimationImpl.get_rangeStart(instance);
+    }
+
+    /// Extended attributes: [Exposed=Window]
+    pub fn set_rangeStart(instance: *runtime.Instance, value: TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString) anyerror!void {
+        if (comptime !implemented.set_rangeStart) @compileError("AnimationImpl declares no set_rangeStart: Animation.rangeStart is not implemented");
+        try AnimationImpl.set_rangeStart(instance, value);
+    }
+
+    /// Extended attributes: [Exposed=Window]
+    pub fn get_rangeEnd(instance: *runtime.Instance) anyerror!TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString {
+        if (comptime !implemented.get_rangeEnd) @compileError("AnimationImpl declares no get_rangeEnd: Animation.rangeEnd is not implemented");
+        return try AnimationImpl.get_rangeEnd(instance);
+    }
+
+    /// Extended attributes: [Exposed=Window]
+    pub fn set_rangeEnd(instance: *runtime.Instance, value: TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString) anyerror!void {
+        if (comptime !implemented.set_rangeEnd) @compileError("AnimationImpl declares no set_rangeEnd: Animation.rangeEnd is not implemented");
+        try AnimationImpl.set_rangeEnd(instance, value);
+    }
+
+    /// Extended attributes: [Exposed=Window]
     pub fn get_startTime(instance: *runtime.Instance) anyerror!?CSSNumberish {
         if (comptime !implemented.get_startTime) @compileError("AnimationImpl declares no get_startTime: Animation.startTime is not implemented");
         return try AnimationImpl.get_startTime(instance);
@@ -548,6 +583,10 @@ pub const Animation = struct {
         .set_oncancel = true,
         .get_onremove = true,
         .set_onremove = true,
+        .get_rangeStart = @hasDecl(AnimationImpl, "get_rangeStart"),
+        .set_rangeStart = @hasDecl(AnimationImpl, "set_rangeStart"),
+        .get_rangeEnd = @hasDecl(AnimationImpl, "get_rangeEnd"),
+        .set_rangeEnd = @hasDecl(AnimationImpl, "set_rangeEnd"),
         .get_startTime = @hasDecl(AnimationImpl, "get_startTime"),
         .set_startTime = @hasDecl(AnimationImpl, "set_startTime"),
         .get_currentTime = @hasDecl(AnimationImpl, "get_currentTime"),

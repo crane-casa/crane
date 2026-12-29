@@ -16,6 +16,7 @@ pub const Range = enum {
     exit,
     entry_crossing,
     exit_crossing,
+    scroll,
 
     pub fn name(self: Range) []const u8 {
         return switch (self) {

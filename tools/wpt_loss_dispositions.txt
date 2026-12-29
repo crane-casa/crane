@@ -2818,3 +2818,17 @@ kind = user-ruling
 why = 19 -> 18 in generation 271 (main 8a7a9d2fb): "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one (1798538274136.125), the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
 date = 2026-12-29
 decision = main's ruling train-223 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[xhr/xhr-timeout-longtask.any.js]
+generation = 272
+kind = user-ruling
+why = 2 -> 1 in generation 272 (main 780383c0a), as in generation 213: "Long tasks should not trigger load timeout" in the window, lost in none of three re-runs. The test asks its server for an answer after 100 ms, gives up after 150 and holds the main thread for 200: it passes only if the answer is there within the 50 ms between, which a server beside fifteen other runners does not always manage.
+date = 2026-12-29
+decision = main's ruling train-224 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[long-animation-frame/loaf-stream.html]
+generation = 273
+kind = user-ruling
+why = 3 -> 2 in generation 273 (main 7389f017c): "LoAF script: StreamPromise.resolve resolve-promise," lost in none of three re-runs. The test passes only when a fetched body comes early enough; its own race, reported as web-platform-tests/wpt#67143 (GitHub #1255).
+date = 2026-12-29
+decision = main's ruling train-227 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

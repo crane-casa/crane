@@ -54,7 +54,7 @@ pub const How = enum {
 const hair = 1.0 / 32.0;
 
 /// The horizontal and the vertical axis.
-const Axis = u1;
+pub const Axis = u1;
 const axes = [2]Axis{ 0, 1 };
 
 const Pair = [2]f64;
@@ -213,12 +213,12 @@ const Kind = struct {
 };
 
 /// Whether the lines of `style` go across.
-fn isHorizontal(style: *const css.computed_style.ComputedStyle) bool {
+pub fn isHorizontal(style: *const css.computed_style.ComputedStyle) bool {
     return style.keyword(.writing_mode) == .horizontal_tb;
 }
 
 /// Whether the axis `a` begins at the right or at the bottom for `style`.
-fn beginsAtEnd(style: *const css.computed_style.ComputedStyle, a: Axis) bool {
+pub fn beginsAtEnd(style: *const css.computed_style.ComputedStyle, a: Axis) bool {
     const rtl = style.keyword(.direction) == .rtl;
     return switch (style.keyword(.writing_mode)) {
         .vertical_rl, .sideways_rl => a == 0 or rtl,
@@ -755,7 +755,7 @@ fn isIn(node: *Instance, around: *Instance) bool {
 /// Whether the box of `a` comes before that of `b`, by the order of the flat tree: slots may show the children of a shadow host in another one than they have. A box is before what is in it.
 /// (So Chrome 160 and Firefox 162 have it. Safari 27.3 follows the first one of the document: WPT css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/
 /// prefer-first-in-flat-tree-order.html.)
-fn isBefore(a: *Instance, b: *Instance) bool {
+pub fn isBefore(a: *Instance, b: *Instance) bool {
     var one = dom.instance_bridge.getNodeBase(a) orelse return false;
     var other = dom.instance_bridge.getNodeBase(b) orelse return false;
     if (one == other) return false;

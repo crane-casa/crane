@@ -32,7 +32,8 @@
 //! A process that begins and ends between two looks is not seen. So the CPU time
 //! of the processes that were seen is held against what the system says all of
 //! them took: where more than a tenth of it is missing, and more than a second,
-//! the figures are no figures, and the tool fails.
+//! the figures are no figures, and the tool fails. A run that took less than a
+//! minute of it found nearly everything made. That is no fault, and no record.
 //!
 //! Exit status: the command's own when it is not 0; else 1 when a check above
 //! fails, and 2 for a usage error.
@@ -50,12 +51,31 @@ pub const default_limit: u64 = 12_000_000_000;
 /// How much of the build's CPU time the processes that were seen must have taken.
 const least_seen = 0.9;
 
+/// The CPU time below which a build has compiled nothing.
+const least_work_ns = std.time.ns_per_min;
+
 /// The share of the build's CPU time that the processes that were seen took. A
 /// second may be missing: some systems count CPU time in hundredths of one.
 fn shareSeen(seen_ns: u64, all_ns: u64) f64 {
     if (all_ns -| seen_ns < std.time.ns_per_s) return 1;
     return @as(f64, @floatFromInt(seen_ns)) / @as(f64, @floatFromInt(all_ns));
 }
+
+/// What the figures of a run are worth.
+pub const Known = union(enum) {
+    /// They are those of a build.
+    figures,
+    /// It found nearly everything made, and held little: no figures of a build, and no fault.
+    found_made,
+    /// Processes were missed. The share of the CPU time that was seen.
+    missed: f64,
+
+    pub fn of(seen_ns: u64, all_ns: u64) Known {
+        if (all_ns < least_work_ns) return .found_made;
+        const share = shareSeen(seen_ns, all_ns);
+        return if (share < least_seen) .{ .missed = share } else .figures;
+    }
+};
 
 /// How much more than in the last record a build may hold.
 const growth_allowed = 1.1;
@@ -98,9 +118,12 @@ pub fn lastOf(arena: Allocator, history: []const u8, record: Record) ?Record {
 }
 
 /// Why `record` fails, a line for each reason; empty when it does not.
-pub fn faults(arena: Allocator, record: Record, limit: u64, before: ?Record, seen: f64) ![]const []const u8 {
+pub fn faults(arena: Allocator, record: Record, limit: u64, before: ?Record, known: Known) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    if (seen < least_seen) try out.append(arena, try std.fmt.allocPrint(arena, "the processes that were seen took {d:.1} % of the build's CPU time: its memory and its instructions are not known", .{100 * seen}));
+    switch (known) {
+        .figures, .found_made => {},
+        .missed => |share| try out.append(arena, try std.fmt.allocPrint(arena, "the processes that were seen took {d:.1} % of the build's CPU time: its memory and its instructions are not known", .{100 * share})),
+    }
     if (limit > 0 and record.memory >= limit) try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, and {d:.2} GB is the limit", .{ gigabytes(record.memory), gigabytes(limit) }));
     if (before) |b| if (@as(f64, @floatFromInt(record.memory)) > growth_allowed * @as(f64, @floatFromInt(b.memory))) {
         try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, {d:.0} % more than at {s} ({d:.2} GB)", .{ gigabytes(record.memory), 100 * (@as(f64, @floatFromInt(record.memory)) / @as(f64, @floatFromInt(b.memory)) - 1), if (b.commit.len > 0) b.commit else "the last record", gigabytes(b.memory) }));
@@ -521,8 +544,8 @@ pub fn main(init: std.process.Init) !void {
 
     const outcome = try measure(arena, io, argv.items);
     const record = try recordOf(arena, &outcome, argv.items, build, commit, io);
-    const seen = shareSeen(outcome.watch.cpuNs(), outcome.cpu_ns);
-    try report(arena, &outcome, record, seen);
+    const known: Known = .of(outcome.watch.cpuNs(), outcome.cpu_ns);
+    try report(arena, &outcome, record, shareSeen(outcome.watch.cpuNs(), outcome.cpu_ns));
     switch (outcome.term) {
         .exited => |code| if (code != 0) std.process.exit(code),
         else => std.process.exit(1),
@@ -532,10 +555,10 @@ pub fn main(init: std.process.Init) !void {
         error.FileNotFound => "",
         else => return err,
     }, record) else null;
-    const reasons = try faults(arena, record, limit, before, seen);
+    const reasons = try faults(arena, record, limit, before, known);
     for (reasons) |reason| std.debug.print("build_cost: FAIL: {s}\n", .{reason});
     // A figure that is none is not kept. One over its limit is: the history says when.
-    if (history_path) |path| if (seen >= least_seen) try addLine(arena, io, path, record);
+    if (history_path) |path| if (known == .figures) try addLine(arena, io, path, record);
     if (reasons.len > 0) std.process.exit(1);
 }
 
@@ -626,17 +649,17 @@ test "faults: the limit is reached at the limit; growth is held against the last
     var record: Record = .{ .system = "x86_64-linux", .build = "check-tests", .jobs = 2, .memory = 11_000_000_000 };
     const before = lastOf(arena, history, record).?;
     try testing.expectEqualStrings("bbb", before.commit);
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, before, 0.99)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, before, .figures)).len);
     record.memory += 1;
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, before, 0.99)).len);
-    try testing.expect(std.mem.indexOf(u8, (try faults(arena, record, default_limit, before, 0.99))[0], "bbb") != null);
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, before, .figures)).len);
+    try testing.expect(std.mem.indexOf(u8, (try faults(arena, record, default_limit, before, .figures))[0], "bbb") != null);
     record.memory = default_limit - 1;
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, 0.99)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, .figures)).len);
     record.memory = default_limit;
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, 0.99)).len);
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, 0, null, 0.99)).len);
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, .figures)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, 0, null, .figures)).len);
     // Figures that miss a tenth of the build are none.
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, 0, null, 0.89)).len);
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, 0, null, .of(89 * std.time.ns_per_s, 100 * std.time.ns_per_s))).len);
     record.build = "another";
     try testing.expectEqual(@as(?Record, null), lastOf(arena, history, record));
 }
@@ -650,6 +673,21 @@ test "shareSeen: a build of seconds may miss one of them, a longer one a tenth" 
     try testing.expect(shareSeen(91 * s, 100 * s) > least_seen);
     // The processes were seen at work after the last of them was waited for.
     try testing.expectEqual(@as(f64, 1), shareSeen(61 * s, 60 * s));
+}
+
+test "a run that finds nearly everything made fails for nothing that was not seen, and its figures are not kept" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const s = std.time.ns_per_s;
+    // A release of which everything was in the cache: `zig build` and the smoke, a dozen processes shorter than a look.
+    const record: Record = .{ .system = "aarch64-macos", .build = "crane-release", .jobs = 2, .memory = 230_000_000 };
+    const known: Known = .of(s, 4 * s);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, known)).len);
+    try testing.expect(known != .figures);
+    // A minute of work is a compile, and one that was not seen may have held anything.
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, .of(20 * s, 60 * s))).len);
+    try testing.expect(Known.of(60 * s, 60 * s) == .figures);
 }
 
 test "a history file: a record goes to its end and is read back" {

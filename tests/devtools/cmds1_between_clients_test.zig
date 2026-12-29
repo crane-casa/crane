@@ -321,7 +321,7 @@ test "navigate_page names the dialog that the next page opens, behind the questi
     try expect(&h, "handle_dialog", "{\"pageId\":1,\"action\":\"accept\"}", "Successfully accepted the dialog");
 }
 
-test "back says that its time is over where the page does not say in it where it has been" {
+test "back says that its time is over where the page does not come to it, and the page goes back when it does" {
     const site = try page_events.Site.start(testing.allocator, &.{ .{ "/a", "<!doctype html><title>a</title>", "" }, .{ "/b", "<!doctype html><title>b</title>", "" }, .{ "/slow", "", "" } });
     defer site.stop();
     var h: Harness = .{};
@@ -339,10 +339,9 @@ test "back says that its time is over where the page does not say in it where it
     errdefer std.debug.print("{s}\n", .{said.text});
     try testing.expect(std.mem.startsWith(u8, said.text, "Unable to navigate back in the selected page: Navigation timeout of 300 ms exceeded."));
     site.letGo();
-    // Where each page has a process, the browser knows by itself where a page has been, and has asked for the step within the time, as Chrome has: the page
-    // takes it once its script has ended.
-    if (h.way == .processes) return comesTo(&h, "list_pages", "{}", "\n1: a (");
-    try expect(&h, "navigate_page", "{\"pageId\":1,\"type\":\"back\"}", "Successfully navigated back");
+    // Where the page has been is said beside its script, and the step is asked for within the time, as by Chrome: the page takes it once its script has
+    // ended.
+    try comesTo(&h, "list_pages", "{}", "\n1: a (");
 }
 
 /// The site answers once a tool that waits lets others have their turn.

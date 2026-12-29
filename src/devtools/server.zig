@@ -3079,6 +3079,14 @@ pub const Server = struct {
         // agent was sent).
         if (session.kind == .worker) {
             const half = session.worker orelse return;
+            // What a worker's session has not is refused without the worker, whose script may run on and on.
+            if (!std.mem.eql(u8, domain, "Fetch") and !dispatch.handles(worker_session.Handlers, command.method)) return dispatch.sendNotFound(session.link, &command);
+            // The script that it runs now ends, as a page's does (GitHub #2210).
+            if (std.mem.eql(u8, command.method, protocol.Runtime.terminateExecution.method)) {
+                half.relay.endScript();
+                const reply: dispatch.Reply(protocol.Runtime.terminateExecution) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.ok(.{});
+            }
             // Its answer is awaited, where another process has the worker (RemoteRenderer.attachWorker).
             _ = half.link.expect(command.id);
             // Fetch on a shared or service worker's session: answered here,
@@ -3090,12 +3098,12 @@ pub const Server = struct {
             if (std.mem.eql(u8, domain, "Fetch") and half.relay.kind != .dedicated) {
                 if (half.relay.remote) |remote| {
                     remote.grantCookies(fetch_domain.cookiesSetBy(arena, command.params));
-                    _ = remote.workerMessage(half, true, raw);
+                    _ = remote.workerMessage(half, .at_once, raw);
                     return;
                 }
                 return dispatch.dispatch(FetchWorkerHandlers, session, arena, &command);
             }
-            _ = worker_session.MessageTask.post(half, raw);
+            _ = worker_session.MessageTask.post(half, if (held_commands.goesBesideScripts(command.method)) .beside_scripts else .in_order, raw);
             return;
         }
         // The cookies of a page that has a process of its own are its browser context's,
