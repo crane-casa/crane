@@ -65,6 +65,8 @@ pub const Counts = struct {
     style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
+    /// Elements that were asked for the next one beside them to count an element's place among its siblings (selector_matching.zig).
+    siblings_counted: u64 = 0,
     /// Elements and pseudo-elements whose starting style was looked for, which matches all rules again (style/engine.zig `startingStyle`).
     starting_styles: u64 = 0,
     /// Sheets whose rules were gone through for the names that a change of an element is held against (style/engine.zig `invalidationFeatures`,

@@ -5497,7 +5497,10 @@ const Matcher = struct {
         if (self.cachedIndices(node)) |indices| return matchesNth(if (from_end) indices.last_child else indices.child, pattern);
         var index: i64 = 1;
         var sibling = if (from_end) nextElementSibling(node) else previousElementSibling(node);
-        while (sibling) |s| : (sibling = if (from_end) nextElementSibling(s) else previousElementSibling(s)) index += 1;
+        while (sibling) |s| : (sibling = if (from_end) nextElementSibling(s) else previousElementSibling(s)) {
+            work_counts.add(.siblings_counted);
+            index += 1;
+        }
         return matchesNth(index, pattern);
     }
 
@@ -5679,6 +5682,7 @@ fn countTypeIndex(node: *NodeBase, data: ElementData, from_end: bool) i64 {
     var index: i64 = 1;
     var sibling = if (from_end) nextElementSibling(node) else previousElementSibling(node);
     while (sibling) |s| : (sibling = if (from_end) nextElementSibling(s) else previousElementSibling(s)) {
+        work_counts.add(.siblings_counted);
         const other = dataOf(s) orelse continue;
         if (sameType(data, other)) index += 1;
     }

@@ -10117,6 +10117,8 @@ fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matc
 /// focus by a rule for what is below a class that nothing above it has. The
 /// full match has each of the names themselves, whatever the filter says.
 fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
+    const aside: @import("../work_counts.zig").Aside = .begin();
+    defer aside.end();
     const taken = res.matched;
     const generated = res.generated;
     const animated = .{ res.smil_entry, res.smil_computed };
