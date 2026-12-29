@@ -17,6 +17,10 @@ pub const Facts = struct {
     is_fixed: bool = false,
     /// In which countries the shapes of its ideographs are usual, as `OS/2` ulCodePageRange has it.
     written: Written = .{},
+    /// How high its lines are over the baseline and under it, and what is between two of them, in em: as `hhea` has it, or `OS/2` where a bit of that says so (kit/sfnt/describe.zig goes by the same).
+    ascent: f32 = 0,
+    descent: f32 = 0,
+    line_gap: f32 = 0,
     units_per_em: u16,
     hmtx: []const u8,
     metrics: u16,
@@ -46,10 +50,13 @@ pub const Facts = struct {
             .has_colours = has_colours,
         };
         if (self.characters.data.len == 0 or self.metrics == 0) return null;
+        self.linesOf(hhea, 4);
         if (files.tableOf(data, face, "post")) |post| {
             self.is_fixed = (bytes.u32At(post, 12) catch 0) != 0;
         } else |_| {}
         const os2 = files.tableOf(data, face, "OS/2") catch return self;
+        // fsSelection bit 7, "USE_TYPO_METRICS".
+        if ((bytes.u16At(os2, 62) catch 0) & 1 << 7 != 0 or self.ascent == 0 and self.descent == 0) self.linesOf(os2, 68);
         const weight = bytes.u16At(os2, 4) catch return self;
         if (weight >= 1 and weight <= 1000) self.weight = weight;
         self.has_serifs = hasSerifs(os2) catch false;
@@ -59,6 +66,13 @@ pub const Facts = struct {
         const pages = if ((bytes.u16At(os2, 0) catch 0) == 0) 0 else bytes.u32At(os2, 78) catch 0;
         self.written = .{ .japan = pages & 1 << 17 != 0, .china = pages & 1 << 18 != 0, .korea = pages & (1 << 19 | 1 << 21) != 0, .taiwan = pages & 1 << 20 != 0 };
         return self;
+    }
+
+    /// Of three numbers in a row in `table`: how far up, down (negative) and between.
+    fn linesOf(self: *Facts, table: []const u8, at: usize) void {
+        var own: [3]f32 = undefined;
+        for (&own, 0..) |*number, i| number.* = @as(f32, @floatFromInt(@as(i16, @bitCast(bytes.u16At(table, at + 2 * i) catch return)))) / @as(f32, @floatFromInt(self.units_per_em));
+        self.ascent, self.descent, self.line_gap = .{ own[0], -own[1], @max(0, own[2]) };
     }
 
     /// `OS/2` panose, of a Latin text its second number; and where that says nothing, sFamilyClass.
@@ -124,6 +138,8 @@ test "what a font says of itself" {
     os2[32..34].* = .{ 2, 4 };
     std.mem.writeInt(u16, os2[62..64], 1, .big);
     std.mem.writeInt(u32, os2[78..82], 1 << 17 | 1 << 21, .big);
+    // 800, -200 and 90, and those of `hhea`, which stand until fsSelection says so.
+    for ([_]i16{ 800, -200, 90 }, 0..) |number, i| std.mem.writeInt(i16, os2[68 + 2 * i ..][0..2], number, .big);
     // One name of the Mac, one of Windows.
     const names = [_]u8{ 0, 0, 0, 2, 0, 30, 0, 1, 0, 0, 0, 0, 0, 6, 0, 2, 0, 0, 0, 3, 0, 1, 4, 9, 0, 6, 0, 4, 0, 2 } ++ "Ab\x00A\x00c".*;
     const larger = try made.with(arena, &.{ .{ "OS/2", &os2 }, .{ "name", &names } });
@@ -131,6 +147,12 @@ test "what a font says of itself" {
     try testing.expectEqual(700, said.weight);
     try testing.expect(said.has_serifs and said.leans and !said.is_fixed);
     try testing.expectEqual(Facts.Written{ .japan = true, .korea = true }, said.written);
+    const em: f32 = @floatFromInt(said.units_per_em);
+    try testing.expectEqual([3]f32{ own.ascent, own.descent, own.line_gap }, [3]f32{ said.ascent, said.descent, said.line_gap });
+    os2[62] = 0;
+    os2[63] = 1 << 7;
+    const by_os2 = Facts.of(try made.with(arena, &.{.{ "OS/2", &os2 }}), 0).?;
+    try testing.expectEqual([3]f32{ 800 / em, 200 / em, 90 / em }, [3]f32{ by_os2.ascent, by_os2.descent, by_os2.line_gap });
     for ([_][]const u8{ "Ab", "Ac" }) |name| try testing.expect(isNamed(larger, 0, name));
     try testing.expect(!isNamed(larger, 0, "Ad"));
     // One whose letters are drawings is none, one of pictures says so, and no length of a file is too short to be asked.

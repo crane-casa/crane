@@ -11,6 +11,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 const emoji = @import("emoji.zig");
+const machine_fonts = @import("machine_fonts.zig");
 const font_kerning = @import("font_kerning.zig");
 const joining = @import("glyphs").joining;
 const machine_fonts = @import("machine_fonts.zig");
@@ -218,7 +219,6 @@ pub const PageFonts = struct {
     /// The fonts beside the first one that `text` has letters of, each once, into `out`: a line with it is as high as theirs too where nothing says how high (`line-height: normal`).
     pub noinline fn othersIn(self: *PageFonts, text: []const u8, out: *[4]*const Face) []const *const Face {
         var count: usize = 0;
-        var seen: [4]u8 = undefined;
         const first = self.pageOf(0) catch return &.{};
         var at: usize = 0;
         while (at < text.len) {
@@ -228,10 +228,13 @@ pub const PageFonts = struct {
                 const page = self.pageOf(@intCast(character >> 8)) catch continue;
                 break :owner page.owners[character & 0xFF];
             };
-            if (owner == self.primary or owner == nobody or character <= ' ' or std.mem.indexOfScalar(u8, seen[0..count], owner) != null) continue;
-            const face = self.faceOfOwner(owner) catch continue;
+            // (What none of them has is shown in a font of the machine, where that has it: `fill` says that it is of the last one.)
+            const face = if (owner == self.list.len - 1 and machine_fonts.isAskedFor(self.ending(), character)) machine_fonts.linesOf(self.ending(), character) orelse continue else of_list: {
+                if (owner == self.primary or owner == nobody or character <= ' ') continue;
+                break :of_list self.faceOfOwner(owner) catch continue;
+            };
+            if (std.mem.indexOfScalar(*const Face, out[0..count], face) != null) continue;
             if (face.ascent <= self.face.ascent and face.descent <= self.face.descent and face.line_gap <= self.face.line_gap) continue;
-            seen[count] = owner;
             out[count] = face;
             count += 1;
             if (count == out.len) break;
