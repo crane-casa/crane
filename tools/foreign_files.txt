@@ -884,6 +884,7 @@ format_block_command.cc chromium:open
 frame-constants.h node:open v8:open
 frame.cc chromium:closed
 frame_auto_attacher.cc chromium:open
+frame_fetch_context.cc chromium:open
 frame_loader.cc chromium:open
 frame_loader_types.h chromium:open
 frame_request_callback_collection.cc chromium:open
