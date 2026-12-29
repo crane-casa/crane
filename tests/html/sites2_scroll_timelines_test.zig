@@ -92,3 +92,32 @@ fn letGo() !void {
 test "what the scrolling drove is collected with the elements that a page takes out" {
     try helpers.onFreshThread(letGo);
 }
+
+/// The texts and the numbers that a script gives for a range or a place, taken or refused, are its call's.
+fn given() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    var leaked: usize = 0;
+    {
+        const page = try helpers.Page.open();
+        defer page.close();
+        page.browser.scope.heap_leak_count_out = &leaked;
+        try page.run(
+            \\globalThis.refused = 0;
+            \\document.body.innerHTML = '<div id=t></div>';
+            \\const range = (offset) => ({ rangeName: 'entry-crossing', offset });
+            \\const a = t.animate([{ offset: 'entry-crossing 10%', opacity: 0 }, { offset: range(CSS.percent(20)), opacity: 1 }], { timeline: new ViewTimeline({ subject: t, inset: ['auto', CSS.percent(10)] }), rangeStart: range(CSS.percent(10)), rangeEnd: 'entry-crossing 50%' });
+            \\for (const r of [range(CSS.percent(1)), 'entry-crossing 2%', CSS.percent(3), 'normal', range(CSS.em(1)), CSS.em(1), 'nowhere 1%']) for (const end of ['rangeStart', 'rangeEnd']) try { a[end] = r; } catch { refused++; }
+            \\for (const offset of [range(CSS.px(1)), 'nowhere 1%', { rangeName: 'nowhere', offset: CSS.percent(1) }]) try { t.animate([{ offset }]); } catch { refused++; }
+            \\for (const inset of ['1em', ['auto', 'none'], []]) try { new ViewTimeline({ subject: t, inset }); } catch { refused++; }
+        );
+        try page.settle();
+        const refused = try page.evaluate("refused");
+        defer testing.allocator.free(refused);
+        try testing.expectEqualStrings("12", refused);
+    }
+    try testing.expectEqual(@as(usize, 0), leaked);
+}
+
+test "what a script gives for a range or a keyframe's place goes with its call" {
+    try helpers.onFreshThread(given);
+}

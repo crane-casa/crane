@@ -599,7 +599,7 @@ fn canReifyNumber(number: css.numeric_values.Number) bool {
     };
 }
 
-fn reifyNumber(ctx: runtime.Context, number: css.numeric_values.Number) !*runtime.Instance {
+pub fn reifyNumber(ctx: runtime.Context, number: css.numeric_values.Number) !*runtime.Instance {
     return switch (number) {
         .literal => |literal| unitObject(ctx, literal),
         .calculation => |expression| reifyExpression(ctx, expression),

@@ -59,7 +59,7 @@ pub const Insets = struct {
     fn consumeLength(options: properties.ParseOptions, stream: *Stream) Allocator.Error!?Number {
         return Number.consume(options, stream, .{ .kind = .length_percentage }, true);
     }
-    fn compute(self: Insets, allocator: Allocator, context: math.Context) Allocator.Error!Insets {
+    pub fn compute(self: Insets, allocator: Allocator, context: math.Context) Allocator.Error!Insets {
         var out: Insets = .{};
         errdefer out.release();
         for (&out.sides, self.sides) |*to, side| if (side) |number| {
@@ -628,6 +628,15 @@ fn valueItem(l: Longhand, v: Value, index: usize) Item {
         .keyword => |k| .{ .keyword = k },
         .number => |n| .{ .number = if (isTimeProperty(l)) .{ .literal = .{ .value = n, .unit = .s } } else Number.scalar(n) },
         else => invariant.fail(@src(), "an animation longhand's value is a list, a keyword or a number"),
+    };
+}
+/// What a value list of `l` has for the animation, or the timeline, `index` of its list: shorter ones begin again (CSS Values 4, "coordinating list-valued properties"). Null for a value that is
+/// no list.
+pub fn itemAt(l: Longhand, v: Value, index: usize) ?Item {
+    return switch (v) {
+        .animation_list => |list| if (list.items.items.len == 0) null else list.items.items[index % list.items.items.len],
+        .keyword, .number => valueItem(l, v, 0),
+        else => null,
     };
 }
 fn omittedEnd(start: Item) Item {

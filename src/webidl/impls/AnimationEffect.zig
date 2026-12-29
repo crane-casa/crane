@@ -57,7 +57,10 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 }
 
 fn modelOf(instance: *runtime.Instance) !*InternalState {
-    return effectOf(instance) orelse error.InvalidStateError;
+    const effect = effectOf(instance) orelse return error.InvalidStateError;
+    // Its times are those of a timeline that a script may have made just now.
+    if (effect.animationModel()) |animation| if (animation.timelineModel()) |timeline| animations.registry.askedOf(timeline);
+    return effect;
 }
 
 // The timing hierarchy (Web Animations 2 4.3): dom.animations.groups.
@@ -131,6 +134,11 @@ pub fn call_getComputedTiming(instance: *runtime.Instance) anyerror!dictionaries
     const t = &effect.timing;
     const computed = effect.computed();
     const has_animation = effect.animationModel() != null;
+    // Web Animations 2 4.6: on a timeline that the scrolling drives the durations and the times are percentages of it, and the delays are those that were given.
+    var room: animations.timing.Timing = undefined;
+    const used = effect.usedTiming(&room);
+    const is_percentage = if (effect.animationModel()) |animation| animation.isOnProgress() else false;
+    const times = animations.times;
     return .{
         .base = .{
             .delay = t.delay,
@@ -139,20 +147,23 @@ pub fn call_getComputedTiming(instance: *runtime.Instance) anyerror!dictionaries
             .fill = animations.options.fillEnum(t.computedFill()),
             .iterationStart = t.iteration_start,
             .iterations = t.iterations,
-            // The iteration duration: "auto" is zero.
-            .duration = .{ .double = t.iterationDuration() },
+            // The iteration duration: "auto" is zero, or all that there is.
+            .duration = switch ((try times.toScript(instance.ctx, used.iterationDuration(), is_percentage)).?) {
+                .double => |duration| .{ .double = duration },
+                .cssnumeric_value => |duration| .{ .cssnumeric_value = duration },
+            },
             .direction = animations.options.directionEnum(t.direction),
             .easing = runtime.DOMString.initInterned(t.easing.text),
             .playbackRate = 1,
         },
         // Web Animations 2 4.6: the effect's start time, the time its parent
         // group schedules it at.
-        .startTime = .{ .double = animations.groups.startTimeOf(instance) },
-        .endTime = .{ .double = animations.groups.endTimeOf(instance, effect) },
-        .activeDuration = .{ .double = t.activeDuration() },
+        .startTime = try times.toScript(instance.ctx, animations.groups.startTimeOf(instance), is_percentage),
+        .endTime = try times.toScript(instance.ctx, animations.groups.endTimeOf(instance, effect), is_percentage),
+        .activeDuration = try times.toScript(instance.ctx, used.activeDuration(), is_percentage),
         // The method steps set these three, null included: present members
         // (WebIDL converts a present null to null).
-        .localTime = .passed(if (has_animation) (if (effect.localTime()) |local| typedefs.CSSNumberish{ .double = local } else null) else null),
+        .localTime = .passed(if (has_animation) try times.toScript(instance.ctx, effect.localTime(), is_percentage) else null),
         .progress = .passed(computed.progress),
         .currentIteration = .passed(computed.current_iteration),
     };

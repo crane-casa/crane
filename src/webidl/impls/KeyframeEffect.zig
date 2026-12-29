@@ -122,6 +122,8 @@ pub fn call_getKeyframes(instance: *runtime.Instance) anyerror!runtime.JSValue {
     // report the computed value where they hold the underlying one
     // (dom.animations.keyframeObjects).
     animations.css_animations.flushEffect(effect);
+    // The places of keyframes in the ranges of a timeline that a script has just made.
+    if (effect.animationModel()) |animation| if (animation.timelineModel()) |timeline| animations.registry.askedOf(timeline);
     const result = try animations.keyframeObjects(realm, effect);
     return result.take();
 }

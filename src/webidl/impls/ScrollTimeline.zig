@@ -2,7 +2,7 @@
 //!
 //! https://drafts.csswg.org/scroll-animations-1/#scrolltimeline-interface
 //!
-//! What drives it is not read yet, so the timeline is inactive (dom.scroll_timelines).
+//! What drives it is dom.scroll_timelines'.
 
 const dictionaries = @import("dictionaries");
 const dom = @import("dom");
@@ -24,12 +24,13 @@ pub const deinitOwn = InternalState.deinitOwn;
 /// Scroll-driven Animations 2.2.2, `new ScrollTimeline(options)`.
 pub fn call_constructor(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollTimelineOptions)) !void {
     const given = options.getOrDefault(.{});
-    try InternalState.keep(instance, scroll_timelines.Scroll{
-        // 2. "If the source member of options is present, the source member of options", which may be null.
-        .source = if (given.source.was_passed) given.source.value else try defaultSource(instance),
-        // 3. "Set the axis property of timeline to the corresponding value from options."
-        .axis = given.axis orelse ._block_,
-    });
+    // 2. "If the source member of options is present, the source member of options", which may be null.
+    const source = if (given.source.was_passed) given.source.value else try defaultSource(instance);
+    // 3. "Set the axis property of timeline to the corresponding value from options."
+    const axis = given.axis orelse ._block_;
+    try InternalState.keep(instance, scroll_timelines.Scroll{ .source = source, .axis = axis });
+    const document = (if (source) |element| try interfaces.Node.get_ownerDocument(element) else null) orelse animations.registry.documentOfRealm(instance.ctx) orelse return;
+    try scroll_timelines.start(instance, document, .{ .source = .{ .given = if (source) |element| .to(element) else null }, .axis = scroll_timelines.axisOf(axis) }, true);
 }
 
 /// Step 2, "Otherwise": "the scrollingElement of the Document associated with the Window that is the current global object".
@@ -39,8 +40,8 @@ fn defaultSource(instance: *runtime.Instance) !?*runtime.Instance {
 }
 
 pub fn get_source(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    // "The values of subject, source, and currentTime are all computed when any of them is requested" (3.3.2).
-    if (instance.stateAs(interfaces.ViewTimeline.State) != null) return scroll_timelines.sourceOf(try interfaces.ViewTimeline.get_subject(instance), try get_axis(instance));
+    // "The values of subject, source, and currentTime are all computed when any of them is requested" (3.3.2), and so is the source of one that a style asks the nearest of.
+    if (animations.hooks.timelineOf(instance)) |timeline| if (timeline.progress) |progress| if (progress.source != .given) return progress.sourceElement();
     return InternalState.get(instance, .source);
 }
 
