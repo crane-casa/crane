@@ -956,11 +956,29 @@ pub const TooHigh = struct {
     /// Another layout says so that this one is held to (root.zig `hearTooHigh`).
     pub const heard = std.math.maxInt(u64);
 
+    /// What it was laid out in.
+    pub const Room = struct {
+        width: f64,
+        /// How high the box that it is in is, where that is known: what it says of its own height in percent is of that.
+        height: ?f64,
+        quirk_height: ?f64,
+        /// It took no room, while the cell that it is in was measured (block.zig `isPressed`).
+        pressed: bool,
+    };
+
     pub const Key = struct {
         /// Its element: the box may be made again in the same pass.
         node: u64,
-        /// How wide the room is, as bits.
+        /// `Room`, the lengths as bits.
         width: u64,
+        height: u64,
+        quirk_height: u64,
+        pressed: bool,
+
+        fn of(node: u64, room: Room) Key {
+            const nan = std.math.nan(f64);
+            return .{ .node = node, .width = @bitCast(room.width), .height = @bitCast(room.height orelse nan), .quirk_height = @bitCast(room.quirk_height orelse nan), .pressed = room.pressed };
+        }
     };
 };
 
@@ -2211,18 +2229,18 @@ pub const Tree = struct {
         if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
     }
 
-    /// Box `index` came out `height` high in a room between floats that is `width` wide, too high for it.
-    pub fn setTooHigh(self: *Tree, allocator: Allocator, index: Index, width: f64, height: f64) Allocator.Error!void {
+    /// Box `index` came out `height` high in `room` between floats, too high for it.
+    pub fn setTooHigh(self: *Tree, allocator: Allocator, index: Index, room: TooHigh.Room, height: f64) Allocator.Error!void {
         const box = self.get(index);
         if (self.containers == 0 or box.node.id == 0) return;
-        try self.too_high.put(allocator, .{ .node = box.node.id, .width = @bitCast(width) }, .{ .height = height, .pass = self.pass });
+        try self.too_high.put(allocator, .of(box.node.id, room), .{ .height = height, .pass = self.pass });
     }
 
     /// How high it was there, where that is still true (`too_high`).
-    pub fn tooHighFor(self: *Tree, index: Index, width: f64) ?f64 {
+    pub fn tooHighFor(self: *Tree, index: Index, room: TooHigh.Room) ?f64 {
         if (self.too_high.count() == 0) return null;
         const box = self.get(index);
-        const key: TooHigh.Key = .{ .node = box.node.id, .width = @bitCast(width) };
+        const key: TooHigh.Key = .of(box.node.id, room);
         const kept = self.too_high.get(key) orelse return null;
         if (kept.pass == self.pass or kept.pass == TooHigh.heard or (box.flags.laid_out and !box.flags.needs_layout)) return kept.height;
         _ = self.too_high.swapRemove(key);
