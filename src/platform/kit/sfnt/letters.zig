@@ -59,13 +59,20 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
     if (!isOff(features, tag("kern"))) self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0);
     self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units), features);
     if (map.glyphOf(checked.num_glyphs, 0x628) != null or map.glyphOf(checked.num_glyphs, 0x712) != null or map.glyphOf(checked.num_glyphs, 0x7CC) != null) if (face.find(tag("GSUB"))) |gsub| {
-        self.forms = try .ofTable(arena, gsub);
+        var forms: joining.Forms = try .ofTable(allocator, gsub);
+        defer forms.deinit(allocator);
+        const shapes = try arena.create(joining.Shapes);
+        shapes.* = .of(&whole, &forms);
+        self.shapes = shapes;
     };
     if (variation) |*found| {
         // Another instance is made when a style asks for it: what that takes stays.
         var glyphs: Glyphs = .{ .allocator = allocator, .seen = try .initEmpty(allocator, checked.num_glyphs) };
         defer glyphs.deinit();
-        if (found.hvar.len == 0) try eachCharacter(&whole, &glyphs, Glyphs.take);
+        if (found.hvar.len == 0) {
+            try eachCharacter(&whole, &glyphs, Glyphs.takeOf);
+            if (self.shapes) |shapes| try shapes.each(&glyphs);
+        }
         self.variation = try found.keep(arena, allocator, face, checked, glyphs.list.items);
         for (found.axes[0..found.count]) |axis| if (axis.tag == tag("opsz")) {
             self.letters.has_sizes = true;
@@ -88,6 +95,10 @@ const Characters = struct {
     num_glyphs: u16,
     /// By glyph the one that the features have in its place.
     instead: ?[]const u16 = null,
+
+    pub fn glyphOf(self: *const Characters, character: u21) u16 {
+        return self.map.glyphOf(self.num_glyphs, character) orelse 0;
+    }
 
     /// By glyph, in 1/2048 em, as the font itself is drawn.
     fn advances(self: *const Characters, units: u16) struct {
@@ -124,8 +135,13 @@ const Glyphs = struct {
         self.list.deinit(self.allocator);
     }
 
-    fn take(self: *Glyphs, _: u21, glyph: u16) error{OutOfMemory}!void {
-        if (self.seen.isSet(glyph)) return;
+    fn takeOf(self: *Glyphs, _: u21, glyph: u16) error{OutOfMemory}!void {
+        return self.take(glyph);
+    }
+
+    pub fn take(self: *Glyphs, glyph: u16) error{OutOfMemory}!void {
+        // (A `GSUB` may name one that the font has not got.)
+        if (glyph >= self.seen.bit_length or self.seen.isSet(glyph)) return;
         self.seen.set(glyph);
         try self.list.append(self.allocator, glyph);
     }
@@ -143,7 +159,7 @@ const Letters = struct {
     kerning: pairs.Kerning = .{},
     ligatures: platform.FontLigatures = .{},
     /// The shapes of letters that are joined, where the font has some of Arabic, Syriac or N'Ko.
-    forms: ?joining.Forms = null,
+    shapes: ?*const joining.Shapes = null,
     /// Of a variable font: what an instance is made of.
     variation: ?Variation = null,
     characters: ?Characters = null,
@@ -202,16 +218,12 @@ const Letters = struct {
         defer self.allocator.free(scalars);
         var steps: usize = Variation.most_steps;
         if (self.kerning.moves) |*moves| advances.pairs.moved = try moves.at(arena, self.allocator, place, &steps);
-        if (self.forms) |*forms| {
+        if (self.shapes) |shapes| {
             const Reader = struct {
                 of: *const Letters,
                 characters: *const Characters,
                 scalars: []const f32,
                 steps: *usize,
-
-                pub fn glyphOf(reader: @This(), character: u21) u16 {
-                    return reader.characters.map.glyphOf(reader.characters.num_glyphs, character) orelse 0;
-                }
 
                 pub fn unitsOf(reader: @This(), glyph: u16) i32 {
                     if (glyph >= reader.characters.num_glyphs) return 0;
@@ -219,7 +231,7 @@ const Letters = struct {
                 }
             };
             const widths = try arena.create(joining.Widths);
-            widths.* = .of(Reader{ .of = self, .characters = &characters, .scalars = scalars, .steps = &steps }, forms);
+            widths.* = .of(Reader{ .of = self, .characters = &characters, .scalars = scalars, .steps = &steps }, shapes);
             advances.joins = .{ .letters = &widths.letters, .lam_alef = widths.lam_alef };
         }
         advances.average, advances.widest = self.ofFields(if (self.zero) |glyph| self.unitsOf(&characters, scalars, glyph, &steps) else null);

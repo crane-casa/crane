@@ -136,16 +136,16 @@ pub const first = 0x600;
 pub const lam = 0x644;
 pub const alefs = [_]u21{ 0x622, 0x623, 0x625, 0x627, 0x671 };
 
-/// By how much the letters of a font are wider where they are joined than by themselves, in whole units, of which the caller says how large they are (platform.FontJoins): each has its first shape beside
-/// that by itself, its middle one beside its last, and its last beside that by itself.
-pub const Widths = struct {
-    letters: [count][3]i16 = @splat(@splat(0)),
-    /// The one letter beside a lam and that alef: where nothing is joined to the lam, and where something is before it.
-    lam_alef: [alefs.len][2]i16 = @splat(@splat(0)),
+/// The glyphs that the letters of a font are where they are joined, which is all that `Widths` needs of its `GSUB`: an instance of a variable font is made when its file is gone.
+pub const Shapes = struct {
+    /// Of each letter from `first` on, by its `Form`; 0 where the font has none, or nothing is joined to the letter there.
+    letters: [count][4]u16 = @splat(@splat(0)),
+    /// The one letter for a lam and that alef: where nothing is joined to the lam, and where something is before it. 0 where they stay two.
+    lam_alef: [alefs.len][2]u16 = @splat(@splat(0)),
 
-    /// `reader.glyphOf(character)` is 0 for one that the font has not got, and `reader.unitsOf(glyph)` how wide it is.
-    pub fn of(reader: anytype, forms: *const Forms) Widths {
-        var out: Widths = .{};
+    /// `reader.glyphOf(character)` is 0 for one that the font has not got.
+    pub fn of(reader: anytype, forms: *const Forms) Shapes {
+        var out: Shapes = .{};
         for (&out.letters, first..) |*own, i| {
             const character: u21 = @intCast(i);
             const to_after = joins(character, tatweel);
@@ -153,27 +153,62 @@ pub const Widths = struct {
             if (!to_after and !to_before) continue;
             const glyph = reader.glyphOf(character);
             if (glyph == 0) continue;
-            const isolated: i32 = reader.unitsOf(forms.shaped(glyph, .isolated));
-            const final: i32 = if (to_before) reader.unitsOf(forms.shaped(glyph, .final)) else isolated;
             own.* = .{
-                if (to_after) apart(reader.unitsOf(forms.shaped(glyph, .initial)), isolated) else 0,
-                if (to_after and to_before) apart(reader.unitsOf(forms.shaped(glyph, .medial)), final) else 0,
+                forms.shaped(glyph, .isolated),
+                if (to_before) forms.shaped(glyph, .final) else 0,
+                if (to_after) forms.shaped(glyph, .initial) else 0,
+                if (to_before and to_after) forms.shaped(glyph, .medial) else 0,
+            };
+        }
+        for (&out.lam_alef, alefs) |*both, alef| for (both, [2]Form{ .initial, .medial }) |*own, form| {
+            const two = [2]u16{ out.shaped(lam, form), out.shaped(alef, .final) };
+            if (two[0] == 0 or two[1] == 0) continue;
+            own.* = (forms.together(&two) orelse continue).glyph;
+        };
+        return out;
+    }
+
+    /// `taker.take(glyph)` for each of them, some more than once.
+    pub fn each(self: *const Shapes, taker: anytype) !void {
+        for (&self.letters) |*own| for (own) |glyph| if (glyph != 0) try taker.take(glyph);
+        for (&self.lam_alef) |*both| for (both) |glyph| if (glyph != 0) try taker.take(glyph);
+    }
+
+    fn shaped(self: *const Shapes, character: u21, form: Form) u16 {
+        return self.letters[character - first][@backingInt(form)];
+    }
+};
+
+/// By how much the letters of a font are wider where they are joined than by themselves, in whole units, of which the caller says how large they are (platform.FontJoins): each has its first shape beside
+/// that by itself, its middle one beside its last, and its last beside that by itself.
+pub const Widths = struct {
+    letters: [count][3]i16 = @splat(@splat(0)),
+    /// The one letter beside a lam and that alef: where nothing is joined to the lam, and where something is before it.
+    lam_alef: [alefs.len][2]i16 = @splat(@splat(0)),
+
+    /// `reader.unitsOf(glyph)` is how wide it is.
+    pub fn of(reader: anytype, shapes: *const Shapes) Widths {
+        var out: Widths = .{};
+        for (&out.letters, &shapes.letters) |*own, *its| {
+            if (its[0] == 0) continue;
+            const isolated: i32 = reader.unitsOf(its[@backingInt(Form.isolated)]);
+            const last = its[@backingInt(Form.final)];
+            const begins, const middle = .{ its[@backingInt(Form.initial)], its[@backingInt(Form.medial)] };
+            const final: i32 = if (last != 0) reader.unitsOf(last) else isolated;
+            own.* = .{
+                if (begins != 0) apart(reader.unitsOf(begins), isolated) else 0,
+                if (middle != 0) apart(reader.unitsOf(middle), final) else 0,
                 apart(final, isolated),
             };
         }
-        const its_lam = reader.glyphOf(lam);
-        for (&out.lam_alef, alefs) |*both, alef| {
-            const its_alef = reader.glyphOf(alef);
-            if (its_lam == 0 or its_alef == 0) continue;
-            for (both, [2]Form{ .initial, .medial }, [2]Form{ .isolated, .final }) |*own, form, alone| {
-                const two: i32 = reader.unitsOf(forms.shaped(its_lam, alone)) + reader.unitsOf(forms.shaped(its_alef, .isolated));
-                const one = forms.together(&.{ forms.shaped(its_lam, form), forms.shaped(its_alef, .final) }) orelse {
+        for (&out.lam_alef, &shapes.lam_alef, alefs) |*both, *its, alef| {
+            const by_itself = shapes.shaped(alef, .isolated);
+            for (both, its, [2]Form{ .isolated, .final }, 0..) |*own, one, alone, i| {
+                const its_lam = shapes.shaped(lam, alone);
+                if (its_lam == 0 or by_itself == 0) continue;
+                own.* = if (one != 0) apart(reader.unitsOf(one), reader.unitsOf(its_lam) + reader.unitsOf(by_itself))
                     // Two letters, joined as any.
-                    const letter = &out.letters[lam - first];
-                    own.* = (if (form == .initial) letter[0] else letter[1]) +| out.letters[alef - first][2];
-                    continue;
-                };
-                own.* = apart(reader.unitsOf(one.glyph), two);
+                    else out.letters[lam - first][i] +| out.letters[alef - first][2];
             }
         }
         return out;
@@ -214,7 +249,7 @@ test "how wide letters are that are joined" {
             return glyph;
         }
     };
-    const widths: Widths = .of(Reader{}, &.{});
+    const widths: Widths = .of(Reader{}, &.of(Reader{}, &.{}));
     try testing.expectEqual([3]i16{ 0, 0, 0 }, widths.letters[0x28]);
     var own = widths;
     own.letters[0x28] = .{ 2, 2, 1 };
