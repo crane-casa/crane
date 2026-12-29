@@ -88,8 +88,9 @@ pub const LoadedFont = struct {
         return self;
     }
 
-    /// Whether it shows `letter`: with a glyph of its own, or with one that says the same. A space of another width is as wide as its name says, and a hyphen is a hyphen: Chrome
-    /// 160 looks for no other font for these; Firefox 162 does for the spaces of another width. One that nothing is known of has everything.
+    /// Whether it shows `letter`: with a glyph of its own, or with one that says the same. A space of another width is as wide as its name says, and a hyphen is a hyphen: no
+    /// browser looks for another font for a hyphen of another name; for a space of another width Firefox 162 and Safari 27.3 do, and Chrome 160 does not. One that nothing is known
+    /// of has everything.
     fn has(self: *const LoadedFont, letter: u21) bool {
         const letters = self.letters orelse return true;
         const advances = letters.at(.{}) catch return true;
@@ -2921,7 +2922,7 @@ fn hasEveryFont(letter: u21) bool {
 }
 
 /// A character that nobody sees, whatever font has a glyph for it (Unicode's Default_Ignorable_Code_Point, and the controls): no other font is looked for because of it.
-/// Chrome 160 and Firefox 162 the same, but for a soft hyphen in Firefox and a control in Chrome.
+/// Chrome 160 and Firefox 162 the same, but for a soft hyphen in Firefox and a control in Chrome. Safari 27.3 asks for the next font of the list for each of them.
 fn isUnseen(codepoint: u21) bool {
     return switch (codepoint) {
         0x80...0x9F, 0xAD, 0x34F, 0x61C, 0x115F...0x1160, 0x17B4...0x17B5, 0x180B...0x180F, 0x200B...0x200F, 0x2028...0x202E, 0x2060...0x206F, 0x3164, 0xFE00...0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0...0xFFF8, 0xE0000...0xE0FFF => true,

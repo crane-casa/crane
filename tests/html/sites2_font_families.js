@@ -1,5 +1,5 @@
 // Which faces of a page the browsers ask for (GitHub #1661): each row's text, what the families of its list have, and which of them are asked for. Asked on December 29, 2026, of
-// Chrome 160 and Firefox 162, each family by a file of its own; Safari 27.3 for the rows of the issue. Where the two differ the row says whose answer it has.
+// Chrome 160, Firefox 162 and Safari 27.3 (its WebKit), each family by a file of its own. Where the three differ the row says whose answer it has.
 globalThis.fontFamilies = (() => {
   const files = {
     latin: 'AAEAAAAKAIAAAwAgT1MvMkT/RNYAAAEoAAAAYGNtYXAAXwG+AAABkAAAAPJnbHlmFvbCpAAAAowAAAAWaGVhZGCmQtQAAACsAAAANmhoZWEEsgGSAAAA5AAAACRobXR4AfQAAAAAAYgAAAAGbG9jYQALAAAAAAKEAAAABm1heHAABAAFAAABCAAAACBuYW1lALl9CAAAAqQAAAA8cG9zdAADAAAAAALgAAAAIAABAAAAAQAAHL8EH18PPPUAAwPoAAAAAAAAAAAAAAAAAAAAAAAAAAABkAH0AAAAAwACAAAAAAAAAAEAAAMg/zgAAAH0AAAAZAGQAAEAAAAAAAAAAAAAAAAAAAABAAEAAAACAAMAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwH0AZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAACAAfgMgAAAAAAMgAMgAAAAAAAAAAAAAAAAAAAAgAAAB9AAAAAAAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQA3gAAAAQABAABAAAAfv//AAAAIP//AAAAAQAEAAAAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAEAAQABAAAAAAAAAAsAAAABAAAAAAGQAfQAAgAAMREhAZAB9AAAAAAAAAQANgABAAAAAAABAAEAAAABAAAAAAACAAEAAQADAAEECQABAAIAAgADAAEECQACAAIABHRyAHQAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
@@ -22,7 +22,7 @@ globalThis.fontFamilies = (() => {
     ['the same, pre', ['latin', 'latin'], 'a\nb\tc', 'A', 'white-space: pre'],
     ['a no-break space', ['latin', 'latin'], 'a\u00a0b', 'A'],
     ['a soft hyphen (Chrome)', ['latin', 'latin'], 'a\u00adb', 'A'],
-    ['what nobody sees', ['latin', 'latin'], 'a\u200bb\u200dc\u200cd\u2060e\u200ef\ufeffg\ufe0eh\u2066i\u2069j', 'A'],
+    ['what nobody sees (Chrome and Firefox)', ['latin', 'latin'], 'a\u200bb\u200dc\u200cd\u2060e\u200ef\ufeffg\ufe0eh\u2066i\u2069j', 'A'],
     ['a control character (Firefox)', ['latin', 'latin'], 'a\u007fb', 'A'],
     ['an accent', ['eacute', 'latin'], '\u00e9', 'A'],
     ['an accent that the font has not', ['latin', 'eacute', 'latin'], '\u00e9', 'AB'],
@@ -31,9 +31,9 @@ globalThis.fontFamilies = (() => {
     ['spaces of another width (Chrome)', ['latin', 'latin'], 'a\u2009b\u2003c', 'A'],
     ['an ideographic space', ['latin', 'latin'], 'a\u3000b', 'AB'],
     ['no space in the font', ['nospace', 'latin'], 'a b', 'AB'],
-    ['no space in the font, one word (Chrome)', ['nospace', 'latin'], 'ab', 'A'],
-    ['nothing', ['latin', 'latin'], '', ''],
-    ['a unicode-range without the space', ['latin U+61-7A', 'latin', 'latin'], 'abc', 'AB'],
+    ['no space in the font, one word (Chrome and Safari)', ['nospace', 'latin'], 'ab', 'A'],
+    ['nothing (Chrome and Safari)', ['latin', 'latin'], '', ''],
+    ['a unicode-range without the space (Chrome and Firefox)', ['latin U+61-7A', 'latin', 'latin'], 'abc', 'AB'],
     ['a unicode-range with the space alone', ['latin U+20', 'latin', 'latin'], 'abc', 'AB'],
     ['a unicode-range of another script', ['arabic U+600-6FF', 'latin', 'latin'], 'abc', 'B'],
     ['a unicode-range with what the font has not', ['latin U+0-7F, U+600-6FF', 'arabic', 'latin'], 'a\u0639', 'AB'],
@@ -43,7 +43,7 @@ globalThis.fontFamilies = (() => {
     ['capitals by the style', ['lowsp', 'latin'], 'abc', 'AB', 'text-transform: uppercase'],
     ['capitals by the style that the font has', ['latin', 'latin'], 'abc', 'A', 'text-transform: uppercase'],
     ['no capitals by the style', ['lowsp', 'latin'], 'ABC', 'A', 'text-transform: lowercase'],
-    ['small capitals (Chrome)', ['lowsp', 'latin'], 'abc', 'AB', 'font-variant: small-caps'],
+    ['small capitals (Chrome and Safari)', ['lowsp', 'latin'], 'abc', 'AB', 'font-variant: small-caps'],
     ['hidden', ['latin', 'latin'], 'abc', 'A', 'visibility: hidden'],
     ['not shown', ['latin', 'latin'], 'abc', '', 'display: none'],
     ['an installed font before it', ['=Arial', 'latin'], 'abc', ''],
@@ -51,7 +51,7 @@ globalThis.fontFamilies = (() => {
     ['a name that nobody has before it', ['=No Such Font', 'latin'], 'abc', 'B'],
     ['a generic family before it', ['=sans-serif', 'latin'], 'abc', ''],
     ['a generic family before it, a letter that nobody has', ['=sans-serif', 'latin'], 'abc\ue000', 'B'],
-    ['a generic family between, a letter of another script (Chrome)', ['latin', '=sans-serif', 'arabic'], 'abc \u0639', 'AC'],
+    ['a generic family between, a letter of another script (Chrome and Safari)', ['latin', '=sans-serif', 'arabic'], 'abc \u0639', 'AC'],
     ['system-ui before it', ['=system-ui', 'latin'], 'abc', ''],
     ['a letter of private use', ['latin', 'latin'], '\ue000', 'AB'],
     ['a letter of private use, by unicode-range', ['latin', 'latin U+E000-F8FF', 'latin'], '\ue000', 'ABC'],
