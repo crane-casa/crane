@@ -380,7 +380,8 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
 
 - **`-Dpage-processes`** (GitHub #691): the remote end's tests (tests/devtools) have a process
   for each page, as `crane --process-per-tab` has: those that make their
-  browser with one of the shared fixtures. One that looks into its own Browser
+  browser with one of the shared fixtures. On Linux each of them is a copy of a
+  process that waits, as every tab of `crane` but its first is there. One that looks into its own Browser
   is skipped (`browserHost`), and `Fixture.inside` runs a function on plain data
   in the page's process. A test that needs one way names it (`own_processes`,
   `way`). Every plain run of tests/devtools has this one behind it, as

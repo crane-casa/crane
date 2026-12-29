@@ -72,6 +72,7 @@
 //! Runs both, and compares what the thread checker says of them (reports.zig).
 
 const std = @import("std");
+const one_processor = @import("one_processor");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const bitstream = @import("bitstream.zig");
@@ -437,8 +438,8 @@ fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list
 /// that it copies into their callers.
 fn optimize(arena: Allocator, io: Io, code: []const u8, list: []const u8, out: []const u8, argv: []const []const u8) !void {
     const command = try std.mem.concat(arena, []const u8, &.{ argv, &.{ "-mllvm", try std.mem.concat(arena, u8, &.{ copied.option, list }), "-x", "ir", code, "-o", out } });
-    var child = try std.process.spawn(io, .{ .argv = command });
-    const term = try child.wait(io);
+    var started = try one_processor.spawn(io, .{ .argv = command });
+    const term = try started.wait(io);
     if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ code, term });
 }
 

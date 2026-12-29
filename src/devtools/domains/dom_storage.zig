@@ -4,7 +4,10 @@
 //!
 //! What Chrome 160 answers to each command and each form of an id, and what it tells of
 //! each change: wpt-results/lanes/cmds1/evidence/domstorage714/chrome160.txt. Firefox and
-//! Safari have no DevTools protocol; their inspectors show the same areas.
+//! Safari have no DevTools protocol; their inspectors show the same areas. Which event
+//! goes with which change, and the text of its error, are Chrome's
+//! (third_party/blink/renderer/modules/storage/inspector_dom_storage_agent.cc,
+//! BSD-3-Clause; THIRD_PARTY_NOTICES.md).
 //!
 //! An area is found by a frame of the tab that has it: `storageKey` as the event has it,
 //! or, without one, `securityOrigin`. No frame, no area.

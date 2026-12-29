@@ -515,7 +515,7 @@ pub const WorkerRelay = struct {
     /// The worker's inspector channel. A reference (the relay made it). It has a turn for each of `messages`.
     channel: *runtime.TaskSink,
     /// What DevTools has posted for the worker, in order: its thread takes one at each turn, or in the loop of the debugger's pause, where
-    /// nothing else of the worker runs (Blink's WorkerThreadDebugger::runMessageLoopOnPause; GitHub #1234).
+    /// nothing else of the worker runs (as Blink's WorkerThreadDebugger::runMessageLoopOnPause, BSD-3-Clause: THIRD_PARTY_NOTICES.md; GitHub #1234).
     messages: runtime.BrowserPause,
     /// The debugger's pause is over (InspectorClient.quitMessageLoopOnPause). The worker's thread only.
     resumes: bool = false,

@@ -4,7 +4,9 @@
 //!
 //!   {"name":"...","index":12,"status":"ORDER-DEPENDENT","first":"fail",
 //!    "alone":["pass","pass"],"replay":"fail","batch":3,"position":4,
-//!    "seed":"0x1f","duration_ms":12.5}
+//!    "seed":"0x1f","duration_ms":12.5,"instructions":28300000}
+//!
+//! `instructions` is null where nothing counted them (instructions.zig).
 
 const std = @import("std");
 const sched = @import("scheduler.zig");
@@ -38,9 +40,10 @@ pub fn writeLine(w: *std.Io.Writer, name: []const u8, index: u32, rec: *const sc
         try w.writeAll(",\"cause\":");
         try writeJsonString(w, std.mem.trimEnd(u8, rec.cause, "\n"));
     }
-    try w.print(",\"batch\":{d},\"position\":{d},\"seed\":\"0x{x}\",\"duration_ms\":{d}.{d:0>3}}}\n", .{
+    try w.print(",\"batch\":{d},\"position\":{d},\"seed\":\"0x{x}\",\"duration_ms\":{d}.{d:0>3},\"instructions\":", .{
         rec.batch, rec.position, seed, rec.ns / std.time.ns_per_ms, (rec.ns / std.time.ns_per_us) % 1000,
     });
+    if (rec.instructions) |count| try w.print("{d}}}\n", .{count}) else try w.writeAll("null}\n");
 }
 
 /// The slowest tests of a run, of those that took more than ten seconds each,
@@ -670,14 +673,14 @@ test "a LAUNCHER-ERROR result line carries its cause" {
 test "a result line carries the verdict, the runs, the batch and the seed" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
-    var rec: sched.TestRecord = .{ .batch = 3, .position = 4, .first = .fail, .ran = true, .ns = 12_500_000, .verdict = .order_dependent, .replay = .fail };
+    var rec: sched.TestRecord = .{ .batch = 3, .position = 4, .first = .fail, .ran = true, .ns = 12_500_000, .instructions = 28_300_000, .verdict = .order_dependent, .replay = .fail };
     rec.alone[0] = .pass;
     rec.alone[1] = .pass;
     rec.alone_len = 2;
     try writeLine(&aw.writer, "css.x_test.test.it \"works\"", 12, &rec, 0x1f);
     try testing.expectEqualStrings(
         "{\"name\":\"css.x_test.test.it \\\"works\\\"\",\"index\":12,\"status\":\"ORDER-DEPENDENT\",\"first\":\"fail\"," ++
-            "\"alone\":[\"pass\",\"pass\"],\"replay\":\"fail\",\"batch\":3,\"position\":4,\"seed\":\"0x1f\",\"duration_ms\":12.500}\n",
+            "\"alone\":[\"pass\",\"pass\"],\"replay\":\"fail\",\"batch\":3,\"position\":4,\"seed\":\"0x1f\",\"duration_ms\":12.500,\"instructions\":28300000}\n",
         aw.written(),
     );
     // Every line is valid JSON.

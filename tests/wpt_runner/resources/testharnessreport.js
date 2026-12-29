@@ -18,7 +18,7 @@
 // get_routes: "All testharness tests, even those that don't use testdriver, require
 // `message-queue.js`"), so the runner's resume script finds the queue on every page.
 // Copied from web-platform-tests (tools/wptrunner/wptrunner/executors/message-queue.js at
-// dbb019b7c929ad7a7f49ae83b06ac45f8bcc062b; BSD-3-Clause, as testdriver-vendor.js says),
+// dbb019b7c929ad7a7f49ae83b06ac45f8bcc062b; BSD-3-Clause, as testdriver-vendor.js says; THIRD_PARTY_NOTICES.md),
 // unchanged between the BEGIN and END lines.
 // ---- BEGIN executors/message-queue.js
 (function() {

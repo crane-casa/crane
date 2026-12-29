@@ -7,7 +7,8 @@
 //! (read 2026-11-16):
 //!
 //! - WebKit polls. Source/WebKit/UIProcess/linux/MemoryPressureMonitor.cpp
-//!   (BSD-2, Igalia): a thread reads MemTotal and MemAvailable from
+//!   (BSD-2-Clause, Igalia; `cgroupLimit` and `cgroupUsage` follow it:
+//!   THIRD_PARTY_NOTICES.md): a thread reads MemTotal and MemAvailable from
 //!   /proc/meminfo, computes the memory used as a whole percentage, and
 //!   notifies its processes at 90 % used, as critical at 95 % used. Its
 //!   poll runs every 5 s and faster as memory fills, down to 1 s.

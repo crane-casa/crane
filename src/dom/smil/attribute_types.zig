@@ -240,90 +240,49 @@ fn entryOf(element: []const u8, local_name: []const u8) ?Entry {
     return null;
 }
 
-/// The type <animate> animates CSS property `name` in (SVG Animations 2 2.6
-/// "attributeName ... a CSS property"), or null when it does not animate it.
+/// The type in which <animate> animates the CSS property that has the presentation attribute `name` (SVG Animations 2, 2.6: "attributeName ... a CSS property"), or null for one that it does not
+/// animate.
 ///
-/// Golden rule 2 (ruling smil2-2, 2026-12-02): Chrome and Safari animate the
-/// properties of one fixed table - colors, numbers, lengths, a length list,
-/// every other presentation property listed as a discrete string - and no
-/// property outside it (Blink svg_animate_element.cc
-/// AnimatedPropertyTypeForCSSAttribute; WebKit Source/WebCore/svg/properties/
-/// SVGPropertyAnimatorFactory.h, attributeAnimatorCreator; both read
-/// 2026-12-02). SVG 2's geometry properties keep their SVG DOM types
-/// (lengths; d a path: Blink SVGElement::PropertyFromAttribute). Firefox,
-/// the minority, interpolates every property Servo can (SMILCSSValueType).
-/// No newer specification is involved; the majority's table is Crane's.
+/// Written from SVG 2, 6.6, whose list of presentation attributes has every property here, and the value that the grammar of each makes (SVG Animations 2,
+/// 2.17): a color, a number or a percentage, and a length are gone through and added up, "all other data types" take one value after the other, and so
+/// `.string` is here a value that is not looked into. Not in the table are `direction`, `unicode-bidi` and `writing-mode`, "Animatable: no". Asked of Chrome
+/// 160, Firefox 162 and Safari 27.3 on December 29, 2026: all three animate each of the others so, but for these. `font-weight`, `font-stretch` and
+/// `font-size-adjust` are numbers by their grammar: Firefox goes through them, Chrome and Safari take the first two for keywords and have not the third.
+/// `transform-origin`, `white-space` and `text-overflow`, which are in the list, none of the three animates; here they are what their grammar says.
+/// `filter` and `clip-path` are other data types: Firefox goes through them all the same.
 pub fn ofCssProperty(name: []const u8) ?Type {
-    return css_table.get(name);
+    return css_properties.get(name);
 }
 
-const css_table = std.StaticStringMap(Type).initComptime(.{
-    .{ "color", .color },
-    .{ "fill", .color },
-    .{ "flood-color", .color },
-    .{ "lighting-color", .color },
-    .{ "stop-color", .color },
-    .{ "stroke", .color },
-    .{ "fill-opacity", .number },
-    .{ "flood-opacity", .number },
-    .{ "opacity", .number },
-    .{ "stop-opacity", .number },
-    .{ "stroke-miterlimit", .number },
-    .{ "stroke-opacity", .number },
-    .{ "font-size", .length },
-    .{ "letter-spacing", .length },
-    .{ "stroke-dashoffset", .length },
-    .{ "stroke-width", .length },
-    .{ "word-spacing", .length },
-    .{ "stroke-dasharray", .length_list },
-    .{ "alignment-baseline", .string },
-    .{ "baseline-shift", .string },
-    .{ "buffered-rendering", .string },
-    .{ "clip-path", .string },
-    .{ "clip-rule", .string },
-    .{ "color-interpolation", .string },
-    .{ "color-interpolation-filters", .string },
-    .{ "color-rendering", .string },
-    .{ "cursor", .string },
-    .{ "display", .string },
-    .{ "dominant-baseline", .string },
-    .{ "fill-rule", .string },
-    .{ "filter", .string },
-    .{ "font-family", .string },
-    .{ "font-stretch", .string },
-    .{ "font-style", .string },
-    .{ "font-variant", .string },
-    .{ "font-weight", .string },
-    .{ "image-rendering", .string },
-    .{ "marker-end", .string },
-    .{ "marker-mid", .string },
-    .{ "marker-start", .string },
-    .{ "mask", .string },
-    .{ "mask-type", .string },
-    .{ "overflow", .string },
-    .{ "paint-order", .string },
-    .{ "pointer-events", .string },
-    .{ "shape-rendering", .string },
-    .{ "stroke-linecap", .string },
-    .{ "stroke-linejoin", .string },
-    .{ "text-anchor", .string },
-    .{ "text-decoration", .string },
-    .{ "text-rendering", .string },
-    .{ "vector-effect", .string },
-    .{ "visibility", .string },
-    // SVG 2 geometry properties: their attributes' SVG DOM types.
-    .{ "x", .length },
-    .{ "y", .length },
-    .{ "width", .length },
-    .{ "height", .length },
-    .{ "cx", .length },
-    .{ "cy", .length },
-    .{ "r", .length },
-    .{ "rx", .length },
-    .{ "ry", .length },
-    .{ "d", .path },
-    // The transform presentation attributes: <animateTransform> only.
-    .{ "transform", .transform_list },
-    .{ "gradientTransform", .transform_list },
-    .{ "patternTransform", .transform_list },
-});
+const css_properties: std.StaticStringMap(Type) = made: {
+    @setEvalBranchQuota(20_000);
+    const Of = struct { Type, []const []const u8 };
+    const by_type = [_]Of{
+        .{ .color, &.{ "color", "fill", "flood-color", "lighting-color", "stop-color", "stroke" } },
+        .{ .number, &.{ "fill-opacity", "flood-opacity", "font-size-adjust", "font-stretch", "font-weight", "opacity", "stop-opacity", "stroke-miterlimit", "stroke-opacity" } },
+        .{ .length, &.{ "baseline-shift", "cx", "cy", "font-size", "height", "letter-spacing", "r", "rx", "ry", "stroke-dashoffset", "stroke-width", "width", "word-spacing", "x", "y" } },
+        .{ .length_list, &.{ "stroke-dasharray", "transform-origin" } },
+        .{ .path, &.{"d"} },
+        // `transform`, by the names that it has as an attribute.
+        .{ .transform_list, &.{ "gradientTransform", "patternTransform", "transform" } },
+        // Keywords, names, references and functions.
+        .{ .string, &.{
+            "alignment-baseline", "clip-path",         "clip-rule",       "color-interpolation", "color-interpolation-filters", "cursor",
+            "display",            "dominant-baseline", "fill-rule",       "filter",              "font-family",                 "font-style",
+            "font-variant",       "image-rendering",   "marker-end",      "marker-mid",          "marker-start",                "mask",
+            "mask-type",          "overflow",          "paint-order",     "pointer-events",      "shape-rendering",             "stroke-linecap",
+            "stroke-linejoin",    "text-anchor",       "text-decoration", "text-overflow",       "text-rendering",              "vector-effect",
+            "visibility",         "white-space",
+        } },
+    };
+    var count = 0;
+    for (by_type) |of| count += of[1].len;
+    var pairs: [count]struct { []const u8, Type } = undefined;
+    var next = 0;
+    for (by_type) |of| for (of[1]) |property| {
+        pairs[next] = .{ property, of[0] };
+        next += 1;
+    };
+    const all_of_them = pairs;
+    break :made .initComptime(&all_of_them);
+};

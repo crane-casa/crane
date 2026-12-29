@@ -838,12 +838,21 @@ pub const ComputedStyle = struct {
     /// matched-properties cache hit's Debug self-check compares with the
     /// cascade it skipped.
     pub fn firstDifference(self: *const ComputedStyle, other: *const ComputedStyle) ?Longhand {
-        for (0..Longhand.count) |i| {
-            const l: Longhand = @fromBackingInt(@intCast(i));
-            if (l.logical() != null) continue;
-            if (!self.get(l).eql(other.get(l))) return l;
+        for (&stored_longhands) |l| {
+            const x, const y = self.pairAt(other, l) orelse continue;
+            if (!x.eql(y.*)) return l;
         }
         return null;
+    }
+
+    /// The two values of the stored longhand `l`; null when one group holds both, in which nothing can differ. (These two loops run at
+    /// every style that a Debug build resolves: a third to a half of all that some tests did was to go over the longhands, GitHub #2043.)
+    // inline: it is a Debug build's alone, for each longhand of each style, and `hot` would make it a call there.
+    inline fn pairAt(self: *const ComputedStyle, other: *const ComputedStyle, l: Longhand) ?struct { *const Value, *const Value } {
+        const loc = &groups.location[@backingInt(l)];
+        const a = self.slots[loc.group];
+        const b = other.slots[loc.group];
+        return if (a == b) null else .{ &a[loc.index], &b[loc.index] };
     }
 
     /// The first longhand whose value an observer tells apart in the two
@@ -861,11 +870,10 @@ pub const ComputedStyle = struct {
         defer a.deinit(allocator);
         var b: std.ArrayList(u8) = .empty;
         defer b.deinit(allocator);
-        for (0..Longhand.count) |i| {
-            const l: Longhand = @fromBackingInt(@intCast(i));
-            if (l.logical() != null) continue;
-            const x = self.get(l);
-            const y = other.get(l);
+        for (&stored_longhands) |l| {
+            const pair = self.pairAt(other, l) orelse continue;
+            const x = pair[0].*;
+            const y = pair[1].*;
             if (identical(x, y)) continue;
             a.clearRetainingCapacity();
             b.clearRetainingCapacity();
@@ -1416,6 +1424,21 @@ pub const ComputedStyle = struct {
         }
         try @import("resolved_urls.zig").serialize(l, v, out, allocator);
     }
+};
+
+/// The longhands that a style stores a value of - every one but the logical ones - in their order. A list, and not a count that is cast to
+/// a longhand: the check that a Debug build makes of such a cast on x86-64 compares it with each longhand's number in turn.
+const stored_longhands: [groups.stored]Longhand = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [groups.stored]Longhand = undefined;
+    var n: usize = 0;
+    for (0..Longhand.count) |i| {
+        if (!groups.location[i].stored) continue;
+        out[n] = @fromBackingInt(@intCast(i));
+        n += 1;
+    }
+    if (n != out.len) @compileError("a stored longhand is not in the list");
+    break :blk out;
 };
 
 /// Every longhand's initial value, as computed.

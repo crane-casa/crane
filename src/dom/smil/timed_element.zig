@@ -11,8 +11,9 @@
 //! ResolveActiveEnd, RepeatingDuration, UpdateInterval,
 //! HandleIntervalRestart, DiscardOrRevalidateCurrentInterval,
 //! UpdateActiveState, ComputeSeekEvents, CalculateProgressState,
-//! core/svg/animation/svg_smil_element.cc, read 2026-11-20; BSD-2, Apple
-//! 2008). The algorithm is reproduced, not the code.
+//! core/svg/animation/svg_smil_element.cc at 33bd0efe0681, BSD-2-Clause,
+//! Apple 2008). Those functions, and most others here, follow the one of the
+//! same name there: THIRD_PARTY_NOTICES.md.
 //!
 //! Plain data, engine-free: nothing here touches a node. The element's
 //! owner (dom.smil.document_animations, for the SVGAnimationElement impl)

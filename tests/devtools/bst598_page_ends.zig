@@ -14,6 +14,7 @@ const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const replay = @import("cdpr_replay.zig");
 const events = @import("page_events.zig");
+const page_ways = @import("page_ways.zig");
 
 /// Whether this system gives a page a process of its own.
 pub const supported = platform.capabilities.page_processes != .unsupported;
@@ -39,6 +40,8 @@ pub const Two = struct {
     /// The page that ends, and the one that goes on, each its own client's.
     mine: Page = undefined,
     other: Page = undefined,
+    /// Whether each page's process is a copy of one that waits, where the platform copies, or is started.
+    are_copies: bool = true,
     /// How far the other page had counted when it was last looked at, and how much its client had heard.
     counted: i64 = 0,
     heard: usize = 0,
@@ -46,6 +49,9 @@ pub const Two = struct {
     pub fn start(self: *Two) !void {
         return self.startWith(&.{});
     }
+
+    /// (The process is the test's own program: a fault that it is to have is the system's to say.)
+    const program: devtools.remote_renderer.Program = .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } };
 
     /// `pages`: the site's, beside `/plain`, `/next` and `/counting`.
     pub fn startWith(self: *Two, pages: []const events.Page) !void {
@@ -58,7 +64,7 @@ pub const Two = struct {
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
         self.profile = try browser.Profile.create(allocator, .{});
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = @import("page_ways.zig").program(true, .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }), .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = if (self.are_copies) page_ways.program(true, program) else page_ways.startedProgram(program), .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
         errdefer self.server.stop();
         self.mine = try self.connect();
         errdefer self.mine.close();

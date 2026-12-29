@@ -1,25 +1,14 @@
-//! Lane forms1 batch 2, C6: form control state restoration - HTML 7.4.6.5
-//! "save persisted state" / "restore persisted state" step 2, the persisted
-//! user state HTML leaves implementation-defined, as Blink's FormController
-//! (form_controller.cc) keeps it: the controls' states grouped by form key
-//! (the owner form's action without its query, its first two named
-//! controls, its index among forms with that signature; "No owner"), each
-//! (name, type) a queue in tree order; restored in tree order (a form's
-//! controls together), skipping disabled, readonly, user-edited and
-//! disconnected controls, firing no input or change event (HTML 7.4.6.5's
-//! note), a select's selectedcontent updated at once
-//! (selectedcontent-restore.optional.html). Navigation's part (save at
-//! "activate history entry", restore after a back/forward traversal) is
-//! covered by the WPT files and crane/forms1b2-form-state-restore.html.
+//! Form control state restoration: HTML 7.4.6.5 "save persisted state" and "restore persisted state", step 2, the persisted user state that HTML
+//! leaves to the browser. What is kept, which control it goes to and who gets it: the head of src/html/forms/form_state.zig; more of it in
+//! anew_form_state_test.zig. No input or change event is fired (7.4.6.5's note), and a select's selectedcontent is updated at once
+//! (selectedcontent-restore.optional.html). Navigation's part (save at "activate history entry", restore after a back/forward traversal) is covered by
+//! the WPT files and crane/forms1b2-form-state-restore.html.
 const std = @import("std");
 const html = @import("html");
-const dom = @import("dom");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const form_state = html.forms.form_state;
-const saved_form_state = dom.saved_form_state;
-const Allocator = std.mem.Allocator;
 
 fn documentOf(page: helpers.Page) !*runtime.Instance {
     const context = page.browser.current_context orelse return error.NoPage;
@@ -169,54 +158,4 @@ fn selectedcontentUpdatedFirst() !void {
 
 test "a restored select updates its selectedcontent before the next control's turn" {
     try helpers.onFreshThread(selectedcontentUpdatedFirst);
-}
-
-test "encode then decode gives each state once, in its queue's order" {
-    const allocator = std.testing.allocator;
-    const bytes = (try saved_form_state.encode(allocator, &.{
-        .{ .key = "No owner", .controls = &.{
-            .{ .name = "a", .type = "text", .values = &.{} },
-            .{ .name = "a", .type = "text", .values = &.{"second"} },
-            .{ .name = "s", .type = "select-one", .values = &.{ "two", "1" } },
-        } },
-        .{ .key = "http://x/ [a ] #0", .controls = &.{.{ .name = "a", .type = "text", .values = &.{"form"} }} },
-    })).?;
-    defer allocator.free(bytes);
-    const saved = (try saved_form_state.Saved.decode(allocator, bytes)).?;
-    defer saved.destroy();
-    try std.testing.expectEqual(@as(usize, 0), saved.take("No owner", "a", "text").?.len);
-    try std.testing.expectEqualStrings("second", saved.take("No owner", "a", "text").?[0]);
-    try std.testing.expect(saved.take("No owner", "a", "text") == null);
-    try std.testing.expect(saved.take("No owner", "s", "select-multiple") == null);
-    try std.testing.expectEqualStrings("1", saved.take("No owner", "s", "select-one").?[1]);
-    try std.testing.expect(!saved.isEmpty());
-    try std.testing.expectEqualStrings("form", saved.take("http://x/ [a ] #0", "a", "text").?[0]);
-    try std.testing.expect(saved.isEmpty());
-}
-
-test "bytes of another version, cut short or with a bad type decode to nothing" {
-    const allocator = std.testing.allocator;
-    const bytes = (try saved_form_state.encode(allocator, &.{.{ .key = "k", .controls = &.{.{ .name = "a", .type = "text", .values = &.{"v"} }} }})).?;
-    defer allocator.free(bytes);
-    try std.testing.expect(try saved_form_state.Saved.decode(allocator, bytes[0 .. bytes.len - 1]) == null);
-    try std.testing.expect(try saved_form_state.Saved.decode(allocator, "") == null);
-    const other = try allocator.dupe(u8, bytes);
-    defer allocator.free(other);
-    other[10] ^= 1;
-    try std.testing.expect(try saved_form_state.Saved.decode(allocator, other) == null);
-    const bad_type = (try saved_form_state.encode(allocator, &.{.{ .key = "k", .controls = &.{.{ .name = "a", .type = "Text", .values = &.{} }} }})).?;
-    defer allocator.free(bad_type);
-    try std.testing.expect(try saved_form_state.Saved.decode(allocator, bad_type) == null);
-    try std.testing.expect(try saved_form_state.encode(allocator, &.{}) == null);
-}
-
-test "decoding survives every allocation failure" {
-    const bytes = (try saved_form_state.encode(std.testing.allocator, &.{.{ .key = "k", .controls = &.{ .{ .name = "a", .type = "text", .values = &.{"v"} }, .{ .name = "b", .type = "checkbox", .values = &.{"on"} } } }})).?;
-    defer std.testing.allocator.free(bytes);
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
-        fn run(allocator: Allocator, input: []const u8) !void {
-            const saved = (try saved_form_state.Saved.decode(allocator, input)) orelse return error.TestUnexpectedResult;
-            saved.destroy();
-        }
-    }.run, .{bytes});
 }

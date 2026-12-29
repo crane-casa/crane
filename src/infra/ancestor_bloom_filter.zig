@@ -1,151 +1,62 @@
-//! Ancestor Bloom Filter for CSS Selector Matching
+//! A counting filter over the names of an element's ancestors: which selector cannot match is known without a walk up the tree.
 //!
-//! A counting bloom filter optimized for CSS selector matching, modeled after
-//! Firefox's Stylo implementation. Used for fast-rejection of selectors before
-//! expensive ancestor tree traversal.
-//!
-//! ## Design (Firefox-inspired)
-//!
-//! - **4096 entries** (12-bit keys) for excellent false positive rate
-//! - **8-bit counters** for counting filter (supports add/remove)
-//! - **2 hash functions** extracted from single 24-bit hash
-//! - **<1% false positive rate** with typical selector usage
-//!
-//! ## Usage
-//!
-//! The filter maintains ancestor element hashes during tree traversal:
-//! ```zig
-//! var filter = AncestorBloomFilter.init();
-//!
-//! // Walking down the tree
-//! filter.add(hashElement(parent));
-//! filter.add(hashElement(grandparent));
-//!
-//! // Fast rejection check before expensive matching
-//! if (!filter.mightContain(selector_hash)) {
-//!     return false; // Definitely no match!
-//! }
-//!
-//! // Walking back up (counting filter supports removal)
-//! filter.remove(hashElement(parent));
-//! ```
-//!
-//! ## References
-//!
-//! - Firefox Stylo: servo/components/selectors/bloom.rs
-//! - CSS Selectors Level 4: https://drafts.csswg.org/selectors-4/
+//! The method is Bloom's ("Space/Time Trade-offs in Hash Coding with Allowable Errors", 1970), with counters for bits so that a name can be taken away
+//! again (Fan, Cao, Almeida and Broder, "Summary Cache", 2000). How large it is comes from 42 recorded pages (December 29, 2026): an element has 24
+//! different names above it, 55 on one of ten, 167 at the most, and one of them 46 times at the most. Asked for the names of the page's own sheets that
+//! are not above an element, a filter of 2,048 counters with two for each name says yes to 12 in 10,000, and on the worst page to 88; with one for each
+//! name it is 121. Twice as many counters would be 2 in 10,000, and twice the memory to clear and to go through for it.
 
 const std = @import("std");
 
-/// 4096-entry counting bloom filter for ancestor element filtering.
-///
-/// Uses 12-bit keys (4096 entries) and 8-bit counters to track ancestor
-/// element hashes. The counting design allows adding and removing elements
-/// as we traverse up and down the DOM tree.
 pub const AncestorBloomFilter = struct {
-    /// 8-bit counters for each hash bucket. One that reaches 255 stays
-    /// there until `clear` (`adjust`).
-    counters: [ARRAY_SIZE]u8 = @as([ARRAY_SIZE]u8, @splat(0)),
+    /// How many names above have this place. At `lost` nobody knows any more, and it stays so until `clear`.
+    counters: [size]u8,
 
-    const Self = @This();
+    const size = 2048;
+    const lost = std.math.maxInt(u8);
+    const Place = std.math.IntFittingRange(0, size - 1);
 
-    /// 12-bit keys = 4096 entries (matching Firefox's design)
-    const KEY_SIZE: u5 = 12;
-    const ARRAY_SIZE: usize = 1 << KEY_SIZE; // 4096
-    const BLOOM_HASH_MASK: u32 = ARRAY_SIZE - 1; // 0xFFF
-
-    /// Create an empty ancestor bloom filter.
-    pub fn init() Self {
-        return .{};
+    /// The two places of a name: from the two halves of its hash, so that two names that share one of them seldom share the other.
+    fn placesOf(hash: u32) [2]Place {
+        return .{ @truncate(hash), @truncate(hash >> 16) };
     }
 
-    /// Add an element hash to the filter.
-    ///
-    /// Uses two hash functions extracted from the 32-bit input:
-    /// - hash1: lower 12 bits
-    /// - hash2: bits 12-23
-    ///
-    /// A counter that reaches its maximum stays there (`adjust`).
-    pub fn add(self: *Self, hash: u32) void {
-        adjust(&self.counters[hash1(hash)], .up);
-        adjust(&self.counters[hash2(hash)], .up);
+    /// An empty filter.
+    pub fn init() AncestorBloomFilter {
+        return .{ .counters = @splat(0) };
     }
 
-    /// Remove an element hash from the filter. Only call this for elements
-    /// that were previously added. A saturated counter is not decremented
-    /// (`adjust`).
-    pub fn remove(self: *Self, hash: u32) void {
-        adjust(&self.counters[hash1(hash)], .down);
-        adjust(&self.counters[hash2(hash)], .down);
+    /// The names whose hash is `hash` have one ancestor more.
+    pub fn add(self: *AncestorBloomFilter, hash: u32) void {
+        for (placesOf(hash)) |place| self.counters[place] +|= 1;
     }
 
-    const saturated: u8 = std.math.maxInt(u8);
-
-    /// One counter's step. A counter that reached its maximum stays there
-    /// until the filter is cleared. Its count is no longer known, so a
-    /// remove could take it to zero while hashes added to it are still in
-    /// the filter: a false negative, which a caller reads as "no ancestor
-    /// carries this name" (GitHub #119, [ruling load119-40]). Firefox's
-    /// Stylo does the same (servo/components/selectors/bloom.rs,
-    /// BloomStorageU8::adjust_slot: a full slot is left alone in both
-    /// directions; read for the design, MPL 2.0, no code taken). A remove
-    /// of a zero counter, which only a caller's unbalanced remove can
-    /// reach, leaves it at zero.
-    fn adjust(counter: *u8, direction: enum { up, down }) void {
-        if (counter.* == saturated) return;
-        switch (direction) {
-            .up => counter.* += 1,
-            .down => counter.* -|= 1,
+    /// And one less: only for a hash that was added. A count that is no longer known must never read as none.
+    pub fn remove(self: *AncestorBloomFilter, hash: u32) void {
+        for (placesOf(hash)) |place| {
+            const count = self.counters[place];
+            // Neither `lost` nor, for a caller that is wrong, 0.
+            if (count -% 1 < lost - 1) self.counters[place] = count - 1;
         }
     }
 
-    /// Check if an element hash might be in the filter.
-    ///
-    /// Returns:
-    /// - `false`: Element is **definitely not** in the ancestors (fast path!)
-    /// - `true`: Element **might** be in the ancestors (need to verify)
-    ///
-    /// False positives are possible, but false negatives are not.
-    pub fn mightContain(self: *const Self, hash: u32) bool {
-        const h1 = hash1(hash);
-        const h2 = hash2(hash);
-        return self.counters[h1] != 0 and self.counters[h2] != 0;
+    /// False: no ancestor has it, for certain.
+    pub fn mightContain(self: *const AncestorBloomFilter, hash: u32) bool {
+        const places = placesOf(hash);
+        return self.counters[places[0]] != 0 and self.counters[places[1]] != 0;
     }
 
-    /// Check if the filter is empty (no elements added).
-    pub fn isEmpty(self: *const Self) bool {
-        for (self.counters) |c| {
-            if (c != 0) return false;
-        }
-        return true;
+    pub fn isEmpty(self: *const AncestorBloomFilter) bool {
+        return std.mem.allEqual(u8, &self.counters, 0);
     }
 
-    /// Clear all entries from the filter.
-    pub fn clear(self: *Self) void {
-        @memset(&self.counters, 0);
+    pub fn clear(self: *AncestorBloomFilter) void {
+        self.* = .init();
     }
 
-    /// Get the number of non-zero buckets (for debugging).
-    pub fn countNonZeroBuckets(self: *const Self) usize {
-        var count: usize = 0;
-        for (self.counters) |c| {
-            if (c != 0) count += 1;
-        }
-        return count;
-    }
-
-    // ========================================================================
-    // Hash Functions
-    // ========================================================================
-
-    /// Hash function 1: Extract lower 12 bits
-    fn hash1(h: u32) u12 {
-        return @truncate(h & BLOOM_HASH_MASK);
-    }
-
-    /// Hash function 2: Extract bits 12-23
-    fn hash2(h: u32) u12 {
-        return @truncate((h >> KEY_SIZE) & BLOOM_HASH_MASK);
+    /// For tests: how many counters are not zero.
+    pub fn countNonZeroBuckets(self: *const AncestorBloomFilter) usize {
+        return size - std.mem.countScalar(u8, &self.counters, 0);
     }
 };
 
@@ -248,6 +159,36 @@ test "AncestorBloomFilter - no false negatives" {
     for (elements) |elem| {
         try testing.expect(filter.mightContain(hashString(elem)));
     }
+}
+
+test "a count that has run over never reads as none, and the other names keep theirs" {
+    var filter = AncestorBloomFilter.init();
+    const deep = hashString("div");
+    const other = hashString("article");
+    filter.add(other);
+    for (0..1000) |_| filter.add(deep);
+    for (0..999) |_| filter.remove(deep);
+    try testing.expect(filter.mightContain(deep));
+    filter.remove(deep);
+    // Nobody knows: it may say yes, and may not say no while one is left. The other one is counted as before.
+    try testing.expect(filter.mightContain(other));
+    filter.remove(other);
+    try testing.expect(!filter.mightContain(other));
+    filter.clear();
+    try testing.expect(filter.isEmpty() and !filter.mightContain(deep));
+    // One too many taken away does not wrap round.
+    filter.remove(other);
+    try testing.expect(filter.isEmpty());
+}
+
+test "of thirty names above, a thousand others are told apart but for a few" {
+    var filter = AncestorBloomFilter.init();
+    var name: [16]u8 = undefined;
+    for (0..30) |i| filter.add(hashString(try std.fmt.bufPrint(&name, "above-{d}", .{i})));
+    try testing.expect(filter.countNonZeroBuckets() <= 60);
+    var wrong: usize = 0;
+    for (0..1000) |i| wrong += @intFromBool(filter.mightContain(hashString(try std.fmt.bufPrint(&name, "other-{d}", .{i}))));
+    try testing.expect(wrong < 10);
 }
 
 test "hashString - consistency" {

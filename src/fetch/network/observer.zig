@@ -282,9 +282,10 @@ pub const FailReason = enum {
     blocked_by_client,
     blocked_by_response,
 
-    /// The error that the request has failed with, by its name in Chrome
-    /// (content/browser/devtools/protocol/network_handler.cc
-    /// NetErrorFromErrorReason; probed: each reason's errorText).
+    /// The error that the request has failed with, by its name in Chrome. The table
+    /// follows content/browser/devtools/protocol/network_handler.cc,
+    /// NetErrorToString, at Chrome 157.0.8103.78 (BSD-3-Clause;
+    /// THIRD_PARTY_NOTICES.md); probed: each reason's errorText.
     pub fn netError(reason: FailReason) @import("../internal/response.zig").NetError {
         return switch (reason) {
             .failed => .failed,

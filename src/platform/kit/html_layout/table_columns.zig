@@ -5,11 +5,14 @@
 //! The text leaves out most of it ("the algorithm ... is not defined by this
 //! specification", CSS 2 17.5.2.2) or has it as an issue. The steps here are what
 //! Chrome 160 and Firefox 162 do, which agree in all but a few of the tables that
-//! tests/html/sel667_tables.js asks for: Blink's table_layout_utils.cc was read for
-//! them (BSD; ComputeColumnConstraints, DistributeInlineSizeToComputedInlineSizeAuto,
-//! SynchronizeAssignableTableInlineSizeAndColumnsFixed), and Gecko's
-//! BasicTableLayoutStrategy.cpp and FixedTableLayoutStrategy.cpp for where the two
-//! differ. No code is taken.
+//! tests/html/sel667_tables.js asks for. They follow Blink's
+//! third_party/blink/renderer/core/layout/table/table_layout_utils.cc at 5a0afccdbac6
+//! (ComputeColumnConstraints, DistributeInlineSizeToComputedInlineSizeAuto,
+//! DistributeColspanCellToColumnsFixed,
+//! SynchronizeAssignableTableInlineSizeAndColumnsFixed) and its record of a column in
+//! table_layout_algorithm_types.cc beside it, BSD-3-Clause: THIRD_PARTY_NOTICES.md.
+//! Gecko's BasicTableLayoutStrategy.cpp and FixedTableLayoutStrategy.cpp (MPL-2.0) were
+//! read for where the two differ.
 
 const std = @import("std");
 const sorting = @import("sorting");

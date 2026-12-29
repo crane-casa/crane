@@ -129,7 +129,7 @@ Crane has the 109 keys, from Chromium's source. A key holds for every certificat
 
 ```bash
 f=net/cert/cert_verify_proc_blocklist.inc; ours=src/platform/kit/curl/boringssl/${f##*/}
-curl -s "https://chromium.googlesource.com/chromium/src/+/refs/heads/main/$f?format=TEXT" | base64 -d | cmp - <(tail -n +5 "$ours") && echo "Chromium's newest"
+~/crane-bin/foreign_source chromium "$f" | cmp - <(tail -n +5 "$ours") && echo "Chromium's newest"   # (zig build foreign-source-exe; it says the commit)
 ```
 
 Where the two differ, the new file takes the place of the old one from its fifth line on, and its commit and date go into the first four lines, into the table above and into THIRD_PARTY_NOTICES.md. What the browsers fetch while they run is longer, and Crane has none of it (#188).

@@ -81,7 +81,7 @@ fn unmake(comptime State: type, instance: *runtime.Instance) void {
 
 /// The old scan, kept here as the oracle.
 fn scan(instance: *const runtime.Instance, comptime T: type) ?*T {
-    for (instance.vtable.ancestors) |a| {
+    for (instance.vtable.ancestors.entries()) |a| {
         if (a.id == runtime.typeId(T)) {
             const bytes: [*]u8 = @ptrCast(instance.state);
             return @ptrCast(@alignCast(bytes + a.offset));

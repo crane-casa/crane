@@ -15,7 +15,9 @@
 //! shape is another one today is compiled as without a profile, and one that no
 //! page ran is too: what the profile does not know costs speed, and where too
 //! much is unknown the build takes more memory and time (GitHub #1841). It never
-//! changes what a program computes, and no check goes with it.
+//! changes what a program computes, and no check goes with it. Its file and its
+//! summary follow LLVM's own writer of them (Apache-2.0 with LLVM Exceptions:
+//! THIRD_PARTY_NOTICES.md).
 //!
 //! In its file stands a second thing that the training pages say, for a program
 //! of Linux: which functions run at all, and when. The last link puts those in
@@ -76,6 +78,7 @@
 
 const std = @import("std");
 const counted_bar = @import("counted_bar");
+const one_processor = @import("one_processor");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
@@ -846,10 +849,10 @@ fn runOptimize(arena: Allocator, io: Io, all: []const []const u8) !u8 {
     try prepare(arena, io, args, format, &command);
     var unread: ?Unread = if (format == .macho) .{} else null;
 
-    var child = std.process.spawn(io, .{ .argv = command.items, .stdin = .ignore, .stderr = .pipe }) catch |err| fail("{s}: {t}", .{ command.items[0], err });
+    var started = one_processor.spawn(io, .{ .argv = command.items, .stdin = .ignore, .stderr = .pipe }) catch |err| fail("{s}: {t}", .{ command.items[0], err });
     var refused: std.StringHashMapUnmanaged(void) = .empty;
     var buffer: [64 * 1024]u8 = undefined;
-    var reader = child.stderr.?.reader(io, &buffer);
+    var reader = started.child.stderr.?.reader(io, &buffer);
     while (reader.interface.takeDelimiter('\n') catch null) |line| {
         if (refusedIn(line)) |name| {
             _ = try refused.getOrPut(arena, try arena.dupe(u8, name));
@@ -858,7 +861,7 @@ fn runOptimize(arena: Allocator, io: Io, all: []const []const u8) !u8 {
         if (unread) |*u| if (u.expects(line)) continue;
         std.debug.print("{s}\n", .{line});
     }
-    const code: u8 = switch (try child.wait(io)) {
+    const code: u8 = switch (try started.wait(io)) {
         .exited => |code| code,
         // It says nothing itself then: a host that ran out of memory ended it.
         else => |end| ended: {

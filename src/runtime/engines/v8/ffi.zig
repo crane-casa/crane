@@ -1104,6 +1104,8 @@ pub extern fn v8_Platform_InitializeBeforeThreadCreation() void;
 pub extern fn v8_Platform_HoldWorkers(held: bool) void;
 /// engine.EngineOptions.most_threads. Nothing once V8 has started.
 pub extern fn v8_Platform_LimitWorkers(most: u32) void;
+/// tests/v8 only: whether one of V8's worker threads has asked for the rate of the processor's clock.
+pub extern fn v8_test_Platform_ClockRateAsked() bool;
 /// tests/v8 only: how much waits for the first of V8's worker threads.
 pub extern fn v8_test_Platform_WaitingForWorkers() usize;
 /// `isolate`, the current one, has its random number generator from here on, and

@@ -4,7 +4,7 @@
 //! Copyright 2026 Google LLC, Apache-2.0; THIRD_PARTY_NOTICES.md) over the
 //! DevTools frontend's BreakpointManager, CompilerScriptMapping and
 //! SourceMapManager, which it runs in a second CDP session on the page - its
-//! "DevTools universe". The frontend's parts are reproduced, not copied
+//! "DevTools universe". What the frontend's parts do here follows them
 //! (devtools-frontend, BSD-3-Clause, Copyright The Chromium Authors;
 //! THIRD_PARTY_NOTICES.md: front_end/models/breakpoints/BreakpointManager.ts
 //! Breakpoint / ModelBreakpoint / Storage.computeId and backendCondition,

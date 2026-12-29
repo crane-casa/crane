@@ -4,8 +4,10 @@
 //! script on the page (AGENTS.md "No invented paths").
 //!
 //! Chrome's InputHandler (content/browser/devtools/protocol/
-//! input_handler.cc, BSD-3) turns each command into a native input event
-//! for the page's widget; Blink's EventHandler then targets it. Here:
+//! input_handler.cc at 1573cd1f5f85, BSD-3-Clause) turns each command into a
+//! native input event for the page's widget; Blink's EventHandler then targets
+//! it. The checks of a command's parameters follow that file, with the texts of
+//! its errors (THIRD_PARTY_NOTICES.md). Here:
 //! - dispatchKeyEvent: keyDown / rawKeyDown / keyUp go to user_input's
 //!   keyDown / keyUp on the tab's document (the key target is the focused
 //!   area); `char` inserts its text as a committed composition does. The

@@ -143,3 +143,4 @@ curl -sL "$url" | pandoc -f html -t markdown | perl -0777 -pe '
 ' > "$output_file"
 
 echo "Done: $output_file"
+echo "A copy that is committed says where it is from and under which terms: one in specs/w3c/ has its row in specs/w3c/README.md."

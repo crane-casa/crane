@@ -1,5 +1,5 @@
-//! Walks over a tree that called themselves for each child, each in a tree 260,000 deep: a page's script makes one with a
-//! loop of appendChild, and the stack overflowed at the first of these calls (GitHub #796).
+//! Walks over a tree that called themselves for each child, each in a tree deeper than the stack is long
+//! (small_stack.zig): a page's script makes one with a loop of appendChild, and the stack overflowed at the first of these calls (GitHub #796).
 //! - `option.text`, whose option holds more than text;
 //! - `moveBefore`, whose moved tree is looked through for options.
 //! A change of a shadow tree's sheets, which reaches every element of it: tests/html/ins653_deep_shadow_tree_test.zig.
@@ -10,12 +10,13 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const real_nodes = @import("real_nodes.zig");
+const small_stack = @import("small_stack.zig");
 
 const Node = *runtime.Instance;
 const base = real_nodes.baseOf;
 const str = real_nodes.str;
 
-const deep = 260_000;
+const deep = small_stack.deep;
 
 /// A chain of `div`s at least `deep` long, the last child of `parent`; the bottom one. Its copy is linked under its bottom,
 /// and again, until it is as deep.
@@ -38,7 +39,7 @@ fn expectText(option: Node, wanted: []const u8) !void {
     try testing.expectEqualStrings(wanted, text.asSlice());
 }
 
-test "an option's text is read from a tree 260,000 deep, in tree order and without a script's" {
+fn textOfADeepOption() !void {
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
     defer nodes.close();
@@ -61,7 +62,11 @@ test "an option's text is read from a tree 260,000 deep, in tree order and witho
     try expectText(option, "first deep last");
 }
 
-test "a tree 260,000 deep is moved with the option at its bottom" {
+test "an option's text is read from a tree deeper than the stack is long, in tree order and without a script's" {
+    try small_stack.on(textOfADeepOption);
+}
+
+fn aDeepTreeMoves() !void {
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
     defer nodes.close();
@@ -80,4 +85,8 @@ test "a tree 260,000 deep is moved with the option at its bottom" {
     try interfaces.ParentNode.call_moveBefore(to, base(from).firstChild().?.instance(), null);
     try testing.expectEqual(@as(i32, -1), try interfaces.HTMLSelectElement.get_selectedIndex(from));
     try testing.expectEqual(@as(i32, 0), try interfaces.HTMLSelectElement.get_selectedIndex(to));
+}
+
+test "a tree deeper than the stack is long is moved with the option at its bottom" {
+    try small_stack.on(aDeepTreeMoves);
 }

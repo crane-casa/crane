@@ -9854,7 +9854,7 @@ pub const OverloadArg = struct {
     /// receiver gets.
     pub fn implements(self: OverloadArg, id: webidl.overload_resolution.Id) bool {
         const inst = self.instance() orelse return false;
-        for (inst.vtable.ancestors) |ancestor| {
+        for (inst.vtable.ancestors.entries()) |ancestor| {
             if (ancestor.id == id) return true;
         }
         return false;

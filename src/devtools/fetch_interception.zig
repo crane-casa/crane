@@ -7,10 +7,11 @@
 //! blocking one's (a synchronous XMLHttpRequest, a classic script's
 //! synchronous fetch) alike.
 //!
-//! Chrome's model, reproduced (content/browser/devtools/protocol/
-//! fetch_handler.cc and devtools_url_loader_interceptor.cc, BSD-3): the
-//! FetchHandler and its interceptor live in the BROWSER process, below the
-//! page, so a renderer blocked in a synchronous XHR is still answered. Here
+//! This follows Chrome's model (content/browser/devtools/protocol/
+//! fetch_handler.cc and network_handler.cc, content/browser/devtools/
+//! devtools_url_loader_interceptor.cc at Chrome 157.0.8103.78, BSD-3-Clause;
+//! THIRD_PARTY_NOTICES.md): the FetchHandler and its interceptor live in the
+//! BROWSER process, below the page, so a renderer blocked in a synchronous XHR is still answered. Here
 //! the holds are in one table per Browser (`Table`, locked), written by the
 //! Browser thread when a fetch is held and read by the DEVTOOLS thread,
 //! which answers Fetch.continueRequest, fulfillRequest, failRequest,

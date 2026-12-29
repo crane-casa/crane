@@ -902,51 +902,43 @@ const Line = struct {
         self.styles.deinit(allocator);
     }
 
-    /// Record the nodes' white-space before they move into `destination`
-    /// (Gecko: HTMLEditor::AutoMoveOneLineHandler::Prepare, then
-    /// MoveNodeOrChildrenWithTransaction reads the source's computed
-    /// white-space before moving it).
+    /// Before the nodes move into `destination`: how white space is treated where each of them stands. Moved, a node inherits the destination's
+    /// `white-space`, and two spaces or a line feed that its user sees could go, or come up (CSS Text 4, 3).
     fn recordWhiteSpace(self: *Line, edit: *Edit, destination: *Instance) !void {
         self.styles.clearRetainingCapacity();
-        if (self.nodes.items.len == 0) return;
-        self.preserve = try considerPreservingWhiteSpace(self.nodes.items[0], destination);
-        for (self.nodes.items) |node| {
-            try self.styles.append(edit.allocator, if (self.preserve) try common.whiteSpaceStylesAround(node) else null);
-        }
+        self.preserve = self.nodes.items.len > 0 and try considerPreservingWhiteSpace(self.nodes.items[0], destination);
+        if (!self.preserve) return;
+        for (self.nodes.items) |node| try self.styles.append(edit.allocator, try common.whiteSpaceStylesAround(node));
     }
 
-    /// After the move: a node whose white-space differs from its new
-    /// parent's keeps its own (Gecko, MoveNodeOrChildrenWithTransaction):
-    /// an HTML element gets `white-space` in its style attribute; anything
-    /// else - a Text node - is wrapped in a new <span style="white-space: v">,
-    /// one per node, where the parent may hold a span and the span the node.
-    /// Gecko's output is the first accepted entry of every
-    /// editing/other/join-different-white-space-style-*.html expectation;
-    /// Chrome 155, Firefox 158 and Safari 27 pass those files in full
-    /// (wpt.fyi df642c4142).
+    /// After the move: a node that is treated otherwise now says itself how it was, in a `style` attribute: an element in its own, and texts side by side in
+    /// one <span> around them.
     fn preserveWhiteSpace(self: *Line, edit: *Edit) !void {
         if (!self.preserve) return;
-        for (self.nodes.items, self.styles.items) |node, recorded| {
-            const source = recorded orelse continue;
+        const nodes = self.nodes.items;
+        var i: usize = 0;
+        while (i < nodes.len and i < self.styles.items.len) {
+            const node = nodes[i];
+            const was = self.styles.items[i];
+            const begin = i;
+            i += 1;
+            // Equal, or no matter of style: a comment, or what is not rendered.
+            const now = (try common.whiteSpaceStylesAround(node)) orelse continue;
+            if ((was orelse continue).eql(now) or !try common.isEditable(node)) continue;
+            // A line's end has no white space of its own.
             if (try isBr(node)) continue;
-            const value = source.shorthandValue() orelse continue;
-            const new_parent = (try common.parent(node)) orelse continue;
-            if (!common.isElement(new_parent)) continue;
-            const destination = common.whiteSpaceStylesOf(new_parent) orelse continue;
-            if (destination.collapse == .preserve_spaces or destination.eql(source)) continue;
-            if (common.isElement(node)) {
-                if (try common.setInlineStyleProperty(node, "white-space", value)) {
-                    edit.modified = true;
-                    continue;
-                }
-            }
-            if (!try common.isAllowedChild(.{ .name = "span" }, new_parent)) continue;
+            const value = was.?.shorthandValue();
+            if (common.isElement(node) and try common.setInlineStyleProperty(node, "white-space", value)) continue;
+            if (common.isText(node)) while (i < nodes.len and i < self.styles.items.len) : (i += 1) {
+                const next = self.styles.items[i] orelse break;
+                if (!common.isText(nodes[i]) or !next.eql(was.?) or (try common.nextSibling(nodes[i - 1])) != nodes[i]) break;
+            };
             const span = try edit.createElement("span");
-            if (!try common.isAllowedChild(.{ .node = node }, span)) continue;
-            var buffer: [64]u8 = undefined;
-            try common.setAttribute(span, "style", try std.fmt.bufPrint(&buffer, "white-space: {s}", .{value}));
-            try edit.insertBefore(new_parent, span, node);
-            try edit.movePreservingRanges(node, span, 0);
+            try edit.insertBefore((try common.parent(node)) orelse continue, span, node);
+            const declaration = try std.fmt.allocPrint(edit.allocator, "white-space: {s}", .{value});
+            defer edit.allocator.free(declaration);
+            try common.setAttribute(span, "style", declaration);
+            for (nodes[begin..i], 0..) |text, place| try edit.movePreservingRanges(text, span, @intCast(place));
         }
     }
 };

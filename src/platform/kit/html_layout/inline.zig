@@ -2047,9 +2047,9 @@ const Breaker = struct {
     /// the most) that leaves as many of them.
     ///
     /// `balance` is that of Blink's ParagraphLineBreaker (core/layout/inline/paragraph_line_breaker.cc at bb236b6ee, BSD-3-Clause, THIRD_PARTY_NOTICES.md), a search for the narrowest box with as many
-    /// lines, and so is Gecko's (nsBlockFrame's BalanceInlineLayout);
+    /// lines;
     /// WebKit's InlineContentConstrainer weighs every way to break them. For `pretty` Blink weighs the last four lines and WebKit all of a paragraph; Firefox 162 has it as `auto`.
-    /// Here one line at the end gives a word away, or two, whichever leaves the least room empty: what is above stays where it was. (Read for the design; no code taken.)
+    /// Here one line at the end gives a word away, or two, whichever leaves the least room empty: what is above stays where it was. (Followed: the search, and that `pretty` looks at the last lines alone. The code is Crane's own.)
     noinline fn choose(self: *Breaker, pieces: []Piece, how: LayoutStyle.TextWrapStyle) Allocator.Error!void {
         const widths = try self.allocator.alloc(f64, pieces.len);
         for (widths, pieces) |*width, *p| width.* = p.width;

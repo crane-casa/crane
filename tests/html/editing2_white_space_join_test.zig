@@ -1,12 +1,6 @@
-//! Lane editing2, unit 2 (batch 1b): joining blocks whose white-space
-//! differs keeps the moved line's white-space - Gecko's
-//! MoveNodeOrChildrenWithTransaction (editor/libeditor/
-//! HTMLEditorDeleteHandler.cpp): an element gets `white-space` in its style
-//! attribute, a Text node a new <span style="white-space: v">. Expected
-//! results are the first accepted entry of
-//! editing/other/join-different-white-space-style-*.html and
-//! join-pre-and-other-block.html, normalized as their
-//! normalizeStyleAttributeValues() does.
+//! Joining blocks whose white-space differs keeps the moved line's white-space: an element gets `white-space` in its style attribute, texts side by side
+//! one new <span style="white-space: v"> (src/html/execcommand/delete.zig, `Line.preserveWhiteSpace`). Expected results are the first accepted entry of
+//! editing/other/join-different-white-space-style-*.html and join-pre-and-other-block.html, normalized as their normalizeStyleAttributeValues() does.
 //!
 //! The 720 cases are 12 tests, each on a page of its own: as one test they
 //! took 137 s alone, 245-471 s in a loaded gate (lane onebin1's journals)
@@ -311,4 +305,25 @@ fn backspaceKeepsIt() !void {
 
 test "Backspace joins with the white-space kept" {
     try helpers.onFreshThread(backspaceKeepsIt);
+}
+
+fn pairsWithoutKeyword() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    var r: Runner = .{ .page = page, .allocator = std.testing.allocator };
+    // CSS Text 4, "white-space": a pair of the two longhands that none of its keywords is, is written with their own.
+    try r.check("delete", "<div>abc</div><div style=\"white-space:break-spaces\">[]def</div>", "<div>abc<span style=\"white-space:break-spaces\">def</span></div>");
+    try r.check("delete", "<div>abc</div><div style=\"white-space-collapse:preserve-breaks;text-wrap-mode:nowrap\">[]def</div>", "<div>abc<span style=\"white-space:preserve-breaks nowrap\">def</span></div>");
+    try std.testing.expectEqual(@as(usize, 0), r.failures);
+    // Texts side by side are in one span, in their order, and the caret stays between the lines; a comment between them is no text and stays.
+    try page.run("setupHost('<div>abc</div><div class=pre>[]d</div>').lastChild.append('e', 'f', document.createComment('c'), 'g');");
+    try page.run("document.execCommand('delete')");
+    const actual = try page.evaluate("hostHTML() + [getSelection().anchorNode.data, getSelection().anchorOffset]");
+    defer std.testing.allocator.free(actual);
+    try std.testing.expectEqualStrings("<div>abc<span style=\"white-space:pre\">def</span><!--c--><span style=\"white-space:pre\">g</span></div>abc,3", actual);
+}
+
+test "joining blocks keeps the moved line's white-space: pairs that no keyword is, and texts side by side" {
+    try helpers.onFreshThread(pairsWithoutKeyword);
 }

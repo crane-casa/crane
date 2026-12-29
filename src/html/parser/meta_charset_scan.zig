@@ -28,11 +28,12 @@
 //! (Safari fails it on another assertion). The tests' README: the behaviour
 //! WebKit and Blink share with whatwg/html#6962 (open; Firefox's model).
 //!
-//! The algorithm is Blink's HTMLMetaCharsetParser::CheckForMetaCharset
-//! (third_party/blink/renderer/core/html/parser/html_meta_charset_parser.cc)
-//! and WebKit's identical HTMLMetaCharsetParser::checkForMetaCharset
-//! (Source/WebCore/html/parser/HTMLMetaCharsetParser.cpp), reproduced here
-//! over Crane's own tokenizer; a meta element's attributes are taken with the
+//! This follows Blink's HTMLMetaCharsetParser::CheckForMetaCharset
+//! (third_party/blink/renderer/core/html/parser/html_meta_charset_parser.cc at
+//! 287ae1fe6efd, BSD-2-Clause) and WebKit's identical
+//! HTMLMetaCharsetParser::checkForMetaCharset
+//! (Source/WebCore/html/parser/HTMLMetaCharsetParser.cpp, BSD-2-Clause) over
+//! Crane's own tokenizer (THIRD_PARTY_NOTICES.md); a meta element's attributes are taken with the
 //! spec's prescan steps (encoding_sniffing.MetaAttributes), which Crane's
 //! meta tests already hold to all three browsers.
 

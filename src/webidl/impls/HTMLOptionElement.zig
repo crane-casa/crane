@@ -86,7 +86,7 @@ fn forget(option: *const runtime.Instance) void {
 pub fn installHooks() void {
     // The select element's reset algorithm is this file's, as the rest of
     // the selection model is: installed before any option exists.
-    controls.install(.{ .is = &isSelectElement, .reset = &resetSelect, .selected_index = &selectedIndex, .set_selected_index = &setSelectedIndex, .pick_option = &pickOption, .selection_invariant = &selectionInvariant });
+    controls.install(.{ .is = &isSelectElement, .reset = &resetSelect, .selected_index = &selectedIndex, .set_selected_index = &setSelectedIndex, .pick_option = &pickOption, .selection_invariant = &selectionInvariant, .own = &ownSelection });
     controls.install(.{ .is = &isOptionElement, .set_option_selectedness = &setSelectednessAlone });
     dom.attribute_change_steps.install("option", InternalState.node_steps.attribute_changed.?);
     // A select's and an optgroup's change the selection model too: their
@@ -270,6 +270,15 @@ fn resetSelect(select: *runtime.Instance) void {
     option_view.chosen(select, .always);
     // HTML select reset algorithm, step 4.
     selected_content.updateAll(select) catch {};
+}
+
+/// dom.form_controls, for select elements: whether an option is dirty, which only a user's or a script's choice makes it.
+fn ownSelection(select: *runtime.Instance) controls.Own {
+    var options: option_list.Options = .of(dom.instance_bridge.getNodeBase(select) orelse return .{});
+    while (options.next()) |option| if (keptOf(option.instance())) |state| {
+        if (state.dirtiness) return .{ .is_set = true, .by_user = controls.userValidity(select) };
+    };
+    return .{};
 }
 
 // The select's non-IDL steps read this owner's selection model once.
