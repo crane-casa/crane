@@ -51,6 +51,12 @@ pub const status_line = "X-Status: ";
 /// that is not kept comes from the HTTP cache then, whatever its age (GitHub #2214), but this answer matches no other request (RFC 9111 section 4.1).
 pub const asked_again = "Vary: *\r\n";
 
+/// The header lines of a page that the cache asks about before it gives it again, and that is never another one: the site answers 304.
+pub const unchanged = "ETag: \"unchanged\"\r\nCache-Control: no-cache\r\n";
+const not_modified = "HTTP/1.1 304 Not Modified\r\n" ++ unchanged ++ "Connection: close\r\n\r\n";
+/// How long that answer's head is.
+pub const not_modified_head = not_modified.len;
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');
@@ -186,6 +192,10 @@ pub const Site = struct {
                 try answerSocket(out, head);
                 while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
                 return;
+            }
+            if (std.mem.eql(u8, page[2], unchanged) and header(head, "If-None-Match") != null) {
+                try out.writeAll(not_modified);
+                return out.flush();
             }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
