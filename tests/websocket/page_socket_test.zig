@@ -30,6 +30,10 @@ const Peer = struct {
     ended: std.atomic.Value(u32) = .init(0),
     head: [2048]u8 = undefined,
     head_len: std.atomic.Value(usize) = .init(0),
+    /// The last text frame, and the code of the last Close: to be read once `ended` says that a connection is over.
+    last_text: [32]u8 = undefined,
+    last_text_len: usize = 0,
+    last_code: u16 = 0,
 
     fn start(self: *Peer) !void {
         self.listener = try LoopbackListener.open(.{});
@@ -113,6 +117,11 @@ const Peer = struct {
             defer testing.allocator.free(payload);
             try in.readSliceAll(payload);
             for (payload, 0..) |*byte, i| byte.* ^= mask[i % 4];
+            if (first & 0xF == 1 and length <= self.last_text.len) {
+                @memcpy(self.last_text[0..length], payload);
+                self.last_text_len = length;
+            }
+            if (first & 0xF == 8 and length >= 2) self.last_code = std.mem.readInt(u16, payload[0..2], .big);
             try writeHead(out, @intCast(first & 0xF), length);
             try out.writeAll(payload);
             try out.flush();
@@ -273,6 +282,76 @@ test "a page that lets its socket go, and a page's process that goes, end the se
     // What still runs in the page's process, if it did, sees the connection lost.
     try until("the loss", second, isClosed);
     try testing.expect(!second.close_was_clean);
+}
+
+/// Holds the browser's network thread in its turn until the test lets it go on: what a page's process says meanwhile it finds together.
+const Hold = struct {
+    stands: std.atomic.Value(bool) = .init(false),
+    goes_on: std.atomic.Value(bool) = .init(false),
+
+    fn begin(self: *Hold, thread: *network.scheduler.NetworkThread) !void {
+        try thread.attendTo(.{ .context = self, .turn = turn, .gone = gone });
+        try until("the network thread to stand", self, isThere);
+    }
+
+    fn isThere(self: *Hold) !bool {
+        return self.stands.load(.acquire);
+    }
+
+    fn turn(context: *anyopaque, _: u64, _: *network.scheduler.NetworkThread.Waits) ?u64 {
+        const self: *Hold = @ptrCast(@alignCast(context));
+        self.stands.store(true, .release);
+        const deadline: give_up.Deadline = .default();
+        while (!self.goes_on.load(.acquire) and deadline.on("the test to let the network go on")) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+        return null;
+    }
+
+    fn gone(_: *anyopaque) void {}
+};
+
+test "what a page says last over its socket is sent, though it lets the socket go before the network has come to it, and so does a page's process that goes" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var peer: Peer = .{ .listener = undefined };
+    try peer.start();
+    defer peer.stop();
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const network_thread = rig.browser.networkThread().?;
+    const Ended = struct {
+        peer: *Peer,
+        wanted: u32,
+
+        fn reached(self: @This()) !bool {
+            return self.peer.ended.load(.acquire) >= self.wanted;
+        }
+    };
+    {
+        const connection = try opened(&rig, &peer);
+        var hold: Hold = .{};
+        try hold.begin(network_thread);
+        {
+            // As the end of its document does ("make disappear"): the Close frame says that it goes.
+            defer connection.deinit();
+            try connection.sendText("the last word");
+            try connection.close(1001, null);
+        }
+        try until("the relay to forget it", rig.relay, noneOpen);
+        hold.goes_on.store(true, .release);
+        try until("the first connection's end", Ended{ .peer = &peer, .wanted = 1 }, Ended.reached);
+        try testing.expectEqualStrings("the last word", peer.last_text[0..peer.last_text_len]);
+        try testing.expectEqual(1001, peer.last_code);
+    }
+    const connection = try opened(&rig, &peer);
+    defer connection.deinit();
+    var hold: Hold = .{};
+    try hold.begin(network_thread);
+    try connection.sendText("before it went");
+    // (Whatever has been said is read before the end is.)
+    rig.endPage();
+    hold.goes_on.store(true, .release);
+    try until("the second connection's end", Ended{ .peer = &peer, .wanted = 2 }, Ended.reached);
+    try testing.expectEqualStrings("before it went", peer.last_text[0..peer.last_text_len]);
 }
 
 test "a refused handshake says why, and its text is the one that was on the wire" {
