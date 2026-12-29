@@ -1646,7 +1646,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     if (out.emphasis != .none) if (resolved.nodeBase()) |node| {
         if (emphasisIsUnder(held.style, node)) out.emphasis = .under;
     };
-    if (resolved.pseudo == .none and isFileControl(resolved)) fileButton(source, resolved, zoom_of_it, out) catch {
+    const own: OwnBox = if (resolved.pseudo == .none) .of(resolved.node) else .its_styles;
+    if (own == .input and isFileControl(resolved)) fileButton(source, resolved, zoom_of_it, out) catch {
         noteOutOfMemory(source);
         return false;
     };
@@ -1766,15 +1767,18 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         if (!(if (resolved.pseudo == .none) content_visibility.applies(resolved.node, display) else display.canSizeContain(false))) skipsNothing(out);
     }
     if (resolved.pseudo != .none) return true;
-    switch (ownDisplay(resolved.node)) {
-        .its_styles => {},
+    switch (own) {
+        .its_styles, .img => {},
         .foreign => asForeign(out),
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
+        .button, .input => if (isPartOfTable(out.display)) asButton(out),
+        .embed => if (representsNothing(resolved.node)) {
+            out.display.box = .none;
+        },
     }
-    if (isPartOfTable(out.display) and isButton(resolved.node)) asButton(out);
-    if (out.display.box == .contents and hasNoContents(resolved.node) or representsNothing(resolved.node)) out.display.box = .none;
-    if (showsItsText(resolved.node)) asItsText(resolved.node, out);
+    if (out.display.box == .contents and hasNoContents(resolved.node)) out.display.box = .none;
+    if ((own == .img or own == .input) and showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
     if (source.isAskedForSize(id, held.style)) rememberedSize(id, resolved, held.style, out) catch {
         noteOutOfMemory(source);
@@ -1798,7 +1802,9 @@ pub fn skipsAnything(document: *Instance) bool {
 }
 
 fn isEmphasizedByLanguage(computed: *const ComputedStyle) bool {
-    const place = (Read{ .style = computed }).get(.text_emphasis_position);
+    const read: Read = .{ .style = computed };
+    if (!read.hasOwn(.text_emphasis_position)) return false;
+    const place = read.get(.text_emphasis_position);
     return place == .keyword and place.keyword == .auto;
 }
 
@@ -2139,7 +2145,7 @@ pub fn foreignObjectsBegin(document: *NodeBase) void {
 
 /// Whether `element` is a foreignObject, whose box is as the drawing has it, and not as its style says.
 fn isForeignObject(element: *Instance) bool {
-    return ownDisplay(element) == .foreign;
+    return OwnBox.of(element) == .foreign;
 }
 
 /// Whether `element` is a `<br>` or a `<wbr>`.
@@ -2176,13 +2182,45 @@ fn isTicked(element: *Instance) bool {
     return std.ascii.eqlIgnoreCase(its, "checkbox") or std.ascii.eqlIgnoreCase(its, "radio");
 }
 
-/// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
-fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset, list_box } {
-    const data = element_data.of(element) orelse return .its_styles;
-    if (data.name.is(.svg, "foreignObject")) return .foreign;
-    if (data.name.is(.html, "select")) return if (selector_matching.selectKindOf(data) == .list_box) .list_box else .its_styles;
-    return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
-}
+/// The elements whose box is another one than their style says, or may be (`style`): asked for by the name once, how long that is first.
+const OwnBox = enum {
+    its_styles,
+    foreign,
+    fieldset,
+    list_box,
+    button,
+    input,
+    img,
+    embed,
+
+    fn of(element: *Instance) OwnBox {
+        const data = element_data.of(element) orelse return .its_styles;
+        const name_of_it = data.name;
+        return switch (name_of_it.namespace) {
+            .html => switch (name_of_it.local_name.len) {
+                3 => if (name_of_it.is(.html, "img")) .img else .its_styles,
+                5 => if (name_of_it.is(.html, "input")) .input else if (name_of_it.is(.html, "embed")) .embed else .its_styles,
+                6 => if (name_of_it.is(.html, "button")) .button else if (name_of_it.is(.html, "select") and selector_matching.selectKindOf(data) == .list_box) .list_box else .its_styles,
+                8 => if (name_of_it.is(.html, "fieldset")) .fieldset else .its_styles,
+                else => .its_styles,
+            },
+            .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else .its_styles,
+            else => .its_styles,
+        };
+    }
+
+    /// Whether the box of `element`, whose is this, is another one than `computed` says.
+    fn isAnother(self: OwnBox, element: *Instance, computed: *const ComputedStyle) bool {
+        return switch (self) {
+            .its_styles => false,
+            .foreign, .fieldset, .list_box => true,
+            .button => isPartOfTable(displayOf(computed.display())),
+            .input => isPartOfTable(displayOf(computed.display())) or showsItsText(element),
+            .img => showsItsText(element),
+            .embed => representsNothing(element),
+        };
+    }
+};
 
 /// `out`, the style of a select that shows its options in rows, as its box has it (HTML 15.5.16: "expected to render as an 'inline-block' box"): a block
 /// container, whatever the inner display type is that the page says, and one that scrolls, also where the page says `overflow: visible`. The options that
@@ -2218,7 +2256,7 @@ fn asFieldset(out: *LayoutStyle) void {
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }
 
-/// HTML 15.5.3, button layout: a button whose `display` is none of a grid's, a flex container's, `none` and `contents` acts as an `inline-block` where it is an inline one, and as `flow-root` else. As a
+/// HTML 15.5.3, button layout: a button, or an input that is one (one of another kind draws itself, whatever its `display` has in it), whose `display` is none of a grid's, a flex container's, `none` and `contents` acts as an `inline-block` where it is an inline one, and as `flow-root` else. As a
 /// table, a part of one or a ruby it would have none of that: any other display comes to the same without this.
 fn asButton(out: *LayoutStyle) void {
     const display = &out.display;
@@ -2228,12 +2266,6 @@ fn asButton(out: *LayoutStyle) void {
 
 fn isPartOfTable(display: platform.LayoutDisplay) bool {
     return display.box == .internal or display.box == .normal and (display.inner == .table or display.inner == .ruby);
-}
-
-/// Whether `element` has button layout (HTML 15.5.3): a button, or an input that is one. (An input of another kind draws itself, whatever its `display` has in it.)
-fn isButton(element: *Instance) bool {
-    const data = element_data.of(element) orelse return false;
-    return data.name.is(.html, "button") or data.name.is(.html, "input");
 }
 
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
@@ -2370,9 +2402,9 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
-    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
+    // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
-    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or representsNothing(element) or held.style.display().box == .contents or isPartOfTable(displayOf(held.style.display())) and isButton(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
@@ -3177,12 +3209,13 @@ pub const Effects = packed struct(u15) {
     /// `is_root`: a filter of the document element holds nothing ("except if the element it applies to is a document root element", Filter
     /// Effects 1 5).
     pub fn of(style_values: *const ComputedStyle, is_root: bool) Effects {
+        const opacity = style_values.get(.opacity);
+        const is_seen_through = opacity == .number and opacity.number < 1;
+        if (style_values.held.mask & rare_effects.mask == 0 and style_values.about.animated == css.computed_style.Animated{}) return .{ .stacks = is_seen_through };
         const moves = css.used_transform.transforms(style_values);
         const seen_through = !isKeyword(style_values, .perspective, .none);
         const filtered = isFiltered(style_values);
         const in_space = isKeyword(style_values, .transform_style, .preserve_3d);
-        const opacity = style_values.get(.opacity);
-        const is_seen_through = opacity == .number and opacity.number < 1;
         // (`overflow` and paint containment are in this too, and a layout reads those: `style`.)
         const clips = !isKeyword(style_values, .clip_path, .none);
         const is_one_picture = filtered or is_seen_through or !isKeyword(style_values, .mix_blend_mode, .normal) or isKeyword(style_values, .isolation, .isolate) or
@@ -3302,6 +3335,11 @@ const Read = struct {
         return self.style.held.isSet(css.computed_style.groups.location[@backingInt(l)].group);
     }
 
+    /// The same of any of `groups`.
+    fn hasOwnIn(self: Read, comptime groups: css.computed_style.Held) bool {
+        return self.style.held.mask & groups.mask != 0;
+    }
+
     /// Backgrounds 3 3.3: a none or hidden side has a used width of 0 - its
     /// style read too.
     fn undrawnBorderWidth(self: Read, comptime l: Longhand) bool {
@@ -3317,6 +3355,37 @@ const Read = struct {
     }
 };
 
+/// What `fillRareInherited`, or `fillRareOwn`, reads: of the longhands that few styles say anything of (`rare_groups`) those that are inherited, or those that are not. One of the others does not
+/// compile there: a style may say something of it and of nothing else that is read there, and that function would not be called for it.
+fn RareRead(comptime inherits: bool) type {
+    return struct {
+        const Self = @This();
+
+        read: Read,
+
+        fn check(comptime l: Longhand) void {
+            const groups = css.computed_style.groups;
+            const is_rare = std.mem.startsWith(u8, groups.names[groups.location[@backingInt(l)].group], "rare");
+            if (is_rare and l.inherited() != inherits) @compileError(@tagName(l) ++ " is read with the longhands of the other inheritance");
+        }
+
+        fn get(self: Self, comptime l: Longhand) Value {
+            comptime check(l);
+            return self.read.get(l);
+        }
+
+        fn keyword(self: Self, comptime l: Longhand) css.style_values.Keyword {
+            comptime check(l);
+            return self.read.keyword(l);
+        }
+
+        fn hasOwn(self: Self, comptime l: Longhand) bool {
+            comptime check(l);
+            return self.read.hasOwn(l);
+        }
+    };
+}
+
 /// `layout_longhands`' places in a computed style's value groups
 /// (css.computed_style.groups): for each group, the indexes the layout
 /// reads.
@@ -3324,7 +3393,23 @@ const LayoutGroup = struct { group: u8, indexes: []const u8 };
 
 const layout_groups = groupsOf(&layout_longhands);
 const effect_groups = groupsOf(&effect_longhands);
+/// Those of them that most styles have none of their own of: all but the one with `opacity`.
+const rare_effects = blk: {
+    var out: css.computed_style.Held = .empty;
+    for (effect_groups) |g| if (g.group != css.computed_style.groups.location[@backingInt(Longhand.opacity)].group) out.set(g.group);
+    break :blk out;
+};
 const transform_groups = groupsOf(&transform_longhands);
+
+/// Those of `layout_groups` that hold what few styles say anything of (css.computed_style.groups), the inherited ones and the others.
+const rare_groups = blk: {
+    const groups = css.computed_style.groups;
+    var out: struct { inherited: css.computed_style.Held = .empty, own: css.computed_style.Held = .empty } = .{};
+    for (layout_groups) |g| if (std.mem.startsWith(u8, groups.names[g.group], "rare")) {
+        if (groups.inherited[g.group]) out.inherited.set(g.group) else out.own.set(g.group);
+    };
+    break :blk out;
+};
 
 fn groupsOf(comptime longhands: []const Longhand) []const LayoutGroup {
     comptime {
@@ -3364,6 +3449,8 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
 }
 
 fn effectsMayDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    if ((old.held.mask | new.held.mask) & rare_effects.mask == 0 and old.about.animated == new.about.animated)
+        return !css.computed_style.identical(old.get(.opacity), new.get(.opacity)) and !old.get(.opacity).eql(new.get(.opacity));
     return old.about.animated != new.about.animated or anyDiffers(effect_groups, old, new);
 }
 
@@ -3531,41 +3618,28 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .right, .inline_end => .right,
         else => .none,
     };
-    out.clear = switch (computed.keyword(.clear)) {
-        .left, .inline_start => .left,
-        .right, .inline_end => .right,
-        .both => .both,
-        else => .none,
-    };
-    if (out.float != .none and computed.get(.shape_outside) != .keyword) {
-        out.float_shape = try float_shapes.numberOf(calculations.allocator, style_values);
-        if (calculations.zoom != 1) out.float_shape = @max(1, out.float_shape *% 0x9E3779B1 +% @as(u32, @truncate(@as(u64, @bitCast(calculations.zoom)) >> 20)));
-    }
-    if (computed.get(.object_view_box) != .keyword) out.object_view = try numberOf(calculations.allocator, .object_view_box, computed.get(.object_view_box));
     if (computed.display().clamps_lines) out.line_clamp = mostLines(computed.get(.max_lines));
     out.box_sizing = if (computed.keyword(.box_sizing) == .border_box) .border_box else .content_box;
-    out.width = try calculations.size(computed.get(.width));
-    out.height = try calculations.size(computed.get(.height));
-    out.min_width = try calculations.size(computed.get(.min_width));
-    out.min_height = try calculations.size(computed.get(.min_height));
-    out.max_width = try calculations.size(computed.get(.max_width));
-    out.max_height = try calculations.size(computed.get(.max_height));
-    const sides = [4]struct { Longhand, Longhand, Longhand, Longhand }{
-        .{ .margin_top, .padding_top, .top, .border_top_width },
-        .{ .margin_right, .padding_right, .right, .border_right_width },
-        .{ .margin_bottom, .padding_bottom, .bottom, .border_bottom_width },
-        .{ .margin_left, .padding_left, .left, .border_left_width },
-    };
-    inline for (sides, 0..) |side, i| {
+    if (computed.hasOwn(.width)) {
+        out.width = try calculations.size(computed.get(.width));
+        out.height = try calculations.size(computed.get(.height));
+        out.min_width = try calculations.size(computed.get(.min_width));
+        out.min_height = try calculations.size(computed.get(.min_height));
+        out.max_width = try calculations.size(computed.get(.max_width));
+        out.max_height = try calculations.size(computed.get(.max_height));
+    }
+    const sides = [4][3]Longhand{ .{ .margin_top, .padding_top, .top }, .{ .margin_right, .padding_right, .right }, .{ .margin_bottom, .padding_bottom, .bottom }, .{ .margin_left, .padding_left, .left } };
+    if (computed.hasOwn(.margin_top)) inline for (sides, 0..) |side, i| {
         out.margin[i] = try calculations.size(computed.get(side[0]));
         out.padding[i] = try calculations.size(computed.get(side[1]));
         out.inset[i] = try calculations.size(computed.get(side[2]));
+    };
+    const edges = [4][2]Longhand{ .{ .border_top_width, .border_top_style }, .{ .border_right_width, .border_right_style }, .{ .border_bottom_width, .border_bottom_style }, .{ .border_left_width, .border_left_style } };
+    if (computed.hasOwn(.border_top_width)) inline for (edges, 0..) |edge, i| {
         // Backgrounds 3 3.3: a none or hidden side has a used width of 0.
-        out.border[i] = if (computed.undrawnBorderWidth(side[3])) 0 else px(computed.get(side[3])) * calculations.zoom;
-    }
-    inline for ([_]Longhand{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }, 0..) |side, i| {
-        if (computed.keyword(side) == .hidden) out.border_hidden |= @as(u8, 1) << i;
-    }
+        out.border[i] = if (computed.undrawnBorderWidth(edge[0])) 0 else px(computed.get(edge[0])) * calculations.zoom;
+        if (computed.keyword(edge[1]) == .hidden) out.border_hidden |= @as(u8, 1) << i;
+    };
     out.overflow_x = overflow(computed.keyword(.overflow_x));
     out.overflow_y = overflow(computed.keyword(.overflow_y));
     if (!takesOverflow(out.display, .{ out.overflow_x, out.overflow_y })) {
@@ -3577,10 +3651,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .collapse => .collapse,
         else => .visible,
     };
-    out.pointer_events_none = computed.keyword(.pointer_events) == .none;
-    // CSS Position 4 3.4: `overlay: auto` is what an element in the top layer has,
-    // the user agent's to set alone.
-    out.top_layer = computed.keyword(.overlay) == .auto and (out.position == .absolute or out.position == .fixed);
     const z = computed.get(.z_index);
     out.z_index_auto = z != .integer;
     out.z_index = if (z == .integer) z.integer else 0;
@@ -3607,17 +3677,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .match_parent => .match_parent,
         else => .start,
     };
-    out.pictures_as_stored = computed.keyword(.image_orientation) == .none;
-    out.text_align_last = switch (computed.keyword(.text_align_last)) {
-        .start => .start,
-        .end => .end,
-        .left => .left,
-        .right => .right,
-        .center => .center,
-        .justify => .justify,
-        .match_parent => .match_parent,
-        else => .auto,
-    };
     out.aligns_blocks = switch (computed.keyword(.text_align)) {
         ._webkit_left, ._webkit_right, ._webkit_center => true,
         else => false,
@@ -3631,7 +3690,74 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         else => .collapse,
     };
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
-    out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
+    out.direction = if (computed.keyword(.direction) == .rtl) .rtl else .ltr;
+    out.unicode_bidi = switch (computed.keyword(.unicode_bidi)) {
+        .embed => .embed,
+        .isolate => .isolate,
+        .bidi_override => .bidi_override,
+        .isolate_override => .isolate_override,
+        .plaintext => .plaintext,
+        else => .normal,
+    };
+    out.writing_mode = switch (computed.keyword(.writing_mode)) {
+        .vertical_rl => .vertical_rl,
+        .vertical_lr => .vertical_lr,
+        .sideways_rl => .sideways_rl,
+        .sideways_lr => .sideways_lr,
+        else => .horizontal_tb,
+    };
+    // (Of the other modes `text-orientation` says nothing: CSS Writing Modes 4 5.1.)
+    out.letters = if (out.writing_mode != .vertical_rl and out.writing_mode != .vertical_lr) .along_lines else switch (computed.keyword(.text_orientation)) {
+        .sideways => .along_lines,
+        .upright => .upright,
+        else => .mixed,
+    };
+    out.appearance_none = computed.keyword(.appearance) == .none;
+    out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;
+    const containment: Containment = .of(computed, out.display);
+    out.size_containment = containment.size;
+    out.contained = containment.any;
+    // CSS Conditional 5 5.1: a size query container is an independent formatting
+    // context.
+    if (containment.size != .none and out.display.inner == .flow and css.container_values.sizeType(computed.get(.container_type)) != null) out.display.inner = .flow_root;
+    // A box that skips its contents holds what it would have (the layout asks
+    // these two alone), whether the containments have an effect on it or not.
+    out.paint_containment = containment.paint or out.content_visibility_hidden;
+    out.layout_containment = containment.layout or out.content_visibility_hidden;
+    if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) {
+        clipEdge(computed.get(.overflow_clip_margin), out);
+        if (calculations.zoom != 1) out.overflow_clip_margin *= @floatCast(calculations.zoom);
+    }
+    inline for (.{ "letter_spacing", "word_spacing" }) |between| {
+        const value = computed.get(@field(Longhand, between));
+        if (value != .length and value != .keyword) {
+            const sum = try calculations.size(value);
+            @field(out, between) = bounded(sum.px + sum.percent / 100 * out.font_size);
+        }
+    }
+    if (computed.hasOwnIn(rare_groups.inherited)) try fillRareInherited(.{ .read = computed }, calculations, out);
+    if (computed.hasOwnIn(rare_groups.own)) try fillRareOwn(.{ .read = computed }, calculations, out);
+    if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
+    if (calculations.steps.items.len != 0) {
+        out.steps = calculations.steps.items.ptr;
+        out.step_count = @intCast(calculations.steps.items.len);
+    }
+}
+
+/// `fill` of the inherited longhands that few styles say anything of: a style without a group of its own of them has the initial values of all, which are `LayoutStyle`'s.
+noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    out.pointer_events_none = computed.keyword(.pointer_events) == .none;
+    out.pictures_as_stored = computed.keyword(.image_orientation) == .none;
+    out.text_align_last = switch (computed.keyword(.text_align_last)) {
+        .start => .start,
+        .end => .end,
+        .left => .left,
+        .right => .right,
+        .center => .center,
+        .justify => .justify,
+        .match_parent => .match_parent,
+        else => .auto,
+    };
     out.ruby_under = computed.keyword(.ruby_position) == .under;
     out.ruby_over_spaces = computed.keyword(.ruby_overhang) == .spaces;
     out.text_justify = switch (computed.keyword(.text_justify)) {
@@ -3648,16 +3774,9 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     const emphasis = computed.get(.text_emphasis_style);
     if (emphasis != .keyword or emphasis.keyword != .none) {
-        out.emphasis = if (emphasisIsUnder(computed.style, null)) .under else .over;
+        out.emphasis = if (emphasisIsUnder(computed.read.style, null)) .under else .over;
         out.emphasis_mark = emphasisMark(emphasis);
     }
-    const trim = computed.get(.white_space_trim);
-    for (if (trim == .text_values) trim.text_values.items else &[_]Value{trim}) |item| if (item == .keyword) switch (item.keyword) {
-        .discard_before => out.trims_before = true,
-        .discard_after => out.trims_behind = true,
-        .discard_inner => out.trims_inside = true,
-        else => {},
-    };
     out.text_wrap_style = switch (computed.keyword(.text_wrap_style)) {
         .balance => .balance,
         .pretty => .pretty,
@@ -3692,31 +3811,56 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.word_break = .normal;
         out.overflow_wrap = .anywhere;
     }
-    out.direction = if (computed.keyword(.direction) == .rtl) .rtl else .ltr;
-    out.unicode_bidi = switch (computed.keyword(.unicode_bidi)) {
-        .embed => .embed,
-        .isolate => .isolate,
-        .bidi_override => .bidi_override,
-        .isolate_override => .isolate_override,
-        .plaintext => .plaintext,
-        else => .normal,
-    };
-    out.writing_mode = switch (computed.keyword(.writing_mode)) {
-        .vertical_rl => .vertical_rl,
-        .vertical_lr => .vertical_lr,
-        .sideways_rl => .sideways_rl,
-        .sideways_lr => .sideways_lr,
-        else => .horizontal_tb,
-    };
-    // (Of the other modes `text-orientation` says nothing: CSS Writing Modes 4 5.1.)
-    out.letters = if (out.writing_mode != .vertical_rl and out.writing_mode != .vertical_lr) .along_lines else switch (computed.keyword(.text_orientation)) {
-        .sideways => .along_lines,
-        .upright => .upright,
-        else => .mixed,
-    };
-    out.combines = combinesText(computed);
+    out.combines = combinesText(computed.read);
     // (What is wide in it may be shown as it is without that: `shownText`.)
     if (out.combines and out.text_transform == .none) out.text_transform = .other;
+    out.dominant_baseline = baselineOf(computed.keyword(.dominant_baseline));
+    out.border_collapse = computed.keyword(.border_collapse) == .collapse;
+    out.caption_bottom = computed.keyword(.caption_side) == .bottom;
+    const spacing = computed.get(.border_spacing);
+    if (spacing == .corner_radius) for (&out.border_spacing, spacing.corner_radius.axes()) |*side, length| {
+        side.* = px(length) * calculations.zoom;
+    };
+    out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
+    out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
+    out.autospace = autospaceOf(computed.get(.text_autospace));
+    switch (computed.get(.tab_size)) {
+        .number => |spaces| out.tab_size = @floatCast(spaces),
+        else => |length| {
+            out.tab_size = @floatCast(px(length) * calculations.zoom);
+            out.tab_in_px = true;
+        },
+    }
+    const hyphen = computed.get(.hyphenate_character);
+    if (hyphen == .text) out.hyphen_len = try hyphenText(calculations.allocator, hyphen.text.bytes, &out.hyphen_text);
+    if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
+    if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
+}
+
+/// `fill` of the longhands that no style inherits and few say anything of.
+noinline fn fillRareOwn(computed: RareRead(false), calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    out.clear = switch (computed.keyword(.clear)) {
+        .left, .inline_start => .left,
+        .right, .inline_end => .right,
+        .both => .both,
+        else => .none,
+    };
+    if (out.float != .none and computed.get(.shape_outside) != .keyword) {
+        out.float_shape = try float_shapes.numberOf(calculations.allocator, computed.read.style);
+        if (calculations.zoom != 1) out.float_shape = @max(1, out.float_shape *% 0x9E3779B1 +% @as(u32, @truncate(@as(u64, @bitCast(calculations.zoom)) >> 20)));
+    }
+    if (computed.get(.object_view_box) != .keyword) out.object_view = try numberOf(calculations.allocator, .object_view_box, computed.get(.object_view_box));
+    // CSS Position 4 3.4: `overlay: auto` is what an element in the top layer has,
+    // the user agent's to set alone.
+    out.top_layer = computed.keyword(.overlay) == .auto and (out.position == .absolute or out.position == .fixed);
+    out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
+    const trim = computed.get(.white_space_trim);
+    for (if (trim == .text_values) trim.text_values.items else &[_]Value{trim}) |item| if (item == .keyword) switch (item.keyword) {
+        .discard_before => out.trims_before = true,
+        .discard_after => out.trims_behind = true,
+        .discard_inner => out.trims_inside = true,
+        else => {},
+    };
     // vertical-align is a shorthand (CSS Inline 3 4.2): alignment-baseline
     // names the baseline, baseline-shift raises or lowers it (sub, super,
     // top, center, bottom, or a length).
@@ -3742,45 +3886,19 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         },
     };
     if (out.vertical_align.kind == .baseline or out.vertical_align.kind == .length) out.vertical_align.baseline = baselineOf(computed.keyword(.alignment_baseline));
-    out.dominant_baseline = baselineOf(computed.keyword(.dominant_baseline));
     out.baseline_source = switch (computed.keyword(.baseline_source)) {
         .first => .first,
         .last => .last,
         else => .auto,
     };
-    if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
-    out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     try inColumns(computed, calculations, out);
-    out.border_collapse = computed.keyword(.border_collapse) == .collapse;
-    out.caption_bottom = computed.keyword(.caption_side) == .bottom;
-    const spacing = computed.get(.border_spacing);
-    if (spacing == .corner_radius) for (&out.border_spacing, spacing.corner_radius.axes()) |*side, length| {
-        side.* = px(length) * calculations.zoom;
-    };
-    out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
-    out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     aspectRatio(computed.get(.aspect_ratio), out);
-    out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;
-    const containment: Containment = .of(computed, out.display);
-    out.size_containment = containment.size;
-    out.contained = containment.any;
-    // CSS Conditional 5 5.1: a size query container is an independent formatting
-    // context.
-    if (containment.size != .none and out.display.inner == .flow and css.container_values.sizeType(computed.get(.container_type)) != null) out.display.inner = .flow_root;
-    // A box that skips its contents holds what it would have (the layout asks
-    // these two alone), whether the containments have an effect on it or not.
-    out.paint_containment = containment.paint or out.content_visibility_hidden;
-    out.layout_containment = containment.layout or out.content_visibility_hidden;
-    if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) clipEdge(computed.get(.overflow_clip_margin), out);
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
-    if (calculations.zoom != 1) {
-        out.overflow_clip_margin *= @floatCast(calculations.zoom);
-        for ([_]*f64{ &out.contain_intrinsic_width, &out.contain_intrinsic_height }) |size| if (size.* > 0) {
-            size.* *= calculations.zoom;
-        };
-    }
+    if (calculations.zoom != 1) for ([_]*f64{ &out.contain_intrinsic_width, &out.contain_intrinsic_height }) |size| if (size.* > 0) {
+        size.* *= calculations.zoom;
+    };
     // margin-trim computes to none, block (both sides), block-start or
     // block-end (CSS Box 4 3.3).
     switch (computed.keyword(.margin_trim)) {
@@ -3791,27 +3909,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .block_start => out.margin_trim_block_start = true,
         .block_end => out.margin_trim_block_end = true,
         else => {},
-    }
-    inline for (.{ "letter_spacing", "word_spacing" }) |between| {
-        const value = computed.get(@field(Longhand, between));
-        if (value != .length and value != .keyword) {
-            const sum = try calculations.size(value);
-            @field(out, between) = bounded(sum.px + sum.percent / 100 * out.font_size);
-        }
-    }
-    out.autospace = autospaceOf(computed.get(.text_autospace));
-    switch (computed.get(.tab_size)) {
-        .number => |spaces| out.tab_size = @floatCast(spaces),
-        else => |length| {
-            out.tab_size = @floatCast(px(length) * calculations.zoom);
-            out.tab_in_px = true;
-        },
-    }
-    const hyphen = computed.get(.hyphenate_character);
-    if (hyphen == .text) out.hyphen_len = try hyphenText(calculations.allocator, hyphen.text.bytes, &out.hyphen_text);
-    if (calculations.steps.items.len != 0) {
-        out.steps = calculations.steps.items.ptr;
-        out.step_count = @intCast(calculations.steps.items.len);
     }
 }
 
@@ -3886,7 +3983,7 @@ fn alignsContents(computed: Read, calculations: Calculations, out: *LayoutStyle)
 /// What a multi-column container says of its columns, and a box in one of the breaks between them (CSS Multi-column Layout 1 3 and 7, CSS Fragmentation 3 3).
 /// `always` and `all` ask for a break of the columns too: they are "of all types" (CSS Fragmentation 4 3.1). Chrome 160 and Safari 27.3 know neither, and
 /// Firefox 162 has `always` for pages alone.
-fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+fn inColumns(computed: RareRead(false), calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     if (computed.hasOwn(.column_count) or computed.hasOwn(.column_width) or computed.hasOwn(.column_height)) {
         const count = computed.get(.column_count);
         if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
@@ -3917,8 +4014,6 @@ fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.
         out.avoids_page_break = own == .avoid or own == .avoid_page;
     }
     if (computed.hasOwn(.box_decoration_break)) out.frames_each_piece = computed.keyword(.box_decoration_break) == .clone;
-    if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
-    if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
 }
 
 fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {
@@ -4078,7 +4173,7 @@ const Containment = struct {
         // No principal box: no containment.
         if (display.box == .none or display.box == .contents) return .{};
         const contain = computed.get(.contain).containment;
-        const container = css.container_values.sizeType(computed.get(.container_type));
+        const container = if (computed.hasOwn(.container_type)) css.container_values.sizeType(computed.get(.container_type)) else null;
         const visibility = computed.keyword(.content_visibility);
         const is_inline = display.box == .normal and display.outer == .inline_ and display.inner == .flow;
         // An internal table box (a caption is none) or an internal ruby box.
@@ -4628,4 +4723,34 @@ test "every longhand the layout reads is compared at a resolution: a change of a
         try other.set(l, otherValue(base.get(l)));
         try std.testing.expect(!layoutValuesDiffer(base, other));
     }
+}
+
+test "a style that has groups of values of its own, and in them nothing but the initial ones, is laid out as one that has none" {
+    const base = try ComputedStyle.initial(std.testing.allocator);
+    defer base.release();
+    const own = try base.clone(std.testing.allocator);
+    defer own.release();
+    inline for (layout_longhands) |l| {
+        try own.set(l, otherValue(base.get(l)));
+        try own.set(l, base.get(l));
+        try std.testing.expect(own.held.isSet(css.computed_style.groups.location[@backingInt(l)].group));
+    }
+    var steps: std.ArrayList(platform.LayoutStep) = .empty;
+    defer steps.deinit(std.testing.allocator);
+    const calculations: Calculations = .{ .steps = &steps, .allocator = std.testing.allocator, .grids = std.testing.allocator };
+    var plain: LayoutStyle = .{};
+    try fill(base, calculations, &plain);
+    var asked: LayoutStyle = .{};
+    try fill(own, calculations, &asked);
+    inline for (@typeInfo(LayoutStyle).@"struct".field_names) |field| {
+        const a = @field(plain, field);
+        const b = @field(asked, field);
+        // (A width of columns that nobody gave is no number.)
+        if (@TypeOf(a) == f64 and std.math.isNan(a)) try std.testing.expect(std.math.isNan(b)) else std.testing.expectEqual(a, b) catch |err| {
+            std.debug.print("LayoutStyle.{s}\n", .{field});
+            return err;
+        };
+    }
+    try std.testing.expectEqual(Effects.of(base, false), Effects.of(own, false));
+    try std.testing.expect(!layoutValuesDiffer(base, own));
 }
