@@ -152,12 +152,10 @@ pub const Lander = struct {
                     try self.sendBack(arena, state.number, c.change, c.commit, text.written());
                 }
                 try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
-                try round_.clean(&d);
-                if (left.items.len == 0) {
-                    try self.remove(arena, "round.json");
-                    return .again;
-                }
-                return self.joinAgain(arena, state, left.items, base);
+                if (left.items.len > 0) return self.joinAgain(arena, state, left.items, base);
+                try self.endTrees(arena, &state);
+                try self.remove(arena, "round.json");
+                return .again;
             },
         }
     }
@@ -252,9 +250,15 @@ pub const Lander = struct {
         return self.joinOn(arena, state, candidates, try self.standsOn(arena), most);
     }
 
-    fn joinAgain(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8) !Step {
-        // These trees will never be main, and what is asked about them has the machines.
+    /// The trees of a round will never be main, and what is asked about them has the machines.
+    fn endTrees(self: *Lander, arena: Allocator, state: *const State) !void {
         for (state.round.members) |m| try self.jobs.end(arena, m.merge);
+        const d = try self.desk(arena);
+        try round_.clean(&d);
+    }
+
+    fn joinAgain(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8) !Step {
+        try self.endTrees(arena, &state);
         var s = state;
         s.again += 1;
         s.stuck = null;

@@ -368,8 +368,17 @@ pub fn judgeBy(d: *const Desk, round: *const Round, checks: []const *const Check
         try ended.append(arena, .{ c, done });
     }
     if (j.stuck) |why| return .{ .stuck = why };
-    // Not before all of them have ended: each may name somebody, and none is asked twice for it.
-    if (j.running > 0) return .{ .wait = j.running };
+    // What does not compile, and is one member's own file, keeps every check of this tree from
+    // saying more. The others go on without it now, and not when the last check has ended.
+    if (j.running > 0) {
+        for (ended.items) |e| for (try results.failures(arena, e[1].log, e[1].exit)) |f| if (f.kind == .compile) {
+            const b = try blame_.blame(arena, members, f, j.maps);
+            if (b.by == .file and b.suspects.len == 1) try j.sendOut(b.suspects[0], .its_file, e[0], f, e[1].path);
+        };
+        if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = &.{} } };
+        // Else not before all of them have ended: each may name somebody, and none is asked twice for it.
+        return .{ .wait = j.running };
+    }
     var seen: std.array_hash_map.String(void) = .empty;
     for (ended.items) |e| {
         const c, const done = e;
