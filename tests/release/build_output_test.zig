@@ -56,6 +56,7 @@ const Waiting = struct {
             .path = w.d.path("build.log") catch return,
             .pid = &w.pid,
             .together_mb = &w.together_mb,
+            .look_again = .fromMilliseconds(5),
         }) catch null;
     }
 };
