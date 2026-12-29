@@ -504,14 +504,14 @@ test "a list, a name and a kept object are answered in an isolated world with wr
         \\}
     );
     inline for (world_objects) |body| {
-        const direct = if (counts) try fixture.counter("direct_member_calls") else 0;
+        const direct = if (counts) try fixture.answeredAtOnce() else 0;
         const missed = if (counts) try fixture.counter("direct_named_misses") else 0;
         const entries = try fixture.bindingEntries();
         errdefer std.debug.print("read: {s}\n", .{body});
         try Fixture.expectOkIn(world, comptime loopOf(body));
         if (!counts) continue;
         const reads: i64 = if (std.mem.indexOf(u8, body, "previousSibling.previousSibling") != null) 200 else if (std.mem.indexOf(u8, body, "kids[9]") != null) 0 else 100;
-        try testing.expectEqual(reads, try fixture.counter("direct_member_calls") - direct);
+        try testing.expectEqual(reads, try fixture.answeredAtOnce() - direct);
         try testing.expectEqual(missed, try fixture.counter("direct_named_misses"));
         try testing.expectEqual(entries, try fixture.bindingEntries());
     }
