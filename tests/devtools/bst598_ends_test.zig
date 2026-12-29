@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const all_ways = @import("page_ways.zig").ways;
@@ -129,6 +130,62 @@ test "a page whose question has taken its time has its end, and one that stays h
         _ = try hearsLog(page, from, "ends");
         _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
     }
+}
+
+/// The browser's word that the time of a page is over, as its server says it: of the devtools thread.
+const LateWord = struct {
+    target: []const u8,
+    was_said: *std.Io.Event,
+
+    pub fn run(self: *const LateWord, server: *devtools.Server) void {
+        for (server.target_list.items) |t| if (t.type == .page and t.id.eql(self.target)) {
+            if (t.context.side.remote) |remote| {
+                remote.tell(.{ .abort_end = .{ .tab = t.tab, .page_has_ms = 0 } }) catch {};
+            } else devtools.host_bridge.abortTabEnd(t.context.side.host, t.tab, 0);
+        };
+        self.was_said.set(testing.io);
+    }
+};
+
+test "the word that a page's time is over stops no script of it once its user has let it stay, and stops what keeps it from the next question" {
+    var wrong: usize = 0;
+    for (all_ways) |pages_in| hearsLate(pages_in) catch |err| {
+        std.debug.print("the pages have {t}: {t}\n", .{ pages_in, err });
+        wrong += 1;
+    };
+    try testing.expectEqual(0, wrong);
+}
+
+fn hearsLate(pages_in: @import("page_ways.zig").Way) !void {
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const browser: Tab = .browser(&fx);
+    _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
+    const page = try Tab.first(&fx).opened("/page", null);
+    _ = try page.ok("Runtime.evaluate", .{ .userGesture = true, .expression = "onbeforeunload = event => event.preventDefault()" });
+    var from = fx.rec.log.items.len;
+    _ = try page.ok("Page.close", .{});
+    _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
+    _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = false });
+    // The next script stands in a request, and has more to do behind it. The browser said the word before it heard that the page stays (GitHub #2240).
+    fx.site.hold("/page");
+    const script = try page.tell("Runtime.evaluate", .{ .returnByValue = true, .expression = "const x = new XMLHttpRequest(); x.open('GET', '/page', false); x.send(); let n = 0; for (let i = 0; i < 100000; i++) n += i; `${x.status} ${n}`" });
+    try testing.expect(fx.site.awaitHeld());
+    var was_said: std.Io.Event = .unset;
+    try testing.expect(fx.server.postTask(LateWord, .{ .target = page.target, .was_said = &was_said }));
+    was_said.waitUncancelable(testing.io);
+    fx.site.letGo();
+    const answer = fx.rec.at(try page.answerAt(script));
+    errdefer std.debug.print("{f}\n", .{std.json.fmt(answer, .{})});
+    try testing.expectEqualStrings("200 4999950000", cdp.stringAt(answer, "result.result.value") orelse "");
+    // A script without an end keeps it from being asked again.
+    from = fx.rec.log.items.len;
+    _ = try page.tell("Runtime.evaluate", .{ .expression = "for (;;);" });
+    _ = try page.ok("Page.close", .{});
+    _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
+    _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
+    _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
 }
 
 /// Where the client hears `words` on the page's console, at or after `from`.
