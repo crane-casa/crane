@@ -3843,6 +3843,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .sideways_lr => .sideways_lr,
         else => .horizontal_tb,
     };
+    out.is_sideways = out.writing_mode == .sideways_rl or out.writing_mode == .sideways_lr;
     // (Of the other modes `text-orientation` says nothing: CSS Writing Modes 4 5.1.)
     out.letters = if (out.writing_mode != .vertical_rl and out.writing_mode != .vertical_lr) .along_lines else switch (computed.keyword(.text_orientation)) {
         .sideways => .along_lines,
