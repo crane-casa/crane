@@ -566,6 +566,7 @@ const suite_configs = [_]struct { name: []const u8, config: SuiteConfig }{
 const devtools_heavy = [_]test_suites.DeclaredTest{
     .{ .name = "bst598_page_ends_test.test.a page whose heap is full before its script hears of it, ends alone", .reason = "4.5 GB: the script is never asked whether to go on, and fills all four rooms" },
     .{ .name = "bst598_page_ends_test.test.a page with an expression that * cannot compile, ends alone", .reason = "3.6 GB: the expression has 268 million characters, or the engine compiles it" },
+    .{ .name = "bst598_page_ends_test.test.a page whose worker does not hear that it is over, ends alone", .reason = "1.3 GB: a worker's heap has the first of the rooms" },
     .{ .name = "cmds1_metrics_test.test.a script's time is the page's from when the client measures it, and no longer", .reason = "1.5 GB: its page crashes at the limit of its heap, and has the first of the rooms" },
     .{ .name = "mcp_crashed_page_test.test.a call whose page runs out of memory ends with the crash, and so do the next ones, until the page is reloaded", .reason = "1.5 GB: the same" },
 };
@@ -669,11 +670,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
-    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
-    for (config.heavy) |heavy| {
-        run.addArg(b.fmt("--heavy={s}", .{heavy.name}));
-        run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
-    }
+    addDeclaredTests(b, run, "", config);
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
         addThreadSanitizerFiles(b, launch, run);
@@ -939,6 +936,16 @@ fn addHeldLoop(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunc
     return true;
 }
 
+/// The tests of a suite that are declared slow or heavy, for the launcher of each form that the suite
+/// runs in. `prefix`: of the suite's names in a one-binary executable.
+fn addDeclaredTests(b: *std.Build, run: *std.Build.Step.Run, prefix: []const u8, config: SuiteConfig) void {
+    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ prefix, slow }));
+    for (config.heavy) |heavy| {
+        run.addArg(b.fmt("--heavy={s}{s}", .{ prefix, heavy.name }));
+        run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
+    }
+}
+
 /// The launcher arguments of the member suites of a one-binary executable
 /// (`SuiteGroup`): each one's batch size (`--group`; -Dlaunch-batch
 /// overrides every one, so batch 0 is still each suite in one process), its
@@ -948,11 +955,7 @@ fn addHeldLoop(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunc
 fn addGroupArgs(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunch, groups: []const SuiteGroup, many_browsers: bool, batches: bool) void {
     for (groups) |g| {
         if (batches) run.addArg(b.fmt("--group={s}={d}", .{ g.prefix, launch.batch orelse g.config.batch }));
-        for (g.config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ g.prefix, slow }));
-        for (g.config.heavy) |heavy| {
-            run.addArg(b.fmt("--heavy={s}{s}", .{ g.prefix, heavy.name }));
-            run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
-        }
+        addDeclaredTests(b, run, g.prefix, g.config);
         if (launch.sanitize_thread) for (g.config.tsan_skip) |skip| {
             run.addArg(b.fmt("--tsan-skip={s}{s}", .{ g.prefix, skip.name }));
             run.addArg(b.fmt("--tsan-skip-reason={s}", .{skip.reason}));
@@ -3457,7 +3460,7 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
-    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    addDeclaredTests(b, run, "", config);
     run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
     run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
     run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
