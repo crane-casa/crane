@@ -320,15 +320,21 @@ inline fn releaseValue(v: Value) void {
 ///
 /// Most that are asked about are the same byte for byte: an element's style beside the one it had. (What pads a value may differ between two that are identical, and
 /// the values are compared then.)
-pub fn identical(a: Value, b: Value) bool {
-    if (@reduce(.And, bytesOf(&a) == bytesOf(&b))) return true;
+// inline: a restyle asks it of each value in a group that two styles do not share, and for nearly all of them it is one comparison: as a call it was three times as much.
+pub inline fn identical(a: Value, b: Value) bool {
+    return @reduce(.And, bytesOf(&a) == bytesOf(&b)) or isSaidAlike(a, b);
+}
+
+/// `identical` by what the two say.
+noinline fn isSaidAlike(a: Value, b: Value) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     return switch (a) {
         inline else => |payload, tag| same(@TypeOf(payload), payload, @field(b, @tagName(tag))),
     };
 }
 
-fn bytesOf(value: *const Value) @Vector(@sizeOf(Value), u8) {
+// inline: a load.
+inline fn bytesOf(value: *const Value) @Vector(@sizeOf(Value), u8) {
     return std.mem.asBytes(value).*;
 }
 
