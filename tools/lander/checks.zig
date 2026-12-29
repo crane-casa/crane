@@ -1,0 +1,120 @@
+//! The table of checks (checks.zon): what runs, where, and whether it stands in front of a landing or behind it.
+
+const std = @import("std");
+const cost_rows = @import("ab_dirs").cost_rows;
+const jobs = @import("jobs.zig");
+const settings = @import("settings.zig");
+const Allocator = std.mem.Allocator;
+
+pub const Check = struct {
+    name: []const u8,
+    command: []const u8 = "",
+    program: ?[]const u8 = null,
+    retry: ?[]const u8 = null,
+    retry_program: ?[]const u8 = null,
+    system: jobs.System = .linux,
+    stands: enum { front, behind } = .front,
+    within: u32 = 0,
+    when: When = .always,
+    /// It measures: a landing whose work is speed or memory is measured by itself, so that
+    /// what it gains hides no other one's loss.
+    apart: bool = false,
+    minutes: u32,
+
+    pub const When = union(enum) {
+        always,
+        /// Some test is new or changed.
+        tests,
+        /// The same, and something changed that only macOS has.
+        tests_of_macos,
+        paths: []const []const u8,
+    };
+};
+
+pub const table = parse: {
+    @setEvalBranchQuota(20_000);
+    const source: []const Check = @import("checks.zon");
+    break :parse source;
+};
+
+/// What a check is asked about.
+pub const About = struct {
+    paths: []const []const u8,
+    /// The new and changed test files.
+    tests: []const []const u8,
+    commit: []const u8,
+    /// What was checked last.
+    base: []const u8,
+    /// The one thing that is asked about again.
+    item: []const u8 = "",
+};
+
+/// What only macOS has, in a file's path.
+const of_macos = [_][]const u8{ "darwin", "macos", "apple", "crash_handler" };
+
+/// The command of a check, or null when it has nothing to do here.
+pub fn commandOf(arena: Allocator, c: *const Check, programs: []const settings.Program, about: About) !?[]const u8 {
+    _ = arena;
+    _ = c;
+    _ = programs;
+    _ = about;
+    return null;
+}
+
+/// The command that asks again about one thing that a check found, or null when it has none.
+pub fn retryOf(arena: Allocator, c: *const Check, programs: []const settings.Program, about: About) !?[]const u8 {
+    if (c.program != null and c.retry_program == null and c.retry == null) return null;
+    return try filled(arena, c.retry_program, c.retry orelse c.command, programs, about);
+}
+
+fn filled(arena: Allocator, program: ?[]const u8, otherwise: []const u8, programs: []const settings.Program, about: About) ![]const u8 {
+    const command = if (program) |name| for (programs) |p| {
+        if (std.mem.eql(u8, p.name, name)) break p.command;
+    } else return error.NoSuchProgram else otherwise;
+    const words = try settings.fill(arena, &.{command}, &.{
+        .{ "{tests}", try std.mem.join(arena, ",", about.tests) },
+        .{ "{commit}", about.commit },
+        .{ "{base}", about.base },
+        .{ "{item}", about.item },
+    });
+    return words[0];
+}
+
+const testing = std.testing;
+
+test "the table is read from a file as it is built in" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var why: []const u8 = "";
+    const read = try settings.readZon([]const Check, arena_state.allocator(), testing.io, "tools/lander/checks.zon", &why);
+    try testing.expectEqualStrings("", why);
+    try testing.expectEqualDeep(table, read.?);
+}
+
+test "the table: every check has a name of its own, a command or a program, and a limit" {
+    for (table, 0..) |c, i| {
+        try testing.expect((c.command.len > 0) != (c.program != null));
+        try testing.expect(c.minutes > 0 and c.minutes <= 720);
+        try testing.expectEqual(c.stands == .behind, c.within > 0);
+        for (table[0..i]) |other| try testing.expect(!std.mem.eql(u8, other.name, c.name));
+    }
+}
+
+test "a check is asked where it has something to do" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const about: About = .{ .paths = &.{ "src/runtime/x.zig", "tests/dom/a_test.zig" }, .tests = &.{"tests/dom/a_test.zig"}, .commit = "1", .base = "0" };
+    const none: About = .{ .paths = &.{"docs/x.md"}, .tests = &.{}, .commit = "1", .base = "0" };
+    const repeated: Check = .{ .name = "r", .command = "verify {tests} at {commit}", .when = .tests, .minutes = 1 };
+    try testing.expectEqualStrings("verify tests/dom/a_test.zig at 1", (try commandOf(arena, &repeated, &.{}, about)).?);
+    try testing.expectEqual(null, try commandOf(arena, &repeated, &.{}, none));
+    const language: Check = .{ .name = "l", .command = "x", .when = .{ .paths = &.{"src/runtime/**"} }, .minutes = 1 };
+    try testing.expect(try commandOf(arena, &language, &.{}, about) != null);
+    try testing.expectEqual(null, try commandOf(arena, &language, &.{}, none));
+    const mac: Check = .{ .name = "m", .command = "x", .when = .tests_of_macos, .minutes = 1 };
+    try testing.expectEqual(null, try commandOf(arena, &mac, &.{}, about));
+    const web: Check = .{ .name = "w", .program = "web", .minutes = 1 };
+    try testing.expectEqualStrings("run 1 against 0", (try commandOf(arena, &web, &.{.{ .name = "web", .command = "run {commit} against {base}" }}, none)).?);
+    try testing.expectError(error.NoSuchProgram, commandOf(arena, &web, &.{}, none));
+}

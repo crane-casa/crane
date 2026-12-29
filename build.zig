@@ -3864,8 +3864,9 @@ fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
 fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const module = b.createModule(.{ .root_source_file = b.path("tools/lander/main.zig"), .target = target, .optimize = optimize });
     for ([_][2][]const u8{
+        .{ "ab_dirs", "tools/ab_dirs.zig" },
         .{ "change_times", "tools/change_times.zig" },
-        .{ "cost_rows", "tools/cost_rows.zig" },
+        .{ "lists", "tools/lint_lists.zig" },
         .{ "written", "tools/test_launcher/written.zig" },
     }) |import| module.addImport(import[0], b.createModule(.{ .root_source_file = b.path(import[1]), .target = target, .optimize = optimize }));
     return module;
