@@ -1069,6 +1069,7 @@ fn markInRealmMap(ctx_data: runtime.Context, in_map: bool) void {
     cache.in_realm_map = in_map;
     if (!in_map) {
         cache.plain.close(cache.allocator);
+        cache.world_nodes.close(cache.allocator);
         cache.held.close();
         @import("plain_object_wrap.zig").close(cache);
     }

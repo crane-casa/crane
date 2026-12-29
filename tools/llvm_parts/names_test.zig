@@ -513,3 +513,92 @@ test "the second function of a name has the name for itself once the first is no
     const own: Made = try .of(arena, &.{.{ .name = "main.f.12" }}, 100, 1);
     try testing.expectEqualStrings("main.f.12", own.names[1]);
 }
+
+/// The names of the two functions that stand in a structure in `visit`: first that of the one that
+/// adds 1, then that of the one that adds 2.
+fn walksOf(arena: Allocator, functions: []const Function) ![2][]const u8 {
+    const made: Made = try .of(arena, functions, 100, 4);
+    var found: [2][]const u8 = undefined;
+    var next: usize = 0;
+    for (functions) |f| if (std.mem.endsWith(u8, f.name, ".Walk.each")) {
+        // The file has them in this order too.
+        next = for (made.names[next..], next..) |name, i| {
+            if (std.mem.endsWith(u8, name, ".Walk.each")) break i;
+        } else return error.NoneOfThem;
+        found[@intCast(f.adds - 1)] = made.names[next];
+        next += 1;
+    };
+    return found;
+}
+
+test "what stands in a function that the program does not have has the number of what it is, and two of them have two" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // A compiler that stays makes a generic function anew after a change, with another number, and
+    // keeps what stood in it, a structure and its function, by the name that it had.
+    const functions = [_]Function{
+        .{ .name = "main.visit__func_900", .calls = 2, .left = true },
+        .{ .name = "main.visit__func_4000", .calls = 3, .left = true },
+        .{ .name = "main.visit__func_900.Walk.each", .adds = 1 },
+        .{ .name = "main.visit__func_4000.Walk.each", .adds = 2 },
+        .{ .name = "main.visit__func_7100", .adds = 3, .calls = 2 },
+        .{ .name = "main.visit__func_7200", .adds = 4, .calls = 3 },
+    };
+    const before = try walksOf(arena, &functions);
+    try testing.expect(!std.mem.eql(u8, before[0], before[1]));
+    // Whatever the compiler counted before, and whichever it came to first.
+    var turned: [functions.len]Function = undefined;
+    for (functions, 0..) |f, i| turned[functions.len - 1 - i] = f;
+    for (&turned) |*f| if (f.calls) |other| {
+        f.calls = functions.len - 1 - other;
+    };
+    turned[2] = .{ .name = "main.visit__func_61.Walk.each", .adds = 2 };
+    turned[3] = .{ .name = "main.visit__func_77.Walk.each", .adds = 1 };
+    turned[4].name = "main.visit__func_61";
+    turned[5].name = "main.visit__func_77";
+    const after = try walksOf(arena, &turned);
+    for (before, after) |a, b| try testing.expectEqualStrings(a, b);
+    // One alone has the number of its place, and a text that names it has the same.
+    const alone: Made = try .of(arena, &.{ .{ .name = "main.visit__func_900.Walk.each", .adds = 1 }, .{ .name = "main.says", .says = "visit__func_900.Walk" } }, 100, 1);
+    const name = try alone.named("main.visit");
+    const digits = name["main.visit__func_".len..][0 .. name.len - "main.visit__func_".len - ".Walk.each".len];
+    var said = false;
+    for (alone.texts) |text| said = said or std.mem.eql(u8, text, try std.fmt.allocPrint(arena, "visit__func_{s}.Walk", .{digits[digits.len - 3 ..]}));
+    try testing.expect(said);
+    try testing.expect(!std.mem.allEqual(u8, digits, '0'));
+}
+
+test "what stands in a function is called the same whether the function is the one of before or made anew" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // From nothing: two instances of a generic function, each with a structure's function in it.
+    const fresh = [_]Function{
+        .{ .name = "main.visit__func_500", .adds = 3, .calls = 2 },
+        .{ .name = "main.visit__func_501", .adds = 4, .calls = 3 },
+        .{ .name = "main.visit__func_500.Walk.each", .adds = 1 },
+        .{ .name = "main.visit__func_501.Walk.each", .adds = 2 },
+        .{ .name = "main.says", .says = "visit__func_500.Walk" },
+    };
+    // And from a compiler that stayed: both were made anew, and what stands in them was not.
+    const stayed = [_]Function{
+        .{ .name = "main.visit__func_710", .adds = 3, .calls = 2 },
+        .{ .name = "main.visit__func_720", .adds = 4, .calls = 3 },
+        .{ .name = "main.visit__func_900.Walk.each", .adds = 1 },
+        .{ .name = "main.visit__func_400.Walk.each", .adds = 2 },
+        .{ .name = "main.says", .says = "visit__func_900.Walk" },
+        .{ .name = "main.visit__func_900", .calls = 2, .left = true },
+        .{ .name = "main.visit__func_400", .calls = 3, .left = true },
+    };
+    for ([_]u32{ 1, 8 }) |parts| {
+        const one: Made = try .of(arena, &fresh, 100, parts);
+        const other: Made = try .of(arena, &stayed, 100, parts);
+        for (one.parts, other.parts) |a, b| try testing.expectEqualSlices(u8, a.text, b.text);
+    }
+    // Another code of the function is no other name for what stands in it.
+    var changed = fresh;
+    changed[0].adds = 30;
+    const before = try walksOf(arena, &fresh);
+    for (before, try walksOf(arena, &changed)) |a, b| try testing.expectEqualStrings(a, b);
+}

@@ -218,9 +218,9 @@ pub fn BrowserState(comptime Extra: type) type {
             return true;
         }
 
-        pub fn storeSize(store: *platform.Store) platform.StoreError!u64 {
-            if (persistentHandle(store)) return Persistent.storeSize(store);
-            return memory_store.storeSize(store);
+        pub fn storeSize(transaction: *platform.StoreTransaction, range: platform.KeyRange) platform.StoreError!u64 {
+            if (persistentHandle(transaction)) return Persistent.storeSize(transaction, range);
+            return memory_store.storeSize(transaction, range);
         }
     };
 }

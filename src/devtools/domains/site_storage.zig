@@ -7,6 +7,9 @@
 //! each kind takes: wpt-results/lanes/cmds1/evidence/clearsite1737/chrome160.txt. Firefox and
 //! Safari have no such commands.
 //!
+//! Storage.getUsageAndQuota says how much a site keeps (GitHub #2161), which Lighthouse asks right after: the numbers of the
+//! page's own `navigator.storage.estimate()`, where Chrome's client hears of the room on the device too.
+//!
 //! What the browser context's Profile has of the site goes here and now, whatever its pages do; a
 //! page's session storage goes on its own thread, before that comes to what its sessions are sent
 //! after this.
@@ -26,10 +29,13 @@ const cookies = @import("../cookies.zig");
 const storage_keys = @import("../storage_keys.zig");
 const BrowserSide = @import("../browser_side.zig").BrowserSide;
 const Server = @import("../server.zig").Server;
+const site_usage = @import("service_worker").site_usage;
+const StorageSequence = @import("storage").StorageSequence;
+const BrowserScope = @import("runtime").BrowserScope;
 const S = protocol.Storage;
 
 pub fn takes(method: []const u8) bool {
-    return std.mem.eql(u8, method, S.clearDataForOrigin.method) or std.mem.eql(u8, method, S.clearDataForStorageKey.method);
+    return std.mem.eql(u8, method, S.clearDataForOrigin.method) or std.mem.eql(u8, method, S.clearDataForStorageKey.method) or std.mem.eql(u8, method, S.getUsageAndQuota.method);
 }
 
 /// The protocol's StorageType, as far as there is something of it, or a client that names all it
@@ -47,6 +53,7 @@ fn kindsOf(list: []const u8) ?std.EnumSet(Kind) {
 }
 
 pub fn answer(session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) !void {
+    if (std.mem.eql(u8, command.method, S.getUsageAndQuota.method)) return answerUsage(session, arena, command);
     const by_key = std.mem.eql(u8, command.method, S.clearDataForStorageKey.method);
     const site, const list = if (by_key) read: {
         const params = params_reader.read(S.clearDataForStorageKey.Params, arena, command.params) catch |err| return refuse(session, command, .invalid_params, "Invalid parameters", @errorName(err));
@@ -55,8 +62,7 @@ pub fn answer(session: *targets.Session, arena: Allocator, command: *const json_
         const params = params_reader.read(S.clearDataForOrigin.Params, arena, command.params) catch |err| return refuse(session, command, .invalid_params, "Invalid parameters", @errorName(err));
         break :read .{ params.origin, params.storageTypes };
     };
-    // The browser's own session is of no context: Chrome 160 says "Internal error" to it.
-    const target = (if (session.kind == .page) session.target else null) orelse return refuse(session, command, .server_error, "Only a page's session has a site's storage", null);
+    const target = pageOf(session) orelse return refuse(session, command, .server_error, no_page, null);
     const key = (if (by_key) try storage_keys.read(arena, site) else try storage_keys.ofUrl(arena, site)) orelse
         return refuse(session, command, .invalid_params, if (by_key) "Unable to deserialize storage key" else try std.fmt.allocPrint(arena, "{s} is not a valid URL", .{site}), null);
     const kinds = kindsOf(list) orelse return refuse(session, command, .invalid_params, "No valid storage type specified", null);
@@ -79,6 +85,84 @@ pub fn answer(session: *targets.Session, arena: Allocator, command: *const json_
     }
     const reply: Reply = .{ .link = session.link.retain(), .id = command.id };
     reply.ok(.{});
+}
+
+/// The browser's own session is of no context: Chrome 160 says "Internal error" to it.
+const no_page = "Only a page's session has a site's storage";
+
+fn pageOf(session: *targets.Session) ?*targets.Target {
+    return if (session.kind == .page) session.target else null;
+}
+
+fn answerUsage(session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) !void {
+    const params = params_reader.read(S.getUsageAndQuota.Params, arena, command.params) catch |err| return refuse(session, command, .invalid_params, "Invalid parameters", @errorName(err));
+    const target = pageOf(session) orelse return refuse(session, command, .server_error, no_page, null);
+    const key = (try storage_keys.ofUrl(arena, params.origin)) orelse return refuse(session, command, .invalid_params, try std.fmt.allocPrint(arena, "{s} is not a valid URL", .{params.origin}), null);
+    const reply: dispatch.Reply(S.getUsageAndQuota) = .{ .link = session.link.retain(), .id = command.id };
+    const profile = target.context.group().profile orelse return Task.post(target.context.side, key, .{ .usage = reply });
+    const serialized = key.serialize(profile.allocator) catch |err| {
+        reply.drop();
+        return err;
+    };
+    const local = site_usage.localOf(profile.scope, serialized, false);
+    // Behind what the pages have written, and not on this thread, which every client shares.
+    if (profile.scope.existing(StorageSequence)) |sequence| if (sequence.isRunning()) {
+        const job = profile.allocator.create(UsageJob) catch |err| {
+            profile.allocator.free(serialized);
+            reply.drop();
+            return err;
+        };
+        job.* = .{ .allocator = profile.allocator, .scope = profile.scope, .key = serialized, .local = local, .reply = reply };
+        return sequence.post(&job.job);
+    };
+    defer profile.allocator.free(serialized);
+    sayUsage(profile.scope, serialized, local, reply);
+}
+
+/// On the storage sequence of a Profile, which ends after the server's last context of it.
+const UsageJob = struct {
+    job: @import("storage").sequence.Job = .{ .run = run, .drop = drop },
+    allocator: Allocator,
+    scope: *BrowserScope,
+    /// OWNED.
+    key: []u8,
+    /// site_usage.localOf's.
+    local: ?u64,
+    reply: dispatch.Reply(S.getUsageAndQuota),
+
+    fn run(job: *@import("storage").sequence.Job) void {
+        const self: *UsageJob = @fieldParentPtr("job", job);
+        sayUsage(self.scope, self.key, self.local, self.reply);
+        self.end();
+    }
+
+    fn drop(job: *@import("storage").sequence.Job) void {
+        const self: *UsageJob = @fieldParentPtr("job", job);
+        self.reply.fail(.internal_error, "Internal error");
+        self.end();
+    }
+
+    fn end(self: *UsageJob) void {
+        const allocator = self.allocator;
+        allocator.free(self.key);
+        allocator.destroy(self);
+    }
+};
+
+/// The kinds that Crane keeps. (Chrome 160 lists files too, and leaves localStorage out of the usage and the list.)
+fn sayUsage(scope: *BrowserScope, key: []const u8, local: ?u64, reply: dispatch.Reply(S.getUsageAndQuota)) void {
+    const its = site_usage.of(scope, key, local);
+    reply.ok(.{
+        .usage = @floatFromInt(its.total()),
+        .quota = @floatFromInt(site_usage.quota),
+        .overrideActive = false,
+        .usageBreakdown = &.{
+            .{ .storageType = .indexeddb, .usage = @floatFromInt(its.databases) },
+            .{ .storageType = .cache_storage, .usage = @floatFromInt(its.caches) },
+            .{ .storageType = .service_workers, .usage = @floatFromInt(its.workers) },
+            .{ .storageType = .local_storage, .usage = @floatFromInt(its.local) },
+        },
+    });
 }
 
 /// Both answer nothing: `{}`.
@@ -106,12 +190,15 @@ const Task = struct {
         /// Its Profile's have gone.
         sessions,
         all: struct { named: clear_site_data.Named, cookies: bool, reply: Reply },
+        /// How much there is of it, in a Browser that has its storages to itself.
+        usage: dispatch.Reply(S.getUsageAndQuota),
     };
 
     fn post(side: *BrowserSide, key: StorageKey, what: What) Allocator.Error!void {
         errdefer switch (what) {
             .sessions => {},
             .all => |all| all.reply.drop(),
+            .usage => |reply| reply.drop(),
         };
         const self = try side.allocator.create(Task);
         errdefer side.allocator.destroy(self);
@@ -131,6 +218,11 @@ const Task = struct {
                 clear_site_data.clearOfBrowser(b.scope, self.key, all.named);
                 all.reply.ok(.{});
             },
+            .usage => |reply| {
+                const serialized = self.key.serialize(self.side.allocator) catch return reply.fail(.internal_error, "Out of memory");
+                defer self.side.allocator.free(serialized);
+                sayUsage(b.scope, serialized, site_usage.localOf(b.scope, serialized, true), reply);
+            },
         }
     }
 
@@ -140,6 +232,7 @@ const Task = struct {
         switch (self.what) {
             .sessions => {},
             .all => |all| all.reply.fail(.internal_error, "Internal error"),
+            .usage => |reply| reply.fail(.internal_error, "Internal error"),
         }
     }
 

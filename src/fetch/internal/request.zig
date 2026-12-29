@@ -628,6 +628,12 @@ pub const InternalRequest = struct {
     /// null/UA client. Never inferred from the request URL or current realm.
     prohibits_mixed_security_contexts: bool = false,
 
+    /// Whether the request says that its person's data is not to be sold or shared
+    /// (Global Privacy Control 3.3, `Sec-GPC: 1`): the gpcAtNavigation of its client's
+    /// top-level browsing context, by value, as the two around it. Null, for a request
+    /// that no page makes: what the Browser was asked for (`NetworkContext.privacyControl`).
+    global_privacy_control: ?bool = null,
+
     /// HTML 8.1.3.2's "has cross-site ancestor" of the request's client, the
     /// fact Fetch "determine the same-site mode" step 4 reads (RFC 6265bis
     /// 5.2: such a client's "site for cookies" is an opaque origin, so every
@@ -1450,6 +1456,7 @@ pub const InternalRequest = struct {
             .body = null, // Handle body separately
             .client = self.client,
             .prohibits_mixed_security_contexts = self.prohibits_mixed_security_contexts,
+            .global_privacy_control = self.global_privacy_control,
             .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor,
             .client_reach = self.client_reach,
             .target_address_space = self.target_address_space,

@@ -20,9 +20,11 @@ const ipc = @import("ipc");
 const platform = @import("platform");
 const storage_mod = @import("storage");
 const calls = @import("calls.zig");
+const site_usage = @import("../site_usage.zig");
 const store = @import("store.zig");
 const Job = storage_mod.sequence.Job;
 const Storage = store.Storage;
+const BrowserScope = @import("runtime").BrowserScope;
 
 const log = std.log.scoped(.service_worker);
 
@@ -96,7 +98,8 @@ pub const CacheRelay = struct {
     allocator: Allocator,
     /// The page's process has gone, but for what is still under way.
     refs: std.atomic.Value(u32) = .init(1),
-    /// BORROWED, both: the browser context's, which outlives its pages.
+    /// BORROWED, all three: the browser context's, which outlives its pages.
+    scope: *BrowserScope,
     caches: *Storage,
     browser: *platform.BrowserPlatform,
     answerer: *Answerer,
@@ -106,10 +109,10 @@ pub const CacheRelay = struct {
     is_over: bool = false,
 
     /// Before `channel` runs.
-    pub fn create(allocator: Allocator, caches: *Storage, browser: *platform.BrowserPlatform, channel: *ipc.Channel) Allocator.Error!*CacheRelay {
+    pub fn create(allocator: Allocator, scope: *BrowserScope, caches: *Storage, browser: *platform.BrowserPlatform, channel: *ipc.Channel) Allocator.Error!*CacheRelay {
         const self = try allocator.create(CacheRelay);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .caches = caches, .browser = browser, .answerer = undefined };
+        self.* = .{ .allocator = allocator, .scope = scope, .caches = caches, .browser = browser, .answerer = undefined };
         self.answerer = try .create(allocator, channel, .{ .context = self, .asked = asked, .noted = noted });
         return self;
     }
@@ -152,13 +155,15 @@ pub const CacheRelay = struct {
         relay: *CacheRelay,
         id: ipc.asking.Id,
         question: Answerer.Asked,
+        /// site_usage.localOf's, for `usage`: asked before the sequence has it.
+        local: ?u64,
 
         fn run(job: *Job) void {
             const self: *Asked = @fieldParentPtr("job", job);
             const relay = self.relay;
             const allocator = relay.allocator;
             const its = &self.question.value;
-            var outcome = calls.perform(relay.caches, relay.browser, allocator, its.key, &its.work) catch |err| calls.Outcome{ .failure = err };
+            var outcome = calls.perform(relay.scope, relay.caches, relay.browser, allocator, its.key, &its.work, self.local) catch |err| calls.Outcome{ .failure = err };
             if (outcome == .cache) relay.noteOpened(outcome.cache) catch |err| {
                 relay.caches.release(outcome.cache);
                 outcome = .{ .failure = err };
@@ -210,7 +215,7 @@ pub const CacheRelay = struct {
         } else if (!isKey(its.value.key)) return refused("what lies under a key that is none");
         const call = try self.allocator.create(Asked);
         _ = self.refs.fetchAdd(1, .monotonic);
-        call.* = .{ .relay = self, .id = id, .question = its };
+        call.* = .{ .relay = self, .id = id, .question = its, .local = if (its.value.work == .usage) site_usage.localOf(self.scope, its.value.key, false) else 0 };
         if (self.caches.sequence) |sequence| sequence.post(&call.job) else Asked.run(&call.job);
     }
 
