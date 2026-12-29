@@ -841,10 +841,7 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
-    if (box.isDrawing() or box.style.content_visibility_hidden and !(tree.lays_out_skipped and isScrollContainer(tree, index))) {
-        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
-        // (A scroll container has it to scroll all the same: root.zig `scrollerOf`.) And a
-        // drawing scrolls nothing, whatever it holds (Chrome, Firefox).
+    if (holdsNothingSeen(tree, index)) {
         box.extent_right, box.extent_bottom = nowhere;
         if (tree.keeps_lefts) tree.lefts.items[index] = no_near;
         if (tree.keeps_tops) tree.tops.items[index] = no_near;
@@ -863,9 +860,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     var end_right, var end_bottom = nowhere;
     // Line boxes are in this box itself, not in an anonymous one.
     var holds_lines = false;
-    // The root's is the initial containing block's.
-    const holds_fixed = box.holdsFixed();
-    const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed, .page = box.parent == box_tree.none };
+    const held: Held = .in(box);
     const begins: ?Beginning = if (is_turned) Beginning.ofTurned(tree, index, scrolls) else .of(tree, index, scrolls);
     const end_pad = if (is_turned) tree.turnOf(index).sidesIn(f64, tree.get(box.parent).padding) else box.padding;
     var escapes = false;
@@ -966,6 +961,13 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     return .{ max_right, max_bottom };
 }
 
+/// Whether nothing in box `index` counts for how far that is scrolled, or what is around it. Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4). (A scroll container has
+/// it to scroll all the same: root.zig `scrollerOf`.) And a drawing scrolls nothing, whatever it holds (Chrome, Firefox).
+fn holdsNothingSeen(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    return box.isDrawing() or box.style.content_visibility_hidden and !(tree.lays_out_skipped and isScrollContainer(tree, index));
+}
+
 /// How far something reaches that is `ends` to the right and down of the corner of turned box `child` and `begins` to the left and up from there, in its
 /// space, as the box around it sees that, `origin` being where its contents are from.
 const Turned = struct { ends: Reach, begins: [2]f64 };
@@ -1004,10 +1006,8 @@ const Beginning = struct {
         if (!scrolls and index != tree.root) return null;
         const box = tree.get(index);
         const from_right = scrollsTo(.left, tree, index);
-        // The page begins at the window's corner, for what is positioned there.
-        // APPROXIMATION: a right-to-left one, which begins at the window's right edge,
-        // as if there were nothing beyond that (GitHub #1716).
-        if (!scrolls) return if (box.holdsPositioned()) null else .{ .x = if (from_right) nothing else -box.x, .y = -box.y };
+        // The page begins at a corner of the window, for what is positioned there.
+        if (!scrolls) return if (box.holdsPositioned()) null else .{ .x = (if (from_right) tree.page.size(tree.window).width else 0) - box.x, .y = -box.y, .from_right = from_right };
         const border = box.border();
         const from_bottom = scrollsTo(.up, tree, index);
         return .{
@@ -1030,14 +1030,12 @@ const Beginning = struct {
         const box = tree.get(index);
         const back = tree.turnOf(index).back();
         const size = back.back().size(.{ .width = box.width, .height = box.height });
-        // (No end on a side is none there.)
-        const endless = self.x == nothing;
-        const at = back.rectIn(.{ .x = if (endless) 0 else self.x - origin[0] - box.x, .y = self.y - origin[1] - box.y }, size);
+        const at = back.rectIn(.{ .x = self.x - origin[0] - box.x, .y = self.y - origin[1] - box.y }, size);
         const across = back.side(if (self.from_right) right else left);
         const down = back.side(if (self.from_bottom) bottom else top);
         return .{
-            .x = if (endless and !back.crosses) nothing else at.x,
-            .y = if (endless and back.crosses) nothing else at.y,
+            .x = at.x,
+            .y = at.y,
             .from_right = (if (back.crosses) down else across) == right,
             .from_bottom = (if (back.crosses) across else down) == bottom,
         };
@@ -1100,6 +1098,17 @@ pub const Near = enum {
         const kept = if (self == .left) tree.lefts.items else tree.tops.items;
         return if (index < kept.len) kept[index] else no_near;
     }
+
+    /// The same of a box in one that is turned (`seenFrom`), whether the tree keeps it or not. Such a box holds little on most pages, or is alone there: what it holds is walked each time.
+    fn foundOf(comptime self: Near, tree: *const Tree, index: Index) f64 {
+        return if (if (self == .left) tree.keeps_lefts else tree.keeps_tops) self.contentsOf(tree, index) else self.walk(tree, index);
+    }
+
+    noinline fn walk(comptime self: Near, tree: *const Tree, index: Index) f64 {
+        if (holdsNothingSeen(tree, index)) return no_near;
+        const scrolls = isScrollContainer(tree, index);
+        return nearReach(self, tree, index, scrolls, .in(tree.get(index)), .of(tree, index, scrolls));
+    }
 };
 
 /// How far left, or up, the contents of `index`'s box reach, from its border box's
@@ -1134,7 +1143,7 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
         const offset = tree.relativeOffsetOf(child);
         const moved = at + side.of(offset.x, offset.y);
         if (held.counts(c.out_of_flow)) {
-            const contents = side.contentsOf(tree, child);
+            const contents = side.foundOf(tree, child);
             const own = if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, contents);
             const counts = if (begins) |*from| !((scrolls or c.out_of_flow.isPositioned()) and
                 from.isAfter(tree, index, child, child_x + c.x + offset.x, child_y + c.y + offset.y, knownReach(tree, index, child))) else true;
@@ -1196,7 +1205,7 @@ fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held, b
         const y = child_y + c.y + offset.y;
         const at = side.of(x, y);
         if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow) and !(if (begins) |*from| from.isAfter(tree, index, child, x, y, knownReach(tree, index, child)) else false))
-            nearest = @min(nearest, at + if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, side.contentsOf(tree, child)));
+            nearest = @min(nearest, at + if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, side.foundOf(tree, child)));
         if (c.flags.escapes) nearest = @min(nearest, at + escapedNear(side, tree, child, held, if (begins) |from| from.within(x, y) else null));
     }
     return nearest;
@@ -1291,6 +1300,12 @@ const Held = struct {
     /// Those of the top layer that are in the initial containing block: the
     /// root's box counts them, as it does what is in that block otherwise.
     page: bool = false,
+
+    /// Of `box`. The root's is the initial containing block's.
+    fn in(box: *const Box) Held {
+        const fixed = box.holdsFixed();
+        return .{ .absolute = fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = fixed, .page = box.parent == box_tree.none };
+    }
 
     /// Whether a child that is `out_of_flow` counts in the box: every one in
     /// its flow, and the positioned ones that it holds.
@@ -1402,13 +1417,8 @@ noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) 
 /// `ownNear` of it to the `near` side: where it is seen on that box, from the corner
 /// of its own border box where the layout has it. Of no area, `unseen`.
 ///
-/// APPROXIMATION (GitHub #1711): what reaches out of the box itself to its left, or up,
-/// counts from the box's corner, so that a turned one may reach farther than this says. (Where the
-/// box has no size and nothing in it reaches past its corner, from a px before where
-/// that ends: it has an area, and how far it goes is not known.) Those are
-/// kept in a tree alone in which something is scrolled there (`Tree.lefts`, `tops`),
-/// for that: read here they would have two layouts of one page say two things, after
-/// such a box was in one of them.
+/// What reaches out of the box itself to its left, or up, is there too where the box is turned (`moved.turns`). In any other it changes nothing at the right or below, and it is read for the
+/// `near` side alone: else the box is said to begin at its corner. (Where it has no size and nothing in it reaches past that corner, a px before where that ends: it has an area.)
 fn seenOn(tree: *const Tree, parent: Index, index: Index, comptime near: ?Near) Rect {
     return seenFrom(tree, childOrigin(tree, parent), index, near);
 }
@@ -1419,8 +1429,14 @@ noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime ne
     const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
     if (own_right == nothing) return unseen;
     const before: f64 = if (hasArea(c)) 0 else 1;
-    const own_left = @min(0, if (near == .left) ownNear(.left, tree, index, Near.left.contentsOf(tree, index)) else own_right - before);
-    const own_top = @min(0, if (near == .up) ownNear(.up, tree, index, Near.up.contentsOf(tree, index)) else own_bottom - before);
+    var own_left = @min(0, if (near == .left) ownNear(.left, tree, index, Near.left.foundOf(tree, index)) else own_right - before);
+    var own_top = @min(0, if (near == .up) ownNear(.up, tree, index, Near.up.foundOf(tree, index)) else own_bottom - before);
+    if (c.first_child != box_tree.none and moved_mod.turns(tree, index)) {
+        const all_left = ownNear(.left, tree, index, Near.left.foundOf(tree, index));
+        const all_top = ownNear(.up, tree, index, Near.up.foundOf(tree, index));
+        if (all_left != no_near) own_left = all_left;
+        if (all_top != no_near) own_top = all_top;
+    }
     const moved = tree.relativeOffsetOf(index);
     const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
     return if (rect.width > 0 and rect.height > 0) rect else unseen;
