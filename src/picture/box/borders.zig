@@ -62,17 +62,19 @@ pub fn box(asked: *const Asked, own: *const shapes.Shapes) Error!void {
     if (any) try paint(asked, own.border, &sides);
 }
 
-/// Whether nothing can be seen through the outermost px of the box: it has a border of 2px or more on each side, all of one colour.
-pub fn hidesEdge(asked: *const Asked) bool {
-    inline for (styles, border_colors, asked.box.borders) |style, color, width| {
-        if (width * asked.zoom < 2) return false;
-        switch (asked.style.keyword(style)) {
-            .solid, .inset, .outset, .groove, .ridge => {},
-            else => return false,
-        }
-        if (colors.used(asked.style, color).alpha < 1) return false;
+/// On which sides nothing can be seen through the outermost px of the box: those with a border of 2px or more, all of one colour. (Blink asks for all four, and a box that is parted by the end of a column has
+/// thin lines there that the same box has not in one piece.)
+pub fn hiddenEdges(asked: *const Asked) [4]bool {
+    var out: [4]bool = @splat(false);
+    if (asked.style.get(.border_image_source) != .keyword) return out;
+    inline for (&out, styles, border_colors, asked.box.borders) |*hidden, style, color, width| {
+        const is_whole = switch (asked.style.keyword(style)) {
+            .solid, .inset, .outset, .groove, .ridge => true,
+            else => false,
+        };
+        hidden.* = is_whole and width * asked.zoom >= 2 and colors.used(asked.style, color).alpha == 1;
     }
-    return asked.style.get(.border_image_source) == .keyword;
+    return out;
 }
 
 /// Where its borders are, in black, whatever colour they have (`background-clip: border-area`).

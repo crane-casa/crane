@@ -142,8 +142,12 @@ fn clipOf(asked: *const Asked, own: *const Shapes, value: Value, all: ?dl.Rect) 
 /// The border box, for what is painted under the borders. Its round corners end within the borders where these hide it: a pixel that is half in the corner would show the background beside the border's color
 /// otherwise, as a thin line around the box. (As far inside as in Blink, `kBackgroundBleedShrinkBackground`.)
 fn under(asked: *const Asked, own: *const Shapes) shapes.Edge {
-    if (!own.border.isRound() or !border_lines.hidesEdge(asked)) return own.border;
-    return shapes.within(own.border, @splat(1 / asked.zoom));
+    if (!own.border.isRound()) return own.border;
+    var by: [4]f64 = @splat(0);
+    for (&by, border_lines.hiddenEdges(asked)) |*side, is_hidden| if (is_hidden) {
+        side.* = 1 / asked.zoom;
+    };
+    return shapes.within(own.border, by);
 }
 
 /// The longhands that say where a layer is: a background's, or a mask's.
