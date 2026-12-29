@@ -6675,6 +6675,15 @@ test "fuzz (version 34): fieldsets and legends in one another and in anything el
 // Lines that do not run as those around them (turn.zig)
 // ----------------------------------------------------------------------------
 
+/// `natural`, with 300 by 150 px where it says none.
+fn withASize(natural: *platform.NaturalSize) void {
+    if (natural.ratio > 0) return;
+    if (!natural.has_width) natural.width = 300;
+    if (!natural.has_height) natural.height = 150;
+    natural.has_width = true;
+    natural.has_height = true;
+}
+
 /// The page of a tree as it is with all of it turned: each box's sides and sizes are the others, and its lines run so that they lie in the page as they did.
 fn turnPage(tree: *TestTree, by: Turn) void {
     tree.viewport = by.size(tree.viewport);
@@ -6788,6 +6797,9 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         node.style.clip_path = false;
         node.corners = null;
         node.style.writing_mode = modes[0];
+        // So are the 300 by 150 px of a picture that says no size.
+        withASize(&node.natural);
+        for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| withASize(&picture.size);
         // The left and the right side of a column of items are those of the page, whichever way that lies.
         switch (node.style.justify_content.position) {
             .left, .right => node.style.justify_content.position = .start,
