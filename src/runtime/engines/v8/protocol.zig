@@ -160,6 +160,8 @@ pub const capabilities: engine.Capabilities = .{
     // V8's own setter of one isolate's, which is not public (v8_wrapper.cpp
     // putRegionInForce; tab_region.zig).
     .default_locale = .native,
+    // ICU's dictionaries, which V8 has for Intl.Segmenter.
+    .words_of_languages = .native,
 };
 
 /// Every operation is V8 code: a test binary that compiles them all links V8.
@@ -396,6 +398,26 @@ pub fn setSystemTimeZone(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]c
 
 pub fn setDefaultLocale(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.DefaultLocaleError!void {
     return @import("tab_region.zig").setDefaultLocale(agent, tab, identifier);
+}
+
+pub fn openLanguageWords() ?*engine.LanguageWords {
+    return @ptrCast(ffi.v8_LanguageWords_Open() orelse return null);
+}
+
+pub fn closeLanguageWords(words: *engine.LanguageWords) void {
+    ffi.v8_LanguageWords_Close(@ptrCast(words));
+}
+
+pub fn wordsIn(words: *engine.LanguageWords, text: []const u8, out: []u32) ?u32 {
+    // (ICU says nothing of a script that it has no dictionary for: Tai Le has none, nor has Tai Tham.)
+    // utf-8: the text is a page's as the layout has it, whole code points.
+    var letters: std.unicode.Utf8Iterator = .{ .bytes = text, .i = 0 };
+    switch (letters.nextCodepoint() orelse return 0) {
+        0xE00...0xEFF, 0x1000...0x109F, 0x1780...0x17FF, 0xA9E0...0xA9FF, 0xAA60...0xAA7F => {},
+        else => return null,
+    }
+    const count = ffi.v8_LanguageWords_In(@ptrCast(words), text.ptr, std.math.cast(i32, text.len) orelse return null, out.ptr, std.math.lossyCast(i32, out.len));
+    return std.math.cast(u32, count);
 }
 
 // ============================================================================

@@ -38,6 +38,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
+const unspaced = @import("unspaced.zig");
 const segment_breaks = @import("segment_breaks.zig");
 const justified = @import("justified.zig");
 const ruby = @import("ruby.zig");
@@ -182,6 +183,8 @@ pub const Collector = struct {
     /// Text 3 5.5: "inline box boundaries do not introduce a ... soft wrap
     /// opportunity").
     place: line_breaks.Before = .{},
+    /// The words of the text, from the first one on that is of a script without spaces between them; in the scratch, for a collector is on the stack once for each box in another.
+    words: ?*unspaced.Words = null,
     /// The last character that was shown before the text which comes next (segment_breaks.zig `lastOf`); null where a box or a line's end was.
     before: ?u21 = null,
     /// White space that begins the text which comes next is none: it goes on from the end of a source line that is none (`isNoSpace`).
@@ -623,6 +626,8 @@ pub const Collector = struct {
         if (self.letter) |last| if (it.word.autospace.any()) {
             it.first = last;
         };
+        if (self.words) |words| words.begin();
+        defer if (self.words) |words| words.finish(data.len);
         var i: usize = if (self.skips) self.skipped(data, 0) else 0;
         while (i < data.len) {
             const first = data[i];
@@ -704,7 +709,9 @@ pub const Collector = struct {
             self.settle(&it, data[0..i]);
             const goes_on = it.start == null and !space_before and self.place.parts(cp);
             const hyphen = self.hyphenBehind(&it);
-            const may_end = self.place.takes(rules, cp, data[next..]);
+            const last = self.place.cp;
+            var may_end = self.place.takes(rules, cp, data[next..]);
+            if (!may_end and unspaced.mayBe(cp)) may_end = try self.beginsWord(rules, cp, data, i, last);
             // CSS Text 3 4.1.2: "other space separators" at a line's end hang there, and what may stand before one is no line's end (UAX #14 LB21).
             if (cp >= 0x1680 and isOtherSeparator(cp)) {
                 if (spaces_as_letters) {
@@ -759,6 +766,18 @@ pub const Collector = struct {
             self.last = it.ended;
             self.around = box.parent;
         }
+    }
+
+    /// Whether a line may end before `cp`, at `at` in `data`, though it is as a letter of any other script for the rules, because a word begins with it that has no space before it (unspaced.zig).
+    noinline fn beginsWord(self: *Collector, rules: line_breaks.Rules, cp: u21, data: []const u8, at: usize, before: u21) Allocator.Error!bool {
+        const script = unspaced.scriptOf(cp) orelse return false;
+        const words = self.words orelse made: {
+            const words = try self.allocator.create(unspaced.Words);
+            words.* = .{};
+            self.words = words;
+            break :made words;
+        };
+        return words.beginsAt(self.ctx.reader, rules, script, data, at, before);
     }
 
     /// Whether `isNoSpace` has to be asked of the white space at `at` in `data`, the text of box `index`: with no end of a line in it, or between two letters of ASCII, as most
