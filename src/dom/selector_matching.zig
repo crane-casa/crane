@@ -1986,7 +1986,7 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
     const index = tree_ordered_map.queryIndexIn(caches orelse return null, document, document_node) orelse return null;
     asked.index = index;
     const whole = scope_node == document_node;
-    if (whole and plan.isAllOf(fast)) if (plan.requirements[0].made(index)) |made| {
+    if (plan.isAllOf(fast)) if (plan.requirements[0].made(index)) |listed| if (if (whole) listed else partInside(listed, scope_node)) |made| {
         // The list's elements are the matches: nothing is left to test.
         var each = made.iterator();
         if (debug_checks) {
@@ -2007,12 +2007,12 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
     plan.hand(matcher);
     const own = if (all and whole) filterKey(matcher, fast, scope) else null;
     const found = plan.candidates(matcher, index, null, own, asked) orelse return null;
-    const candidates = found.candidates;
+    const inside = if (whole) found.candidates else partInside(found.candidates, scope_node);
     // An element's query tests each candidate for being inside it, a walk
-    // up the tree: past a few dozen candidates the walk of its own subtree
-    // is the cheaper answer.
-    if (!whole and candidates.count() > max_scoped_candidates) return null;
-    var walk: CandidatesWalk = .{ .candidates = candidates.iterator(), .inside = if (whole) null else scope_node, .known = found.known };
+    // up the tree, where it is not known which are: past a few dozen candidates
+    // the walk of its own subtree is the cheaper answer.
+    if (inside == null and found.candidates.count() > max_scoped_candidates) return null;
+    var walk: CandidatesWalk = .{ .candidates = (inside orelse found.candidates).iterator(), .inside = if (inside == null) scope_node else null, .known = found.known };
     try testEach(matcher, &walk, list, fast, .open, {}, context, take);
     return walk.candidates.at;
 }
@@ -2031,6 +2031,26 @@ fn filterKey(matcher: *const Matcher, fast: FastPath, scope: *runtime.BrowserSco
     const table = attribute_values.classTable(scope) orelse return null;
     const operand = classOperand(.of(matcher), matcher.quirks, table, class);
     return if (operand == by_bytes) null else .class(operand);
+}
+
+/// The part of `candidates`, which are in tree order, that is inside `scope_node`: the elements inside one stand together in that order. Null
+/// where neither the first nor the last of them is inside: there may be some between the two, or none. (A page that asks its list for the
+/// buttons of the rows has them all there: two walks up the tree say so, where the list was walked over; GitHub #2283.)
+fn partInside(candidates: query_index.Candidates, scope_node: *NodeBase) ?query_index.Candidates {
+    const count = candidates.count();
+    if (count == 0) return candidates;
+    const first = isDescendant(candidates.nodeAt(0), scope_node);
+    const last = isDescendant(candidates.nodeAt(count - 1), scope_node);
+    if (first and last) return candidates;
+    if (!first and !last) return null;
+    // From the first on they are inside up to some place, or from some place on up to the last.
+    var low: usize = 0;
+    var high = count - 1;
+    while (high - low > 1) {
+        const middle = low + (high - low) / 2;
+        if (isDescendant(candidates.nodeAt(middle), scope_node) == first) low = middle else high = middle;
+    }
+    return if (first) candidates.part(0, high) else candidates.part(high, count);
 }
 
 /// The index's candidates in tree order, those inside `inside` only.
