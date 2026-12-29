@@ -551,7 +551,7 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
 /// Crane's own code says the same (tools/llvm_parts/lines.zig).
 ///
 /// Not the C++ files: of a function that was copied clang would then say its last name alone,
-/// `New` for `v8::Local<v8::Object>::New`. Told to say all of it (`-fdebug-info-for-profiling`) it
+/// `New` for `Local<Object>::New`. Told to say all of it (`-fdebug-info-for-profiling`) it
 /// copies other functions than it does without the word.
 fn linesOnly(library: *std.Build.Step.Compile) void {
     const b = library.step.owner;
