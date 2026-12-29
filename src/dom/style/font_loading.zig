@@ -84,6 +84,8 @@ pub const LoadedFont = struct {
     /// The bytes that it was read from, and which face of them, OWNED: what a picture of the page draws its letters from.
     file: []const u8,
     name: []const u8,
+    /// Which font of the platform's own it is, by the name that a rule's `local()` has for it, OWNED; "" for one of the page's.
+    local_name: []const u8 = "",
     /// Those as one face of OpenType, once a picture asked for it (`fileOf`).
     open_type: ?[]const u8 = null,
     /// Which font it is, for who keeps its letters: made with `open_type`.
@@ -163,6 +165,7 @@ pub const LoadedFont = struct {
         if (self.open_type) |data| self.allocator.free(data);
         self.allocator.free(self.file);
         self.allocator.free(self.name);
+        self.allocator.free(self.local_name);
         self.allocator.destroy(self);
     }
 
@@ -582,6 +585,20 @@ pub const ResourceEntry = struct {
         client.retain();
         client.resource = self;
         if (!self.started) self.start(client) catch self.complete(.invalid);
+    }
+
+    /// It is the font that `local(name)` names: read, if this is the first time that a face asks for it.
+    fn readLocal(self: *ResourceEntry, name: []const u8) void {
+        if (self.started) return;
+        self.started = true;
+        self.validation = .invalid;
+        self.status = .failed;
+        const file = (platform.localFontFile(self.allocator, .from(name)) catch null) orelse return;
+        defer self.allocator.free(file.slice());
+        self.validation = readFontData(self.allocator, file.slice(), "", &self.font) catch .invalid;
+        if (self.validation != .valid) return;
+        self.status = .complete;
+        if (self.font) |font| font.local_name = font.allocator.dupe(u8, name) catch "";
     }
 
     /// Fetch it for `client`, the first that waits for it.
@@ -1013,9 +1030,10 @@ const FaceLoad = struct {
         while (self.next_source < sources.items.len) {
             const source = sources.items[self.next_source];
             self.next_source += 1;
-            // Local lookup is part of the pending platform capability; never
-            // claim a local face exists based only on its family spelling.
-            if (source.kind == .local) continue;
+            if (source.kind == .local) {
+                self.startLocal(source.value) catch continue;
+                return;
+            }
             const resource = source.resource orelse continue;
             if (!resource.valid) continue;
             self.startFetch(resource) catch continue;
@@ -1023,13 +1041,28 @@ const FaceLoad = struct {
         }
         self.queue(.failure);
     }
+    /// The document's fonts; null in a worker, which keeps none.
+    fn cacheOf(self: *const FaceLoad) !?*ResourceCache {
+        const document = self.document orelse return if (self.realm.isWindow()) error.InvalidStateError else null;
+        if (document_activity.activity(document, self.document_generation) == .gone) return error.InvalidStateError;
+        const style = hooks.engineOf(document) orelse return error.InvalidStateError;
+        return try (try style.ensureResourceState(document)).ensureFontCache();
+    }
+
+    /// CSS Fonts 4 4.3.3.1: the font that is called `name`, which is there at once or not at all. Without a layout nobody measures a text in it, and there is none.
+    fn startLocal(self: *FaceLoad, name: []const u8) !void {
+        if (platform.capabilities.font_decoding == .unsupported or platform.capabilities.layout == .unsupported) return error.NotSupported;
+        const url = try std.fmt.allocPrint(self.allocator, "local:{s}", .{name});
+        defer self.allocator.free(url);
+        // (No URL that is fetched begins so.)
+        const key: resource_loading.RequestKey = .{ .url = url, .destination = .font, .mode = .cors, .credentials = .same_origin };
+        const entry = if (try self.cacheOf()) |kept| (try kept.getOrPut(key)).entry else try self.makeOwn(key);
+        entry.readLocal(name);
+        try entry.attach(self);
+    }
+
     fn startFetch(self: *FaceLoad, resource: values.ResourceUrl) !void {
-        const cache = if (self.document) |document| cache: {
-            if (document_activity.activity(document, self.document_generation) == .gone) return error.InvalidStateError;
-            const style = hooks.engineOf(document) orelse return error.InvalidStateError;
-            const state = try style.ensureResourceState(document);
-            break :cache try state.ensureFontCache();
-        } else if (self.realm.isWindow()) return error.InvalidStateError else null;
+        const cache = try self.cacheOf();
         var key: resource_loading.RequestKey = .{ .url = resource.url, .destination = .font, .mode = .cors, .credentials = .same_origin };
         if (resource.source) |source| {
             key.referrer = source.referrer;

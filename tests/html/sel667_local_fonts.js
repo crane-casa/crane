@@ -29,7 +29,8 @@ globalThis.localRows = [
   ['local("Arial")', 'size-adjust: 200%', '80px Arial'],
   ['local("Arial")', 'ascent-override: 90%; descent-override: 60%; line-gap-override: 0%', SIZE + 'Arial', 60],
 ];
-const TEXT = 'The quick brown fox jumps';
+// (With letters that stand closer to one another.)
+const TEXT = 'AVAST! To Type, \"We\" P. a quick fox';
 globalThis.locals = async () => {
   const out = [];
   document.body.innerHTML = '<style></style><span style="white-space: pre"></span>';

@@ -40,8 +40,9 @@ const emoji = @import("emoji.zig");
 const line_break_classes = @import("line_break_classes.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
-const joining = @import("glyphs").joining;
-const compositions = @import("glyphs").compositions;
+const glyphs = @import("glyphs");
+const joining = glyphs.joining;
+const compositions = glyphs.compositions;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
@@ -1309,6 +1310,26 @@ comptime {
 pub fn named(name: []const u8) ?*const Name {
     for (&names) |*known| if (std.ascii.eqlIgnoreCase(known.name, name)) return known;
     return null;
+}
+
+/// The face that is called so by itself, and not by its family, as a rule's `local()` has it; null for none of these.
+pub fn faceCalled(name: []const u8) ?*const Face {
+    return switch (glyphs.builtin.named(name) orelse return null) {
+        .serif => &liberation_serif,
+        .serif_bold => &liberation_serif_bold,
+        .serif_italic => &liberation_serif_italic,
+        .serif_bold_italic => &liberation_serif_bold_italic,
+        .sans => &liberation_sans,
+        .sans_bold => &liberation_sans_bold,
+        .sans_italic => &liberation_sans_italic,
+        .sans_bold_italic => &liberation_sans_bold_italic,
+        .mono => &liberation_mono,
+        .dejavu_serif => &dejavu_serif,
+        .dejavu_serif_bold => &dejavu_serif_bold,
+        .dejavu_sans => &dejavu_sans,
+        .dejavu_sans_bold => &dejavu_sans_bold,
+        .dejavu_sans_mono => &dejavu_sans_mono,
+    };
 }
 
 /// WPT's Ahem (tests/wpt/fonts/Ahem.ttf): every glyph a 1 em square,

@@ -55,6 +55,8 @@ pub const PageFonts = struct {
     kerning: font_kerning.Kerning = .{},
     /// In the list's order; the last one is an installed font, in which what no font before it has is shown.
     list: []const Font,
+    /// Of each of them that is an installed font, or that a rule's `local()` names, what that has between two letters: a font file of ours says nothing of it.
+    known_pairs: []const ?*const font_kerning.Kerning = &.{},
     /// The pages of Unicode's planes, each when one of its characters was met. (A letter in Chinese is mostly of another page than the one before it.)
     planes: [17]?*[256]?*Page = @splat(null),
     /// Which of the list has the space, whose lines are those of a text.
@@ -125,6 +127,12 @@ pub const PageFonts = struct {
         }
         try list.append(arena, .{ .installed = .{ .face = text_metrics.faceFor(names.rest(), style.font_generic, cut) } });
         self.list = list.items;
+        const known_pairs = try arena.alloc(?*const font_kerning.Kerning, self.list.len);
+        for (known_pairs, self.list) |*known, font| known.* = switch (font) {
+            .installed => |its| its.face.kerning,
+            .page => |face| if (text_metrics.faceCalled(face.local_name)) |its| its.kerning else null,
+        };
+        self.known_pairs = known_pairs;
         for (fonts.faces) |*face| if (face.advances.ligatures.words.len != 0 and (face.ligatures or face.advances.ligatures.are_required)) {
             self.has_words = true;
         };
@@ -268,25 +276,25 @@ pub const PageFonts = struct {
             // (Most letters end no pair with it.)
             var follow: std.StaticBitSet(0x80) = .empty;
             var between_: [0x80]i16 = undefined;
-            switch (self.list[owner]) {
-                .page => |face| {
-                    const pairs = face.advances.pairs.of(@intCast(begins));
-                    for (pairs.seconds, 0..) |second, i| {
-                        if (second >= 0x80) break;
-                        follow.set(second);
-                        between_[second] = pairs.unitsAt(i);
-                    }
-                    if (face.ligatures) for (face.advances.ligatures.pairsOf(@intCast(begins))) |pair| {
-                        const second = pair.letters & 0xFFFF;
-                        if (second >= 0x80) break;
-                        follow.set(second);
-                        between_[second] = pair.units;
-                    };
-                },
-                .installed => |installed| for (0x20..0x7F) |second| {
-                    between_[second] = installed.face.kerning.between(@intCast(begins), @intCast(second));
+            if (self.known_pairs[owner]) |known| {
+                for (0x20..0x7F) |second| {
+                    between_[second] = known.between(@intCast(begins), @intCast(second));
                     if (between_[second] != 0) follow.set(second);
-                },
+                }
+            } else {
+                const face = self.list[owner].page;
+                const pairs = face.advances.pairs.of(@intCast(begins));
+                for (pairs.seconds, 0..) |second, i| {
+                    if (second >= 0x80) break;
+                    follow.set(second);
+                    between_[second] = pairs.unitsAt(i);
+                }
+                if (face.ligatures) for (face.advances.ligatures.pairsOf(@intCast(begins))) |pair| {
+                    const second = pair.letters & 0xFFFF;
+                    if (second >= 0x80) break;
+                    follow.set(second);
+                    between_[second] = pair.units;
+                };
             }
             const scale = self.list[owner].scale();
             if (scale != 1) for (&between_, 0..) |*one, second| if (follow.isSet(second)) {
@@ -348,8 +356,9 @@ pub const PageFonts = struct {
 
     fn ofOne(self: *const PageFonts, owner: u8, other: u8, first: u21, second: u21) i16 {
         if (owner != other or owner == nobody) return 0;
+        if (self.known_pairs[owner]) |known| return scaledBetween(self.list[owner].scale(), known.between(first, second));
         return scaledBetween(self.list[owner].scale(), switch (self.list[owner]) {
-            .installed => |installed| installed.face.kerning.between(first, second),
+            .installed => 0,
             .page => |face| (if (face.ligatures) face.advances.ligatures.between(first, second) else null) orelse face.advances.pairs.between(first, second),
         });
     }

@@ -34,6 +34,7 @@ const sfnt = @import("kit_sfnt");
 
 pub const decodeFont = sfnt.decodeFont;
 pub const openTypeFont = sfnt.openTypeFont;
+pub const localFontFile = @import("kit_font_files").ownFile;
 
 const Face = struct {
     family: []const u8,
