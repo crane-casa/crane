@@ -33,7 +33,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `byobRequest` - § 4.7.3: Return ! ReadableByteStreamControllerGetBYOBRequest(this).
 pub fn get_byobRequest(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = srd.byteControllerOf(instance) orelse return error.TypeError;
-    return srd.byteGetByobRequest(try js.Realm.of(instance), instance);
+    return srd.giveByobRequest(instance);
 }
 
 /// `desiredSize` - § 4.7.3.
