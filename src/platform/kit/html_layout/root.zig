@@ -1192,6 +1192,14 @@ pub const Layout = struct {
         return .{ .x = under.x - corner.x, .y = under.y - corner.y, .width = under.width, .height = under.height };
     }
 
+    /// Protocol 6.9 stickyBoxes.
+    pub fn stickyBoxes(self: *Layout, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: Allocator) platform.Error![]platform.StickyBox {
+        const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.StickyBox, 0);
+        if (doc.tree.sticky.count() == 0) return allocator.alloc(platform.StickyBox, 0);
+        const around = if (scroller.id == document.id) box_tree.none else (self.boxOf(document, scroller) orelse return allocator.alloc(platform.StickyBox, 0))[1];
+        return sticky.boxesAround(&doc.tree, self.frameOf(document, doc), index, around, allocator);
+    }
+
     /// Protocol 6.9 textRects.
     pub fn textRects(self: *Layout, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
@@ -1666,6 +1674,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, rect: platform.Rect, way: platform.BoxWay) ?platform.Rect {
             return layoutOf(browser).mapRect(document, node, rect, way);
+        }
+
+        pub fn stickyBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: Allocator) platform.Error![]platform.StickyBox {
+            return layoutOf(browser).stickyBoxes(document, node, scroller, allocator);
         }
 
         pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {

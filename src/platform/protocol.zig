@@ -1948,6 +1948,20 @@ pub const GridTracks = struct {
 /// `GridTracks` of `grid-template-columns`, or of `grid-template-rows`.
 pub const GridAxis = enum(u8) { columns, rows };
 
+/// A box that sticks (CSS Position 3 3.4), as it is with nothing scrolled and nothing stuck (`stickyBoxes`): from the corner of what its
+/// scroll container has within its borders, or of the viewport. The sides are those of the page: the top, the right, the bottom, the left.
+pub const StickyBox = struct {
+    box: Rect,
+    /// What it stays in, and how many of the boxes before it in the list have that in them: it goes with these.
+    holder: Rect,
+    holder_in: u32,
+    /// What the scroll container shows, which is shifted by how far it is scrolled.
+    view: Rect,
+    margin: [4]f64,
+    /// Null for `auto`.
+    inset: [4]?f64,
+};
+
 /// Which way a rectangle goes between a viewport and a box (`mapRect`).
 pub const BoxWay = enum(u8) { into, out_of, laid_out };
 
@@ -3929,6 +3943,14 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
 pub inline fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, rect: Rect, way: BoxWay) ?Rect {
     comptime gate(.layout, "mapRect");
     return impl.mapRect(browser, document, node, rect, way);
+}
+
+/// The boxes with `position: sticky` that the node's box is, or is in, and that stick in the box of `scroller` - the document's node: in the
+/// viewport - the outermost first, OWNED: so that who asks knows where they are at any scroll position, and not at the one of now alone. A view
+/// progress timeline goes by it (Scroll-driven Animations 1 3.1: "the latest position at which ...").
+pub inline fn stickyBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: std.mem.Allocator) Error![]StickyBox {
+    comptime gate(.layout, "stickyBoxes");
+    return impl.stickyBoxes(browser, document, node, scroller, allocator);
 }
 
 /// Where the letters from `first` to `last` of a Text node are (GitHub #1145): a
