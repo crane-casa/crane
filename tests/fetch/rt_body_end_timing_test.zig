@@ -32,6 +32,8 @@ const Reports = struct {
     encoded: u64 = 0,
     decoded: u64 = 0,
     status: u16 = 0,
+    response_start: f64 = 0,
+    end: f64 = 0,
 
     fn reporter(self: *Reports) fetch.internal.request.TimingReporter {
         return .{ .context = self, .report = receive };
@@ -43,6 +45,8 @@ const Reports = struct {
         self.encoded = timing.body_info.encoded_size;
         self.decoded = timing.body_info.decoded_size;
         self.status = timing.response_status;
+        self.response_start = timing.timing_info.final_network_response_start_time;
+        self.end = timing.timing_info.end_time;
     }
 };
 
@@ -93,6 +97,30 @@ test "a streamed body's timing report waits for the body's end, and has its size
     // Once.
     bodyEnded(job, 5);
     try testing.expectEqual(@as(usize, 1), reports.count);
+}
+
+test "a stored response that the browser's process gave does not end before it began" {
+    var reports: Reports = .{};
+    const request = try reportedRequest("http://a.test/stored", &reports);
+    defer request.deinit();
+    const job = try FetchJob.create(testing.allocator, request, false, .{});
+    defer job.destroy();
+    try testing.expect(try job.start() == .network);
+    const source = try PipeSource.create(testing.allocator);
+    // That process had all of it at once, before this one heard of any: here, long ago.
+    const said_at = 1;
+    var stored = try head(200);
+    stored.cache_state = .local;
+    try testing.expect(try job.resumeNetworkHead(stored, try source.branch()) == .done);
+    var result = job.takeResult();
+    defer result.deinit();
+    source.push("abcde");
+    source.finish();
+    job.network_end_ms = said_at;
+    bodyEnded(job, 5);
+    try testing.expectEqual(@as(usize, 1), reports.count);
+    try testing.expect(reports.response_start > said_at);
+    try testing.expect(reports.end >= reports.response_start);
 }
 
 test "a body that is all there at handover is reported then, as before" {

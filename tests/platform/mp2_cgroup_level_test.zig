@@ -367,3 +367,47 @@ test "cgroup path: none when no line names one, or a line is not in the kernel's
     try testing.expect(pathOf("2:name=a-hierarchy-with-a-very-long-name-of-its-own:/x\n0::/y\n") == null);
     try testing.expectEqualStrings("/y", pathOf("2:name=a-hierarchy-whose-name-is-40-bytes!:/x\n0::/y\n").?);
 }
+
+fn write(tmp: *testing.TmpDir, comptime path: []const u8, text: []const u8) !void {
+    try tmp.dir.createDirPath(testing.io, std.fs.path.dirnamePosix(path).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = path, .data = text });
+}
+
+test "what a container allows is the least that its cgroup and those above it say, in either form" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPathFile(testing.io, ".", &buffer)];
+    const allows = platform.adapter.containerAllows;
+
+    // Nothing says anything.
+    try testing.expectEqual(null, allows(root, "/a.slice/b.scope").memory);
+    try testing.expectEqual(null, allows(root, "/a.slice/b.scope").tasks);
+
+    // cgroup v2: the process's own, then the one above it.
+    try write(&tmp, "a.slice/b.scope/memory.max", "2147483648\n");
+    try write(&tmp, "a.slice/b.scope/memory.high", "max\n");
+    try write(&tmp, "a.slice/b.scope/pids.max", "max\n");
+    try write(&tmp, "a.slice/memory.max", "max\n");
+    try write(&tmp, "a.slice/pids.max", "4096\n");
+    try testing.expectEqual(@as(?u64, 2 * gib), allows(root, "/a.slice/b.scope").memory);
+    try testing.expectEqual(@as(?u64, 4096), allows(root, "/a.slice/b.scope").tasks);
+    try write(&tmp, "a.slice/memory.high", "1073741824\n");
+    try write(&tmp, "a.slice/b.scope/pids.max", "512\n");
+    try testing.expectEqual(@as(?u64, gib), allows(root, "/a.slice/b.scope").memory);
+    try testing.expectEqual(@as(?u64, 512), allows(root, "/a.slice/b.scope").tasks);
+
+    // A container sees its own cgroup as the root.
+    try write(&tmp, "own/memory.max", "536870912\n");
+    try write(&tmp, "own/pids.max", "100\n");
+    var own_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const own = try std.fmt.bufPrint(&own_buffer, "{s}/own", .{root});
+    try testing.expectEqual(@as(?u64, 512 * mib), allows(own, "/").memory);
+    try testing.expectEqual(@as(?u64, 100), allows(own, "/").tasks);
+
+    // cgroup v1 has a tree for each controller.
+    try write(&tmp, "memory/docker/x/memory.limit_in_bytes", "805306368\n");
+    try write(&tmp, "pids/docker/x/pids.max", "200\n");
+    try testing.expectEqual(@as(?u64, 768 * mib), allows(root, "/docker/x").memory);
+    try testing.expectEqual(@as(?u64, 200), allows(root, "/docker/x").tasks);
+}

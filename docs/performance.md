@@ -2192,7 +2192,11 @@ reading, so **a Linux row is compared only with a Linux row of the same host, an
 figure stays macOS's**:
 
 - memory: the footprint is `RssAnon + VmSwap` of `/proc/<pid>/status` - the process's own
-  anonymous memory, resident or swapped out, the nearest Linux has to `phys_footprint`.
+  anonymous memory, resident or swapped out, the nearest Linux has to `phys_footprint`. Several
+  processes of one browser can have pages in common that are nobody's file - a page's process is a
+  copy of one that waits, as Chrome's is of its zygote - and there the memory pass (`--collected`)
+  reads each one's share, `Pss_Anon + SwapPss` of `/proc/<pid>/smaps_rollup`, so that a page counts
+  once. (The kernel walks the whole process for it: the pass that measures time does without.)
   `resident_end` is `VmRSS`, which also counts the executable's and the libraries' file pages
   (the tables lanes mem2, idle1 and ev2 wrote before this read `VmRSS`: they are higher by those
   pages);

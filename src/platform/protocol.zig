@@ -465,6 +465,10 @@ pub const Capabilities = struct {
     /// Every page runs in the program's own process, each Browser on a thread
     /// of it (6.13): a page that ends its process ends every page.
     page_processes: Support,
+    /// A page's process is the program started once more, and holds all that it
+    /// makes at its start for itself (6.13). Unsupported wherever
+    /// `page_processes` is (`withoutCapabilities`).
+    page_process_copies: Support,
 };
 
 pub const Capability = std.meta.FieldEnum(Capabilities);
@@ -479,6 +483,8 @@ pub fn withoutCapabilities(declared: Capabilities, comptime without: []const []c
             "`, which is not a platform capability (src/platform/protocol.zig Capabilities)");
         @field(result, capability) = .unsupported;
     }
+    // A copy of a page's process is a process for a page.
+    if (result.page_processes == .unsupported) result.page_process_copies = .unsupported;
     return result;
 }
 
@@ -6796,13 +6802,22 @@ pub const PageProcessOptions = extern struct {
     /// Its arguments, behind its name: few and short (what a page's process needs
     /// comes in the channel's first message).
     arguments: StrList = .{},
+    /// Its end of its channel, BORROWED for the call: of a pair that the caller has made
+    /// (`newPageChannelPair`) and may have written to. Below 0: a new pair's.
+    channel: PageChannel = .{ .handle = -1 },
+    /// It is to be copied, and has no page itself (`PageProcess.copier`). `error.NotSupported` where
+    /// the platform copies none (`page_process_copies`).
+    is_copied: bool = false,
 };
 
 /// A started process. Its `id` is the system's, OWNED until `waitPageProcess` has
 /// answered; the browser's end of its channel is OWNED on its own.
 pub const PageProcess = extern struct {
     id: i64,
+    /// Below 0 where the caller gave the process its end.
     channel: PageChannel,
+    /// Of one that `is_copied`: where `copyPageProcess` asks it. OWNED as the channel. Below 0: none.
+    copier: PageChannel = .{ .handle = -1 },
 };
 
 /// How a process ended.
@@ -6823,12 +6838,63 @@ pub inline fn startPageProcess(options: *const PageProcessOptions) Error!PagePro
     return impl.startPageProcess(options);
 }
 
+/// What there is for page's processes.
+pub const PageProcessRoom = extern struct {
+    /// Bytes of memory: the machine's, or the container's where that allows less.
+    memory: u64,
+    /// How many there can be by the system's limits for one user and for a container.
+    processes: u32,
+    /// How many threads all of them can have together, where it is threads that the system counts. The largest number: it does not.
+    threads: u32 = std.math.maxInt(u32),
+};
+
+/// Read afresh: what others of the user's programs have of it is not taken away. Any thread.
+pub inline fn pageProcessRoom() PageProcessRoom {
+    comptime gate(.page_processes, "pageProcessRoom");
+    return impl.pageProcessRoom();
+}
+
+/// What a page's process finds as it starts.
+pub const InheritedPageChannel = extern struct {
+    /// Its end of its channel, OWNED.
+    channel: PageChannel,
+    /// Where it is asked for copies, if it was started for them (`PageProcessOptions.is_copied`): it has
+    /// no page itself. OWNED. Below 0: it was not.
+    copier: PageChannel = .{ .handle = -1 },
+};
+
 /// In a process that `startPageProcess` started, once, before it starts any thread
-/// or program: its end of the channel. The terminal's signals are the browser's from
-/// here on: this process does not hear them. `error.NotFound` in any other process.
-pub inline fn inheritedPageChannel() Error!PageChannel {
+/// or program. The terminal's signals are the browser's from here on: this process
+/// does not hear them. `error.NotFound` in any other process.
+pub inline fn inheritedPageChannel() Error!InheritedPageChannel {
     comptime gate(.page_processes, "inheritedPageChannel");
     return impl.inheritedPageChannel();
+}
+
+/// A process as the one behind `copier` is now, with `channel` (BORROWED for the call) for its end of
+/// a channel of its own, and as if `startPageProcess` had started it: what that one has made is there,
+/// in memory that the two share until one of them writes to it. Its id. After an error, one that it does
+/// not answer soon among them, `copier` gives none any more. It waits for the answer: any thread that
+/// may, one at a time for each `copier`.
+pub inline fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
+    comptime gate(.page_process_copies, "copyPageProcess");
+    return impl.copyPageProcess(copier, channel);
+}
+
+/// Wait until a copy is asked for: its end of its channel, OWNED. An error: nobody asks any more.
+pub inline fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
+    comptime gate(.page_process_copies, "waitForPageCopy");
+    return impl.waitForPageCopy(copier);
+}
+
+/// This process a second time: true in the copy, which has the calling thread alone and
+/// `channel` in the place of its own; false in this one, which goes on as it was. `threads`: how
+/// many it has, the calling one among them, by what the caller knows. Those others stand still: they
+/// hold no lock, and are in the middle of nothing, that the copy will need. `error.Busy` where there
+/// is one more. What was drawn at random before is the same in both.
+pub inline fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) Error!bool {
+    comptime gate(.page_process_copies, "copyThisProcess");
+    return impl.copyThisProcess(copier, channel, threads);
 }
 
 /// Wait until process `id` has ended and let go of it: how it ended. Once for each

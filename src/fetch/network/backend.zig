@@ -215,8 +215,8 @@ pub const NetworkRequest = struct {
     /// By what the browser's process adds the request's cookies, and keeps those of
     /// its response, where the page's has none (algorithms/cookies.zig `Facts`):
     /// the value of the header `Cookie` in `headers`, which says where it goes, is
-    /// empty then. Null: in one process, where they are in `headers`; and for a
-    /// request without cookies. BORROWED.
+    /// empty then, unless it is a client's (`cookie_given`). Null: in one process,
+    /// where they are in `headers`; and for a request without cookies. BORROWED.
     cookies: ?@import("../algorithms/cookies.zig").Facts = null,
     /// Its `Cookie` header is a client's - that held it, or that gives one to
     /// every request of its page - and not the cookie jar's
@@ -228,6 +228,10 @@ pub const NetworkRequest = struct {
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
     /// may still answer it. In one process no such request is made.
     offline: bool = false,
+    /// No page and no worker says that it is theirs, and the process that sends it to the
+    /// browser's knows its own clients' rules alone: the browser's holds it to all that are in
+    /// force (rules_in_force.zig). In one process that is done already.
+    nobodys: bool = false,
     /// What the HTTP cache of the browser's process is asked for it, where the page's has
     /// none. Null: in one process, whose Fetch asks its own before there is any such
     /// request; and for one without a cache. BORROWED.
@@ -277,6 +281,9 @@ pub const NetworkRequest = struct {
         includes_credentials: bool,
         /// The use-CORS-preflight flag.
         is_always_needed: bool,
+        /// It goes out whatever is remembered: the page's process has asked for that already, and
+        /// a client has heard of it since (Observer.hears_preflight).
+        goes_out: bool = false,
     };
 
     /// What HTTP-network-or-cache fetch has decided of a request's use of the HTTP cache
@@ -396,6 +403,9 @@ pub const NetworkResponse = struct {
     /// The proxy that asks for a password by it (a 407), as the browser's process calls it to
     /// a page's, which hears nothing else of one.
     asked_by_proxy: u32 = 0,
+    /// A client that held the request answered it (observer.fulfilledResponse): the browser's
+    /// process has not heard of it.
+    is_clients: bool = false,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their

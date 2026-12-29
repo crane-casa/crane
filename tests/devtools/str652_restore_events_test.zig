@@ -326,8 +326,9 @@ test "each session of a tab hears a restore for itself, with the domains it enab
     for ([_][]const u8{ quiet, f.session }) |session| {
         _ = try f.rec.result(try f.rec.send("Target.detachFromTarget", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"sessionId\":\"{s}\"}}", .{session}), ""));
     }
-    try testing.expect(try f.host.traverseHistoryAndWait(f.tab, 1, .{ .wait = .complete }));
-    try testing.expect(try f.host.traverseHistoryAndWait(f.tab, -1, .{ .wait = .complete }));
+    const host = try f.browserHost();
+    try testing.expect(try host.traverseHistoryAndWait(f.tab, 1, .{ .wait = .complete }));
+    try testing.expect(try host.traverseHistoryAndWait(f.tab, -1, .{ .wait = .complete }));
     f.session = try f.attach();
     try f.settle();
     _ = try f.call("Page.enable", "{}");

@@ -226,6 +226,10 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
         };
     };
     const jar = remote.cookies orelse its_jar;
+    // (A page's process says what its script sets, and hears what others change: `remote.cookies`
+    // is the browser's own jar.)
+    const away = if (remote.cookies != null) its_jar.away else null;
+    if (away) |its| its.catchUp();
     // The document's own partition of it: a partitioned cookie of the page is
     // one of the page's, as in Chrome and Firefox (WPT cookies/partitioned-
     // cookies/partitioned-cookies-samesite-attribute).
@@ -235,6 +239,7 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
         // 14.5 step 3: delete cookies, no filter.
         .delete_all => {
             _ = cookiestore.webdriverDeleteCookies(jar, url, null, partition);
+            if (away) |its| its.catchUp();
             remote_end.succeedWith(completion, "null");
         },
         .get_all, .get_named => {
@@ -351,8 +356,20 @@ pub fn setPermission(remote: *RemoteEnd, parameters: std.json.Value, completion:
 /// the page has.
 pub fn setPermissionOf(remote: *RemoteEnd, key: []const u8, descriptor: permissions.PermissionDescriptor, state: permissions.PermissionState, completion: Completion) void {
     const its_store = remote.browser.scope.of(permissions.BrowserStore) catch return remote_end.failWith(completion, out_of_memory);
-    const batch = (remote.permissions orelse its_store).set(key, descriptor, state) catch return remote_end.failWith(completion, out_of_memory);
-    if (its_store.away) |away| away.catchUp(key);
+    const away = its_store.away orelse {
+        const batch = (remote.permissions orelse its_store).set(key, descriptor, state) catch return remote_end.failWith(completion, out_of_memory);
+        return PermissionWait.start(remote, batch, completion);
+    };
+    // The browser's process says it to this one, whose copy tells the page: its tasks are the ones to wait for.
+    const batch = its_store.gather() catch return remote_end.failWith(completion, out_of_memory);
+    const said = (remote.permissions orelse its_store).set(key, descriptor, state);
+    if (said) |its| its.release() else |_| {}
+    away.catchUp(key);
+    its_store.gathered();
+    if (std.meta.isError(said)) {
+        batch.release();
+        return remote_end.failWith(completion, out_of_memory);
+    }
     PermissionWait.start(remote, batch, completion);
 }
 

@@ -1009,7 +1009,26 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return error.NotSupported;
 }
 
-pub fn inheritedPageChannel() Error!platform.PageChannel {
+pub fn pageProcessRoom() platform.PageProcessRoom {
+    return .{ .memory = 0, .processes = 0 };
+}
+
+pub fn inheritedPageChannel() Error!platform.InheritedPageChannel {
+    return error.NotSupported;
+}
+
+pub fn copyPageProcess(copier: platform.PageChannel, channel: platform.PageChannel) Error!i64 {
+    _ = .{ copier, channel };
+    return error.NotSupported;
+}
+
+pub fn waitForPageCopy(copier: platform.PageChannel) Error!platform.PageChannel {
+    _ = copier;
+    return error.NotSupported;
+}
+
+pub fn copyThisProcess(copier: platform.PageChannel, channel: platform.PageChannel, threads: u32) Error!bool {
+    _ = .{ copier, channel, threads };
     return error.NotSupported;
 }
 

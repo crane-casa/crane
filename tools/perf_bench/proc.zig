@@ -183,6 +183,11 @@ pub const Selector = struct {
     /// launch has none, and for a reading that wants memory alone (the
     /// sampler's: a read of an inherited counter reaches every thread).
     counters: ?CounterSource = null,
+    /// Linux: of a page of memory that several processes of the set have, as a copy of one has its parent's
+    /// until either writes to it, each one's footprint has its share, and so the set has the page once
+    /// (macOS's footprint is like that by itself). The kernel walks the whole of each process for it: for a
+    /// pass that measures memory, and none that measures time.
+    shares: bool = false,
 };
 
 /// The pids of the set, into `out`; how many.
@@ -265,6 +270,10 @@ pub const Reading = struct {
                 r.count += 1;
             }
         }
+        // (One process has nothing in common with another of the set.)
+        if (comptime builtin.os.tag == .linux) if (sel.shares and r.count > 1) for (r.usages[0..r.count]) |*u| {
+            u.footprint = linux.shareOf(u.pid) orelse u.footprint;
+        };
         if (sel.counters) |c| r.counted = c.read();
         return r;
     }
@@ -698,6 +707,39 @@ test "a set holds a child the process started, and its child" {
     const reading = Reading.take(.{ .root = child_pid });
     try testing.expect(reading.count >= 2);
     try testing.expect(reading.footprint() > 0);
+}
+
+test "what a process and its copy have in common is in a set once, where their shares are read" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const sys = std.os.linux;
+    const much = 32 << 20;
+    const common = try std.heap.page_allocator.alloc(u8, much);
+    defer std.heap.page_allocator.free(common);
+    @memset(common, 1);
+    var ends: [2]i32 = undefined;
+    try testing.expectEqual(.SUCCESS, sys.errno(sys.pipe2(&ends, .{ .CLOEXEC = true })));
+    const copied = sys.fork();
+    if (copied == 0) {
+        // The copy: system calls alone, until this process has read what it wants.
+        _ = sys.close(ends[1]);
+        var nothing: [1]u8 = undefined;
+        _ = sys.read(ends[0], &nothing, 1);
+        sys.exit_group(0);
+    }
+    try testing.expectEqual(.SUCCESS, sys.errno(copied));
+    defer {
+        _ = sys.close(ends[1]);
+        _ = sys.close(ends[0]);
+        var status: i32 = 0;
+        _ = sys.waitpid(@intCast(copied), &status, 0);
+    }
+    const me: i32 = @intCast(std.c.getpid());
+    const whole = Reading.take(.{ .root = me });
+    const shared = Reading.take(.{ .root = me, .shares = true });
+    try testing.expect(whole.count >= 2 and shared.count >= 2);
+    try testing.expect(whole.footprint() >= 2 * much);
+    try testing.expect(shared.footprint() >= much);
+    try testing.expect(shared.footprint() < whole.footprint() - much / 2);
 }
 
 test "a process named but started before the launch is not the engine's" {

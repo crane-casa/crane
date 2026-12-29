@@ -88,9 +88,11 @@ test "the values of a response header that comes more than once are one list; it
         const received = try told(&c, "Network.responseReceived", "/three");
         const headers = cdp.at(received, "response.headers").?.object;
         try testing.expectEqualStrings("v1, v2, v3", headers.get("Name-A").?.string);
-        try testing.expectEqualStrings("c=1\nd=2", headers.get("Set-Cookie").?.string);
+        // (No page's process has them, as in Chrome: the browser's says them, below.)
+        if (c.fx.inProcesses()) try testing.expectEqual(null, headers.get("Set-Cookie")) else try testing.expectEqualStrings("c=1\nd=2", headers.get("Set-Cookie").?.string);
         const raw = try c.fx.rec.awaitEvent("Network.responseReceivedExtraInfo", c.tab.session, c.from, &.{.{ .path = "params.requestId", .equals = cdp.stringAt(received, "requestId").? }});
         try testing.expectEqualStrings("v1\nv2", cdp.stringAt(c.fx.rec.at(raw), "params.headers.Name-A").?);
+        try testing.expectEqualStrings("c=1\nd=2", cdp.stringAt(c.fx.rec.at(raw), "params.headers.Set-Cookie").?);
     }
 }
 

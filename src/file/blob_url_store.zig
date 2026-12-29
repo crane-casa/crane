@@ -30,11 +30,7 @@
 //! blocked by URL resolution.
 
 const std = @import("std");
-const clock = @import("clock");
-/// getentropy(2). POSIX-ish: Linux 3.17+/glibc 2.25+, macOS 10.12+, the BSDs.
-/// Returns 0 on success. Declared here because Zig 0.16's std.c does not expose it
-/// and std.Io.random requires an Io value that is not available at these call sites.
-extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
+const platform = @import("platform");
 
 const BlobData = @import("blob_internals.zig").BlobData;
 const CapturedEntry = @import("blob_url").BlobURLEntry;
@@ -151,32 +147,11 @@ pub const BlobURLStore = struct {
     /// Memory allocator
     allocator: std.mem.Allocator,
 
-    /// The generator for UUID generation. Held BY VALUE: a `std.Random` is only a
-    /// `{ptr, fillFn}` view onto some generator's state, and this used to store a
-    /// view of a generator that lived in `init`'s stack frame. Every UUID then
-    /// wrote 32 bytes of xoshiro state into whichever frame had since reused that
-    /// address - a return address, a saved register, a live local.
-    prng: std.Random.DefaultPrng,
-
     /// Initialize a new blob URL store.
     pub fn init(allocator: std.mem.Allocator) BlobURLStore {
-        const prng = std.Random.DefaultPrng.init(blk: {
-            var seed: u64 = undefined;
-            // std.posix.getrandom was removed in Zig 0.16; the replacement is
-            // std.Io.random, which needs an Io value this call site does not have.
-            // getentropy(2) is the libc primitive underneath both and needs none.
-            // Blob URLs must not be guessable, so the clock fallback below is a
-            // last resort, not the normal path.
-            if (getentropy(std.mem.asBytes(&seed).ptr, @sizeOf(u64)) != 0) {
-                seed = @intCast(clock.wallMillis());
-            }
-            break :blk seed;
-        });
-
         return .{
             .entries = std.StringHashMap(BlobURLEntry).init(allocator),
             .allocator = allocator,
-            .prng = prng,
         };
     }
 
@@ -481,10 +456,12 @@ pub const BlobURLStore = struct {
         return spaces == 2 and std.mem.eql(u8, entry_key, request_prefix);
     }
 
-    /// Generate a random UUID v4.
+    /// Generate a random UUID v4. Of the system's random bytes each time: whoever has a blob URL
+    /// cannot work out the next one from it, and a page's process that is a copy of another
+    /// (platform.copyThisProcess) makes other ones than that.
     fn generateUUID(self: *BlobURLStore) ![]const u8 {
         var uuid_bytes: [16]u8 = undefined;
-        self.prng.random().bytes(&uuid_bytes);
+        platform.fillRandom(&uuid_bytes);
 
         // Set version (4) and variant (RFC 4122)
         uuid_bytes[6] = (uuid_bytes[6] & 0x0F) | 0x40;

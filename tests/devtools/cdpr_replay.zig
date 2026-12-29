@@ -14,6 +14,7 @@ const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
+const page_ways = @import("page_ways.zig");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 pub const BrowserHost = browser_mod.BrowserHost;
@@ -199,7 +200,9 @@ pub const Recorder = struct {
 /// client of the browser target.
 pub const Fixture = struct {
     allocator: Allocator,
-    host: *BrowserHost,
+    /// Null where each page has a process of its own (page_ways.zig): `browserHost`.
+    host: ?*BrowserHost,
+    profile: ?*browser_mod.Profile,
     server: *devtools.Server,
     client: *cdp.Client,
     rec: Recorder,
@@ -207,17 +210,21 @@ pub const Fixture = struct {
     pub fn start(allocator: Allocator) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
-        const host = try BrowserHost.start(allocator, .{});
-        errdefer host.stop();
-        _ = try host.createTab(.{});
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host });
+        const own_processes = page_ways.ofFixtures() == .processes;
+        const host: ?*BrowserHost = if (own_processes) null else try .start(allocator, .{});
+        errdefer if (host) |h| h.stop();
+        const profile: ?*browser_mod.Profile = if (own_processes) try .create(allocator, .{}) else null;
+        errdefer if (profile) |p| p.release();
+        if (host) |h| _ = try h.createTab(.{});
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .default_profile = profile, .page_processes = page_ways.program(own_processes, .{}) });
         errdefer server.stop();
         var path_buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()});
         const client = try cdp.Client.openWebSocket(allocator, server.port, path, null);
         errdefer client.close();
         if (client.upgrade_status != 101) return error.UpgradeRefused;
-        self.* = .{ .allocator = allocator, .host = host, .server = server, .client = client, .rec = .init(allocator, client) };
+        if (own_processes) (try client.call("Target.createTarget", "{\"url\":\"about:blank\"}", "")).deinit();
+        self.* = .{ .allocator = allocator, .host = host, .profile = profile, .server = server, .client = client, .rec = .init(allocator, client) };
         return self;
     }
 
@@ -225,8 +232,14 @@ pub const Fixture = struct {
         self.rec.deinit();
         self.client.close();
         self.server.stop();
-        self.host.stop();
+        if (self.host) |host| host.stop();
+        if (self.profile) |profile| profile.release();
         self.allocator.destroy(self);
+    }
+
+    /// The Browser that the pages are in, for a test that looks into it.
+    pub fn browserHost(self: *const Fixture) !*BrowserHost {
+        return page_ways.inside(BrowserHost, self.host);
     }
 };
 

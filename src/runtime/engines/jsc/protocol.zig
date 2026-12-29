@@ -145,6 +145,11 @@ const Allocator = std.mem.Allocator;
 // 4.1 Engine and agents
 /// JSC keeps no per-process state that threads inherit.
 pub fn initializeBeforeThreadCreation() void {}
+/// Its threads are its own to make: a process with it is not copied.
+pub fn holdThreads() void {}
+pub fn agentCopied(_: *Agent) bool {
+    return false;
+}
 /// JSC has no process-wide state to set up.
 pub fn initializeEngine(_: engine.EngineOptions) Error!void {}
 pub fn deinitializeEngine() void {}

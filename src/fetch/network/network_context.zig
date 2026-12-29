@@ -72,6 +72,7 @@ const RulesInForce = @import("rules_in_force.zig").RulesInForce;
 const platform = @import("platform");
 const user_agent = @import("../internal/user_agent.zig");
 const MissingIcons = @import("missing_icons.zig").MissingIcons;
+const GivenHeaders = @import("given_headers.zig").GivenHeaders;
 const Share = @import("kit_curl_share").Share;
 const NetworkThread = @import("scheduler.zig").NetworkThread;
 const Tidier = NetworkThread.Tidier;
@@ -166,8 +167,11 @@ pub const NetworkContext = struct {
     proxy_retry: std.StringHashMapUnmanaged(i128) = .empty,
     /// Browser-owned Fetch permission entries, independently locked.
     preflight_cache: @import("../cors/preflight_cache.zig").PreflightCache,
-    /// The icons of its pages that were not there, independently locked.
+    /// The icons of its pages that were not there, independently locked. In a page's process
+    /// the browser's has them (`isIconMissing` and the two after it).
     missing_icons: MissingIcons,
+    /// What clients have given its pages' requests that no page may choose, independently locked.
+    given_headers: GivenHeaders,
     /// The Browser's HTTP cache: made by `configure` (BrowserConfig
     /// .http_cache), fixed after, so read on any thread without a lock; the
     /// cache locks itself. Null: none (a context a test makes, or a cap of
@@ -195,6 +199,9 @@ pub const NetworkContext = struct {
     /// A transfer has ended since the memory that the network used was last
     /// given back. Under `mutex`.
     memory_due: bool = false,
+    /// Who gives back what is free in the heap of whose this context is, at
+    /// each look (`tidy`): `givesBackBy`. Under `mutex`.
+    heap: ?MemoryReleaser = null,
     /// Whether a Profile's Browsers share this context (`shareIn`), and so
     /// configure it with `configureShared`.
     shared: bool = false,
@@ -220,7 +227,7 @@ pub const NetworkContext = struct {
     /// transfer (channel.zig; GitHub #691). This context has none of its own then,
     /// nor a proxy or a certificate option that counts. BORROWED: the process's,
     /// set before anything runs in it.
-    channel: ?*NetworkChannel = null,
+    channel: ?@import("ipc").Only(*NetworkChannel) = null,
     /// The fetch observers (observer.zig): each told of a fetch's progress
     /// and able to hold a request before the network. One per thread that
     /// installed one (`setObserver`): the window thread of each Browser that
@@ -432,7 +439,7 @@ pub const NetworkContext = struct {
     };
 
     pub fn init(allocator: Allocator) NetworkContext {
-        return .{ .allocator = allocator, .preflight_cache = .init(allocator), .missing_icons = .init(allocator), .auth_entries = .init(allocator), .trust = .init(allocator) };
+        return .{ .allocator = allocator, .preflight_cache = .init(allocator), .missing_icons = .init(allocator), .given_headers = .init(allocator), .auth_entries = .init(allocator), .trust = .init(allocator) };
     }
 
     /// Forget every answer of a server's that this context keeps: the HTTP
@@ -463,6 +470,24 @@ pub const NetworkContext = struct {
         self.missing_icons.clearOrigin(origin);
     }
 
+    /// Whether the icon at `url` was not there for a page below the site `site` (missing_icons.zig).
+    pub fn isIconMissing(self: *NetworkContext, site: []const u8, url: []const u8) bool {
+        if (self.channel) |channel| return channel.askOfIcon(.is_missing, site, url);
+        return self.missing_icons.has(site, url);
+    }
+
+    /// It was not there.
+    pub fn noteMissingIcon(self: *NetworkContext, site: []const u8, url: []const u8) void {
+        if (self.channel) |channel| return channel.tellOfIcon(.missing, site, url);
+        _ = self.missing_icons.note(site, url);
+    }
+
+    /// It is asked for once more: a reload past the cache.
+    pub fn forgetMissingIcon(self: *NetworkContext, site: []const u8, url: []const u8) void {
+        if (self.channel) |channel| return channel.tellOfIcon(.again, site, url);
+        self.missing_icons.forget(site, url);
+    }
+
     /// The end, with the Browser's scope - after every transfer of the
     /// Browser has ended (every agent's scheduler has closed): the share
     /// closes the connections it kept, an HTTP/2 one with a GOAWAY. A
@@ -489,6 +514,7 @@ pub const NetworkContext = struct {
         self.http_cache = null;
         self.preflight_cache.deinit();
         self.missing_icons.deinit();
+        self.given_headers.deinit();
         self.auth_entries.deinit();
         self.rules_in_force.deinit(self.allocator);
         // Every transfer has ended, so no pool has a user: each share
@@ -947,9 +973,11 @@ pub const NetworkContext = struct {
             self.letGoOf(pool);
         }
         var doomed: ?*Pool = null;
+        var heap: ?MemoryReleaser = null;
         const at_rest = at_rest: {
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            heap = self.heap;
             self.capIdlePools(&doomed);
             self.sweepPools(now_ns, &doomed);
             var due: u64 = Tidier.never;
@@ -965,7 +993,28 @@ pub const NetworkContext = struct {
             break :at_rest true;
         };
         destroyPools(self.allocator, doomed);
+        if (heap) |its| if (!its.release(its.context)) self.lookAgain(now_ns, false);
         if (at_rest) self.giveBack(now_ns);
+    }
+
+    /// `releaser` gives back what is free in the heap of whose this context is, on
+    /// the network's thread, some seconds after a transfer (`Keeping.look_ns`) and
+    /// for as long as it says that there is more. For a Profile whose pages are in
+    /// processes of their own: where a Browser has it, that one's loop does this as
+    /// it falls idle.
+    pub fn givesBackBy(self: *NetworkContext, releaser: MemoryReleaser) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.heap = releaser;
+    }
+
+    /// The network thread looks once more, at its pace; `memory`: for what the
+    /// network used, too (`giveBack`).
+    fn lookAgain(self: *NetworkContext, now_ns: u64, memory: bool) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        if (memory) self.memory_due = true;
+        self.tidyBy(now_ns +| self.keeping.look_ns);
     }
 
     /// The last connection has gone and nothing runs: what they held goes from
@@ -973,11 +1022,7 @@ pub const NetworkContext = struct {
     /// moment ago, at the next look.
     fn giveBack(self: *NetworkContext, now_ns: u64) void {
         const memory = self.memory orelse return;
-        if (memory.release(memory.context)) return;
-        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        self.memory_due = true;
-        self.tidyBy(now_ns +| self.keeping.look_ns);
+        if (!memory.release(memory.context)) self.lookAgain(now_ns, true);
     }
 
     /// The pool that `before` puts first, held as a transfer holds one: its

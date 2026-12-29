@@ -98,7 +98,7 @@ pub const SharedWorkerManager = struct {
     /// Where each page has a process of its own (GitHub #691): the pages of
     /// this one ask there for their shared workers, and are in the owner sets
     /// of a manager in another process.
-    away: ?Away = null,
+    away: ?@import("ipc").Only(Away) = null,
     /// The owners here are Documents of other processes, whose pages are given
     /// up there: this says so to theirs. Any thread.
     owners_elsewhere: ?struct {
@@ -141,6 +141,8 @@ pub const SharedWorkerManager = struct {
         connect: *const fn (context: *anyopaque, ask: *@import("worker_host.zig").SharedAsk) bool,
         /// The Document of `realm`, which may have asked, is as `state` says.
         owner: *const fn (context: *anyopaque, realm: *const anyopaque, state: OwnerState) void,
+        /// `given` is for the workers of the tab `tab` that are elsewhere.
+        give: *const fn (context: *anyopaque, tab: u64, given: WorkerRegistry.Given) void,
     };
 
     pub const OwnerState = enum {
