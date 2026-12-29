@@ -4670,6 +4670,10 @@ struct CraneWrapperCell {
     /// [SameObject] child then. One that becomes one loses the stamp, and is
     /// asked for by its generation, as every object no constructor made
     /// (wrapper_cache.zig `freshStampOf`).
+    ///
+    /// Of an isolated world's wrapper of a NODE (kWrapperCellWorldNode) it is none of
+    /// these: what that world keeps for the node (held_objects.zig, "Isolated worlds"),
+    /// which is Zig's to read and to write.
     void* same_object_owner;
 };
 /// `bits`: a full collection's marking reached the record's anchor
@@ -4685,6 +4689,9 @@ static constexpr uint32_t kWrapperCellMarked = 1u << 31;
 /// and the caches look for the empty ones at that collection's end
 /// (v8_Isolate_QueueResetWrappers).
 static constexpr uint32_t kWrapperCellWeakHandle = 1u << 29;
+/// `bits`: the wrapper is an isolated world's of a node (wrapper_cache.zig
+/// `world_counted`).
+static constexpr uint32_t kWrapperCellWorldNode = 1u << 30;
 /// `bits`: the record, one of the weak-handle kind, names its wrapper's anchor
 /// where another keeps its stamp: whoever finds its handle empty has no other
 /// way to the anchor (`nameAnchor`). Written here alone.
@@ -9281,6 +9288,14 @@ static CraneWrapperCell* platformRecordOf(Isolate* isolate, Local<Object> object
         hooks.settle(hooks.data, named);
     }
     return named;
+}
+
+/// `record`, a wrapper's or null, says of what platform object it is the [SameObject]
+/// child from here (CraneWrapperCell::same_object_owner). Nothing for an isolated
+/// world's wrapper of a node, whose word is another's: a read of such an attribute asks
+/// for its edges each time, as one of the page's own does.
+static void noteSameObjectOwner(CraneWrapperCell* record, void* owner) {
+    if (record && !(record->bits & kWrapperCellWorldNode)) record->same_object_owner = owner;
 }
 
 /// THE read of a platform object's instance: what `object` - a wrapper of any
@@ -18573,7 +18588,7 @@ bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, 
     first->SetInternalField(a_field, second);
     second->SetInternalField(b_field, first);
     if (same_object_owner) {
-        if (CraneWrapperCell* record = platformRecordOf(isolate, second)) record->same_object_owner = same_object_owner;
+        noteSameObjectOwner(platformRecordOf(isolate, second), same_object_owner);
     }
     return true;
 }
@@ -18785,7 +18800,7 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, vo
     drawOwnerEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
-    if (CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>())) child_record->same_object_owner = owner_instance;
+    noteSameObjectOwner(platformRecordOf(isolate, child.As<Object>()), owner_instance);
 }
 
 /// Whether `child_handle`'s wrapper - a [SameObject] attribute's value its
@@ -18816,7 +18831,7 @@ void v8_Value_NoteSameObjectOwner(Isolate* isolate, Global<Value>* child_handle,
     HandleScope handle_scope(isolate);
     Local<Value> child = child_handle->Get(isolate);
     if (child.IsEmpty() || !child->IsObject()) return;
-    if (CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>())) child_record->same_object_owner = owner_instance;
+    noteSameObjectOwner(platformRecordOf(isolate, child.As<Object>()), owner_instance);
 }
 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
@@ -20845,11 +20860,11 @@ void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, uint32_t* kind) {
 }
 
 /// The instance of the node that `object`, a held object, is of, for a caller
-/// that has a handle; null for any other object.
+/// that has a handle; null for any other object. Its field has the node's own
+/// wrapper, or - of one that a node keeps for an isolated world - that world's.
 static void* heldInstanceOf(Isolate* isolate, Local<Object> object) {
-    void* slot = heldNodeSlot(isolate, object);
-    IsolateData* record = slot ? isolateData(isolate) : nullptr;
-    return record && record->node_wrapper_instance ? record->node_wrapper_instance(slot) : nullptr;
+    Local<Object> wrapper = heldNodeWrapper(isolate, object);
+    return wrapper.IsEmpty() ? nullptr : instanceOfObject(isolate, wrapper);
 }
 void* v8_Object_HeldInstance(Isolate* isolate, Global<Object>* object) {
     HandleScope scope(isolate);
@@ -20881,9 +20896,7 @@ void v8_FunctionCallbackInfo_ReturnHeld(const FunctionCallbackInfo<Value>* info,
 /// (v8_Tracer_TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing
 /// returned, without memory for one - or without a number for the cell in the
 /// object's field, which takes 67 million holds in one agent.
-void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell, uint32_t kind) {
-    Isolate* isolate = info->GetIsolate();
-    HoldCell* hold = static_cast<HoldCell*>(cell);
+V8_INLINE static HoldCell* makeKept(Isolate* isolate, Global<Object>* prepared, Local<Object> of, HoldCell* hold, uint32_t kind, Local<Object>* result) {
     if (!hold) hold = holdSlabOf(isolate)->take();
     if (!hold) return nullptr;
     const uint32_t number = HoldSlab::numberOf(hold);
@@ -20893,11 +20906,31 @@ void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info
         return nullptr;
     }
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
-    made->SetInternalField(0, info->This());
+    made->SetInternalField(0, of);
     setKeptField(made, number, kind);
     hold->ref.Reset(isolate, made.As<Value>(), TracedReference<Value>::IsDroppable{});
-    info->GetReturnValue().Set(made);
+    *result = made;
     return hold;
+}
+void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell, uint32_t kind) {
+    Local<Object> made;
+    HoldCell* hold = makeKept(info->GetIsolate(), prepared, info->This(), static_cast<HoldCell*>(cell), kind, &made);
+    if (hold) info->GetReturnValue().Set(made);
+    return hold;
+}
+
+/// `v8_FunctionCallbackInfo_ReturnKept`'s object, by a handle, of the node whose
+/// wrapper `wrapper` is, for a caller that has no call to answer. BORROWED, and maybe
+/// a word that keeps nothing: it is read before the copy is made. `cell` has the hold
+/// from here. OWNED; null, with nothing changed, for an empty `wrapper` too.
+Global<Object>* v8_Object_NewKept(Isolate* isolate, Global<Object>* prepared, Global<Object>* wrapper, void** cell, uint32_t kind) {
+    HandleScope scope(isolate);
+    Local<Object> of = wrapper->Get(isolate), made;
+    if (of.IsEmpty()) return nullptr;
+    HoldCell* hold = makeKept(isolate, prepared, of, static_cast<HoldCell*>(*cell), kind, &made);
+    if (!hold) return nullptr;
+    *cell = hold;
+    return trackHandle(new Global<Object>(isolate, made));
 }
 
 /// `v8_FunctionCallbackInfo_ReturnHeld` when the call runs in the context

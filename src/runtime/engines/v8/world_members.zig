@@ -31,6 +31,7 @@ const dom = @import("dom");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const direct_members = @import("direct_members.zig");
+const held_objects = @import("held_objects.zig");
 const list_arrays = @import("list_arrays.zig");
 const named_members = @import("named_members.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -51,9 +52,8 @@ pub fn Member(comptime Interface: type, comptime checked: direct_members.Receive
 
         fn answer(info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
             const isolate = layout.isolateOf(info);
-            const function = @typeInfo(@TypeOf(read)).@"fn";
             const link = direct_members.platformLinkOfReceiver(checked, isolate, info);
-            const Of = function.param_types[0].?;
+            const Of = @typeInfo(@TypeOf(read)).@"fn".param_types[0].?;
             const receiver = if (comptime Of == *const NodeBase) node: {
                 const node = nodeOf(link) orelse return error.AskGeneric;
                 // V8 has told that of a signed one.
@@ -76,21 +76,43 @@ pub fn Member(comptime Interface: type, comptime checked: direct_members.Receive
                 try direct_members.answerCharacters(read, receiver, isolate, info);
                 return protocol_agents.countReadPath(isolate, "direct_member_calls");
             }
-            const result: direct_members.Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
-                read(receiver, try nodeArgument(isolate, info))
-            else
-                direct_members.ask(.auto, read, receiver, isolate, info);
-            const value = try result;
-            if (comptime objectOf(@TypeOf(value))) {
-                const object = value orelse return layout.returnNull(isolate, info);
-                if (!layout.returnNodeWrapper(info, wrapperBeside(link, instanceOf(object)) orelse return error.AskGeneric)) return error.AskGeneric;
-            } else {
-                const left = try direct_members.setResult(isolate, info, value);
-                if (comptime checks) invariant.assert(left == .nothing, @src());
-            }
+            try answerBeside(read, receiver, link, isolate, info);
             protocol_agents.countReadPath(isolate, "direct_member_calls");
         }
     };
+}
+
+/// What `read`, whose object `receiver` is, answers to the call `info`, of a script of the world that the wrapper `link` is of.
+fn answerBeside(comptime read: anytype, receiver: anytype, link: layout.PlatformLink, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot) AskGeneric!void {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    const result: direct_members.Answered(read) = if (comptime parameters.len == 2 and parameters[1].? == ?*const NodeBase)
+        read(receiver, try nodeArgument(isolate, info))
+    else
+        direct_members.ask(.auto, read, receiver, isolate, info);
+    const value = try result;
+    if (comptime objectOf(@TypeOf(value))) {
+        const object = value orelse return layout.returnNull(isolate, info);
+        if (!layout.returnNodeWrapper(info, wrapperBeside(link, instanceOf(object)) orelse return error.AskGeneric)) return error.AskGeneric;
+    } else {
+        const left = try direct_members.setResult(isolate, info, value);
+        if (comptime checks) invariant.assert(left == .nothing, @src());
+    }
+}
+
+/// `direct_members.answerOfKept` of an object that a node keeps for an isolated world (held_objects.zig): a text or a number is every
+/// world's, and an object that it answers with is that world's wrapper of it.
+pub fn answerOfKept(comptime read: anytype, held: held_objects.InWorld, info: *const ffi.FunctionCallbackInfo) callconv(hot) bool {
+    const node: *const NodeBase = dom.node_base.ofState(held.of.state);
+    if (comptime !direct_members.returnsWrapper(direct_members.Payload(read))) return direct_members.answerOfKept(read, node, info);
+    const isolate = layout.isolateOf(info);
+    answerBeside(read, node, held.link, isolate, info) catch return false;
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return true;
+}
+
+/// The node that keeps the object an interceptor's holder is for an isolated world; null for any other holder.
+pub noinline fn nodeOfKept(isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo) ?*const NodeBase {
+    return nodeOf((layout.holderKeptInWorld(isolate, info) orelse return null).link);
 }
 
 /// `direct_members.answerKept` for a receiver that is an isolated world's wrapper: the whole of the call.
@@ -120,29 +142,27 @@ pub fn Kept(comptime Interface: type, comptime node_interface: bool, comptime ke
     };
 }
 
-/// `direct_members.answerIndexed` for a holder that is an isolated world's wrapper.
-pub noinline fn indexed(comptime Interface: type, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) direct_members.Indexed {
+/// `direct_members.answerIndexed` for a holder of an isolated world's.
+pub noinline fn indexed(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) direct_members.Indexed {
     const isolate = layout.isolateOfProperty(info);
-    const link = layout.holderPlatformLink(isolate, info);
-    const list = stateOfHolder(Interface, link) catch return .ask_generic;
-    const item = (direct_members.askIndexed(.auto, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
-    if (!layout.returnPropertyWrapper(info, wrapperBeside(link, instanceOf(item)) orelse return .ask_generic)) return .ask_generic;
+    const list = holderOf(Interface, holder, isolate, info) catch return .ask_generic;
+    const item = (direct_members.askIndexed(.auto, Definer, read, list.state, index) catch return .ask_generic) orelse return .no_such_index;
+    if (!layout.returnPropertyWrapper(info, wrapperBeside(list.link, instanceOf(item)) orelse return .ask_generic)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
 }
 
-/// `list_arrays.Nodes.wrappers` for a holder that is an isolated world's wrapper: where that world's wrappers of the items are.
-pub noinline fn wrappersOf(comptime Interface: type, comptime Definer: type, comptime read: anytype, info: *const ffi.PropertyCallbackInfo, from: u32, places: []*const anyopaque) u32 {
-    const link = layout.holderPlatformLink(layout.isolateOfProperty(info), info);
-    const list = stateOfHolder(Interface, link) catch return 0;
+/// `list_arrays.Nodes.wrappers` for a holder of an isolated world's: where that world's wrappers of the items are.
+pub noinline fn wrappersOf(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype, info: *const ffi.PropertyCallbackInfo, from: u32, places: []*const anyopaque) u32 {
+    const list = holderOf(Interface, holder, layout.isolateOfProperty(info), info) catch return 0;
     if (comptime direct_members.declares(Definer, "item_run")) {
-        const nodes = list_arrays.run(Definer, list, from, places);
-        for (nodes, places[0..nodes.len], 0..) |node, *place, index| place.* = wrapperThere(link, node.instance()) orelse return @intCast(index);
+        const nodes = list_arrays.run(Definer, list.state, from, places);
+        for (nodes, places[0..nodes.len], 0..) |node, *place, index| place.* = wrapperThere(list.link, node.instance()) orelse return @intCast(index);
         return @intCast(nodes.len);
     }
     for (places, from..) |*place, index| {
-        const item = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch null) orelse return @intCast(index - from);
-        place.* = wrapperThere(link, instanceOf(item)) orelse return @intCast(index - from);
+        const item = (direct_members.askIndexed(.auto, Definer, read, list.state, @intCast(index)) catch null) orelse return @intCast(index - from);
+        place.* = wrapperThere(list.link, instanceOf(item)) orelse return @intCast(index - from);
     }
     return @intCast(places.len);
 }
@@ -153,24 +173,34 @@ fn wrapperThere(link: layout.PlatformLink, object: *const runtime.Instance) ?*co
     return if (layout.hasWrapper(wrapper)) wrapper else null;
 }
 
-/// `named_members.answer` for a holder that is an isolated world's wrapper, of a name whose value is an object.
-pub noinline fn named(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime whole: named_members.Whole, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) named_members.Named {
+/// `named_members.answer` for a holder of an isolated world's, of a name whose value is an object.
+pub noinline fn named(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype, comptime whole: named_members.Whole, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) named_members.Named {
     const isolate = layout.isolateOfProperty(info);
-    const link = layout.holderPlatformLink(isolate, info);
-    const state = stateOfHolder(Interface, link) catch return .ask_generic;
+    const of = holderOf(Interface, holder, isolate, info) catch return .ask_generic;
     const text = string_caches.propertyText(isolate, name) orelse return .ask_generic;
-    const value = (read(direct_members.stateOfDefiner(Definer, state), text) catch return .ask_generic) orelse {
+    const value = (read(direct_members.stateOfDefiner(Definer, of.state), text) catch return .ask_generic) orelse {
         protocol_agents.countReadPath(isolate, "direct_named_misses");
         return .no_such_name;
     };
-    if (named_members.isHidden(whole, state, name, info)) return .no_such_name;
-    if (!layout.returnPropertyWrapper(info, wrapperBeside(link, instanceOf(value)) orelse return .ask_generic)) return .ask_generic;
+    if (named_members.isHidden(whole, of.state, name, info)) return .no_such_name;
+    if (!layout.returnPropertyWrapper(info, wrapperBeside(of.link, instanceOf(value)) orelse return .ask_generic)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
 }
 
-fn stateOfHolder(comptime Interface: type, link: layout.PlatformLink) AskGeneric!*const Interface.State {
-    return (try direct_members.stateOfLink(Interface, link)).state;
+/// What an interceptor's holder is in its world: a wrapper there, the holder itself or - of an object that a node keeps for the world -
+/// the node's, and what the holder's direct members are given.
+fn HolderOf(comptime Interface: type, comptime holder: direct_members.Holder) type {
+    return struct { link: layout.PlatformLink, state: holder.Of(Interface) };
+}
+
+fn holderOf(comptime Interface: type, comptime holder: direct_members.Holder, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo) callconv(hot) AskGeneric!HolderOf(Interface, holder) {
+    if (comptime holder == .kept) {
+        const held = layout.holderKeptInWorld(isolate, info) orelse return error.AskGeneric;
+        return .{ .link = held.link, .state = nodeOf(held.link) orelse return error.AskGeneric };
+    }
+    const link = layout.holderPlatformLink(isolate, info);
+    return .{ .link = link, .state = (try direct_members.stateOfLink(Interface, link)).state };
 }
 
 /// The node `link` names; null for a wrapper that was severed, which names nothing, and for one of another kind of object.
@@ -209,7 +239,7 @@ inline fn instanceOf(object: anytype) *const runtime.Instance {
 }
 
 /// The world's record that `link` is, or null for a wrapper no cache holds.
-fn recordOf(link: layout.PlatformLink) callconv(hot) ?*const wrapper_cache.Cell {
+pub fn recordOf(link: layout.PlatformLink) callconv(hot) ?*const wrapper_cache.Cell {
     return @ptrCast(@alignCast(link.worldRecord() orelse return null));
 }
 

@@ -1983,10 +1983,12 @@ const node_rare_caches = [_]struct { definer: []const u8, attribute: []const u8,
 /// pages (tmp/redesign/nodedata/framework-pages.md, table E) only style and,
 /// in the grid, classList (58,137 reads in 20 screens) are read at all. What
 /// the page reads of the attributes in held_results.zig's `kept` is no such
-/// object: it has fields of its own, the first ones, and these are the
-/// instances of its isolated worlds. Blink: ElementRareDataVector's kClassList, kPart, kDataset,
-/// kCssomWrapper and kCssomMapWrapper, and NodeListsNodeData's children
-/// collection; Ladybird's Node::RareData and Servo's ElementRareData the same.
+/// object: it has fields of its own, the first ones, an isolated world's are
+/// with that world's wrapper of the element, and these are the instances that
+/// the attribute's own getter makes. Blink: ElementRareDataVector's kClassList,
+/// kPart, kDataset, kCssomWrapper and kCssomMapWrapper, and NodeListsNodeData's
+/// children collection; Ladybird's Node::RareData and Servo's ElementRareData
+/// the same.
 /// A leaf element's own [SameObject] attribute (an anchor's relList, an SVG
 /// shape's animated lengths) stays in its State: few elements carry it.
 const element_rare_caches = [_]struct { definer: []const u8, attribute: []const u8, field: []const u8 }{
