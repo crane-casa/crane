@@ -412,7 +412,7 @@ const RendererProcess = struct {
             .worker_waiters => |waiters| self.door.?.setWaiters(waiters),
 
             .marker => |m| try Marker.post(self, host, m.tab, m.number),
-            .abort_script => |its| host_bridge.abortTabScript(host, its.tab, its.document),
+            .abort_script => |its| browser_side.Departure.abortScript(side, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
             .abort_end => |its| host_bridge.abortTabEnd(host, its.tab, its.page_has_ms, its.since_ns),
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
