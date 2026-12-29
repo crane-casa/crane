@@ -45,7 +45,11 @@ failure of that run. A test whose process the
 launcher itself could not start (no slot, no spawn) is **LAUNCHER-ERROR**, never
 charged to the test: it is not re-run, the suite's step fails, and each cause
 prints once as `error: 'test <suite>' failed: LAUNCHER-ERROR, N tests not run
-...: <step>, <path>: <error> (<errno>)`. The batch size is per suite
+...: <step>, <path>: <error> (<errno>)`.
+**A test holds less than 1 GB of memory, or `suite_configs` declares it
+`heavy`** with what takes it (GitHub #2160): a process runs for each core, and
+of those with a heavy test one at a time in the whole build. A process that
+held more without that fails its suite, by name. The batch size is per suite
 (`suite_configs`: 1, a process per test, for the suites that start V8 or a
 Browser; 10 for the rest), so a test may share its process with any other
 tests of its binary, in any order: never assume yours is the first to start

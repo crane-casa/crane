@@ -119,6 +119,107 @@ test "every test that took more than a third of its limit is named with it, the 
     , aw.written());
 }
 
+/// The processes that held much memory at their worst, with the tests that each ran: which of
+/// them it was, `--batch=1` says. A build on a machine with 16 GB runs one test process for each
+/// core beside the compiler (GitHub #2160).
+pub const Largest = struct {
+    pub const Process = struct {
+        bytes: u64 = 0,
+        /// The first of its tests, and how many it had.
+        tests: [10]u32 = undefined,
+        count: usize = 0,
+
+        pub fn of(bytes: u64, tests: []const u32) Process {
+            var self: Process = .{ .bytes = bytes, .count = tests.len };
+            const named = @min(tests.len, self.tests.len);
+            @memcpy(self.tests[0..named], tests[0..named]);
+            return self;
+        }
+    };
+    const much = 1_000_000_000;
+    /// How many of them a run names.
+    const said = 5;
+
+    /// More than are named: those that are declared must not hide one that is not.
+    named: [16]Process = @splat(.{}),
+
+    pub fn add(self: *Largest, process: Process) void {
+        if (process.bytes < much) return;
+        var at = self.named.len;
+        while (at > 0 and self.named[at - 1].bytes < process.bytes) at -= 1;
+        if (at == self.named.len) return;
+        std.mem.copyBackwards(Process, self.named[at + 1 ..], self.named[at .. self.named.len - 1]);
+        self.named[at] = process;
+    }
+
+    pub fn write(self: *const Largest, w: *std.Io.Writer, names: []const []const u8) std.Io.Writer.Error!void {
+        for (self.named[0..said]) |process| {
+            if (process.bytes == 0) return;
+            try w.print("  held {d:.2} GB in one process: ", .{@as(f64, @floatFromInt(process.bytes)) / 1e9});
+            const named = @min(process.count, process.tests.len);
+            if (process.count != 1) try w.print("one of {d} tests, ", .{process.count});
+            for (process.tests[0..named], 0..) |t, i| try w.print("{s}{s}", .{ if (i == 0) "" else "; ", names[t] });
+            try w.writeAll(if (named < process.count) "; ...\n" else "\n");
+        }
+    }
+
+    /// The error of each of these processes that ran no test declared heavy, and how many there were.
+    pub fn writeUndeclared(self: *const Largest, w: *std.Io.Writer, suite: []const u8, names: []const []const u8, heavy: []const bool) std.Io.Writer.Error!usize {
+        var count: usize = 0;
+        for (self.named) |process| {
+            const tests = process.tests[0..@min(process.count, process.tests.len)];
+            if (process.bytes == 0 or tests.len == 0) continue;
+            for (tests) |t| {
+                if (t < heavy.len and heavy[t]) break;
+            } else {
+                count += 1;
+                try w.print("error: 'test {s}' failed: a process held {d:.2} GB, {s}{s}. A test that holds more than 1 GB is declared (tools/test_suites.zig `heavy`), and then no two of them run beside each other; -Dlaunch-batch=1 says which test it is, and whether it can do with less is the first question\n", .{
+                    suite,                                                     @as(f64, @floatFromInt(process.bytes)) / 1e9,
+                    if (process.count == 1) "" else "the first of its tests ", names[tests[0]],
+                });
+            }
+        }
+        return count;
+    }
+};
+
+test "the five processes that held the most are named with their tests, the largest first, and none that held little" {
+    const names = [_][]const u8{ "a.test.0", "a.test.1", "a.test.2" };
+    var largest: Largest = .{};
+    var none: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer none.deinit();
+    largest.add(.of(999_999_999, &.{0}));
+    try largest.write(&none.writer, &names);
+    try testing.expectEqualStrings("", none.written());
+    for ([_]u64{ 1_500, 4_330, 1_100, 2_000, 1_200, 1_300, 1_400 }) |megabytes| largest.add(.of(megabytes * 1_000_000, if (megabytes == 4_330) &.{ 2, 0 } else &.{1}));
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try largest.write(&aw.writer, &names);
+    try testing.expectEqualStrings(
+        \\  held 4.33 GB in one process: one of 2 tests, a.test.2; a.test.0
+        \\  held 2.00 GB in one process: a.test.1
+        \\  held 1.50 GB in one process: a.test.1
+        \\  held 1.40 GB in one process: a.test.1
+        \\  held 1.30 GB in one process: a.test.1
+        \\
+    , aw.written());
+    // Each that no declaration explains is an error.
+    var errors: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer errors.deinit();
+    try testing.expectEqual(@as(usize, 6), try largest.writeUndeclared(&errors.writer, "tests-a", &names, &.{ false, false, true }));
+    try testing.expectEqual(@as(usize, 6), std.mem.count(u8, errors.written(), "error: 'test tests-a' failed: a process held "));
+    try testing.expect(std.mem.indexOf(u8, errors.written(), "4.33") == null);
+    try testing.expectEqual(@as(usize, 0), try largest.writeUndeclared(&errors.writer, "tests-a", &names, &.{ true, true, true }));
+    // A process with many tests names the first ten.
+    var many: Largest = .{};
+    many.add(.of(1_000_000_000, &@as([12]u32, @splat(0))));
+    var long: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer long.deinit();
+    try many.write(&long.writer, &names);
+    try testing.expect(std.mem.endsWith(u8, long.written(), "a.test.0; ...\n"));
+    try testing.expectEqual(@as(usize, 10), std.mem.count(u8, long.written(), "a.test.0"));
+}
+
 test "the ten slowest tests are named, the slowest first, and how many more there are" {
     const names = try testing.allocator.alloc([]const u8, 14);
     defer testing.allocator.free(names);

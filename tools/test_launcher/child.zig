@@ -19,6 +19,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const InMessage = std.zig.Server.Message;
 const sched = @import("scheduler.zig");
+const Largest = @import("report.zig").Largest;
 const Slots = @import("slots.zig").Slots;
 const Spawner = @import("spawn.zig").Spawner;
 /// tests/test_runner/poisoning.zig: the CRANE_POISON_FREES switch the Crane
@@ -103,6 +104,11 @@ pub const Executor = struct {
     slots: ?*Slots = null,
     procs: []?*Proc,
     held: []?Slots.Slot,
+    /// Tests that hold much memory (indexed by test index; shorter than the test
+    /// count means "not heavy"): a process with one of them holds the build's one
+    /// place for such a process as well (slots.zig `acquireHeavy`).
+    heavy: []const bool = &.{},
+    held_heavy: []?Slots.Slot,
     /// Every worker starts its processes through this, one at a time
     /// (spawn.zig: on macOS a spawn racing another's pipe creation inherits
     /// that pipe, and its reader then waits for the wrong process).
@@ -110,6 +116,10 @@ pub const Executor = struct {
     /// Summed over every child: user + system CPU, and the largest peak RSS.
     cpu_ns: std.atomic.Value(u64) = .init(0),
     peak_rss: std.atomic.Value(u64) = .init(0),
+    /// What each worker's process runs, and those of each worker that held much. A worker
+    /// writes its own.
+    tests_of: []Largest.Process,
+    largest_of: []Largest,
     /// Children that exited non-zero after `exit` (Chromium marks such a
     /// batch TEST_FAILURE_ON_EXIT).
     exit_failures: std.atomic.Value(u32) = .init(0),
@@ -129,8 +139,16 @@ pub const Executor = struct {
         errdefer gpa.free(procs);
         @memset(procs, null);
         const held = try gpa.alloc(?Slots.Slot, procs.len);
+        errdefer gpa.free(held);
         @memset(held, null);
-        return .{ .gpa = gpa, .io = io, .argv = argv, .test_timeout_ns = test_timeout_ns, .procs = procs, .held = held, .spawner = .init(io) };
+        const held_heavy = try gpa.alloc(?Slots.Slot, procs.len);
+        errdefer gpa.free(held_heavy);
+        @memset(held_heavy, null);
+        const tests_of = try gpa.alloc(Largest.Process, procs.len);
+        errdefer gpa.free(tests_of);
+        const largest_of = try gpa.alloc(Largest, procs.len);
+        @memset(largest_of, .{});
+        return .{ .gpa = gpa, .io = io, .argv = argv, .test_timeout_ns = test_timeout_ns, .procs = procs, .held = held, .held_heavy = held_heavy, .tests_of = tests_of, .largest_of = largest_of, .spawner = .init(io) };
     }
 
     /// The environment of a process that will run `tests`: without the busy
@@ -154,6 +172,9 @@ pub const Executor = struct {
         }
         e.gpa.free(e.procs);
         e.gpa.free(e.held);
+        e.gpa.free(e.held_heavy);
+        e.gpa.free(e.tests_of);
+        e.gpa.free(e.largest_of);
     }
 
     pub fn executor(e: *Executor) sched.Executor {
@@ -163,15 +184,24 @@ pub const Executor = struct {
     fn start(ptr: *anyopaque, w: u32, tests: []const u32, diag: *Io.Writer) anyerror!void {
         const e: *Executor = @ptrCast(@alignCast(ptr));
         std.debug.assert(e.procs[w] == null);
+        e.tests_of[w] = .of(0, tests);
+        errdefer e.releaseSlot(w);
         if (e.slots) |slots| {
-            std.debug.assert(e.held[w] == null);
+            std.debug.assert(e.held[w] == null and e.held_heavy[w] == null);
+            // Before the slot: another test can use that while this one waits.
+            for (tests) |t| if (t < e.heavy.len and e.heavy[t]) {
+                e.held_heavy[w] = slots.acquireHeavy() catch |err| {
+                    diag.print("could not take the place of a test that holds much memory, {s}/heavy: {f}", .{ slots.path, FmtError{ .err = err } }) catch {};
+                    return err;
+                };
+                break;
+            };
             var failed: u32 = 0;
             e.held[w] = slots.acquire(&failed) catch |err| {
                 diag.print("could not take a test-process slot, {s}/slot-{d}: {f}", .{ slots.path, failed, FmtError{ .err = err } }) catch {};
                 return err;
             };
         }
-        errdefer e.releaseSlot(w);
         const p = try e.gpa.create(Proc);
         errdefer e.gpa.destroy(p);
         p.child = e.spawner.spawn(.{
@@ -199,9 +229,11 @@ pub const Executor = struct {
 
     fn releaseSlot(e: *Executor, w: u32) void {
         const slots = e.slots orelse return;
-        const slot = e.held[w] orelse return;
-        e.held[w] = null;
-        slots.release(slot);
+        for ([_]*?Slots.Slot{ &e.held[w], &e.held_heavy[w] }) |held| {
+            const slot = held.* orelse continue;
+            held.* = null;
+            slots.release(slot);
+        }
     }
 
     fn deadline(e: *Executor, from: Io.Clock.Timestamp, ns: u64) Io.Timeout {
@@ -329,16 +361,25 @@ pub const Executor = struct {
                 };
             }
         }
-        e.account(&p.child);
+        e.account(w, &p.child);
         return term;
     }
 
-    fn account(e: *Executor, child: *const std.process.Child) void {
+    /// The processes that held much, of all workers.
+    pub fn largest(e: *const Executor) Largest {
+        var all: Largest = .{};
+        for (e.largest_of) |of_worker| for (of_worker.named) |process| all.add(process);
+        return all;
+    }
+
+    fn account(e: *Executor, w: u32, child: *const std.process.Child) void {
         const ru = child.resource_usage_statistics.rusage orelse return;
         const us = tvUs(ru.utime) + tvUs(ru.stime);
         _ = e.cpu_ns.fetchAdd(us * std.time.ns_per_us, .monotonic);
         const rss: u64 = child.resource_usage_statistics.getMaxRss() orelse 0;
         _ = e.peak_rss.fetchMax(rss, .monotonic);
+        e.tests_of[w].bytes = rss;
+        e.largest_of[w].add(e.tests_of[w]);
     }
 };
 
