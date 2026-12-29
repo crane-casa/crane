@@ -3,7 +3,8 @@
 //! (domains/runtime.zig). Chrome's WorkerInspectorController gives each session
 //! on a worker a V8InspectorSession of the worker's WorkerThreadDebugger
 //! (third_party/blink/renderer/core/inspector/worker_inspector_controller.cc,
-//! worker_thread_debugger.cc; Chromium, BSD-3: the design, not the code).
+//! worker_thread_debugger.cc; Chromium 160.0.8195.19, BSD-3-Clause:
+//! THIRD_PARTY_NOTICES.md).
 //!
 //! Chrome 160.0.8195.19 (wpt-results/lanes/evt657/clients/
 //! worker-runtime-chrome.txt), the same for each kind of worker:
@@ -15,10 +16,13 @@
 //! - evaluate, callFunctionOn, getProperties, addBinding and the rest are the
 //!   engine's, held to nothing that a page's are not.
 //!
-//! The inspector is made for the first session, so a worker that nobody looks
-//! at pays for none; it stays until the worker ends, for what it logged is told
-//! to whoever comes next. A command that comes before the worker has its realm
-//! waits for it.
+//! The inspector knows the worker's realm from its making, before its script is
+//! compiled: V8 notes the context of a script as it compiles it, and only that
+//! of one it has an id for (src/debug/debug.cc ProcessCompileEvent), so a client
+//! that came later would find no script to stop in (GitHub #1234). Blink's
+//! WorkerThreadDebugger hears of each worker's context as it is made too. It
+//! stays until the worker ends, for what it logged is told to whoever comes
+//! next. A command that comes before the worker has its realm waits for it.
 
 const std = @import("std");
 const engine = @import("engine");
@@ -87,12 +91,30 @@ pub fn dispatchRaw(session: *WorkerSession, _: std.mem.Allocator, command: *cons
     return true;
 }
 
+/// The Debugger domain of a worker, the engine's as its Runtime (GitHub #1234). A worker that stands at a breakpoint runs its sessions' messages
+/// alone (WorkerRelay.standAtBreakpoint).
+pub const Debugger = struct {
+    pub const dispatchRaw = root.dispatchRaw;
+    const root = @import("worker_runtime.zig");
+};
+
+/// (InspectorClient's, whose host is the worker's relay.)
+fn standAtBreakpoint(host: ?*anyopaque, _: engine.InspectorGroup) void {
+    const relay: *WorkerRelay = @ptrCast(@alignCast(host orelse return));
+    relay.standAtBreakpoint();
+}
+
+fn leaveBreakpoint(host: ?*anyopaque) void {
+    const relay: *WorkerRelay = @ptrCast(@alignCast(host orelse return));
+    relay.leaveBreakpoint();
+}
+
 /// The worker's thread: `session` attached.
 pub fn sessionStarted(session: *WorkerSession) void {
     if (comptime !have_sessions) return;
     const relay = session.relay;
     const realm = relay.runtime.realm orelse return;
-    connect(relay, realm, session);
+    connect(realm, session);
 }
 
 /// The worker's thread: `session` detaches (WorkerSession `detachOnWorker`).
@@ -111,7 +133,8 @@ pub fn realmMade(relay: *WorkerRelay, realm: runtime.Context, name: []const u8, 
     relay.runtime.name = name;
     relay.runtime.url = url;
     if (comptime !have_sessions) return;
-    for (relay.sessions.items) |session| connect(relay, realm, session);
+    makeKnown(relay, realm);
+    for (relay.sessions.items) |session| connect(realm, session);
 }
 
 /// The worker's thread, its sessions detached: its realm goes.
@@ -126,25 +149,31 @@ pub fn workerEnded(relay: *WorkerRelay) void {
     if (realm.agent) |agent| engine.installInspectorClient(agent, null);
 }
 
-fn connect(relay: *WorkerRelay, realm: runtime.Context, session: *WorkerSession) void {
+/// The worker's inspector knows `realm`, and asks the relay what it asks its host.
+fn makeKnown(relay: *WorkerRelay, realm: runtime.Context) void {
+    const agent = realm.agent orelse return;
+    relay.runtime.client = .{
+        .host = relay,
+        .runMessageLoopOnPause = standAtBreakpoint,
+        .quitMessageLoopOnPause = leaveBreakpoint,
+        .valueSubtype = @import("browser").inspector_values.valueSubtype,
+        .interfaceSubtype = @import("browser").inspector_values.interfaceSubtype,
+        .descriptionForValueSubtype = @import("browser").inspector_values.description,
+    };
+    engine.installInspectorClient(agent, &relay.runtime.client);
+    relay.runtime.inspected = true;
+    if (engine.inspectorContextCreated(&.{
+        .realm = realm,
+        .group = group,
+        .name = relay.runtime.name,
+        .origin = relay.runtime.url,
+        .is_default = true,
+    })) |_| {} else |err| log.warn("devtools: a worker's realm is unknown to its inspector: {}", .{err});
+}
+
+fn connect(realm: runtime.Context, session: *WorkerSession) void {
     const agent = realm.agent orelse return;
     if (session.runtime.inspector != null) return;
-    if (!relay.runtime.inspected) {
-        relay.runtime.client = .{
-            .valueSubtype = @import("browser").inspector_values.valueSubtype,
-            .interfaceSubtype = @import("browser").inspector_values.interfaceSubtype,
-            .descriptionForValueSubtype = @import("browser").inspector_values.description,
-        };
-        engine.installInspectorClient(agent, &relay.runtime.client);
-        relay.runtime.inspected = true;
-        if (engine.inspectorContextCreated(&.{
-            .realm = realm,
-            .group = group,
-            .name = relay.runtime.name,
-            .origin = relay.runtime.url,
-            .is_default = true,
-        })) |_| {} else |err| log.warn("devtools: a worker's realm is unknown to its inspector: {}", .{err});
-    }
     session.runtime.inspector = engine.inspectorConnect(agent, group, .{ .context = session, .send = sendToClient }) catch |err| {
         log.warn("devtools: no inspector session for a worker's session: {}", .{err});
         return;

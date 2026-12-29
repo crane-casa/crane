@@ -610,6 +610,12 @@ pub const AgentRecord = struct {
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
     interrupted_abort: InterruptedAbort = .none,
+    /// A message of a client's that the debugger's pause runs (`runInPause`).
+    /// The agent's thread only.
+    paused_message: PausedMessage = .none,
+    /// engine.requestInterruptLater's, until it is asked for. Under
+    /// `agents_lock`.
+    later_interrupt: ?LaterInterrupt = null,
     /// engine.scriptsCutShort (`noteCutShort`). The agent's thread only.
     scripts_cut_short: u32 = 0,
     /// The agent's inspector handles a protocol message (`beginDispatch`). The
@@ -3396,6 +3402,62 @@ pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data:
     ffi.v8_Isolate_RequestInterrupt(@ptrCast(@alignCast(agent)), @ptrCast(callback), data);
 }
 
+pub const LaterInterrupt = struct { callback: engine.InterruptCallback, data: ?*anyopaque };
+
+/// engine.requestInterruptLater. An isolate that createAgent did not make has
+/// none. (V8's platform has a clock and threads for what comes later, and an
+/// isolate has no more.)
+pub fn requestInterruptLater(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    {
+        std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+        defer std.Io.Threaded.mutexUnlock(&agents_lock);
+        const record = agents.get(isolate) orelse return;
+        if (record.ending) return;
+        const waits = record.later_interrupt != null;
+        record.later_interrupt = .{ .callback = callback, .data = data };
+        if (waits) return;
+    }
+    ffi.v8_Platform_CallOnWorkerThread(askLater, isolate, after_ms);
+}
+
+/// As `askAgain`: `data` is no more than a name here.
+fn askLater(data: ?*anyopaque) callconv(.c) void {
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(data.?));
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    const record = agents.get(isolate) orelse return;
+    const later = record.later_interrupt orelse return;
+    record.later_interrupt = null;
+    if (!record.ending) requestInterrupt(@ptrCast(isolate), later.callback, later.data);
+}
+
+pub const PausedMessage = enum {
+    none,
+    runs,
+    /// What it ran was aborted, and V8 is asked for that until it is over.
+    aborted,
+};
+
+/// engine.runInPause (v8_wrapper.cpp LetsInterruptsThrough). An abort in it
+/// reaches the script that the message runs, which V8 unwinds to the call that
+/// the message made; the script that stands at the breakpoint is below that, and
+/// must not hear of it, so the request is withdrawn here.
+pub fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void {
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_RunInPause(isolate, run, data);
+    const outer = record.paused_message;
+    record.paused_message = .runs;
+    ffi.v8_Isolate_RunInPause(isolate, run, data);
+    const aborted = record.paused_message == .aborted;
+    record.paused_message = outer;
+    if (!aborted) return;
+    if (comptime @import("builtin").is_test) probeAbortEnded(isolate);
+    // [memory_limit] A killed agent's termination is never withdrawn.
+    if (record.memory_limit.isExceeded()) return;
+    ffi.v8_Isolate_CancelTerminateExecution(isolate);
+}
+
 /// engine.scriptsCutShort: 0 for an isolate that createAgent did not make.
 pub fn scriptsCutShort(agent: *Agent) u32 {
     return if (callbackRecordOf(@ptrCast(@alignCast(agent)))) |record| record.scripts_cut_short else 0;
@@ -3424,6 +3486,8 @@ pub const InterruptedAbort = enum {
 /// engine.interruptedInMicrotask: one of the agent's queues - the default,
 /// or a window agent's - is running a checkpoint.
 pub fn interruptedInMicrotask(agent: *Agent) bool {
+    // What a client runs at a breakpoint is a script of its own.
+    if (callbackRecordOf(@ptrCast(@alignCast(agent)))) |record| if (record.paused_message != .none) return false;
     return inMicrotaskCheckpoint(@ptrCast(@alignCast(agent)));
 }
 
@@ -3446,10 +3510,17 @@ pub fn interruptedInMicrotask(agent: *Agent) bool {
 /// so the call-completed callback V8's inspector waits for never comes for
 /// them - that callback (`endInterruptedAbort`) ends only an abort made in a
 /// call outside those. One made while the inspector handles a protocol message
-/// ends with that (`beginDispatch`).
+/// ends with that (`beginDispatch`), and one made in what a client runs at a
+/// breakpoint with its message (`runInPause`).
 pub fn abortInterruptedScript(agent: *Agent) void {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     const record = callbackRecordOf(isolate);
+    if (record) |r| if (r.paused_message != .none) {
+        r.paused_message = .aborted;
+        ffi.v8_Isolate_TerminateExecution(isolate);
+        if (comptime @import("builtin").is_test) probeAbortAsked(isolate);
+        return;
+    };
     // The queue whose checkpoint runs - the default, or a window agent's:
     // the abort ends with that checkpoint, and only its microtasks are
     // discarded (and queued again).

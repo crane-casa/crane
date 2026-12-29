@@ -44,6 +44,7 @@ pub const GeneralMemory = @import("Browser.zig").GeneralMemory;
 /// A Browser on a thread of its own, driven from other threads by commands
 /// posted to its loop: the host API's thread-safe surface (lane cdph).
 pub const BrowserHost = @import("BrowserHost.zig").BrowserHost;
+pub const BesideScripts = @import("beside_scripts.zig").BesideScripts;
 /// The web state several Browsers share (lane conc1 B1b): BrowserConfig.profile.
 pub const Profile = @import("Profile.zig").Profile;
 pub const ProfileThread = @import("profile_thread.zig").ProfileThread;
@@ -106,6 +107,7 @@ pub const isolated_worlds = @import("isolated_worlds.zig");
 test {
     _ = @import("Browser.zig");
     _ = @import("BrowserHost.zig");
+    _ = @import("beside_scripts.zig");
     _ = @import("capi.zig");
     _ = @import("RendererPool.zig");
     _ = @import("host_events.zig");

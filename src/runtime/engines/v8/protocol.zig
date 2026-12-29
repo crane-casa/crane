@@ -2292,6 +2292,14 @@ pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data:
     protocol_agents.requestInterrupt(agent, callback, data);
 }
 
+pub fn requestInterruptLater(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
+    protocol_agents.requestInterruptLater(agent, callback, data, after_ms);
+}
+
+pub fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void {
+    protocol_agents.runInPause(agent, run, data);
+}
+
 pub fn interruptedInMicrotask(agent: *Agent) bool {
     return protocol_agents.interruptedInMicrotask(agent);
 }
