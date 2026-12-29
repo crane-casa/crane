@@ -84,6 +84,7 @@
     {"page": "workloads/inner-text-docs.html", "kind": "timed", "timeout_s": 600, "workloads": ["style.inner-text-docs", "style.inner-text-docs-restyled"]},
     {"page": "load/news.html", "kind": "chain", "steps": 10, "timeout_s": 300, "workloads": ["load.news"]},
     {"page": "load/docs.html", "kind": "chain", "steps": 10, "timeout_s": 300, "workloads": ["load.docs"]},
+    {"page": "load/kept.html", "kind": "chain", "steps": 30, "kept": true, "timeout_s": 300, "workloads": ["load.kept"]},
     {"page": "load/app.html", "kind": "chain", "steps": 10, "timeout_s": 300, "workloads": ["load.app"]},
     {"page": "memory/growth.html", "kind": "chain", "steps": 30, "timeout_s": 300, "workloads": ["memory.page-growth"]},
     {"page": "memory/instance.html", "kind": "instances", "instances": 4, "settle_ms": 3000, "timeout_s": 300, "workloads": ["memory.instances"]}
