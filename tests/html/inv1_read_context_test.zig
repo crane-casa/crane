@@ -35,6 +35,7 @@ const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const styles_oracle = @import("styles_oracle.zig");
 
 fn documentOf(page: helpers.Page) *runtime.Instance {
     return page.browser.current_context.?.document_instance.?;
@@ -438,8 +439,7 @@ test "a class in :nth-child(of S) left of a combinator reaches the changed eleme
 /// Cards of the row's page under rules that reach them from an ancestor by
 /// every relation the invalidation models, some cards holding a shadow host
 /// whose tree has :host(), ::slotted() and ::part() rules, and the changes
-/// that toggle each rule's condition (`oracleApply`). `oracleSnapshot` reads
-/// every element's values, the shadow trees' too, and each title's ::before.
+/// that toggle each rule's condition (`oracleApply`).
 const oracle_setup =
     \\document.head.innerHTML = `<style>
     \\.card { margin: 2px; border: 1px solid rgb(200, 200, 200); transition: opacity 0.2s; }
@@ -509,29 +509,19 @@ const oracle_setup =
     \\];
     \\globalThis.oracleApply = (r) => ops[r % ops.length](r >>> 5);
     \\globalThis.oracleRead = (r) => oracleCards[r % oracleCards.length].clientHeight;
-    \\const props = ['display', 'color', 'fontSize', 'fontStyle', 'backgroundColor', 'borderTopColor', 'outlineColor', 'paddingLeft', 'marginTop'];
-    \\const all = () => {
-    \\  const out = [];
-    \\  const visit = (root) => { for (const e of root.querySelectorAll('*')) { out.push(e); if (e.shadowRoot) visit(e.shadowRoot); } };
-    \\  visit(document);
-    \\  return out;
-    \\};
-    \\globalThis.oracleSnapshot = () => all().map((e, n) => {
-    \\  const s = getComputedStyle(e);
-    \\  let line = n + ' ' + e.localName + '.' + e.className + ': ' + props.map((p) => s[p]).join('|');
-    \\  if (e.classList.contains('title')) line += ' ::before ' + getComputedStyle(e, '::before').color;
-    \\  return line;
-    \\}).join('\n');
 ;
+
+/// What the oracle reads of each element.
+const oracle_reads = [_]?[]const u8{ null, "before" };
 
 fn oracle(seed: u64) !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(oracle_setup);
     const document = documentOf(page);
-    const engine = dom.style.hooks.engineOf(document) orelse return error.NoStyleEngine;
-    const warm = try page.evaluate("oracleRead(0); String(oracleSnapshot().length)");
-    std.testing.allocator.free(warm);
+    try page.run("oracleRead(0);");
+    var warm = try styles_oracle.Styles.read(document, &oracle_reads);
+    warm.deinit();
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
     var stale: usize = 0;
@@ -544,22 +534,15 @@ fn oracle(seed: u64) !void {
         var c: u32 = 0;
         while (c < changes) : (c += 1) try page.run(try std.fmt.bufPrint(&source, "oracleApply({d});", .{random.int(u32)}));
         try page.run(try std.fmt.bufPrint(&source, "oracleRead({d});", .{random.int(u32)}));
-        const cached = try page.evaluate("oracleSnapshot()");
-        defer std.testing.allocator.free(cached);
-        engine.environmentChanged();
-        const scratch = try page.evaluate("oracleSnapshot()");
-        defer std.testing.allocator.free(scratch);
-        if (!std.mem.eql(u8, cached, scratch)) {
-            var cached_lines = std.mem.splitScalar(u8, cached, '\n');
-            var scratch_lines = std.mem.splitScalar(u8, scratch, '\n');
-            while (cached_lines.next()) |a| {
-                const b = scratch_lines.next() orelse "";
-                if (std.mem.eql(u8, a, b)) continue;
-                std.debug.print("inv1 oracle (seed {d}) step {d}: a style after a geometry read differs from a full recompute\n  cached:  {s}\n  scratch: {s}\n", .{ seed, step, a, b });
-                break;
-            }
-            stale += 1;
-        }
+        var kept = try styles_oracle.Styles.read(document, &oracle_reads);
+        defer kept.deinit();
+        // A read behind the styles' own lays out what they have changed: a Debug build holds that against the whole page's layout.
+        try page.run("oracleRead(0);");
+        var fresh: styles_oracle.Styles = .{};
+        defer fresh.deinit();
+        var what: [64]u8 = undefined;
+        if (try kept.staleAgainstNew(document, &oracle_reads, &.{}, try std.fmt.bufPrint(&what, "inv1 oracle (seed {d}) step {d}", .{ seed, step }), &fresh) != 0) stale += 1;
+        try page.run("oracleRead(0);");
     }
     if (stale != 0) return error.StaleStyle;
 }

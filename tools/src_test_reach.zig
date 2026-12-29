@@ -19,6 +19,12 @@
 //!   one in a comment or a string), except under each `--not-built=<dir>`, a
 //!   directory this configuration compiles nothing of (-Dcdp=false's
 //!   src/devtools).
+//! - And under each `--also=<dir>`: tests/wpt_runner, whose files are the roots
+//!   of a program each and import one another. A program there runs the tests of
+//!   its own file alone (test_launcher `--own`, and its list is made with the
+//!   same), so a file whose program is gone has tests that run nowhere, however
+//!   many programs import it. (Not a `*_test.zig` there: build.zig collects
+//!   those by their name.)
 //! - A file has unrun blocks when fewer of its tests are listed than it has
 //!   blocks, in every suite. Each one fails unless tools/src_test_reach_baseline.txt
 //!   records it with its count and why. The baseline only goes down: a count
@@ -191,6 +197,7 @@ pub fn updated(arena: std.mem.Allocator, unrun: []const Unrun, baseline: *const 
 const Args = struct {
     suites: []const Suite = &.{},
     not_built: []const []const u8 = &.{},
+    also: []const []const u8 = &.{},
     update: bool = false,
     list: bool = false,
 
@@ -200,6 +207,7 @@ const Args = struct {
         var a: Args = .{};
         var suites: std.ArrayList(Suite) = .empty;
         var not_built: std.ArrayList([]const u8) = .empty;
+        var also: std.ArrayList([]const u8) = .empty;
         for (argv) |arg| {
             if (std.mem.startsWith(u8, arg, "--suite=")) {
                 const v = arg["--suite=".len..];
@@ -207,6 +215,8 @@ const Args = struct {
                 try suites.append(arena, .{ .root_dir = v[0..eq], .names_file = v[eq + 1 ..] });
             } else if (std.mem.startsWith(u8, arg, "--not-built=")) {
                 try not_built.append(arena, std.mem.trimEnd(u8, arg["--not-built=".len..], "/"));
+            } else if (std.mem.startsWith(u8, arg, "--also=")) {
+                try also.append(arena, std.mem.trimEnd(u8, arg["--also=".len..], "/"));
             } else if (std.mem.eql(u8, arg, "--update")) {
                 a.update = true;
             } else if (std.mem.eql(u8, arg, "--list")) {
@@ -215,9 +225,28 @@ const Args = struct {
         }
         a.suites = suites.items;
         a.not_built = not_built.items;
+        a.also = also.items;
         return a;
     }
 };
+
+/// The test blocks of every file under `top` into `blocks`, but for those that build.zig collects by their name outside src/.
+fn countUnder(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, top: []const u8, not_built: []const []const u8, blocks: *std.StringArrayHashMapUnmanaged(u32)) !void {
+    var opened = try dir.openDir(io, top, .{ .iterate = true });
+    defer opened.close(io);
+    var walker = try opened.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ top, entry.path });
+        std.mem.replaceScalar(u8, path, '\\', '/');
+        if (underAny(path, not_built)) continue;
+        if (!std.mem.eql(u8, top, "src") and std.mem.endsWith(u8, path, "_test.zig")) continue;
+        const source = try dir.readFileAllocOptions(io, path, arena, .limited(64 << 20), .of(u8), 0);
+        const n = countTestBlocks(source);
+        if (n != 0) try blocks.put(arena, path, n);
+    }
+}
 
 /// Whether `path` is under one of `dirs`.
 fn underAny(path: []const u8, dirs: []const []const u8) bool {
@@ -225,24 +254,13 @@ fn underAny(path: []const u8, dirs: []const []const u8) bool {
     return false;
 }
 
-/// Every src/ file (of `dir`) with test blocks no suite of `args` lists: its
+/// Every file of src/ and of the directories that `args` names as well (of `dir`) with test blocks no suite of `args` lists: its
 /// blocks, and how many of them none lists. A file in several suites' modules
 /// counts the suite that lists the most of it.
 pub fn find(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, args: Args) ![]Unrun {
     var blocks: std.StringArrayHashMapUnmanaged(u32) = .empty;
-    var src = try dir.openDir(io, "src", .{ .iterate = true });
-    defer src.close(io);
-    var walker = try src.walk(arena);
-    defer walker.deinit();
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
-        const path = try std.fmt.allocPrint(arena, "src/{s}", .{entry.path});
-        std.mem.replaceScalar(u8, path, '\\', '/');
-        if (underAny(path, args.not_built)) continue;
-        const source = try dir.readFileAllocOptions(io, path, arena, .limited(64 << 20), .of(u8), 0);
-        const n = countTestBlocks(source);
-        if (n != 0) try blocks.put(arena, path, n);
-    }
+    try countUnder(arena, io, dir, "src", args.not_built, &blocks);
+    for (args.also) |also| try countUnder(arena, io, dir, also, args.not_built, &blocks);
 
     var listed: std.StringHashMapUnmanaged(u32) = .empty;
     for (args.suites) |suite| {
@@ -478,4 +496,31 @@ test "find: each file's own blocks against the tests listed for it, across suite
     try testing.expectEqualStrings("src/mod/sub/half.zig", unrun[1].path);
     try testing.expectEqual(@as(u32, 2), unrun[1].blocks);
     try testing.expectEqual(@as(u32, 1), unrun[1].unrun);
+}
+
+test "find: a file of the WPT runner whose program is gone has tests that run nowhere, however many programs import it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "src");
+    try tmp.dir.createDirPath(io, "tests/wpt_runner");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/wpt_runner/config.zig", .data = "test \"a row\" {}\ntest \"a folder\" {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/wpt_runner/manifest.zig", .data = "test \"an entry\" {}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/wpt_runner/lives_test.zig", .data = "test \"found by its name\" {}\n" });
+    // Each program's list, made with its --own: config.zig imports manifest.zig, and leaves its test to that one's program.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.txt", .data = "config.test.a row\nconfig.test.a folder\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "manifest.txt", .data = "manifest.test.an entry\n" });
+    const config: Args.Suite = .{ .root_dir = "tests/wpt_runner", .names_file = "config.txt" };
+    const manifest: Args.Suite = .{ .root_dir = "tests/wpt_runner", .names_file = "manifest.txt" };
+    try std.testing.expectEqual(0, (try find(arena, io, tmp.dir, .{ .also = &.{"tests/wpt_runner"}, .suites = &.{ config, manifest } })).len);
+
+    const unrun = try find(arena, io, tmp.dir, .{ .also = &.{"tests/wpt_runner"}, .suites = &.{config} });
+    try std.testing.expectEqual(1, unrun.len);
+    try std.testing.expectEqualStrings("tests/wpt_runner/manifest.zig", unrun[0].path);
+    try std.testing.expectEqual(1, unrun[0].unrun);
+    const none: Baseline = .{};
+    try std.testing.expect((try judge(arena, unrun, &none))[0] == .new);
 }

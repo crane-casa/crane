@@ -98,14 +98,18 @@ const Census = struct {
 fn deleteJoinKeepsNoStyleObjectPastItsElement(page: Page) !void {
     // Edit4's delete-join row (lane tpc's K-sweep), in one script: past the
     // undo history's 1,000 steps, each step's dropped tree dies, and with it
-    // every style object its elements' typing-style reads made.
+    // every style object its elements' typing-style reads made. The steps that
+    // push the joins' out are letters put into a field, each at its start: that
+    // the joins' trees are gone is asked below (2,500 joins, of which 1,500
+    // were past the bound, were a hundredth of all instructions of the tests of
+    // this directory, GitHub #2043).
     const held = try page.browser.evaluateScript(
         \\const host = document.body.appendChild(document.createElement('div'));
         \\host.contentEditable = 'true';
+        \\const r = document.createRange();
         \\host.focus();
-        \\for (let i = 0; i < 2500; i++) {
+        \\for (let i = 0; i < 100; i++) {
         \\  host.innerHTML = '<p><b>foo</b></p><p><span style="color:red">bar</span></p>';
-        \\  const r = document.createRange();
         \\  r.setStart(host.lastChild.firstChild.firstChild, 0);
         \\  r.collapse(true);
         \\  getSelection().removeAllRanges();
@@ -113,10 +117,18 @@ fn deleteJoinKeepsNoStyleObjectPastItsElement(page: Page) !void {
         \\  document.execCommand('delete');
         \\}
         \\if (host.childNodes.length !== 1) throw new Error('no join: ' + host.innerHTML);
+        \\const field = document.body.appendChild(document.createElement('textarea'));
+        \\field.focus();
+        \\for (let i = 0; i < 1000; i++) { field.setSelectionRange(0, 0); document.execCommand('insertText', false, 'x'); }
+        \\if (field.value.length !== 1000) throw new Error('no letters: ' + field.value.length);
     );
     held.release();
     try collectAll(page);
     const census = Census.take(page);
+    // A join leaves its paragraph, its bold and its span to its step: a
+    // hundred of each would be here if the steps had stayed.
+    if (census.html_elements > 100) std.debug.print("{d} HTML elements: the joins' steps are still in the history\n", .{census.html_elements});
+    try testing.expect(census.html_elements <= 100);
     // No style object outlives its element (element.style is the
     // element's for its life, and goes with it).
     if (census.orphaned_styles != 0) {
@@ -125,14 +137,11 @@ fn deleteJoinKeepsNoStyleObjectPastItsElement(page: Page) !void {
     }
 }
 
-/// On the churn tests' allocator (tests/AGENTS.md, "Tests come first"):
-/// 2,500 joins make and free hundreds of blocks each, and
-/// std.testing.allocator's stack capture at every one made this test take
-/// 60 s on server1 and, on aarch64 macOS, close enough to the launcher's
-/// 300 s that a loaded gate timed it out (chat2, lanes flk4 and mem1,
-/// 2026-11-22: 300.0 s, then two passes alone).
+/// On the churn tests' allocator (tests/AGENTS.md, "Tests come first"): a
+/// join makes and frees hundreds of blocks, and std.testing.allocator's stack
+/// capture at every one took a minute when there were 2,500.
 fn deleteJoinOnAChurnPage() !void {
-    var churn = @import("root").poisoning.ChurnAllocator.init("mem1_kept_edge_teardown_test: 2,500 delete-joins");
+    var churn = @import("root").poisoning.ChurnAllocator.init("mem1_kept_edge_teardown_test: a hundred delete-joins");
     {
         const page = try Page.open(churn.allocator());
         defer page.close();

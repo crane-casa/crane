@@ -438,7 +438,7 @@ fn churn(page: *Page, first: usize, end: usize, shape: Shape) !void {
 
 fn expectFlat(comptime shape: Shape) !void {
     var counted: CountedPage = undefined;
-    try counted.open("nd2_element_name_test: a million " ++ @tagName(shape) ++ " names");
+    try counted.open("nd2_element_name_test: a hundred thousand " ++ @tagName(shape) ++ " names");
     var closed = false;
     defer if (!closed) counted.close() catch {};
     const page = &counted.page;
@@ -449,7 +449,8 @@ fn expectFlat(comptime shape: Shape) !void {
     const live_warm = counted.live();
     const arena_warm = page.scope.arena.stats().bytes_in_use;
 
-    try churn(page, 1_000, 1_000_000, shape);
+    // (A byte that each of them left would be more than the 64 KB below: a million of them asked no more, GitHub #2043.)
+    try churn(page, 1_000, 100_000, shape);
 
     const names_at_end = tableCount(&page.scope);
     const live_end = counted.live();
@@ -464,11 +465,11 @@ fn expectFlat(comptime shape: Shape) !void {
     try counted.close();
 }
 
-test "a million createElement('x-' + i), each dropped, leave the Browser's name table and memory where they started" {
+test "a hundred thousand createElement('x-' + i), each dropped, leave the Browser's name table and memory where they started" {
     try expectFlat(.create_element);
 }
 
-test "a million prefixed createElementNS('urn:x', 'p:x' + i), each dropped, leave the name table and memory where they started" {
+test "a hundred thousand prefixed createElementNS('urn:x', 'p:x' + i), each dropped, leave the name table and memory where they started" {
     try expectFlat(.create_element_ns_prefixed);
 }
 

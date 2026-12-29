@@ -130,7 +130,7 @@ test "generated interfaces carry a correct ancestry table" {
         if (@hasDecl(interfaces, name)) {
             const Iface = @field(interfaces, name);
             if (@hasDecl(Iface, "State") and @hasDecl(Iface, "vtable")) {
-                const table = Iface.vtable.ancestors;
+                const table = Iface.vtable.ancestors.entries();
 
                 // Every interface has at least itself, at offset 0.
                 try std.testing.expect(table.len >= 1);
@@ -177,7 +177,7 @@ test "a deep generated chain resolves an ancestor's state, not just its own" {
     // chain the engine actually dispatches through, and the one where an ancestor's
     // impl most often runs against a derived instance.
     const Div = interfaces.HTMLDivElement;
-    const table = Div.vtable.ancestors;
+    const table = Div.vtable.ancestors.entries();
     try std.testing.expect(table.len >= 4);
 
     // EventTarget's state type must be findable in the table by its type id - this is

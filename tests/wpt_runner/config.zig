@@ -786,6 +786,19 @@ test "every folder of the web tests is named in tools/wpt_subset.py, in or out" 
     }
     const worklist = try std.Io.Dir.cwd().readFileAlloc(io, worklist_path, arena, .limited(16 << 20));
     const script = try std.Io.Dir.cwd().readFileAlloc(io, "tools/wpt_subset.py", arena, .limited(16 << 20));
+    // Each list is read once, for the folders that begin its lines: `dom/abort/x.html`, and the rows `    'webgl': ...` of the script. (Looked
+    // for in the whole of both, each folder took a billion instructions of a Debug build, GitHub #2043.)
+    var in_worklist: std.StringHashMapUnmanaged(void) = .empty;
+    var in_script: std.StringHashMapUnmanaged(void) = .empty;
+    var paths = std.mem.splitScalar(u8, worklist, '\n');
+    while (paths.next()) |path| if (std.mem.indexOfScalar(u8, path, '/')) |end| try in_worklist.put(arena, path[0..end], {});
+    var rows = std.mem.splitScalar(u8, script, '\n');
+    while (rows.next()) |row| {
+        if (!std.mem.startsWith(u8, row, "    '")) continue;
+        const name = row["    '".len..];
+        const end = std.mem.indexOf(u8, name, "': ") orelse continue;
+        try in_script.put(arena, name[0..end], {});
+    }
     var dir = try std.Io.Dir.cwd().openDir(io, wpt_root, .{ .iterate = true });
     defer dir.close(io);
     var folders: usize = 0;
@@ -795,8 +808,8 @@ test "every folder of the web tests is named in tools/wpt_subset.py, in or out" 
         // "." begins what is git's and the server's, "_" what a tool of WPT's makes in a checkout.
         if (entry.kind != .directory or entry.name[0] == '.' or entry.name[0] == '_') continue;
         folders += 1;
-        const in = std.mem.indexOf(u8, worklist, try std.fmt.allocPrint(arena, "\n{s}/", .{entry.name})) != null;
-        const out = std.mem.indexOf(u8, script, try std.fmt.allocPrint(arena, "\n    '{s}': ", .{entry.name})) != null;
+        const in = in_worklist.contains(entry.name);
+        const out = in_script.contains(entry.name);
         if (in != out) continue;
         std.debug.print("{s}/ {s}\n", .{ entry.name, if (in) "is in the worklist and in OUT_FOLDERS" else "is named nowhere: give it a row of INCLUDE or of OUT_FOLDERS, with the reason" });
         wrong += 1;
