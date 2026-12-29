@@ -61,6 +61,29 @@ const at_random = prelude ++
     \\  globalThis.answer = wrong.join('\n') || 'right'; }
 ;
 
+/// An option that is out of its select for a moment, or somewhere else, keeps its box if it is back before the select is laid out again: what changed in it
+/// meanwhile is told of all the same (GitHub #2198). Each case makes a select, is measured, and changes it; `last` is a change after that.
+const out_and_back = prelude ++
+    \\  const outer = make('div', make('i', 'x')), root = outer.attachShadow({ mode: 'open' }), long = 'mmmmmmmmmmmmmmmmmmmm'; document.body.append(outer);
+    \\  const select = (...rows) => { const s = make('select', ...rows); asKind(s); root.append(s); measured(s); return s; }, other = () => make('option', 'a');
+    \\  const cases = {
+    \\    'out, changed and back': () => { const b = make('b', 'a'), o = make('option', b), s = select(o, other()); o.remove(); b.append(long); s.append(o); return [s]; },
+    \\    'its group is': () => { const b = make('b', 'a'), g = make('optgroup', make('option', b)), s = select(g, other()); g.remove(); b.append(long); s.append(g); return [s]; },
+    \\    'in another select meanwhile': () => { const b = make('b', 'a'), o = make('option', b), s = select(o, other()), to = make('select'); to.append(o); b.append(long); s.append(o); return [s]; },
+    \\    'in another option of the select meanwhile': () => { const b = make('b', 'a'), o = make('option', b), to = other(), s = select(o, to); to.append(o); b.append(long); s.append(o); return [s]; },
+    \\    'in a select in another option meanwhile': () => { const b = make('b', 'a'), o = make('option', b), to = make('select'), s = select(o, make('option', 'a', to)); to.append(o); b.append(long); s.append(o); return [s]; },
+    \\    'all taken out and put in again': () => { const b = make('b', 'a'), o = make('option', b), s = select(o); s.replaceChildren(); b.append(long); s.replaceChildren(o, other()); return [s]; },
+    \\    'a slot in it that nothing shows, which has other nodes for that': () => { const slot = make('slot', 'a'), d = make('div', slot); shadow(d); const o = make('option', 'a', d), s = select(o, other()); o.remove(); s.append(o); return [s, () => slot.append(long)]; },
+    \\    'a slot in it that nothing shows, and another in the select': () => { const slot = make('slot', 'a'), d = make('div', slot); shadow(d); const o = make('option', d), s = select(o, make('slot')); o.remove(); s.append(o); return [s, () => slot.append(long)]; },
+    \\    'the host is whose shadow tree it is in': () => { const b = make('b', 'a'), h = make('x-a'); shadow(h).append(make('option', b)); const s = select(h, other()); h.remove(); b.append(long); s.append(h); return [s]; },
+    \\  };
+    \\  // (No option in a shadow tree is in the list of a drop-down box.)
+    \\  if (!lists) delete cases['the host is whose shadow tree it is in'];
+    \\  for (const name in cases) { const [s, last] = cases[name](); let now = measured(s), right = fresh(s); if (last) { if (now !== right) wrong.push(`${name}, at once: ${now}, where a new select is ${right}`); last(); now = measured(s); right = fresh(s); }
+    \\    if (now !== right) wrong.push(`${name}: ${now}, where a new select is ${right}`); s.remove(); }
+    \\  globalThis.answer = wrong.join('\n') || 'right'; }
+;
+
 const Kind = enum { drop_down, list_box, narrow_list_box };
 
 fn expectRight(kind: Kind, script: []const u8) !void {
@@ -89,6 +112,23 @@ test "a select is as wide as its labels after each change, wherever the text is"
 
 test "a row of a list box says the label of its option after each change, wherever the text is" {
     try helpers.onFreshThread(byPlaceInList);
+}
+
+fn outAndBack() !void {
+    try expectRight(.drop_down, out_and_back);
+}
+
+fn outAndBackInList() !void {
+    try expectRight(.list_box, out_and_back);
+    try expectRight(.narrow_list_box, out_and_back);
+}
+
+test "a select is as wide as the label of an option that changed while it was somewhere else" {
+    try helpers.onFreshThread(outAndBack);
+}
+
+test "a row of a list box says the label of an option that changed while it was somewhere else" {
+    try helpers.onFreshThread(outAndBackInList);
 }
 
 /// How many pages: more by hand.

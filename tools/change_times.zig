@@ -168,20 +168,25 @@ pub fn parseJob(text: []const u8) error{ NoCommit, NoEnd }!Job {
     const clean = std.mem.eql(u8, words.next() orelse "", "clean");
     // "1 at 3:51 PM ET 2026-12-28"
     const end = lineAfter(text, "crane-remote: exit ") orelse return error.NoEnd;
-    words = std.mem.tokenizeScalar(u8, end, ' ');
-    const exit = std.fmt.parseInt(u8, words.next() orelse "", 10) catch return error.NoEnd;
-    if (!std.mem.eql(u8, words.next() orelse "", "at")) return error.NoEnd;
-    var clock = std.mem.splitScalar(u8, words.next() orelse "", ':');
-    const hour = std.fmt.parseInt(i64, clock.next() orelse "", 10) catch return error.NoEnd;
-    const minute = std.fmt.parseInt(i64, clock.next() orelse "", 10) catch return error.NoEnd;
+    const at = std.mem.find(u8, end, " at ") orelse return error.NoEnd;
+    const exit = std.fmt.parseInt(u8, end[0..at], 10) catch return error.NoEnd;
+    return .{ .commit = commit, .clean = clean, .exit = exit, .ended = timeOf(end[at + " at ".len ..]) orelse return error.NoEnd };
+}
+
+/// "3:51 PM ET 2026-12-28", as `common.easternTime` writes it.
+pub fn timeOf(text: []const u8) ?i64 {
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    var clock = std.mem.splitScalar(u8, words.next() orelse return null, ':');
+    const hour = std.fmt.parseInt(i64, clock.next().?, 10) catch return null;
+    const minute = std.fmt.parseInt(i64, clock.next() orelse return null, 10) catch return null;
     const half: i64 = if (std.mem.eql(u8, words.next() orelse "", "PM")) 12 else 0;
     _ = words.next();
-    const day = dayOf(words.next() orelse "") orelse return error.NoEnd;
-    return .{ .commit = commit, .clean = clean, .exit = exit, .ended = fromEastern(day, (@mod(hour, 12) + half) * 3600 + minute * 60) };
+    const day = dayOf(words.next() orelse "") orelse return null;
+    return fromEastern(day, (@mod(hour, 12) + half) * 3600 + minute * 60);
 }
 
 /// The rest of the last line that begins with `head`: a log may have another job's in it.
-fn lineAfter(text: []const u8, head: []const u8) ?[]const u8 {
+pub fn lineAfter(text: []const u8, head: []const u8) ?[]const u8 {
     var from: usize = text.len;
     while (std.mem.findLast(u8, text[0..from], head)) |i| : (from = i) {
         if (i > 0 and text[i - 1] != '\n') continue;

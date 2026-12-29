@@ -341,7 +341,7 @@ const Context = struct {
 
     /// Run a build: `argv` in `cwd`, all that it writes into the file `path`
     /// while it runs, its process in `pid`. The log has how long it took and
-    /// what its largest process held, which is answered in MB, and all that a
+    /// what its processes held together, which is answered in MB, and all that a
     /// failed one wrote, in one piece. error.CommandFailed unless it exits 0.
     fn make(c: *Context, cwd: []const u8, argv: []const []const u8, path: []const u8, pid: ?*std.atomic.Value(i64)) !u64 {
         c.log.line("$ {s} > {s}", .{ try std.mem.join(c.arena, " ", argv), path });
@@ -349,8 +349,8 @@ const Context = struct {
         const ended = try output.into(c.arena, c.io, .{ .argv = argv, .cwd = cwd, .path = path, .pid = pid });
         const minutes = @divFloor(nowSeconds(c.io) - began + 30, 60);
         if (ended.term.success()) {
-            c.log.line("made in {d} min; its largest process held {d} MB", .{ minutes, ended.largest_mb orelse 0 });
-            return ended.largest_mb orelse 0;
+            c.log.line("made in {d} min; its processes held {d} MB together, the largest {d} MB", .{ minutes, ended.together_mb, ended.largest_mb orelse 0 });
+            return ended.together_mb;
         }
         c.log.say(try std.fmt.allocPrint(c.arena, "FAILED after {d} min: {f}. It wrote", .{ minutes, ended.term }), ended.text);
         return error.CommandFailed;
@@ -1253,12 +1253,12 @@ const HostWork = struct {
         const c = own.init(w.c, w.names[index]);
         defer own.deinit();
         const b = w.builds[index];
-        const largest_mb = (if (b.target) |t| makePart(c, &w.work[t], b.part, &w.pids[index]) else nightlyPackageCheck(c, w.what.short_sha, w.what.out, &w.pids[index])) catch |err| {
+        const held_mb = (if (b.target) |t| makePart(c, &w.work[t], b.part, &w.pids[index]) else nightlyPackageCheck(c, w.what.short_sha, w.what.out, &w.pids[index])) catch |err| {
             // A build that failed has said so, with all that it wrote.
             if (err != error.CommandFailed) c.log.line("FAILED: {t}", .{err});
             return false;
         };
-        if (largest_mb > b.memory_mb) c.log.line("WARNING: its largest process held {d} MB, and {d} MB are kept free for it: tools/release/targets.zig says too little", .{ largest_mb, b.memory_mb });
+        if (held_mb > b.memory_mb) c.log.line("WARNING: its processes held {d} MB together, and {d} MB are kept free for it: tools/release/targets.zig says too little", .{ held_mb, b.memory_mb });
         return true;
     }
 
@@ -2030,7 +2030,7 @@ fn prepareTarget(c: *Context, t: targets.Target, what: HostWork.What) !TargetWor
 
 /// A target's program or its library: one `zig build`, in a pool build slot of
 /// its own. The two share the target's cache, in which the one waits for what
-/// the other is making. Answers what the largest process held, in MB.
+/// the other is making. Answers what its processes held together, in MB.
 fn makePart(c: *Context, w: *const TargetWork, part: phases.Part, pid: *std.atomic.Value(i64)) !u64 {
     const a = c.arena;
     const step = switch (part) {
@@ -3001,7 +3001,7 @@ fn installUnits(c: *Context) !void {
 }
 
 /// crane-lib fetched as a dependency by URL and hash: see the file's comment.
-/// Answers what the largest process of its build held, in MB.
+/// Answers what the processes of its build held together, in MB.
 fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: []const u8, cache: ?[]const u8, pid: ?*std.atomic.Value(i64)) !u64 {
     const io = c.io;
     const a = c.arena;
@@ -3040,10 +3040,10 @@ fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: [
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ consumer, "build.zig.zon" }), .data = rewritten });
     const own_cache: []const []const u8 = if (cache) |dir| &.{ "--cache-dir", dir } else &.{};
     const build = try c.zigIn(consumer, &.{}, try std.mem.concat(a, []const u8, &.{ &.{ "build", "test", "-j2", try std.fmt.allocPrint(a, "-Dv8-dir={s}", .{engine_dir}) }, own_cache }));
-    const largest_mb = try c.make(build.cwd, build.argv, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
+    const held_mb = try c.make(build.cwd, build.argv, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
     c.log.line("package-check: OK - crane fetched by URL and hash built both consumers, and both ran", .{});
     Io.Dir.cwd().deleteTree(io, work) catch {};
-    return largest_mb;
+    return held_mb;
 }
 
 /// The runner's label and name, the ones tools/release/workflows.zig holds
