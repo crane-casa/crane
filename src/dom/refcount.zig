@@ -1955,6 +1955,26 @@ pub fn linkChildIn(node: *NodeBase, parent: *NodeBase, document: SharedDocument)
     link(node, parent, document, @returnAddress());
 }
 
+/// Whether `node`, a child of `fragment`, can go from there to its next parent in one step (`passChild`): nothing holds it or anything in it, so no
+/// count above it is another for its going, and it is no root of its own on the way.
+pub inline fn passesOn(node: *const NodeBase, fragment: *const NodeBase) bool {
+    return node.parent_node == fragment and node.subtree_holds == 0 and !node.rc_flags.garbage;
+}
+
+/// `unlinkChildHeld` and `linkChildIn` in one, for a child that `passesOn`, of a fragment that a parser built for this insertion and that nobody has seen
+/// (NodeBase.FragmentBits.holds_unnotified_children): the parent write, from the one to the other. The node is a parent's child the whole time, and the
+/// fragment, whose creator holds it, and `parent` stand; so it is never without somebody that keeps it, and needs no remover's hold. Nobody has asked for
+/// anything that the fragment was in: the version moves for `parent` alone. The caller has written the links.
+pub fn passChild(node: *NodeBase, parent: *NodeBase, document: SharedDocument) void {
+    document.check(node, parent);
+    if (node.parent_node == null or node.subtree_holds != 0 or node.rc_flags.hosted or node.rc_flags.creator or node.rc_flags.removal_held or node.rc_flags.foreign)
+        violate(null, "passChild: node {*} is a root, or held", .{node});
+    refcount_audit.checkRead(node, .reinsertion, @returnAddress());
+    refcount_audit.checkRead(parent, .reinsertion, @returnAddress());
+    node.setParent(parent);
+    bumpTreeVersionChild(document.counts, parent, node, .inserted);
+}
+
 /// `linkChild`; `shared` is the node document `node` and `parent` both name, where there is one.
 inline fn link(node: *NodeBase, parent: *NodeBase, shared: ?SharedDocument, address: usize) void {
     if (node.parent_node != null) violate(null, "linkChild: node {*} already has a parent", .{node});

@@ -1405,6 +1405,8 @@ fn insertWithBuffer(
     var linked: usize = 0;
     // (The children of a fragment that has a frame in it which is still to leave: `leavingBelow`.)
     var held: []const *NodeBase = &.{};
+    // The fragment whose children go straight to `parent` in step 7 (refcount.passChild).
+    var passing: ?*NodeBase = null;
     defer for (held) |n| refcount.holderDeref(n);
     errdefer for (nodes[linked..nodes_count]) |n| {
         // A fragment's child step 4.1 took out and no step 7.3 linked is out
@@ -1424,7 +1426,12 @@ fn insertWithBuffer(
         // (forgetUnnotifiedChildren; GitHub #677).
         const fragment: *NodeBase = @ptrCast(node);
         if (fragment.fragmentBits().holds_unnotified_children) {
-            forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
+            const into: Around = .of(parent_node);
+            if (!inspector_probes.active() and into.isNamedBy(fragment) and into.shared() != null) {
+                assertUnseenFragment(fragment);
+                fragment.fragmentBits().holds_unnotified_children = false;
+                passing = fragment;
+            } else forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
         } else if (leavingBelow(fragment)) {
             // Its handlers run as the children go, and may take some of them out before their turn.
             held = nodes[0..nodes_count];
@@ -1494,7 +1501,8 @@ fn insertWithBuffer(
         // A clone's copy appended to its parent's copy has no parent and is in that document
         // already (appendClonedChild): adopt does nothing. Nor does it to any other node with no
         // parent that names the document already, and most nodes inserted are such.
-        if (!steps.cloned() and (n.parent_node != null or !around.isNamedBy(n))) {
+        const passes = if (passing) |fragment| refcount.passesOn(n, fragment) and around.isNamedBy(n) and around.counts != null else false;
+        if (!steps.cloned() and !passes and (n.parent_node != null or !around.isNamedBy(n))) {
             const unheard: Unheard = .begin(parent_node);
             defer unheard.end();
             if (around.document) |doc| {
@@ -1509,7 +1517,7 @@ fn insertWithBuffer(
         }
 
         // Step 7.2-3: Insert node into parent's children, before child or after the last child.
-        linkInserted(n, parent_node, child, &around, if (styles) |*list| list else null);
+        linkInserted(n, parent_node, child, &around, if (styles) |*list| list else null, if (passes) passing else null);
         linked += 1;
         // A node is connected if its shadow-including root is a Document:
         // the parent is a Document, or its flag says so - exact in shadow
@@ -1572,13 +1580,15 @@ fn insertWithBuffer(
 
 /// "Insert" steps 7.2 and 7.3 for `node`, a root: it is `parent`'s child, before `child` or, for
 /// null, after the last one. The links are the children (NodeBase.children), so this cannot fail.
-/// `styles`: `parent`'s, where several children come in one change (`stylesOf`).
-inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around, styles: ?*const style_engine.ChildList) void {
+/// `styles`: `parent`'s, where several children come in one change (`stylesOf`). `from`: the fragment that `node` is still in, where it goes from there in one
+/// step (refcount.passChild).
+inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around, styles: ?*const style_engine.ChildList, from: ?*NodeBase) void {
+    if (from) |fragment| fragment.unlinkChild(node);
     parent.linkChildBefore(node, child);
     // The parent write, and the holds it moves (refcount, step 3) - its
     // remover's hold ends here; a wrapped root joins its new tree's
     // opaque root (step 4).
-    if (around.shared()) |document| refcount.linkChildIn(node, parent, document) else refcount.linkChild(node, parent);
+    if (from != null) refcount.passChild(node, parent, around.shared().?) else if (around.shared()) |document| refcount.linkChildIn(node, parent, document) else refcount.linkChild(node, parent);
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
     // was ever read.
@@ -2704,7 +2714,7 @@ const Coming = struct {
         const parent = self.parent;
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
         if (self.old_document) |old| adoptPlainTree(node, old, around);
-        linkInserted(node, parent, self.child, around, null);
+        linkInserted(node, parent, self.child, around, null, null);
         if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected, around);
         // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
         if (slotsMayHear(node, parent, self.slots, around)) insertionSlotSteps(node, parent, around);
@@ -3218,7 +3228,7 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
     var styles: ?style_engine.ChildList = if (nodes.len > 1) stylesOf(parent, &around) else null;
     for (nodes) |node| {
         if (from) |old_document| adoptPlainTree(node, old_document, &around);
-        linkInserted(node, parent, child, &around, if (styles) |*list| list else null);
+        linkInserted(node, parent, child, &around, if (styles) |*list| list else null, null);
         subtreeJoins(node, parent, connected, &around);
         if (slotsMayHear(node, parent, read.slots, &around)) insertionSlotSteps(node, parent, &around);
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
