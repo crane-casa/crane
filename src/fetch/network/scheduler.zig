@@ -1210,7 +1210,7 @@ pub const Exchange = struct {
     multiplex_noted: bool = false,
     /// Added to curl waiting for a connection that carries it as one more
     /// HTTP/2 stream (CURLOPT_PIPEWAIT), its destination known to speak
-    /// HTTP/2 - since `added_at_ns`. Its wait ends `session_wait_ns` later
+    /// HTTP/2 - since `added_at_ns`. Its wait ends `Keeping.session_wait_ns` later
     /// (`NetworkThread.endThrottles`).
     waits_for_session: bool = false,
     added_at_ns: u64 = 0,
@@ -1557,11 +1557,6 @@ pub const NetworkThread = struct {
     /// wakes it for its sockets and timers, and a hand-over or a request of
     /// an agent's wakes it (`wakeup`). An idle thread sleeps this long.
     const idle_wait_ms: c_int = std.math.maxInt(c_int);
-    /// How long a transfer to a destination known to speak HTTP/2 waits for
-    /// a session before it may connect on its own: Chromium's
-    /// kHTTP2ThrottleMs (net/http/http_stream_factory_job.h), 300 ms
-    /// (`endThrottles`).
-    const session_wait_ns: u64 = 300 * std.time.ns_per_ms;
     /// The shortest wait for a TLS handshake's cap (`waitMs`): its deadline
     /// is checked in the perform that follows the wait, so one already past
     /// waits this long rather than none.
@@ -1571,6 +1566,7 @@ pub const NetworkThread = struct {
         /// How many connections a pool of the thread's transfers keeps.
         kept_connections: usize = (network_context.Keeping{}).connections,
         early_wait_ns: u64 = (network_context.Keeping{}).early_wait_ns,
+        session_wait_ns: u64 = (network_context.Keeping{}).session_wait_ns,
         tidier: ?Tidier = null,
         /// Whose transfers it drives: its slots are theirs. Null: none has a limit.
         slots: ?*NetworkContext = null,
@@ -2315,7 +2311,7 @@ pub const NetworkThread = struct {
     /// HttpStreamFactory::Job::ResumeInitConnection lets it connect too, and
     /// the socket pool keeps the host's connections within its six
     /// (ClientSocketPool's per-group limit). So here: a transfer that has
-    /// waited `session_wait_ns` for a session, with no request out and no
+    /// waited `Keeping.session_wait_ns` for a session, with no request out and no
     /// connection of its destination yet carrying HTTP/2, is taken off curl
     /// to connect on its own (`throttle_over`) - as many as keep the
     /// destination within `max_connections_per_host` connections being
@@ -2327,7 +2323,7 @@ pub const NetworkThread = struct {
         var any = false;
         while (self.throttles.first()) |node| {
             const ex = ofTimed(node);
-            if (now -| ex.added_at_ns < session_wait_ns) break;
+            if (now -| ex.added_at_ns < self.options.session_wait_ns) break;
             self.look();
             const t = ex.transfer.?;
             // From here on its handshake is what ends its wait, if there is one.
@@ -2487,7 +2483,7 @@ pub const NetworkThread = struct {
         }
         if (self.giving_up.first()) |node| wait = @min(wait, @as(*Relayed, @fieldParentPtr("in_giving_up", node)).give_up_at_ns.load(.acquire) -| now);
         // A wait for a session ends at its throttle (`endThrottles`).
-        if (self.throttles.first()) |node| wait = @min(wait, (ofTimed(node).added_at_ns + session_wait_ns) -| now);
+        if (self.throttles.first()) |node| wait = @min(wait, (ofTimed(node).added_at_ns +| self.options.session_wait_ns) -| now);
         if (self.starts.first()) |node| wait = @min(wait, ofTimed(node).start_at_ns -| now);
         // A TLS handshake under way ends at its own cap (Chrome's
         // kSSLHandshakeTimeout: backend.tls_handshake_cap_ms), which

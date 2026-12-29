@@ -135,6 +135,9 @@ pub const Server = struct {
     /// The first accepted connection waits this long before its handshake
     /// starts (a slow first handshake).
     first_handshake_delay_ms: u32 = 0,
+    delayed_connection: u32 = 0,
+    /// The first connection's handshake waits for `letHandshake`.
+    holds_handshake: std.atomic.Value(bool) = .init(false),
     held: std.atomic.Value(bool) = .init(false),
     /// Bumped by `dropConnections`: a connection made before the bump ends.
     generation: std.atomic.Value(u32) = .init(0),
@@ -177,6 +180,10 @@ pub const Server = struct {
     pub const Options = struct {
         protocols: Protocols = .h2,
         first_handshake_delay_ms: u32 = 0,
+        /// Which connection's handshake that delays: the first, or a later one by its number.
+        delayed_connection: u32 = 0,
+        /// The first connection's handshake waits for `letHandshake`.
+        holds_handshake: bool = false,
         /// Each response's body; empty by default.
         body: []const u8 = "",
         /// Take the client's SETTINGS_HEADER_TABLE_SIZE for the HPACK
@@ -196,7 +203,7 @@ pub const Server = struct {
         _ = mbedtls.psa_crypto_init();
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .first_handshake_delay_ms = options.first_handshake_delay_ms, .body = options.body, .table_update_before_ack = options.table_update_before_ack, .at_random = options.at_random, .max_streams = options.max_streams };
+        self.* = .{ .allocator = allocator, .first_handshake_delay_ms = options.first_handshake_delay_ms, .delayed_connection = options.delayed_connection, .holds_handshake = .init(options.holds_handshake), .body = options.body, .table_update_before_ack = options.table_update_before_ack, .at_random = options.at_random, .max_streams = options.max_streams };
         mbedtls.mbedtls_ssl_config_init(&self.conf);
         mbedtls.mbedtls_x509_crt_init(&self.cert);
         mbedtls.mbedtls_pk_init(&self.key);
@@ -317,6 +324,10 @@ pub const Server = struct {
         self.held.store(false, .release);
     }
 
+    pub fn letHandshake(self: *Server) void {
+        self.holds_handshake.store(false, .release);
+    }
+
     /// Close every connection open now (the server going away): the next
     /// request needs a new one. Returns once they are closed.
     pub fn dropConnections(self: *Server) void {
@@ -368,7 +379,7 @@ pub const Server = struct {
                 .number = number,
                 .fd = fd,
                 .generation = self.generation.load(.acquire),
-                .delay_ms = if (number == 0) self.first_handshake_delay_ms else if (self.at_random) |seed| @as(u32, if ((seed +% number) % 3 == 0) 400 else 0) else 0,
+                .delay_ms = if (number == self.delayed_connection) self.first_handshake_delay_ms else if (self.at_random) |seed| @as(u32, if ((seed +% number) % 3 == 0) 400 else 0) else 0,
             };
             self.connections[self.connection_count] = conn;
             self.connection_count += 1;
@@ -420,6 +431,7 @@ const Connection = struct {
         if (mbedtls.mbedtls_ssl_setup(&self.ssl, &self.server.conf) != 0) return;
         mbedtls.mbedtls_ssl_set_bio(&self.ssl, self, send, recv, null);
         if (self.delay_ms != 0) clock.sleep(@as(u64, self.delay_ms) * std.time.ns_per_ms);
+        while (self.number == 0 and self.server.holds_handshake.load(.acquire) and !self.over()) clock.sleep(std.time.ns_per_ms);
         while (true) {
             const r = mbedtls.mbedtls_ssl_handshake(&self.ssl);
             if (r == 0) break;

@@ -28,6 +28,7 @@
 const std = @import("std");
 const testing = std.testing;
 const clock = @import("clock");
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const network = fetch.network;
 const NetworkScheduler = network.NetworkScheduler;
@@ -42,12 +43,10 @@ const Outcome = struct {
     calls: usize = 0,
     status: u16 = 0,
     err: ?NetworkError = null,
-    finished_at_ms: i64 = 0,
 
     fn record(context: ?*anyopaque, result: NetworkError!NetworkResponse) void {
         const self: *Outcome = @ptrCast(@alignCast(context.?));
         self.calls += 1;
-        self.finished_at_ms = clock.monotonicMillis();
         var response = result catch |err| {
             self.err = err;
             return;
@@ -78,18 +77,12 @@ const Wait = struct {
         for (self.outcomes) |o| if (o.calls == 0) return false;
         return true;
     }
-
-    fn anyDone(ctx: *anyopaque) bool {
-        const self: *Wait = @ptrCast(@alignCast(ctx));
-        for (self.outcomes) |o| if (o.calls != 0) return true;
-        return false;
-    }
 };
 
-fn pumpUntil(scheduler: *NetworkScheduler, limit_ms: i64, done: *const fn (*anyopaque) bool, ctx: *anyopaque) bool {
-    const deadline = clock.monotonicMillis() + limit_ms;
+fn pumpUntil(scheduler: *NetworkScheduler, done: *const fn (*anyopaque) bool, ctx: *anyopaque) bool {
+    const waiting: give_up.Deadline = .default();
     while (!done(ctx)) {
-        if (clock.monotonicMillis() >= deadline) return false;
+        if (!waiting.on("the requests")) return false;
         _ = scheduler.pump();
         clock.sleep(std.time.ns_per_ms);
     }
@@ -130,7 +123,7 @@ test "a burst to an HTTP/2 server met for the first time rides one connection, a
     var outcomes: [50]Outcome = @splat(.{});
     for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .requests = outcomes.len, .outcomes = &outcomes };
-    const arrived = pumpUntil(&scheduler, 10_000, Wait.requestsArrived, &wait);
+    const arrived = pumpUntil(&scheduler, Wait.requestsArrived, &wait);
     const counts = server.counts();
     std.debug.print("first contact: {d} TCP, {d} TLS, {d} requests on {d} connection(s); last handshake error -0x{x}\n", .{ counts.accepted, counts.handshakes, counts.requests, counts.used, -counts.last_error });
     try testing.expect(arrived);
@@ -138,7 +131,7 @@ test "a burst to an HTTP/2 server met for the first time rides one connection, a
     // h2 first; the others' connections closed.
     try testing.expectEqual(@as(u32, 1), counts.used);
     server.release();
-    try testing.expect(pumpUntil(&scheduler, 10_000, Wait.allDone, &wait));
+    try testing.expect(pumpUntil(&scheduler, Wait.allDone, &wait));
     try expectAllOk(&outcomes);
 }
 
@@ -146,10 +139,13 @@ test "once a server is known to speak HTTP/2, a burst after its connections clos
     if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try h2.Server.start(testing.allocator, .{});
+    const server = try h2.Server.start(testing.allocator, .{ .first_handshake_delay_ms = 400, .delayed_connection = 1 });
     defer server.deinit();
     var context = try browserContext();
     defer context.deinit();
+    // The burst waits for the one connection for as long as that takes, on any machine: here its handshake takes longer than a request would wait
+    // (`Keeping.session_wait_ns`), as it does where there is much else to do (GitHub #2223).
+    context.keeping.session_wait_ns = std.time.ns_per_hour;
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
@@ -159,7 +155,7 @@ test "once a server is known to speak HTTP/2, a burst after its connections clos
     var first: [1]Outcome = @splat(.{});
     _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, &first[0]);
     var learn: Wait = .{ .server = server, .outcomes = &first };
-    try testing.expect(pumpUntil(&scheduler, 10_000, Wait.allDone, &learn));
+    try testing.expect(pumpUntil(&scheduler, Wait.allDone, &learn));
     try expectAllOk(&first);
     // The server goes away; the Browser remembers.
     server.dropConnections();
@@ -168,14 +164,14 @@ test "once a server is known to speak HTTP/2, a burst after its connections clos
     var outcomes: [50]Outcome = @splat(.{});
     for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .requests = before.requests + @as(u32, @intCast(outcomes.len)), .outcomes = &outcomes };
-    const arrived = pumpUntil(&scheduler, 10_000, Wait.requestsArrived, &wait);
+    const arrived = pumpUntil(&scheduler, Wait.requestsArrived, &wait);
     const after = server.counts();
     std.debug.print("known: {d} TCP, {d} TLS, {d} requests on {d} connection(s)\n", .{ after.accepted - before.accepted, after.handshakes - before.handshakes, after.requests - before.requests, after.used - before.used });
     try testing.expect(arrived);
     try testing.expectEqual(@as(u32, 1), after.accepted - before.accepted);
     try testing.expectEqual(@as(u32, 1), after.used - before.used);
     server.release();
-    try testing.expect(pumpUntil(&scheduler, 10_000, Wait.allDone, &wait));
+    try testing.expect(pumpUntil(&scheduler, Wait.allDone, &wait));
     try expectAllOk(&outcomes);
 }
 
@@ -196,21 +192,21 @@ test "an HTTP/1.1 server met for the first time still gets six connections at on
     var outcomes: [8]Outcome = @splat(.{});
     for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .requests = 6, .outcomes = &outcomes };
-    const arrived = pumpUntil(&scheduler, 10_000, Wait.requestsArrived, &wait);
+    const arrived = pumpUntil(&scheduler, Wait.requestsArrived, &wait);
     const counts = server.counts();
     std.debug.print("HTTP/1.1 first contact: {d} TCP, {d} TLS, {d} requests on {d} connection(s)\n", .{ counts.accepted, counts.handshakes, counts.requests, counts.used });
     try testing.expect(arrived);
     try testing.expectEqual(@as(u32, 6), counts.used);
     server.release();
-    try testing.expect(pumpUntil(&scheduler, 10_000, Wait.allDone, &wait));
+    try testing.expect(pumpUntil(&scheduler, Wait.allDone, &wait));
     try expectAllOk(&outcomes);
 }
 
-test "a slow first handshake to a server known to speak HTTP/2 holds the other requests at most 300 ms, as in Chrome" {
+test "a first handshake that does not end, to a server known to speak HTTP/2, holds no request for longer than Keeping.session_wait_ns, as in Chrome" {
     if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
     try network.globalInit();
     defer network.globalCleanup();
-    const server = try h2.Server.start(testing.allocator, .{ .first_handshake_delay_ms = 2000 });
+    const server = try h2.Server.start(testing.allocator, .{ .holds_handshake = true });
     defer server.deinit();
     var context = try browserContext();
     defer context.deinit();
@@ -225,28 +221,17 @@ test "a slow first handshake to a server known to speak HTTP/2 holds the other r
     try context.noteMultiplexed(destination);
     try testing.expect(context.multiplexes(destination));
     var outcomes: [10]Outcome = @splat(.{});
-    const started = clock.monotonicMillis();
     for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .outcomes = &outcomes };
-    try testing.expect(pumpUntil(&scheduler, 10_000, Wait.anyDone, &wait));
-    var first_ms: i64 = std.math.maxInt(i64);
-    for (outcomes) |o| if (o.calls != 0) {
-        first_ms = @min(first_ms, o.finished_at_ms - started);
-    };
-    const counts = server.counts();
-    std.debug.print("slow first handshake: first answer after {d} ms; {d} TCP, {d} TLS so far\n", .{ first_ms, counts.accepted, counts.handshakes });
-    // Chrome resumes its throttled jobs after kHTTP2ThrottleMs: a request
-    // is answered long before the first connection's 2 s handshake ends.
-    try testing.expect(first_ms < 1500);
-    // And it connects within the six a destination has.
-    try testing.expect(counts.accepted <= 6);
-    try testing.expect(pumpUntil(&scheduler, 10_000, Wait.allDone, &wait));
+    // Chrome resumes its throttled jobs after kHTTP2ThrottleMs. Every request - the one whose connection is held up too - rides the connection
+    // that answers first: none waits for the first one's handshake (Chromium hands the session to its blocking request as well).
+    try testing.expect(pumpUntil(&scheduler, Wait.allDone, &wait));
     try expectAllOk(&outcomes);
-    // Every request - the one whose connection was slow too - rode the
-    // connection that answered first: none waited for the slow handshake
-    // (Chromium hands the session to its blocking request as well).
-    var last_ms: i64 = 0;
-    for (outcomes) |o| last_ms = @max(last_ms, o.finished_at_ms - started);
-    std.debug.print("slow first handshake: last answer after {d} ms\n", .{last_ms});
-    try testing.expect(last_ms < 1500);
+    const counts = server.counts();
+    std.debug.print("held first handshake: {d} TCP, {d} TLS, {d} requests on {d} connection(s)\n", .{ counts.accepted, counts.handshakes, counts.requests, counts.used });
+    try testing.expect(server.holds_handshake.load(.acquire));
+    try testing.expectEqual(1, counts.used);
+    // And the others connect within the six that a destination has.
+    try testing.expect(counts.accepted > 1 and counts.accepted <= 6);
+    server.letHandshake();
 }
