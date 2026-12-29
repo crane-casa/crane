@@ -204,6 +204,11 @@ const ActiveSheet = struct {
     layer_order: []u16,
     /// The layer an `@import ... layer(...)` put the whole sheet in.
     import_layer: ?u16,
+    /// Where it stands, for one that has an @scope with no prelude, which is
+    /// about the parent of the sheet's owner node (`beginScopes`): which node that
+    /// is, by its generation, which is no other's. 0 for any other sheet, and for
+    /// one with no owner node: that is about the root of its tree.
+    place: u64,
     /// What `contents` say of themselves (`Contents.facts`): they may be freed when
     /// the next build asks it of this one, where the sheet was edited since.
     facts: Contents.Facts,
@@ -2874,6 +2879,11 @@ pub const StyleEngine = struct {
                 changed.append(self.allocator, contents) catch return false;
             }
             if (document_tree and (!std.mem.eql(u16, after.layer_order, before.layer_order) or after.import_layer != before.import_layer)) return false;
+            // (It was moved, and is another element's now: `moveBefore()`.)
+            if (after.place != before.place) {
+                if (!localRules(after.contents)) return false;
+                changed.append(self.allocator, after.contents) catch return false;
+            }
         }
         for (new, is_old) |*after, which| {
             if (which != none) continue;
@@ -2936,12 +2946,12 @@ pub const StyleEngine = struct {
         return true;
     }
 
-    /// Whether the rules of `now` are those of `was`, in the same layers: the same sheet as it was, or another of the same text (`text_sheets`), which
-    /// reads the same rules. (`was`'s are there still, where its sheet has not been written to since: so no others have their address.)
+    /// Whether the rules of `now` are those of `was`, in the same layers and about the same element where that goes by the sheet's place: the same sheet as it
+    /// was, or another of the same text (`text_sheets`), which reads the same rules. (`was`'s are there still, where its sheet has not been written to since: so no others have their address.)
     fn meansSame(was: *const ActiveSheet, now: *const ActiveSheet) bool {
         if (sameSheet(was, now)) return true;
         return was.contents == now.contents and was.record.contents_version == was.contents_version and
-            was.import_layer == now.import_layer and std.mem.eql(u16, was.layer_order, now.layer_order);
+            was.import_layer == now.import_layer and was.place == now.place and std.mem.eql(u16, was.layer_order, now.layer_order);
     }
 
     /// Whether an added or removed sheet's rules reach no style beyond what
@@ -2972,7 +2982,7 @@ pub const StyleEngine = struct {
             const index = sheetIndex(old, after.record) orelse continue;
             if (index < next) return false;
             next = index + 1;
-            if (after.import_layer != old[index].import_layer or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
+            if (after.import_layer != old[index].import_layer or after.place != old[index].place or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
         }
         return true;
     }
@@ -3003,7 +3013,7 @@ pub const StyleEngine = struct {
 
     fn sameSheet(a: *const ActiveSheet, b: *const ActiveSheet) bool {
         return a.record == b.record and a.contents == b.contents and a.contents_version == b.contents_version and
-            a.import_layer == b.import_layer and std.mem.eql(u16, a.layer_order, b.layer_order);
+            a.import_layer == b.import_layer and a.place == b.place and std.mem.eql(u16, a.layer_order, b.layer_order);
     }
 
     /// CSSOM 6.2's final CSS style sheets of the document and of each shadow tree
@@ -3153,6 +3163,7 @@ pub const StyleEngine = struct {
                 .order_base = @as(u32, @intCast(index + 1)) << 20,
                 .layer_order = map,
                 .import_layer = if (p.import_layer_node) |n| layers.nodes.items[n].rank else null,
+                .place = scopedPlaceOf(p.record, p.contents),
                 .facts = p.contents.facts(),
                 .use = .uncounted,
             });
@@ -3882,9 +3893,7 @@ fn beginScopes(res: *Resolution, contents: *const Contents, active_sheet: ?*cons
     try res.scope_spans.appendNTimes(res.allocator, null, contents.scopes.items.len);
     res.implicit_root = null;
     const sheet = active_sheet orelse return;
-    var record = sheet.record;
-    while (record.parentSheet()) |parent| record = parent;
-    if (record.owner_node) |owner| {
+    if (ownerOf(sheet.record)) |owner| {
         const owner_node = instance_bridge.getNodeBase(owner) orelse return;
         const parent = owner_node.parent_node orelse return;
         res.implicit_root = treeScopeRoot(parent);
@@ -3893,6 +3902,21 @@ fn beginScopes(res: *Resolution, contents: *const Contents, active_sheet: ?*cons
     var root = tree_node;
     while (root.parent_node) |p| root = p;
     res.implicit_root = treeScopeRoot(root);
+}
+
+/// The owner node of `record`, or of the sheet that its @imports begin at.
+fn ownerOf(record: *SheetRecord) ?*runtime.Instance {
+    var first = record;
+    while (first.parentSheet()) |parent| first = parent;
+    return first.owner_node;
+}
+
+/// `ActiveSheet.place` of `contents`, those of `record`.
+fn scopedPlaceOf(record: *SheetRecord, contents: *const Contents) u64 {
+    if (!contents.isScopedByPlace()) return 0;
+    const owner_node = instance_bridge.getNodeBase(ownerOf(record) orelse return 0) orelse return 0;
+    const parent = owner_node.parent_node orelse return 0;
+    return if (instanceOf(parent)) |instance| runtime.SlabAllocator.generationOf(instance) else @intFromPtr(parent);
 }
 
 /// `node` as a scoping root: an element; for a shadow root, its host,
