@@ -320,6 +320,17 @@ pub fn navigationPaid(isolate: *ffi.Isolate) void {
     storage.young_pace.last = null;
 }
 
+/// The agent asks V8 to mark in steps, for pages that the back/forward cache let go (protocol_agents.collectWhatWasLetGo): between two tasks, a
+/// young collection of what there is goes before it. The wrapper of a node that script has looked at and dropped is gone behind a young one, and
+/// behind a full one it is old and stays with its node, for the walk of the tree keeps it: each page that the cache keeps would be marked with all
+/// that its script ever looked at, once for every page that goes after it.
+pub fn beforeSteps(isolate: *ffi.Isolate) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    if (!ffi.v8_Isolate_RunYoungCollection(isolate, if (storage.external_memory) |memory| memory.grown() else 0, 1)) return;
+    // It comes while a page loads, or has just loaded, and says nothing of what that one drops while it works.
+    storage.young_pace.last = null;
+}
+
 /// `betweenTasks` where the loop has waited, with something to look at: whether it waited for long enough, and a collection came of it.
 noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.IsolateTemplates, nodes: usize) bool {
     const pace = &storage.young_pace;

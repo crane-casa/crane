@@ -2921,6 +2921,7 @@ fn collectWhatWasLetGo(agent: *Agent, record: *AgentRecord, threshold: usize, he
     while (realms.next()) |state| pages += @intFromBool(state.*.top_level and state.*.detached == null);
     if (!navigation_collection.isDue(threshold, let_go.holds(heap, pages), all)) return;
     record.navigation_collections += 1;
+    @import("young_rounds.zig").beforeSteps(record.isolate);
     noticeMemoryPressure(agent, .moderate, .queued);
 }
 

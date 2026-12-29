@@ -94,10 +94,11 @@
 //! full collections at once, in the first turns of a page that was loading, and what they marked was all that the cache still kept.
 //!
 //! They have one collection now, which V8 marks beside the page that is there, on other threads and in steps, and ends in one pause: a
-//! moderate notice (protocol_agents.zig `notifyMemoryPressure`). It is asked for once they hold a part in thirty-two of what the agent
-//! holds, and that the threshold (`isDue`): nearly every page by itself, and small ones together. One that goes while V8 marks waits for the
-//! next (`LetGo`). What they hold is an estimate: of the DOM what the nodes of their documents have if each has as much as any other
-//! (dom.refcount.documentHolds), and of V8's heap an equal part for each page.
+//! moderate notice (protocol_agents.zig `notifyMemoryPressure`), with a young collection before it (young_rounds.zig `beforeSteps`). It is
+//! asked for once they hold a part in thirty-two of what the agent holds, and that the threshold (`isDue`): nearly every page by itself,
+//! and small ones together. One that goes while V8 marks waits for the next (`LetGo`). What they hold is an estimate: of the DOM what the
+//! nodes of their documents have if each has as much as any other (dom.refcount.documentHolds), and of V8's heap an equal part for each
+//! page.
 //!
 //! Measured on arm64 Linux, a tab that goes from page to page without a pause, whose script looks at each row (seven nodes): the instructions
 //! of the whole browser for a page, in millions, and its most memory in MB.
@@ -106,6 +107,7 @@
 //!   |-----------------------------------|------------|------------|
 //!   | two at once, for each page        | 54.5, 82   | 306, 121   |
 //!   | in steps, for each page           | 37.4, 81   | 181, 120   |
+//!   | the same, with no young one first | 37.5, 78   | 229, 121   |
 //!   | in steps, for 8 MB                | 39.8, 85   | 131, 127   |
 //!   | in steps, for 16 MB               | 32.0, 92   | 102, 139   |
 //!   | in steps, for 32 MB               | 29.2, 96   | 95, 153    |
