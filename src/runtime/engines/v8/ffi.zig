@@ -1593,6 +1593,13 @@ pub extern fn v8_Isolate_OweNavigationCollection(isolate: *Isolate) void;
 /// Whether that was owed - and it is not any more. One field of the
 /// isolate's record, no lock: asked at every engine-task step.
 pub extern fn v8_Isolate_TakeNavigationCollectionOwed(isolate: *Isolate) bool;
+/// Whether the full collection that runs, or the last one that did, was to
+/// take all that can be had: somebody asked for it - a client, a script's
+/// gc(), a host short of memory - and V8's own ones never are. No V8 call: a
+/// weak handle's first pass may ask.
+pub extern fn v8_Isolate_CollectsAll(isolate: *Isolate) bool;
+/// The same, once for each such collection.
+pub extern fn v8_Isolate_TakeCollectsAll(isolate: *Isolate) bool;
 /// v8::MemoryPressureLevel.
 pub const MemoryPressureLevel = enum(c_int) { none = 0, moderate = 1, critical = 2 };
 /// Isolate::MemoryPressureNotification, the signal Blink sends when the
@@ -6308,8 +6315,8 @@ pub const InspectorHooks = extern struct {
     /// beginUserGesture, inside the context that the client's script runs in.
     begin_user_gesture: ?*const fn (host: ?*anyopaque) callconv(.c) void,
 };
-/// Its ids count up from `names`.
-pub extern fn v8_Inspector_New(isolate: *Isolate, names: i64) ?*Inspector;
+/// `random` fills `bytes` with what no page and no other process can have.
+pub extern fn v8_Inspector_New(isolate: *Isolate, random: *const fn (bytes: [*]u8, length: usize) callconv(.c) void) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;
 pub extern fn v8_Inspector_SetHooks(inspector: *Inspector, hooks: ?*const InspectorHooks) void;
 /// contextCreated for `context` (BORROWED) in `group`; its execution context

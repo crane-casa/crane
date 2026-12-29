@@ -71,7 +71,7 @@ is docs/research/a-process-for-each-page.md.
   are Zig enums; `any` and property-less objects are `std.json.Value`; a type that contains itself
   holds it through `*const T`.
 - Whole domains: Audits, Browser, DOM, DOMSnapshot, DOMStorage, Emulation, Fetch, IO, Input, Inspector, Log, Network, Page,
-  Performance, Runtime, Security, Target, WebAuthn (`full_domains` in the generator); other domains only the
+  Performance, Runtime, Security, Storage, Target, WebAuthn (`full_domains` in the generator); other domains only the
   types those use. `protocol.findMethod(name)` knows every command of both files, and
   `Domain.origin()` says whether V8's inspector implements it (js_protocol).
 
@@ -191,6 +191,16 @@ its name. Params slices point into the message's arena: copy what you keep.
 answered: the session ended). It is a copyable value holding a reference to the session's link; an
 answer after the session ended is dropped. An async handler that returns an error must not have
 answered or kept its reply.
+
+## A site's storage (storage_keys.zig, domains/site_storage.zig, domains/storage_key.zig)
+
+- Storage.clearDataForOrigin and clearDataForStorageKey empty what a client names of a site, for the
+  browser context of the session's page. What the context's Profile has goes on the devtools thread,
+  under the locks of each storage (browser.clear_site_data, as a response's Clear-Site-Data does); a
+  page's session storage goes on its own thread, ahead of what its sessions are sent next. A Browser
+  without a Profile does all of it on its thread, and answers.
+- A storage key has Chrome's written form (`storage_keys.write` and `read`), which Storage.getStorageKey
+  answers and the DOMStorage domain names an area by.
 
 ## The caches (domains/network.zig)
 

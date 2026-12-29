@@ -1150,6 +1150,15 @@ pub fn call_send(instance: *runtime.Instance, body: webidl.Opt(?typedefs.Documen
 
     // Step 12: a sync request blocks here, which is what sync MEANS.
     if (xhr_state.synchronous_flag) {
+        // A page that is being left or closed waits for no server: it holds up the one that comes, and its tab's close (GitHub #1881). The
+        // standard has no word of it; Chrome 160 ("Synchronous XHR in page dismissal") and Safari 27.3 have it a network error at once, in
+        // beforeunload as in pagehide, visibilitychange and unload. (docs/deviations.md.)
+        if (relevantDocument(instance)) |document| if (dom_mod.document_lifecycle.isUnloading(document)) {
+            xhr_state.setResponseToNetworkError();
+            var processor = xhr.response.ResponseProcessor.init(xhr_state);
+            processor.handleNetworkError();
+            return error.NetworkError;
+        };
         // Defensive against a future synchronous realm end (row 79 Q13):
         // current frame removal only detaches, and realm ends wait until
         // its script returns. Save Context/generation before dispatch;

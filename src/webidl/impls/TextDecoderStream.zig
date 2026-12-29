@@ -101,19 +101,23 @@ fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, c
     const Convert = struct {
         realm: runtime.Context,
         chunk: runtime.JSValue,
+        allocator: std.mem.Allocator,
         bytes: ?[]u8 = null,
         fn run(data: ?*anyopaque) engine.Error!void {
             const self: *@This() = @ptrCast(@alignCast(data.?));
-            self.bytes = (try engine.getCopyOfAllowSharedBufferSourceBytes(self.realm, self.chunk, self.realm.allocator)) orelse return error.TypeError;
+            self.bytes = (try engine.getCopyOfAllowSharedBufferSourceBytes(self.realm, self.chunk, self.allocator)) orelse return error.TypeError;
         }
     };
-    var conversion: Convert = .{ .realm = realm.ctx, .chunk = chunk.value };
+    // A small chunk is copied to the stack.
+    var room: [1024]u8 = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&room, realm.ctx.allocator);
+    var conversion: Convert = .{ .realm = realm.ctx, .chunk = chunk.value, .allocator = first.allocator() };
     // WebIDL conversion can run script; preserve its exact thrown value.
     if (engine.completionOf(realm.ctx, Convert.run, &conversion) catch |err| return js.fromEngineError(err)) |thrown| {
         defer thrown.release();
         return .{ .promise = try realm.promiseRejectedWith(.{ .realm = realm.ctx, .value = thrown.value }) };
     }
-    defer realm.ctx.allocator.free(conversion.bytes.?);
+    defer conversion.allocator.free(conversion.bytes.?);
     return push(codec, realm, controller, conversion.bytes.?, false);
 }
 
@@ -123,12 +127,17 @@ fn flush(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Er
 }
 
 fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []const u8, final: bool) js.Error!js.Promised {
+    // (The transform may end in the enqueue below, and the codec with it.)
     const allocator = codec.allocator;
-    const bytes = codec.push(input, final) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        return .{ .promise = try realm.promiseRejectedWithTypeError("Invalid encoded data") };
+    var made: []u8 = &.{};
+    defer allocator.free(made);
+    const bytes: []const u8 = codec.pushWhole(input, final) orelse made: {
+        made = codec.push(input, final) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return .{ .promise = try realm.promiseRejectedWithTypeError("Invalid encoded data") };
+        };
+        break :made made;
     };
-    defer allocator.free(bytes);
     if (bytes.len != 0) {
         const value = try realm.string(bytes);
         defer js.dispose(value);

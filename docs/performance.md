@@ -553,6 +553,7 @@ touched: both its sides run the harness of one tree.
 | `workers.four-at-once` | four allocating workers alive together, then terminated, twice. The three rows exist from round 9 (rounds 0 to 8 have no value for them); an engine that has `Worker` but never runs one - no message, no error within 5 s of the page's first worker - reads `unsupported` (Lightpanda's nightly of 2026-11-05 as the suite launches it: its log says "resource skipped ... resource=worker") | |
 | `load.kept` | a page of 1,500 rows whose script looks at each, loaded 30 times in one tab: the only page that the server does not send with `no-store` (the suite's `kept`; GitHub #2147), so a browser keeps the last ones for going back. It shows what they cost, in memory and in the work of letting the oldest go with each page that comes. **A larger footprint here is a larger cache before it is a leak**: `memory.page-growth`, whose pages no browser keeps, says what a page leaves behind. How many pages each browser still has when its reader goes back from the last one: Crane has 8, for all its tabs together; Chrome 160 has 6, for each tab; Firefox 162 has 3, those next to the page that a tab shows, and at most 8 in all; Safari has 2 (December 28, 2026: the first three counted on x86-64 Linux with this server's headers, Safari's number read in Source/WebKit/Shared/CacheModel.cpp of WebKit's main) | |
 | `load.news`, `load.docs`, `load.app` | a real-world-shaped page loaded 10 times in one tab: from the document's time origin to its load event, or to when its script says it is ready (the app's data rendered) | |
+| `load.after-rows` | a small page that asks the server 24 times and makes a list of the answers, loaded in a tab that comes from a page of 12,000 rows: ten such pages one after the other, each of which makes the rows once it has been timed (GitHub #2121). What the browser does with the page that was left is in it | |
 | `memory.idle-page` | one small page, left alone 3 s: the footprint | |
 | `startup.idle-page` | from launching the engine to that page's load event: start-up, reported apart so no other row includes it | |
 | `memory.page-growth` | 30 documents in one tab, each with 2,000 elements and listeners: the footprint the chain levels off at (each run's median over the second half of its steps), with that half's slope per page beside it - what each further page still keeps. Until lane perf2 batch 7 it was the slope over all 30 steps, which reads a footprint that levels off later as more growth (a tip below its base at every step read 1.175 of it); every round is read the new way from its journals' series | |
@@ -1378,7 +1379,9 @@ count of how often each block of Crane runs, and the counts of a function are fo
 when it was counted. A change to it takes them away, so with a profile on both sides a pair would charge
 the change for what the next recording gives back. `perf_bench window` refuses a side that has a profile,
 and the frozen stores (`costbase.sh`, `freeze-console.sh`) are built without one. The published rounds and
-the daily report time what ships, which has it.
+the daily report time what ships, which has it. A crane without the profile never stands beside one that has
+it: it takes about a tenth more instructions everywhere, and from outside the two look alike (`crane.counted`
+beside the program says which one it is).
 
 The pair is two passes of `perf_bench run`, and one command reads them:
 

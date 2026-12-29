@@ -1186,6 +1186,16 @@ pub const NetworkContext = struct {
         }
     }
 
+    /// The end is near: what goes on without the page that asked for it leaves first (NetworkThread.sendKept), for at most `limit_ms`.
+    pub fn sendKept(self: *NetworkContext, limit_ms: u32) void {
+        const thread = thread: {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            break :thread self.network_thread orelse return;
+        };
+        thread.sendKept(limit_ms);
+    }
+
     /// The Browser's network thread, made on first use (curl's global state
     /// initialized first: the caller's); null when it could not be made.
     pub fn networkThread(self: *NetworkContext) ?*NetworkThread {

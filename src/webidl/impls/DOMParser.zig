@@ -82,6 +82,7 @@ pub fn call_parseFromString(instance: *runtime.Instance, string: typedefs.Truste
     const compliant = try dom.trusted_types.compliantStringFor(allocator, .html, instance, string, "DOMParser parseFromString");
     defer allocator.free(compliant);
     const html_string: []const u8 = compliant;
+    dom.refcount_teardown.makeRoomFor(instance.ctx, html_string.len);
 
     // Get the DOMParser's relevant global object's document URL
     // Per spec: "URL is this's relevant global object's associated Document's URL"

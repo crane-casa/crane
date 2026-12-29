@@ -200,7 +200,7 @@ pub fn unloadingCleanup(environment: runtime.Context) void {
 fn rejectUnloadedRequest(_: void, payload: *RequestPayload, held: []const dom.node_holds.TaskHold) void {
     const this = held[0].get() orelse return;
     if (!this.ctx.hasEngine()) return;
-    rejectWithTypeError(this.ctx, &payload.capability, "The document is no longer active.");
+    payload.reject(this.ctx, "The document is no longer active.");
 }
 
 /// "Run the fullscreen steps" for `document`: "update the rendering" step
@@ -358,13 +358,29 @@ pub fn requestFullscreen(this: *Instance, options: dictionaries.FullscreenOption
     // From here the queued task's payload owns the capability, or its
     // queueing released it.
     errdefer result.release();
+    try request(this, pending_doc, capability, options);
+    return result.take();
+}
+
+/// webkitRequestFullscreen(options) and webkitRequestFullScreen(options): the
+/// steps of requestFullscreen(options), whose promise nobody gets. None is made,
+/// so none can be rejected with nobody there to hear it: a refusal is the event
+/// `fullscreenerror` alone, as in Chrome and Safari (docs/deviations.md).
+pub fn requestFullscreenUnanswered(this: *Instance, options: dictionaries.FullscreenOptions) !void {
+    const pending_doc = nodeDocumentOf(this) orelse return;
+    if (!isFullyActive(pending_doc)) return;
+    try request(this, pending_doc, null, options);
+}
+
+/// requestFullscreen steps 4-7, with the promise `capability` (taken) or none.
+fn request(this: *Instance, pending_doc: *Instance, capability: ?engine.PromiseCapability, options: dictionaries.FullscreenOptions) !void {
     // 4. "Let error be false."
     var failed = false;
     // 5. "If any of the following conditions are false, then set error to
     // true:" - the namespace, not a dialog, the ready check, fullscreen is
     // supported, and this's relevant global object has transient activation
     // (no orientation change triggers one in Crane).
-    const window = user_activation.windowOfRealm(realm);
+    const window = user_activation.windowOfRealm(this.ctx);
     if (!mayBeFullscreen(this) or
         this.stateAs(interfaces.HTMLDialogElement.State) != null or
         !readyCheck(this, true) or
@@ -387,7 +403,6 @@ pub fn requestFullscreen(this: *Instance, options: dictionaries.FullscreenOption
         .keyboard_lock = if (options.keyboardLock) |lock| lock == ._browser_ else false,
     });
     if (!queued) return error.OutOfMemory;
-    return result.take();
 }
 
 /// requestFullscreen steps 8-15, in a task queued given `this`.
@@ -404,13 +419,18 @@ const RequestPayload = struct {
     /// ([ruling queuetask1-6]: golden rule 2, the majority by mechanism).
     pub const queued_given_relevant_global = true;
 
-    capability: engine.PromiseCapability,
+    /// Null for a request by a name that gives no promise.
+    capability: ?engine.PromiseCapability,
     failed: bool,
     /// options["keyboardLock"] is "browser".
     keyboard_lock: bool,
 
     pub fn deinit(self: *RequestPayload) void {
-        engine.releasePromiseCapability(&self.capability);
+        if (self.capability) |*capability| engine.releasePromiseCapability(capability);
+    }
+
+    fn reject(self: *RequestPayload, realm: runtime.Context, message: []const u8) void {
+        if (self.capability) |*capability| rejectWithTypeError(realm, capability, message);
     }
 
     pub fn steps(self: *RequestPayload, held: []const dom.node_holds.TaskHold) void {
@@ -418,7 +438,7 @@ const RequestPayload = struct {
         const pending_doc = held[1].get() orelse return;
         requestInParallel(this, pending_doc, self) catch |err| {
             log.warn("requestFullscreen did not complete: {}", .{err});
-            rejectWithTypeError(this.ctx, &self.capability, "Fullscreen request failed.");
+            self.reject(this.ctx, "Fullscreen request failed.");
         };
     }
 };
@@ -437,7 +457,7 @@ fn requestInParallel(this: *Instance, pending_doc: *Instance, payload: *RequestP
     // exception and terminate these steps."
     if (failed) {
         appendEvent(pending_doc, .fullscreenerror, this);
-        rejectWithTypeError(this.ctx, &payload.capability, "Fullscreen request denied.");
+        payload.reject(this.ctx, "Fullscreen request denied.");
         return;
     }
     // 11. "Let fullscreenElements be an ordered set initially consisting of
@@ -488,7 +508,7 @@ fn requestInParallel(this: *Instance, pending_doc: *Instance, payload: *RequestP
         }
     }
     // 15. "Resolve promise with undefined."
-    engine.resolvePromise(&payload.capability, .undefined) catch {};
+    if (payload.capability) |*capability| engine.resolvePromise(capability, .undefined) catch {};
 }
 
 /// The exitFullscreen() method steps: "return the result of running exit
@@ -513,9 +533,15 @@ pub fn exitFullscreen(document: *Instance) !runtime.JSValue {
     return result.take();
 }
 
+/// webkitExitFullscreen() and webkitCancelFullScreen(): the steps of
+/// exitFullscreen(), with no promise (`requestFullscreenUnanswered`).
+pub fn exitFullscreenUnanswered(document: *Instance) !void {
+    if (!exitFullscreenSteps(document, null)) return error.OutOfMemory;
+}
+
 /// "Exit fullscreen" `doc`, steps 1-8, with the promise `capability` (taken)
 /// - null when nothing can observe it (the removing steps, fully exit
-/// fullscreen). Steps 9-16 run in a task. False only when the task could
+/// fullscreen, a page that asked by a name that gives none). Steps 9-16 run in a task. False only when the task could
 /// not be queued.
 fn exitFullscreenSteps(document: *Instance, capability: ?engine.PromiseCapability) bool {
     var owned = capability;

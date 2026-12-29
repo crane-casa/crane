@@ -141,6 +141,12 @@ pub fn clearLocal(user_agent_storage: *UserAgentStorage, storage_key: storage.St
     if (here) |scope| if (fire_steps.get()) |steps| steps(scope, &change);
 }
 
+/// `scope`'s Browser, whose window thread this is, knows from here on of all that others have
+/// changed of its local storage until now, before its task for that has run.
+pub fn hearNow(scope: *runtime.BrowserScope) void {
+    if (scope.existing(Relay)) |relay| relay.catchUp();
+}
+
 // ============================================================================
 // A host that looks into web storage (CDP's DOMStorage domain; GitHub #714)
 // ============================================================================

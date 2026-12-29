@@ -293,7 +293,7 @@ const RendererProcess = struct {
                 .session_message => browser_target.CloseTabTask.postAt(side, t.tab, .session_message, t.prompt_unload),
             },
             .tab_closes => |tab| browser_side.TabClosesTask.post(side, tab),
-            .close_page => |c| browser_target.PageCloseTask.post(side, c.tab, .{ .context = try Marker.create(self, c.tab, c.marker), .run = Marker.run, .drop = Marker.drop }),
+            .close_page => |c| browser_target.CloseTabTask.ask(side, c.tab, .{ .context = try Marker.create(self, c.tab, c.marker), .run = Marker.run, .drop = Marker.drop }),
             .activate_tab => |tab| browser_target.ActivateTabTask.post(side, tab),
             .stop_loading => |tab| browser_target.StopLoadingTask.post(side, tab),
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
@@ -311,6 +311,7 @@ const RendererProcess = struct {
                     .in_order, .lets_go => browser_side.MessageTask.post(side, session, m.raw),
                     .beside_dialogs => browser_side.MessageTask.postBesideDialogs(side, session, m.raw),
                     .navigation => browser_side.MessageTask.postUrgent(side, session, m.raw),
+                    .input => browser_side.MessageTask.postInput(side, session, m.raw),
                     .at_once => return self.answerAtOnce(side, session, m.raw, arena_state.allocator()),
                 };
                 // Its Browser has ended, and the process ends with it.
@@ -321,7 +322,13 @@ const RendererProcess = struct {
                 // The page's thread may stand in a request that it holds.
                 fetch_interception.release(side, session, .blocking);
             },
+            .disables_page => |line| if (self.sessions.get(line)) |session| session.disables_page.store(true, .release),
+            .dialog_left => |tab| browser_side.DialogLeftTask.post(side, tab),
             .detach => |line| if (self.sessions.fetchSwapRemove(line)) |session| {
+                // It hears nothing more, though the page's thread comes to its end later: that may stand in a dialog which only
+                // this session heard of.
+                session.value.link.end();
+                browser_side.DialogLeftTask.post(side, session.value.tab);
                 fetch_interception.disablePage(side, session.value);
                 fetch_interception.release(side, session.value, .blocking);
                 browser_side.DetachTask.post(side, session.value);
@@ -371,6 +378,7 @@ const RendererProcess = struct {
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
+            .clear_sessions => |k| try @import("domains/site_storage.zig").clearSessions(side, .initBorrowed(k.origin, k.top_level_site, k.has_cross_site_ancestor)),
             .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
     }
@@ -660,6 +668,7 @@ const RendererProcess = struct {
             .run_if_waiting => |e| self.tell(.{ .run_if_waiting = .{ .tab = e.tab, .session_id = e.session_id } }),
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
+            .tab_closes => |e| self.tell(.{ .tab_closes = e.tab }),
             // The browser's words to itself (`MakeTab` says the first of them here).
             .tab_made, .log, .page_hears, .process_gone => invariant.fail(@src(), "these are the browser's own"),
             .download => |change| {
