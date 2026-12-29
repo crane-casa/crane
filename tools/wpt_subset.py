@@ -857,6 +857,8 @@ INCLUDE = [
     ('web-locks/',                 'Web Locks'),
     ('compression/',               'Compression Streams'),
     ('permissions/',               'Permissions API'),
+    # In since December 2026 (GitHub #2183).
+    ('gpc/',                       'Global Privacy Control: navigator.globalPrivacyControl and Sec-GPC'),
     # In since December 2026 (GitHub #1565, #1618).
     ('storage/',                   'the Storage standard: navigator.storage'),
     # Lane clip1 (GitHub #125, [ruling clip1-1], the integrator 2026-12-05): the
@@ -1937,7 +1939,6 @@ OUT_FOLDERS = {
     'fedcm': 'Federated Credential Management; Chrome alone',
     'focus': 'HTML: the focus across frames',
     'fs': "the File System standard: the origin's own file system",
-    'gpc': 'navigator.globalPrivacyControl and Sec-GPC',
     'imagebitmap-renderingcontext': "HTML: a canvas's bitmaprenderer context",
     'inert': 'HTML: the attribute inert',
     'input-events': 'beforeinput and input as a page is edited',

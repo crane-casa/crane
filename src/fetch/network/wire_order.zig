@@ -192,8 +192,10 @@ pub fn order(allocator: std.mem.Allocator, comptime Header: type, headers: []Hea
                     n += 1;
                 }
             };
-            if (facts.initiator != .worker_script) for (fields, 0..) |f, i| {
-                if (i >= facts.list_len and f == .user_agent) {
+            // A page's request has its Sec-GPC there too, and a worker's script has not
+            // (Chrome 160; wpt-results/lanes/cmds1/evidence/gpc/header-order.txt).
+            if (facts.initiator != .worker_script) for ([_]Field{ .sec_gpc, .user_agent }) |own| for (fields, 0..) |f, i| {
+                if (i >= facts.list_len and f == own) {
                     names[n] = headers[i].name;
                     members[n] = i;
                     n += 1;
@@ -248,6 +250,7 @@ const Field = enum {
     sec_fetch_user,
     sec_fetch_dest,
     sec_purpose,
+    sec_gpc,
     referer,
     accept_encoding,
     cookie,
@@ -277,6 +280,7 @@ const field_names = std.StaticStringMapWithEql(Field, std.static_string_map.eqlA
     .{ "sec-fetch-user", .sec_fetch_user },
     .{ "sec-fetch-dest", .sec_fetch_dest },
     .{ "sec-purpose", .sec_purpose },
+    .{ "sec-gpc", .sec_gpc },
     .{ "referer", .referer },
     .{ "accept-encoding", .accept_encoding },
     .{ "cookie", .cookie },
@@ -323,11 +327,12 @@ fn classify(field: Field, i: usize, facts: Facts) Key {
                 .sec_ch_ua => return at(1, 0, i),
                 .sec_ch_ua_mobile => return at(1, 1, i),
                 .sec_ch_ua_platform => return at(1, 2, i),
+                .sec_gpc => return at(1, 3, i),
                 .origin => return at(1, 1001, i),
                 else => {},
             };
             switch (field) {
-                .upgrade_insecure_requests => return at(1, 3, i),
+                .upgrade_insecure_requests => return at(1, 4, i),
                 .user_agent => return at(1, 1000, i),
                 .accept => return at(1, 1002, i),
                 else => {},
@@ -349,6 +354,8 @@ fn classify(field: Field, i: usize, facts: Facts) Key {
         .preflight => invariant.fail(@src(), "a preflight is ordered by preflightRank, never classified"),
     }
     return switch (field) {
+        // What the browser's side adds before the network service has it.
+        .sec_gpc => at(2, 0, i),
         // L2: the network service's Fetch Metadata.
         .sec_fetch_site => at(2, 1, i),
         .sec_fetch_mode => at(2, 2, i),
@@ -380,6 +387,7 @@ fn preflightRank(field: Field) u32 {
         .sec_fetch_mode => 6,
         .sec_fetch_site => 7,
         .sec_fetch_dest => 8,
+        .sec_gpc => 8,
         .referer => 9,
         .accept_encoding => 10,
         .accept_language => 11,
@@ -424,6 +432,36 @@ test "a navigation: Chrome 157's order" {
         &.{ "Accept", "Accept-Language", "Upgrade-Insecure-Requests" },
         &(.{ "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-User", "User-Agent", "Connection", "Accept-Encoding" } ++ step8_hints),
         &.{ "Connection", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "User-Agent", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language" },
+    );
+}
+
+test "Sec-GPC: Chrome 160's place for it" {
+    // A navigation: behind the hints.
+    try expectWire(
+        .{ .initiator = .navigation, .list_len = 0, .accept_by_fetch = true, .accept_language_by_fetch = true },
+        &.{ "Accept", "Accept-Language", "Upgrade-Insecure-Requests" },
+        &(.{ "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-User", "Sec-GPC", "User-Agent", "Connection", "Accept-Encoding" } ++ step8_hints),
+        &.{ "Connection", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "Sec-GPC", "Upgrade-Insecure-Requests", "User-Agent", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language" },
+    );
+    // What a page asks for: in the renderer's map, whose order is by the names.
+    try expectWire(
+        .{ .initiator = .document, .list_len = 0, .accept_by_fetch = true, .accept_language_by_fetch = true },
+        &.{ "Accept", "Accept-Language" },
+        &(.{ "Referer", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-GPC", "User-Agent", "Connection", "Accept-Encoding" } ++ step8_hints),
+        &.{ "Connection", "Sec-GPC", "sec-ch-ua-platform", "User-Agent", "sec-ch-ua", "sec-ch-ua-mobile", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer", "Accept-Encoding", "Accept-Language" },
+    );
+    // A worker's request, with no hints; and its script, which the browser's side asks for.
+    try expectWire(
+        .{ .initiator = .worker, .list_len = 0, .accept_by_fetch = true, .accept_language_by_fetch = true },
+        &.{ "Accept", "Accept-Language" },
+        &.{ "Referer", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-GPC", "User-Agent", "Connection", "Accept-Encoding" },
+        &.{ "Connection", "User-Agent", "Sec-GPC", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer", "Accept-Encoding", "Accept-Language" },
+    );
+    try expectWire(
+        .{ .initiator = .worker_script, .list_len = 0, .accept_by_fetch = true, .accept_language_by_fetch = true },
+        &.{ "Accept", "Accept-Language" },
+        &.{ "Referer", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-GPC", "User-Agent", "Connection", "Accept-Encoding" },
+        &.{ "Connection", "Accept", "Sec-GPC", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer", "User-Agent", "Accept-Encoding", "Accept-Language" },
     );
 }
 

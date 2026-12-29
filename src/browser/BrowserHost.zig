@@ -468,6 +468,17 @@ pub const BrowserHost = struct {
         (try scope.of(worker_inspection.Slot)).install(door);
     }
 
+    /// Browser.setGlobalPrivacyControl, on the calling thread and at once: a shared worker or a service
+    /// worker, whose thread is another one, hears it as soon as whoever asked for it is answered. False: the
+    /// Browser has ended. Any thread.
+    pub fn setGlobalPrivacyControl(self: *BrowserHost, asked: bool) bool {
+        self.lockEnd();
+        defer self.unlockEnd();
+        const network = (self.scope orelse return false).existing(@import("fetch").network.NetworkContext) orelse return false;
+        network.setPrivacyControl(asked);
+        return true;
+    }
+
     /// End the Browser's pages for good, as a browser ends its content
     /// processes at shutdown, none of the three waiting for a page's script:
     /// - Blink: headless Chrome's SIGINT handler destroys its browser

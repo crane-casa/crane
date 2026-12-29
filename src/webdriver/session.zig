@@ -541,6 +541,20 @@ pub const Session = struct {
         answer.deinit();
     }
 
+    /// Global Privacy Control's two commands: what the session's person asks, after `asked` is it where that is
+    /// given. It is the session's browser's, and each window's next page has it.
+    pub fn globalPrivacyControl(self: *Session, asked: ?bool) Error!bool {
+        self.acquire();
+        defer self.release();
+        var answer = (if (asked) |gpc|
+            self.client.call("Browser.setGlobalPrivacyControl", if (gpc) "{\"gpc\":true}" else "{\"gpc\":false}", "", command_ms)
+        else
+            self.client.call("Browser.getGlobalPrivacyControl", "{}", "", command_ms)) catch |err| return errorOf(err);
+        defer answer.deinit();
+        const gpc = member(answer.result() orelse return error.BrowserGone, "gpc") orelse return error.BrowserGone;
+        return gpc == .bool and gpc.bool;
+    }
+
     /// Everything that the browser has said by now is heard after this: an answer of its own comes
     /// behind it.
     fn catchUp(self: *Session) Error!void {

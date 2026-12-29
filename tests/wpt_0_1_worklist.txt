@@ -13000,6 +13000,10 @@ geolocation/watchPosition-accuracyMode.https.html
 geolocation/watchPosition_TypeError.https.html
 geolocation/watchPosition_permission_deny.https.html
 geolocation/watchposition-timeout.https.window.js
+gpc/global_privacy_control.testdriver.html
+gpc/idlharness.any.js
+gpc/navigator-globalPrivacyControl.https.html
+gpc/sec-gpc.https.html
 graphics-aria/graphics-roles.html
 hr-time/basic.any.js
 hr-time/clamped-time-origin-isolated.https.html
