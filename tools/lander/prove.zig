@@ -1,7 +1,7 @@
 //! `lander prove`: everything that a change needs before it is handed in, in one
 //! command (GitHub #2177).
 //!
-//!   lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--tests=<directory below tests/>]...
+//!   lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
 //!
 //! It takes the last commit of the branch that it is called on, and has these done side
 //! by side on other machines, from a checkout of its own, so that the work can go on:
@@ -10,6 +10,9 @@
 //! - the new and changed tests, in src/ too, ten times in one process and five times alone
 //! - the same tests at `--red`, the commit that has them and not the repair: at least one
 //!   must fail there and pass now. A change that has nothing to fail says why.
+//!
+//! It takes the change for what differs from main, or from the tree that is about to be
+//! main where the branch stands on one (the settings' `about_to_land`), or from `--base`.
 //!
 //! It ends when all of them have, and prints what failed; one line when nothing did. A
 //! job that passed is not done again for the same commit, and one that runs is waited for,
@@ -42,6 +45,8 @@ pub const Options = struct {
     red: ?[]const u8 = null,
     no_red: ?[]const u8 = null,
     tests: []const []const u8 = &.{},
+    /// What it is compared with, where that is not main.
+    base: ?[]const u8 = null,
 };
 
 // What a change needs, from its files alone.
@@ -133,20 +138,22 @@ fn turned(arena: Allocator, red: []const results.Failure, passed: []const []cons
     return out.items;
 }
 
-/// How many tests the launcher says that it had in the program `suite`: those that passed, failed and were left out.
+/// How many tests the launcher says that it had in the program `suite`: those that passed,
+/// failed and were left out. The web tests' runner has a program for each of its files, `wpt_runner-<file>`.
 fn countedIn(log: []const u8, suite: []const u8) ?u32 {
     var lines = std.mem.splitScalar(u8, log, '\n');
     var found: ?u32 = null;
     while (lines.next()) |line| {
         const rest = std.mem.cutPrefix(u8, line, "test_launcher: ") orelse continue;
         const name, const said = std.mem.cutScalar(u8, rest, ':') orelse continue;
-        if (!std.mem.eql(u8, name, suite)) continue;
+        const one_of_many = if (std.mem.cutPrefix(u8, name, suite["tests-".len..])) |more| std.mem.startsWith(u8, more, "-") else false;
+        if (!std.mem.eql(u8, name, suite) and !one_of_many) continue;
         const from = std.mem.find(u8, said, ": PASS ") orelse continue;
         const to = std.mem.findScalarPos(u8, said, from, ';') orelse continue;
         var sum: u32 = 0;
         var words = std.mem.tokenizeAny(u8, said[from + 2 .. to], " ");
         while (words.next()) |w| sum += std.fmt.parseInt(u32, w, 10) catch continue;
-        found = sum;
+        found = (found orelse 0) + sum;
     }
     return found;
 }
@@ -251,6 +258,27 @@ fn checkout(r: *const Run, name: []const u8, commit: []const u8) ![]const u8 {
     return path;
 }
 
+const Below = struct { commit: []const u8, name: []const u8 };
+
+/// What a change stands on: `on_main`, or the newest commit of a tree that is about to land
+/// (`Settings.about_to_land`), so that what others changed is not proven once more. It is a
+/// commit of that tree's own line, never this change as it was joined there, and `red` has it too.
+fn newestBelow(r: *const Run, on_main: []const u8, red: []const u8) !Below {
+    var best: Below = .{ .commit = on_main, .name = r.settings.main };
+    if (r.settings.about_to_land.len == 0) return best;
+    for (try r.lines(try std.mem.concat(r.arena, []const u8, &.{ &.{ "for-each-ref", "--format=%(refname:lstrip=2)" }, r.settings.about_to_land }))) |ref| {
+        // Most of them landed long ago, or are another change's.
+        const common = (try r.git.run(r.arena, &.{ "merge-base", ref, "HEAD" })) orelse continue;
+        if (try r.git.isAncestor(r.arena, common, best.commit) or !try r.git.isAncestor(r.arena, best.commit, ref)) continue;
+        for (try r.lines(&.{ "rev-list", "--first-parent", try std.fmt.allocPrint(r.arena, "{s}..{s}", .{ best.commit, ref }) })) |commit| {
+            if (!try r.git.isAncestor(r.arena, commit, "HEAD") or !try r.git.isAncestor(r.arena, commit, red)) continue;
+            best = .{ .commit = commit, .name = ref };
+            break;
+        }
+    }
+    return best;
+}
+
 /// `at`: when the change is handed in; null: the clock, once every job has ended.
 pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const arena = r.arena;
@@ -261,8 +289,12 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse "";
     if (dirty.len > 0) return refuse(r, "the checkout is not clean:\n{s}", .{dirty});
     const tip = (try git.commit(arena, "HEAD")).?;
-    const base = (try git.run(arena, &.{ "merge-base", r.settings.main, "HEAD" })) orelse return refuse(r, "no commit in common with {s}", .{r.settings.main});
-    if (std.mem.eql(u8, base, tip)) return refuse(r, "{s} has nothing that {s} has not", .{ branch, r.settings.main });
+    if (options.base) |rev| if (try git.commit(arena, rev) == null) return refuse(r, "--base={s} is no commit here", .{rev});
+    const upon = options.base orelse r.settings.main;
+    const on_main = (try git.run(arena, &.{ "merge-base", upon, "HEAD" })) orelse return refuse(r, "no commit in common with {s}", .{upon});
+    const below: Below = if (options.base != null) .{ .commit = on_main, .name = upon } else try newestBelow(r, on_main, options.red orelse tip);
+    const base = below.commit;
+    if (std.mem.eql(u8, base, tip)) return refuse(r, "{s} has nothing that {s} has not", .{ branch, below.name });
     const change_name = change_times.changeName(branch);
 
     var change: Change = .{ .paths = try r.lines(&.{ "diff", "--name-only", "--no-renames", base, tip }), .also = options.tests };
@@ -290,7 +322,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
-        if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, r.settings.main });
+        if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
     } else if (code != null and options.no_red == null)
         return refuse(r, "{s} changed, and no failing test is named: --red=<the commit that has the test and not the repair>, or --no-red=<why nothing could fail>", .{code.?});
 
@@ -313,13 +345,18 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     };
     for (checks, asked, 1..) |c, *a, n| {
         const at_red = c.kind == .red;
-        a.* = .{ .check = c, .ask = .{
-            .name = c.name,
-            .commit = if (at_red) red.? else tip,
-            .checkout = if (at_red) there else here,
-            .place = try placeOf(arena, place, n),
-            .command = c.command,
-        } };
+        a.* = .{
+            .check = c,
+            .ask = .{
+                .name = c.name,
+                .commit = if (at_red) red.? else tip,
+                .checkout = if (at_red) there else here,
+                .place = try placeOf(arena, place, n),
+                .command = c.command,
+                // It is a ticket: whichever machine has room.
+                .held = false,
+            },
+        };
     }
     try finish(r, asked);
 
@@ -377,7 +414,8 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         try r.say("lander: {s} {s}: {d} jobs passed; with --message=<file> it is handed in", .{ change_name, tip[0..9], asked.len });
         return 0;
     };
-    try handIn(r, change_name, branch, tip, file, options, asked, turned_names, at orelse Io.Clock.real.now(r.io).toSeconds());
+    const stands_on: ?[]const u8 = if (try git.isAncestor(arena, base, r.settings.main)) null else base;
+    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, at orelse Io.Clock.real.now(r.io).toSeconds());
     if (r.settings.drop.len > 0) {
         var places: std.ArrayList([]const u8) = .empty;
         // An earlier call of the same change may have been the one that started them.
@@ -388,7 +426,14 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         // What passed is kept in the logs. A tree that is not taken away is no fault of the change's.
         _ = std.process.run(arena, r.io, .{ .argv = try settings_.spread(arena, r.settings.drop, "{places}", places.items) }) catch {};
     }
-    try r.say("lander: {s} {s} is handed in: {d} jobs passed, {d} tests repeated{s}", .{ change_name, tip[0..9], asked.len, passed.len, if (red != null) try std.fmt.allocPrint(arena, ", {d} seen to fail at {s}", .{ turned_names.len, red.?[0..9] }) else "" });
+    try r.say("lander: {s} {s} is handed in: {d} jobs passed, {d} tests repeated{s}{s}", .{
+        change_name,
+        tip[0..9],
+        asked.len,
+        passed.len,
+        if (red != null) try std.fmt.allocPrint(arena, ", {d} seen to fail at {s}", .{ turned_names.len, red.?[0..9] }) else "",
+        if (stands_on) |s| try std.fmt.allocPrint(arena, ", compared with {s} {s}, which main has to have first", .{ below.name, s[0..9] }) else "",
+    });
     return 0;
 }
 
@@ -407,6 +452,8 @@ pub const Paper = struct {
     red: ?struct { commit: []const u8, log: []const u8, tests: []const []const u8 } = null,
     no_red: ?[]const u8 = null,
     logs: []const []const u8 = &.{},
+    /// The commit that it was compared with, where main did not have that one yet.
+    base: ?[]const u8 = null,
     /// It takes another change out of main again.
     takes_out: bool = false,
 };
@@ -420,16 +467,16 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
     if ((try git.run(arena, &.{ "update-ref", "-m", "lander: handed in", try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{paper.change}), paper.commit })) == null) return error.ReadyNotMoved;
 }
 
-fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, asked: []const Asked, tests: []const []const u8, now: i64) !void {
+fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {
         error.FileNotFound => "",
         else => return err,
     });
-    if (try change_times.startedAt(arena, r.git, known.records, branch, tip, r.settings.main)) |s| try times.append(arena, s);
+    if (try change_times.startedAt(arena, r.git, known.records, branch, tip, base orelse r.settings.main)) |s| try times.append(arena, s);
     var green: ?i64 = null;
     for (asked) |*a| {
         const path = try logOf(r, a);
@@ -511,6 +558,12 @@ test "the tests that ran are held against those that the files have, both ways" 
     ;
     try testing.expectEqual(1440, countedIn(log, "tests-dom").?);
     try testing.expectEqual(null, countedIn(log, "tests-html"));
+    // The programs of the web tests' runner have a name for each of its files.
+    const runner =
+        \\test_launcher: wpt_runner-handle_gate: seed 0x7ac, batch 10: PASS 12 SKIP 0 FAIL 0; wall 1 s
+        \\test_launcher: wpt_runner-memory: seed 0x7ac, batch 10: PASS 4 SKIP 1 FAIL 0; wall 1 s
+    ;
+    try testing.expectEqual(17, countedIn(runner, "tests-wpt_runner").?);
 }
 
 /// A repository with a change that has its failing test in one commit and the repair in the next.
@@ -642,7 +695,10 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     }
     // The checkouts that it made are gone, and the jobs' trees on the other machines.
     const dropped = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/dropped", .{std.fs.path.dirname(lane.settings.events).?}), arena, .unlimited);
-    try testing.expectEqual(4, std.mem.count(u8, dropped, "-p"));
+    // Counted as words: the directory of a test has a name by lot, and `-p` may be in it.
+    var trees = std.mem.tokenizeAny(u8, dropped, " \n");
+    for (1..5) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
+    try testing.expectEqual(null, trees.next());
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
 }
 
@@ -729,6 +785,46 @@ test "a test that stands beside the code in src/ is repeated and seen to fail as
     defer fake.deinit();
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = try lane.message() }));
     try lane.expectSaid("  it did not run: three");
+}
+
+test "a change on a tree that is about to land is compared with that tree, and waits until main has it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    lane.settings.about_to_land = &.{"refs/heads/lane/t*-try"};
+    const r = lane.repository;
+    // The tree has another change in it, and later this one too, as it was then.
+    try r.do(&.{ "switch", "-q", "-c", "lane/t1-try", "main" });
+    try r.do(&.{ "merge", "-q", "--no-ff", "-m", "Merge lane/x", "lane/x" });
+    const tree = (try r.git.commit(arena, "HEAD")).?;
+    try r.do(&.{ "switch", "-q", "-c", "lane/words" });
+    try lane.write("docs/a.md", "one");
+    _ = try r.commit("one", 1_700_000_400);
+    try r.do(&.{ "switch", "-q", "lane/t1-try" });
+    try r.do(&.{ "merge", "-q", "--no-ff", "-m", "Merge lane/words", "lane/words" });
+    try r.do(&.{ "switch", "-q", "lane/words" });
+    try lane.write("docs/a.md", "two");
+    _ = try r.commit("two", 1_700_000_500);
+
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+    defer fake.deinit();
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .message = try lane.message() }));
+    try lane.expectSaid("is handed in: 1 jobs passed, 0 tests repeated, compared with lane/t1-try");
+    try testing.expectEqual(1, fake.started.items.len);
+    try testing.expectEqualStrings("zig build lints -j4 --summary line", fake.started.items[0].command);
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ lane.settings.ready, "words.json" }), arena, .unlimited);
+    try testing.expectEqualStrings(tree, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).base.?);
+
+    // Told what to compare with, it takes that.
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .base = "main" }));
+    try lane.expectSaid("src/csp/a.zig changed, and no failing test is named");
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .base = "lane/t1-try" }));
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .base = "nowhere" }));
+    try lane.expectSaid("--base=nowhere is no commit here");
 }
 
 test "a job that never began is given again, to another place, and three times at most" {

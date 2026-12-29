@@ -99,6 +99,7 @@ const Judging = struct {
     /// machine ended it, is given again, twice.
     fn result(self: *Judging, name: []const u8, commit: []const u8, check: *const Check, command: []const u8) !?Done {
         const d = self.d;
+        const stands = if (check.stands == .front) "land" else "behind";
         for (1..4) |try_| {
             // The command of a program says which commit it is about.
             const own = try std.mem.replaceOwned(u8, d.arena, command, "{commit}", commit);
@@ -107,10 +108,11 @@ const Judging = struct {
                 .commit = commit,
                 .checkout = "",
                 // As many trees on the machines as may run at once, whatever the rounds are about.
+                // What a landing waits for goes first there, by this name.
                 .place = if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-"))
-                    try std.fmt.allocPrint(d.arena, "land-q{d}", .{std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8})
+                    try std.fmt.allocPrint(d.arena, "{s}-q{d}", .{ stands, std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8 })
                 else
-                    try std.fmt.allocPrint(d.arena, "land-{s}{s}", .{ name, if (try_ == 1) "" else "-2" }),
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, if (try_ == 1) "" else "-2" }),
                 .system = check.system,
                 .command = own,
                 .minutes = check.minutes,
@@ -131,7 +133,7 @@ const Judging = struct {
                     const log = try d.jobs.log(d.arena, ask);
                     const path = try std.fmt.allocPrint(d.arena, "{s}/{s}/{s}.log", .{ d.settings.runs, commit, ask.name });
                     const began = results.beganAt(log);
-                    if (began != null and std.mem.eql(u8, began.?, commit)) {
+                    if (began != null and std.mem.eql(u8, began.?, commit) and (ask.here or results.ranOn(log, @tagName(ask.system)))) {
                         // The machine's own ends: a limit, a kill, a lost line.
                         const of_machine = exit >= 124 and (try results.failures(d.arena, log, exit))[0].kind == .unexplained;
                         if (!of_machine) return .{ .exit = exit, .log = log, .path = path };
@@ -630,4 +632,14 @@ test "a job that its machine ended is given again, and three such ends are the i
     try testing.expectEqualStrings("tests@words repeated@words tests-2@words tests-3@words", try t.started(arena));
     const stuck = try t.verdict(arena, &.{ killed, never, .{ .name = "tests-3", .exit = 124, .log = "crane-remote: tree {commit} clean\nWALL LIMIT\n" } });
     try testing.expect(std.mem.startsWith(u8, stuck.stuck, "tests did not run to its end three times"));
+    // The machines let what stands in front of a landing go first, by the name of its tree.
+    for (t.fake.started.items) |j| try testing.expect(std.mem.startsWith(u8, j.place, "land-"));
+    const d: Desk = .{ .arena = arena, .io = testing.io, .git = t.world.repository.git, .jobs = t.fake.jobs(), .settings = &t.settings, .checks = t.checks, .behind = true };
+    _ = try judgeBy(&d, &t.round, &.{&Trial.table[2]});
+    try testing.expectEqualStrings("behind-web", t.fake.started.getLast().place);
+    try clean(&d);
+    // What another system says is no answer.
+    const elsewhere: jobs_.Fake.End = .{ .name = "tests", .log = "crane-remote: host y os macos mirror land-tests job 1\n" ++ jobs_.Fake.passed };
+    try testing.expectEqual(0, (try t.verdict(arena, &.{elsewhere})).green.len);
+    try testing.expectEqualStrings("tests@words repeated@words tests-2@words", try t.started(arena));
 }
