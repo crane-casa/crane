@@ -40,10 +40,14 @@ pub fn isDocument(path: []const u8) bool {
     return true;
 }
 
-/// A file whose tests are repeated when it is new or changed. The launcher cannot repeat its own.
+/// What the bindings' generator writes, below src/webidl/: thousands of files, and no test.
+const generated = [_][]const u8{ "interfaces/", "typedefs/", "dictionaries/", "callbacks/", "mixins/", "namespaces/", "enums/" };
+
+/// A file whose tests are repeated when it is new or changed. One in src/ stands beside the code. The launcher cannot repeat its own.
 pub fn mayHoldTests(path: []const u8) bool {
     if (std.mem.startsWith(u8, path, "tests/wpt/") or std.mem.startsWith(u8, path, "tools/test_launcher/") or !std.mem.endsWith(u8, path, ".zig")) return false;
-    return std.mem.startsWith(u8, path, "tools/") or std.mem.startsWith(u8, path, "tests/wpt_runner/") or
+    if (std.mem.cutPrefix(u8, path, "src/webidl/")) |rest| for (generated) |dir| if (std.mem.startsWith(u8, rest, dir)) return false;
+    return std.mem.startsWith(u8, path, "tools/") or std.mem.startsWith(u8, path, "tests/wpt_runner/") or std.mem.startsWith(u8, path, "src/") or
         (std.mem.startsWith(u8, path, "tests/") and std.mem.endsWith(u8, path, "_test.zig"));
 }
 

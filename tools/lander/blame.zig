@@ -116,8 +116,20 @@ fn isAt(path: []const u8, file: []const u8, suite: []const u8) bool {
     if (path.len > file.len and path[path.len - file.len - 1] != '/') return false;
     const dash = std.mem.findScalar(u8, suite, '-') orelse return true;
     // `tests-fetch` is tests/fetch, and `tools-change_times` is tools/change_times.zig.
+    return isBelow(path, suite) or (std.mem.startsWith(u8, path, suite[0..dash]) and std.mem.eql(u8, path[@min(dash + 1, path.len)..], file));
+}
+
+/// Whether `path` is in the directory that `suite` has its name from: `tests-dom` is
+/// tests/dom, `src-raster` is src/picture/raster.
+fn isBelow(path: []const u8, suite: []const u8) bool {
+    const dash = std.mem.findScalar(u8, suite, '-') orelse return false;
     if (!std.mem.startsWith(u8, path, suite[0..dash]) or path.len <= dash or path[dash] != '/') return false;
-    return std.mem.startsWith(u8, path[dash + 1 ..], suite[dash + 1 ..]) or std.mem.eql(u8, path[dash + 1 ..], file);
+    const directory = suite[dash + 1 ..];
+    if (std.mem.startsWith(u8, path[dash + 1 ..], directory)) return true;
+    if (!std.mem.eql(u8, suite[0..dash], "src")) return false;
+    var parts = std.mem.splitScalar(u8, path[dash + 1 ..], '/');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, directory)) return true;
+    return false;
 }
 
 /// The members of which a file reaches the tests of `suite`.
@@ -126,12 +138,11 @@ fn reachedBy(arena: Allocator, members: []const Member, suite: []const u8) ![]co
     const dash = std.mem.findScalar(u8, suite, '-') orelse return out.items;
     const directory = suite[dash + 1 ..];
     for (members, 0..) |m, i| for (m.paths) |p| {
-        // The tests in a file of src/x are of what is in src/x.
-        const own = std.mem.startsWith(u8, p, suite[0..dash]) and p.len > dash and p[dash] == '/' and std.mem.startsWith(u8, p[dash + 1 ..], directory);
         const reached = for (try reaches.testsOf(arena, p)) |d| {
             if (std.mem.eql(u8, d, directory)) break true;
         } else false;
-        if (own or reached) {
+        // The tests in a file of src/x are of what is in src/x.
+        if (reached or isBelow(p, suite)) {
             try out.append(arena, i);
             break;
         }

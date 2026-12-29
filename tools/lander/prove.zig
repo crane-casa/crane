@@ -7,7 +7,7 @@
 //! by side on other machines, from a checkout of its own, so that the work can go on:
 //! - `crane-check` and the lints
 //! - the test directories that the change reaches (reaches.txt), and those of `--tests`
-//! - the new and changed tests, ten times in one process and five times alone
+//! - the new and changed tests, in src/ too, ten times in one process and five times alone
 //! - the same tests at `--red`, the commit that has them and not the repair: at least one
 //!   must fail there and pass now. A change that has nothing to fail says why.
 //!
