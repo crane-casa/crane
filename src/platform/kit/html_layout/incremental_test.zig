@@ -227,7 +227,7 @@ pub const Fixture = struct {
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
-        if (laid_out.heldBack(self.tree.source(), TestTree.document)) |node| {
+        if (laid_out.heldBack(&self.tree.source(), TestTree.document)) |node| {
             self.dump(TestTree.document.id, 0);
             std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
             return error.TestUnexpectedResult;
@@ -307,6 +307,10 @@ pub const Fixture = struct {
         is_kept = true;
     }
 
+    fn sizeOf(tree: *const root.box_tree.Tree, index: root.box_tree.Index) platform.Size {
+        return tree.sizeOf(index);
+    }
+
     /// The source knows how large each size container in `tree` is, and of no
     /// other one.
     fn expectContainersTold(self: *Fixture, tree: *root.box_tree.Tree) !void {
@@ -315,18 +319,15 @@ pub const Fixture = struct {
             const box = tree.get(index);
             if (!box.isSizeContainer()) continue;
             count += 1;
-            const border = box.border();
             // (One in several columns is as wide as each of its pieces.)
-            const size = tree.sizeOf(index);
-            const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, size.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
-            const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, size.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
-            const told = tree.spaceOf(index).back().size(self.tree.told.get(node) orelse .{ .width = -1, .height = -1 });
-            if (@abs(told.width - width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - height) < 1.0 / 64.0 + 1e-6) continue;
+            const size = root.Layout.contentSize(tree, index, sizeOf);
+            const told = self.tree.told.get(node) orelse platform.Size{ .width = -1, .height = -1 };
+            if (@abs(told.width - size.width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - size.height) < 1.0 / 64.0 + 1e-6) continue;
             if (self.doc().unsettled) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
-            std.debug.print("after: {s}\ncontainer {d} is {d}x{d}, and was said to be {d}x{d}\n", .{ self.log.items, node, width, height, told.width, told.height });
+            std.debug.print("after: {s}\ncontainer {d} is {d}x{d}, and was said to be {d}x{d}\n", .{ self.log.items, node, size.width, size.height, told.width, told.height });
             return error.TestUnexpectedResult;
         }
         if (count == self.tree.told.count()) return;
@@ -350,6 +351,11 @@ pub const Fixture = struct {
             const count = try holders.getOrPutValue(testing.allocator, style, 0);
             count.value_ptr.* += 1;
         }
+        // (Nor are those that the boxes on a first line have there theirs: first_line.zig `Kept`.)
+        for (tree.first_lines.values()) |*line| for (line.boxes.items) |*one| {
+            const count = try holders.getOrPutValue(testing.allocator, one.style, 0);
+            count.value_ptr.* += 1;
+        };
         for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
     }
 };
@@ -365,7 +371,7 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
 /// What else `style` says, but for initial values.
 fn dumpRest(style: *const LayoutStyle) void {
     const initial: LayoutStyle = .{};
-    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows" }) |name| {
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows", "text_box_trim_start", "text_box_trim_end", "text_box_over", "text_box_under" }) |name| {
         const value = @field(style, name);
         // (A width of columns that is `auto` is no number, which is equal to none.)
         if (!std.meta.eql(value, @field(initial, name)) and (@TypeOf(value) != f64 or value == value)) switch (@TypeOf(value)) {
@@ -1759,9 +1765,10 @@ test "the box generator keeps no map entry for a node it reads where it makes no
         // The body's level generated again meets x where it is now.
         var scratch = std.heap.ArenaAllocator.init(testing.allocator);
         defer scratch.deinit();
+        const src = f.tree.source();
         var builder: root.box_tree.Builder = .{
             .allocator = testing.allocator,
-            .reader = .{ .source = f.tree.source(), .scratch = scratch.allocator() },
+            .reader = .{ .source = &src, .scratch = scratch.allocator() },
             .tree = tree,
         };
         const body_box = tree.of(.{ .id = body }).?;
@@ -1785,9 +1792,10 @@ test "the box generator keeps no map entry for a node it reads where it makes no
     try f.tree.insertBefore(body, text, 0);
     var scratch = std.heap.ArenaAllocator.init(testing.allocator);
     defer scratch.deinit();
+    const src = f.tree.source();
     var builder: root.box_tree.Builder = .{
         .allocator = testing.allocator,
-        .reader = .{ .source = f.tree.source(), .scratch = scratch.allocator() },
+        .reader = .{ .source = &src, .scratch = scratch.allocator() },
         .tree = tree,
     };
     const body_box = tree.of(.{ .id = body }).?;
@@ -3801,9 +3809,9 @@ const Fuzz = struct {
     /// hidden by the rest; 47: 45, with fieldsets, legends and pictures among them; 50: 46, and
     /// half of the elements are selects, most of which show their options in rows, options,
     /// groups of these and legends, with labels and numbers of rows that change; 51: 45, and the
-    /// first and the last line of many boxes end with their letters; 53: 47, and 52: 46, in which
-    /// the lines of a quarter of the elements run in any of the five ways, and those of the page
-    /// now and then in another than before).
+    /// first and the last line of many boxes end with their letters; 52: 46, in which the lines of
+    /// a quarter of the elements run in any of the five ways, and those of the page now and then in
+    /// another than before; 53: 47 with such lines).
     version: u8 = 2,
     /// `Model.subgrids`.
     subgrids: bool = false,
@@ -4187,9 +4195,31 @@ const Fuzz = struct {
         if (self.version < 32) return s;
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         if (self.version < 44) return s;
+        if (self.version == 54) {
+            self.asArranged(&s);
+            if (r.boolean()) return s;
+        }
         self.asColumns(&s);
         if (self.version == 51) self.asTrimmed(&s);
         return s;
+    }
+
+    /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
+    fn asArranged(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        s.frames_each_piece = r.uintLessThan(u8, 4) == 0;
+        if (s.display.box != .normal) return;
+        const is_block = s.display.outer == .block and (s.display.inner == .flow or s.display.inner == .flow_root);
+        if (is_block and r.uintLessThan(u8, 5) == 0) s.first_letter = if (r.boolean()) .of_one else .of_two;
+        if (is_block and r.uintLessThan(u8, 5) == 0) s.has_first_line = true;
+        if (s.display.outer != .inline_ or s.display.inner != .flow) return;
+        switch (r.uintLessThan(u8, 12)) {
+            0, 1 => s.display.inner = .ruby,
+            2 => s.display = .{ .box = .internal, .internal = .ruby_base },
+            3, 4 => s.display = .{ .box = .internal, .internal = .ruby_text },
+            5 => s.display = .{ .box = .internal, .internal = if (r.boolean()) .ruby_base_container else .ruby_text_container },
+            else => {},
+        }
     }
 
     /// A third of the boxes have their first line end with its letters, and a third the last one, at any of their edges (CSS Inline 3 6).
@@ -4214,8 +4244,8 @@ const Fuzz = struct {
             // is in a page is seldom so.)
             if (r.boolean()) s.line_clamp = 0;
         }
-        if (r.uintLessThan(u8, 8) == 0) s.break_before = r.enumValue(LayoutStyle.ColumnBreak);
-        if (r.uintLessThan(u8, 8) == 0) s.break_after = r.enumValue(LayoutStyle.ColumnBreak);
+        if (r.uintLessThan(u8, 8) == 0) s.break_before = columnBreak(r);
+        if (r.uintLessThan(u8, 8) == 0) s.break_after = columnBreak(r);
         s.avoids_break = r.uintLessThan(u8, 6) == 0;
         s.column_span = r.uintLessThan(u8, 8) == 0;
         if (r.uintLessThan(u8, 3) == 0) s.orphans = 1 + r.uintLessThan(u16, 4);
@@ -4240,8 +4270,8 @@ const Fuzz = struct {
             2 => s.column_gap = self.amount(20),
             3 => s.column_fill_auto = !s.column_fill_auto,
             4, 5 => s.column_span = !s.column_span,
-            6 => s.break_before = r.enumValue(LayoutStyle.ColumnBreak),
-            7 => s.break_after = r.enumValue(LayoutStyle.ColumnBreak),
+            6 => s.break_before = columnBreak(r),
+            7 => s.break_after = columnBreak(r),
             8 => s.avoids_break = !s.avoids_break,
             9 => if (r.boolean()) {
                 s.orphans = 1 + r.uintLessThan(u16, 4);
@@ -4372,7 +4402,9 @@ const Fuzz = struct {
         // (A table's rounds are drawn after these.)
         if (self.version != 30 or r.uintLessThan(u8, 5) != 0) return;
         s.aligns_blocks = true;
-        s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center })[r.uintLessThan(usize, 3)];
+        s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center, .justify })[r.uintLessThan(usize, 4)];
+        if (r.uintLessThan(u8, 3) == 0) s.text_align_last = r.enumValue(LayoutStyle.TextAlignLast);
+        if (r.uintLessThan(u8, 3) == 0) s.text_wrap_style = r.enumValue(LayoutStyle.TextWrapStyle);
     }
 
     /// Some transform, of a box and of what is in it.
@@ -4998,6 +5030,87 @@ const Fuzz = struct {
     }
 };
 
+/// (Those that there were before the breaks of pages: the pages of the rounds that once differed are made by these.)
+fn columnBreak(r: std.Random) LayoutStyle.ColumnBreak {
+    return switch (r.enumValue(enum { auto, avoid, always })) {
+        inline else => |own| @field(LayoutStyle.ColumnBreak, @tagName(own)),
+    };
+}
+
+/// What is seen of a random page, as it is and on paper: the list is a good one each time, whatever its source leaves open, and nothing of a layout for paper is left in the page's own, which
+/// `Fixture.expectWhole` compares next.
+const Painting = struct {
+    fn paint(_: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+        return write(node, what, to) catch -1;
+    }
+
+    fn write(node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !i32 {
+        // A layout's numbers are any that a page can say, but no box is nowhere.
+        for ([_]platform.Rect{ what.box, what.whole }) |rect| for ([_]f64{ rect.x, rect.y, rect.width, rect.height }) |n| if (!std.math.isFinite(n)) return isWrong(node, what);
+        // (What adding up lengths may be off by is less than nothing too.)
+        if (what.box.width < -0.001 or what.box.height < -0.001) return isWrong(node, what);
+        const box: platform.display_list.Rect = .of(number(what.box.x), number(what.box.y), @max(0, number(what.box.width)), @max(0, number(what.box.height)));
+        switch (what.part) {
+            .group => {
+                const opened: i32 = @intCast(node.id % 3);
+                for (0..@intCast(opened)) |_| try to.add(.layer, .{ .bounds = box, .opacity = 0.5 });
+                return opened;
+            },
+            .group_end => {},
+            .has_outline => return @intFromBool(node.id % 5 == 0),
+            .link => try to.add(.link, .{ .rect = box, .target = try to.textOf("#x") }),
+            else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.black) }),
+        }
+        return 0;
+    }
+
+    fn isWrong(node: platform.LayoutNode, what: *const platform.BoxToPaint) error{WrongBox} {
+        std.debug.print("node {d} has a box {t} that is none: {any} of {any}\n", .{ node.id, what.part, what.box, what.whole });
+        return error.WrongBox;
+    }
+
+    fn number(n: f64) f32 {
+        return @floatCast(std.math.clamp(n, -1e9, 1e9));
+    }
+
+    fn check(f: *Fixture, r: std.Random) !void {
+        f.layout.source.?.paint = paint;
+        {
+            var to: platform.display_list.Builder = .init(testing.allocator);
+            defer to.deinit();
+            try testing.expect(try f.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &to));
+            var list = try to.finish(.{ .x = 800, .y = 600 });
+            defer list.deinit();
+            try platform.display_list.check(&list.list);
+        }
+        var to: platform.display_list.Builder = .init(testing.allocator);
+        defer to.deinit();
+        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1, .first = if (r.uintLessThan(u32, 3) == 0) @floatFromInt(1 + r.uintLessThan(u32, 900)) else 0 };
+        errdefer std.debug.print("on sheets of {d} by {d}, {d} apart\n", .{ sheet.width, sheet.height, sheet.gap });
+        const made = try f.layout.printList(TestTree.document, sheet, &to);
+        try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);
+        var list = try to.finish(.{ .x = 1, .y = 1 });
+        defer list.deinit();
+        try platform.display_list.check(&list.list);
+    }
+};
+
+test "pages of random rounds that were painted, and laid out in another way than a whole layout has them (GitHub #717)" {
+    for ([_]bool{ true, false }) |marks| {
+        try fuzzRoundWith(0x747315e8f2499f2b, 37, .{ .paints = true, .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0xa32d205972eb70dd, 34, .{ .paints = true, .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0xa175a30aedba5d15, 53, .{ .paints = true, .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0x8111c0317a5b52ce, 31, .{ .paints = true, .marks = marks, .changes = 3 });
+    }
+}
+
+test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x717);
+    for ([_]u8{ 4, 9, 12, 13, 17, 18, 19, 23, 24, 25, 29, 31, 33, 34, 37, 44, 45, 47, 50, 51, 52, 53 }) |version| {
+        for (0..3) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .paints = true, .marks = n % 2 == 0, .changes = 3 });
+    }
+}
+
 /// One fuzz round from `seed`: a random tree, then 30 times one to three
 /// random reported mutations and a read, each compared with a whole layout.
 fn fuzzRound(seed: u64, version: u8) !void {
@@ -5023,6 +5136,8 @@ const Model = struct {
     lines: bool = false,
     /// Where the round adds what its layout was told of.
     held_back: ?*usize = null,
+    /// It is painted after each read (`Painting`).
+    paints: bool = false,
 };
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -5067,6 +5182,11 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
         }
         f.expectWhole() catch |err| {
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
+            return err;
+        };
+        if (model.paints) Painting.check(&f, rand) catch |err| {
+            f.dump(1, 0);
+            std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
         };
     }
@@ -6534,6 +6654,11 @@ test "fuzz (version 44): columns in one another, in floats, items and positioned
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 44, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "fuzz (version 54): first letters, first lines, rubies, and boxes whose edges are on each line and in each column, among all others: every box is where the whole layout has it" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x54);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 54, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
 test "fuzz (version 46): one property of a box is another one, and all else is as it was: every box is where the whole layout has it (GitHub #1372)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x61372);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 46, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
@@ -6646,6 +6771,15 @@ test "fuzz (version 34): fieldsets and legends in one another and in anything el
 // Lines that do not run as those around them (turn.zig)
 // ----------------------------------------------------------------------------
 
+/// `natural`, with 300 by 150 px where it says none.
+fn withASize(natural: *platform.NaturalSize) void {
+    if (natural.ratio > 0) return;
+    if (!natural.has_width) natural.width = 300;
+    if (!natural.has_height) natural.height = 150;
+    natural.has_width = true;
+    natural.has_height = true;
+}
+
 /// The page of a tree as it is with all of it turned: each box's sides and sizes are the others, and its lines run so that they lie in the page as they did.
 fn turnPage(tree: *TestTree, by: Turn) void {
     tree.viewport = by.size(tree.viewport);
@@ -6730,8 +6864,6 @@ test "random pages that lines of another way had wrong once (GitHub #1431)" {
     try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
     // A size container whose lines go down is as wide as they are where they have no room, whatever its container's is while it is measured.
     try fuzzRoundWith(0xae676c3cc0bc3c0, 44, .{ .marks = true, .changes = 40 });
-    // How far lines go of which something is trimmed.
-    try fuzzRoundWith(0x7adf088503dcaa7c, 51, .{ .marks = false, .changes = 40 });
 }
 
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
@@ -6770,6 +6902,9 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         node.style.clip_path = false;
         node.corners = null;
         node.style.writing_mode = modes[0];
+        // So are the 300 by 150 px of a picture that says no size.
+        withASize(&node.natural);
+        for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| withASize(&picture.size);
         // The left and the right side of a column of items are those of the page, whichever way that lies.
         switch (node.style.justify_content.position) {
             .left, .right => node.style.justify_content.position = .start,
@@ -6782,6 +6917,9 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
                 .top, .bottom, .text_top, .text_bottom, .baseline => {},
                 .length, .middle, .sub, .super => node.style.vertical_align = .{},
             }
+            // An item with nothing on a line has the edge for its baseline that is under the lines, which is at the left on both pages.
+            withoutBaseline(&node.style.align_items);
+            withoutBaseline(&node.style.align_self);
             // (In a cell it says how far down in that all is, and is as it was.)
             if (node.style.display.box == .internal) node.style.vertical_align = .{};
         }

@@ -245,7 +245,7 @@ const RebuildPayload = struct {
 
     pub fn steps(_: *RebuildPayload, held: []const node_holds.TaskHold) void {
         const use = held[0].get() orelse return;
-        rebuild(use) catch |err| log.debug("use shadow tree not built: {}", .{err});
+        rebuild(use, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
 };
 const RebuildTask = node_holds.ElementTask(RebuildPayload);
@@ -390,7 +390,22 @@ fn isInclusiveAncestor(ancestor: *Instance, node: *NodeBase) bool {
 // Building
 // ============================================================================
 
-fn rebuild(use: *Instance) !void {
+/// Builds all trees of `document` that wait for their task now, and those that come with them: of a picture that is a file, whose document is in no window and is drawn as it is read.
+pub fn buildNow(document: *Instance) void {
+    const state = stateOf(document, false) orelse return;
+    const allocator = document.ctx.allocator;
+    var waiting: std.ArrayList(*Instance) = .empty;
+    defer waiting.deinit(allocator);
+    // (Each round has the use elements that are in the trees of the one before; a tree in itself ends by `hasCycle`.)
+    for (0..32) |_| {
+        waiting.clearRetainingCapacity();
+        for (state.entries.keys(), state.entries.values()) |use, *entry| if (entry.waits != null and entry.use.isLive()) waiting.append(allocator, use) catch return;
+        if (waiting.items.len == 0) return;
+        for (waiting.items) |use| rebuild(use, .picture) catch |err| log.debug("use shadow tree of a picture not built: {}", .{err});
+    }
+}
+
+fn rebuild(use: *Instance, for_: enum { shown, picture }) !void {
     const node = instance_bridge.getNodeBase(use) orelse return;
     const document = (try interfaces.Node.get_ownerDocument(use)) orelse return;
     const state = stateOf(document, false) orelse return;
@@ -399,7 +414,7 @@ fn rebuild(use: *Instance) !void {
     const reason = waiting.waits orelse return;
     waiting.waits = null;
     if (!node.is_connected) return;
-    if ((try interfaces.Document.get_defaultView(document)) == null) return;
+    if (for_ == .shown and (try interfaces.Document.get_defaultView(document)) == null) return;
     const allocator = document.ctx.allocator;
 
     // "Check if this element is scheduled (by an ancestor) to be replaced."
@@ -623,7 +638,7 @@ pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
     if (RebuildTask.pending(element)) |task| {
         task.cancel();
         // (What it waits for is in its entry.)
-        rebuild(element) catch |err| log.debug("use shadow tree not built: {}", .{err});
+        rebuild(element, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
     return presentRootOf(use);
 }

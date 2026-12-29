@@ -120,7 +120,7 @@ test "text spacing canonicalizes unordered components and shorthand defaults" {
     inline for (invalid) |row| try check(std.testing.allocator, row[0], row[1], "", "");
 }
 
-test "text group alignment does not inherit; spacing uses spec initial values" {
+test "text group alignment does not inherit; spacing has its initial values" {
     const allocator = std.testing.allocator;
     var block = try css.declarations.DeclarationBlock.parse(.{ .allocator = allocator }, "text-group-align:center");
     defer block.deinit();
@@ -130,7 +130,8 @@ test "text group alignment does not inherit; spacing uses spec initial values" {
     defer child.destroy();
     try std.testing.expectEqual(css.style_values.Keyword.center, parent.keyword(.text_group_align));
     try std.testing.expectEqual(css.style_values.Keyword.none, child.keyword(.text_group_align));
-    try std.testing.expectEqual(css.style_values.Keyword.normal, child.keyword(.text_autospace));
+    // (docs/deviations.md, `text-autospace`.)
+    try std.testing.expectEqual(css.style_values.Keyword.no_autospace, child.keyword(.text_autospace));
     try std.testing.expectEqual(css.style_values.Keyword.normal, child.keyword(.text_spacing_trim));
 }
 

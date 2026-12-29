@@ -723,6 +723,7 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
 /// begins at once in a document that has loaded.
 fn svgInserted(svg: *runtime.Instance) void {
     const document = documentOf(svg) orelse return;
+    if (instance_bridge.getNodeBase(document)) |base| base.documentBits().svg_seen = true;
     // Only an svg element an animation or a timeline method gave a timeline
     // has one: most never do, and keep only the time theirs began.
     if (timelineOf(svg, false) == null) return noteBegin(svg, document);

@@ -39,6 +39,10 @@ pub fn serializeTracks(element: *runtime.Instance, pseudo: ?[]const u8, style: *
     const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return false else .none;
     const tracks = (try @import("html").layout_reads.gridTracks(element, which, if (l == .grid_template_columns) .columns else .rows, allocator)) orelse return false;
     defer allocator.free(tracks.sizes);
+    const zoom = @import("../zoom.zig").used(element);
+    if (zoom != 1) for (@constCast(tracks.sizes)) |*size| {
+        size.* /= zoom;
+    };
     try style.serializeUsedTracks(l, &.{ .sizes = tracks.sizes, .before = tracks.before, .repeats = tracks.repeats }, out, out_allocator);
     return true;
 }
@@ -54,7 +58,16 @@ noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_refere
     const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return null else .none;
     const reads = @import("html").layout_reads;
     const reference = if (with_reference and pseudo == null) reads.referenceBoxOf(element) else null;
-    const box = reads.usedBox(element, which) orelse return if (reference) |size| .drawn(size) else null;
+    var box = reads.usedBox(element, which) orelse return if (reference) |size| .drawn(size) else null;
+    // (Resolved values are in px of the element's own.)
+    const zoom = @import("../zoom.zig").used(element);
+    if (zoom != 1) {
+        box.content.width /= zoom;
+        box.content.height /= zoom;
+        inline for (.{ &box.margin, &box.border, &box.padding, &box.inset }) |sides| for (sides) |*side| {
+            side.* /= zoom;
+        };
+    }
     return .{
         .width = box.content.width,
         .height = box.content.height,

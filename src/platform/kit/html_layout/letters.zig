@@ -5,6 +5,8 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const joining = @import("glyphs").joining;
+const justified = @import("justified.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
@@ -25,25 +27,42 @@ pub const Letters = struct {
     /// How wide the hyphen is that the line ends with, behind its last letter: a
     /// soft one, which is of the letter before it and has no width itself.
     hyphen: f64 = 0,
+    /// How much more room is behind each space than in the font, and where else there is a place for that (justified.zig), on a line that is justified (inline.zig `Line.spread`); and whether the last
+    /// letter has it (box_tree.TextRun).
+    spread: f64 = 0,
+    spreads_last: bool = false,
+    justifies: justified.How = .auto,
+    /// How wide a tab is: as in `measure`, where nothing says it.
+    tab: union(enum) {
+        spaces,
+        /// It is the one letter of what is asked, and so wide.
+        wide: f64,
+        /// To the next stop of a block whose lines begin at `from`.
+        stops: struct { from: f64, tabs: text_metrics.Tabs },
+    } = .spaces,
     /// What stands before the next one is a space, or the start of a line: of several
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
+    /// The letters of other elements right before the text and right behind it that those at its ends are joined to (paint.zig `lettersBeside`); 0 for none.
+    beside: [2]u21 = .{ 0, 0 },
 
     pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
-        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x };
+        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
     }
 
     pub const Letter = struct { from: usize, left: f64, right: f64 };
 
     pub fn next(self: *Letters) ?Letter {
         if (self.at >= self.end) return null;
+        if (self.at >= self.end) return null;
         const from = self.at;
         const len = text_metrics.letterLength(self.text.own[from..self.end]);
         self.at += len;
         const before = self.x;
         self.x = @min(@max(self.most, before), before + (self.partOfOne(from) orelse self.widthOf(from, len)));
-        // (What shows nothing stands nowhere: the space before it is before the next one.)
-        if (isSpace(self.text.own[from])) self.after_space = true else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
+        // (What shows nothing stands nowhere: the space before it is before the next one. But one with something behind it that has no width and is of the same letter - a zero
+        // width space, a word joiner - is behind a space no more: `text_metrics.letterLength`.)
+        if (isSpace(self.text.own[from])) self.after_space = len == 1 or self.text.shownFor(from + 1, len - 1).len == 0 else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
         return .{ .from = from, .left = before, .right = self.x };
     }
 
@@ -68,13 +87,67 @@ pub const Letters = struct {
         var after = from + len;
         if (isSpace(own[from])) {
             if (self.collapses and self.after_space) return 0;
-            if (own[from] == '\t' and !self.collapses) return 8 * self.font.width(" ");
+            if (own[from] == '\t' and !self.collapses) return switch (self.tab) {
+                .spaces => 8 * self.font.width(" "),
+                .wide => |wide| wide,
+                .stops => |stops| stops.tabs.widthAt(self.x - stops.from),
+            };
             if (self.collapses) while (after < own.len and isSpace(own[after])) : (after += 1) {};
-            return self.font.width(" ") + self.font.between(' ', self.letterAt(after));
+            return self.font.width(" ") + self.font.between(' ', self.letterAt(after)) + if (self.justifies == .none) 0 else self.spread;
         }
         // (Marks on it take no room.)
         const shown = self.text.shownFor(from, len);
-        return self.font.width(shown) + self.font.between(text_metrics.lastLetter(shown), self.letterAt(after));
+        const last = text_metrics.lastLetter(shown);
+        const next_letter = self.letterAt(after);
+        var width = self.font.width(shown) + self.font.between(last, next_letter);
+        if (joining.isJoining(last)) {
+            const face = self.font.face;
+            var before = self.letterBefore(from) orelse self.beside[0];
+            const is_joined = joining.joins(before, last);
+            // (Over the edge of an element each has its own shape by itself, but a lam and an alef are all of them the lam's: inline.zig `widerAt`.)
+            if (before != 0 and before != joining.joiner and before == self.beside[0] and self.letterBefore(from) == null) {
+                if (is_joined and (face.areOne(false, before, last) or face.areOne(true, before, last))) return 0;
+                before = if (is_joined) joining.joiner else 0;
+            }
+            var units: i32 = 0;
+            switch (saidBehind(shown)) {
+                joining.non_joiner => {},
+                joining.joiner => units = face.widerBy(is_joined, last, joining.joiner),
+                else => if (joining.isJoining(next_letter)) {
+                    units = face.joined(is_joined, last, next_letter);
+                } else if (after >= own.len and joining.joins(last, self.beside[1])) {
+                    units = if (face.areOne(is_joined, last, self.beside[1])) @as(i32, face.widerBy(is_joined, last, self.beside[1])) + text_metrics.unitsOf(face, self.beside[1]) else face.widerBy(is_joined, last, joining.joiner);
+                },
+            }
+            if (before == joining.joiner) units += face.widerBy(false, before, last);
+            width += @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em;
+        }
+        if (self.spread == 0 or shown.len == 0) return width;
+        return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, next_letter)) width + self.spread else width;
+    }
+
+    /// The joiner or the non-joiner that a letter ends with, which are of the letter before them (UAX #29); 0 for one with neither.
+    fn saidBehind(shown: []const u8) u21 {
+        const last = text_metrics.ends(shown)[1];
+        return if (last == joining.joiner or last == joining.non_joiner) last else 0;
+    }
+
+    /// The last letter that is shown for what is before `at` in the text, marks aside, or what says of that how it is joined; 0 for a space, and null where there is none.
+    fn letterBefore(self: *const Letters, at: usize) ?u21 {
+        const own = self.text.own;
+        var end = at;
+        while (end != 0) {
+            var from = end - 1;
+            while (from != 0 and own[from] & 0xC0 == 0x80) from -= 1;
+            if (isSpace(own[from])) return 0;
+            const shown = self.text.shownFor(from, end - from);
+            const said = saidBehind(shown);
+            if (said != 0) return said;
+            const last = text_metrics.lastLetter(shown);
+            if (last != 0) return last;
+            end = from;
+        }
+        return null;
     }
 
     /// The first letter that is shown for what is at `at` in the text; 0 where there is none, or a break.
@@ -131,7 +204,7 @@ pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) pla
 pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
     const font: text_metrics.Font = .of(style);
     const scale = font.size / text_metrics.units_per_em;
-    var read: text_metrics.Reading = .{};
+    var read: text_metrics.Reading = .{ .autospace = font.autospace };
     var left = std.math.inf(f64);
     var right = -std.math.inf(f64);
     var highest = -std.math.inf(f64);
@@ -142,7 +215,7 @@ pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
         const before = read;
         read.add(font.face, letter);
         // (A mark on the letter before it is as good as within that.)
-        if (read.letters == before.letters) continue;
+        if (read.letters == before.letters and read.units == before.units) continue;
         const covered = text_metrics.coveredBy(font.face, letter) orelse continue;
         const x = before.width(font) + font.between(before.before, letter);
         left = @min(left, x + covered[0] * scale);

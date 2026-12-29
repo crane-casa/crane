@@ -196,14 +196,14 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
 }
 
 /// Whether only the tracks of the element's grid can tell the resolved value of `l` of
-/// `style`: "when an element generates a grid container box" (CSS Grid 2 7.2.6.1). The lines
-/// of a subgrid are its parent's, and it has no track of its own on that axis.
+/// `style`: "when an element generates a grid container box" (CSS Grid 2 7.2.6.1). Of a subgrid they
+/// tell how many lines it has.
 pub fn asksForTracks(style: *const ComputedStyle, l: Longhand) bool {
     if (partOf(l) != .tracks or style.flags.box_context == .suppressed) return false;
     const display = style.display();
     if (display.box != .normal or display.inner != .grid) return false;
     const value = style.get(l);
-    return value != .grid_tracks or !value.grid_tracks.subgrid;
+    return value != .grid_tracks or !value.grid_tracks.subgrid or !style.flags.subgrid_ineligible;
 }
 
 fn isLength(value: values.Value) bool {

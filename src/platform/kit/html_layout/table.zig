@@ -144,13 +144,27 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     }
     offer.height = block.numberOrNull(box.cache.height);
     tree.itemOf(index).?.offered = before.given;
+    const restricted = ctx.restricted;
+    ctx.restricted = if (box.part() == .cell and measured.restricted and !before.given.definite) index else box_tree.none;
     _ = try block.layoutBlockLevel(ctx, index, offer, if (box.flags.mode_shrink) .shrink else .normal);
+    ctx.restricted = restricted;
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !std.meta.eql(now.margin, box.margin)) return false;
     if (tree.itemOf(index).?.contents.height != before.contents.height or !Item.same(now.baseline, box.baseline)) return false;
+    if (box.part() == .cell and isOnBaseline(box.style) and hasContents(tree, index) != before.held_contents) return false;
     if (own != box_tree.none and (inside == null or !inside.?.isLike(&.of(tree, index)))) return false;
     try tree.setContentShift(ctx.allocator, index, shift);
     return true;
+}
+
+/// Whether anything in cell `index` is in its flow: else nothing in it is moved, and a positioned box in it stays where it would be at its top (Chrome 160, Firefox 162 and Safari 27.3).
+fn hasContents(tree: *const Tree, index: Index) bool {
+    var it = tree.children(tree.insideOf(index));
+    while (it.next()) |child| {
+        const box = tree.get(child);
+        if (!box.out_of_flow.isPositioned() and (box.kind != .text or tree.shownFragments(child).len != 0)) return true;
+    }
+    return false;
 }
 
 /// Whether the container of table `index` measured it at another width than it has now, as its item.
@@ -210,7 +224,7 @@ const Contents = struct {
         if (out.from_below) out.lower_edge = inside.y + inside.height;
         const start: usize = if (out.from_below) bottom else top;
         const frame = box.padding[start] + box.style.border[start];
-        if (holdsFlow(tree, inside)) out.baseline = if (is_beside) frame + (inside.baselineOrNull() orelse out.height) else box.baselineOrNull() orelse frame + height;
+        if (hasContents(tree, index)) out.baseline = if (is_beside) frame + (inside.baselineOrNull() orelse out.height) else box.baselineOrNull() orelse frame + height;
         return out;
     }
 
@@ -399,7 +413,7 @@ const Table = struct {
     mode: block.WidthMode = .shrink,
     /// `Context.known` as it was.
     known_before: block.Known,
-    /// `Context.measuring` and `restricted` as they were before a cell is measured.
+    /// `Context.measuring` and `restricted` as they were before a cell is measured, or laid out.
     measuring: bool = false,
     restricted: Index = box_tree.none,
 
@@ -686,6 +700,7 @@ const Table = struct {
                 try keepMeasure(ctx, self.asked, &self.offer, ctx.tree.itemOf(self.asked).?.offered.width, self.isRestricted(ctx.tree.get(self.asked).style));
             },
             .place => {
+                ctx.restricted = self.restricted;
                 self.place(&self.cells[self.at]);
                 self.at += 1;
             },
@@ -1104,8 +1119,18 @@ const Table = struct {
         box.flags.needs_layout = false;
         box.flags.overflow_valid = false;
         tree.showAll(index);
-        if (box.style.position == .relative) try tree.setOffset(ctx.allocator, index, block.relativeOffset(tree, index, self.width, null));
+        if (box.style.position == .relative) try tree.setOffset(ctx.allocator, index, block.relativeOffset(tree, index, self.width, saidAround(tree, box)));
         if (ctx.fresh) |fresh| fresh.note(index);
+    }
+
+    /// How high the row group or the table around `box`, a row or a group, says that it is: a percentage of `top` is of that, and not of how high it comes to be (Chrome 160 and Firefox 162: WPT
+    /// css/css-position/position-relative-011.html, -012.html). Null where it says no length.
+    fn saidAround(tree: *const Tree, box: *const Box) ?f64 {
+        var at = box.parent;
+        while (at != box_tree.none and tree.get(at).node.id == 0) at = tree.get(at).parent;
+        if (at == box_tree.none) return null;
+        const said = tree.get(at).style.height;
+        return if (said.kind == .length and !said.has_percent) said.px else null;
     }
 
     /// `cell`, of the row that is laid out now, is as large as its columns and its rows are.
@@ -1122,6 +1147,9 @@ const Table = struct {
             // than what is in it (Chrome).
             .definite = cell.is_held or (self.has_height and (height > cell.contents or (height == 0 and cell.contents == 0))),
         };
+        // (Where it is as high as what is in it, what took no room for that takes none either: Chrome 160 and Safari 27.3.)
+        self.restricted = self.ctx.restricted;
+        self.ctx.restricted = if (!item.offered.definite and self.isRestricted(self.ctx.tree.get(cell.box).style)) cell.box else box_tree.none;
     }
 
     /// The rows that `cell`, of the one that is laid out now, is over, and what is between them: nothing if that one is hidden.
@@ -1170,6 +1198,7 @@ const Table = struct {
         var below: ?f64 = null;
         for (cells) |*cell| {
             const box = tree.get(cell.box);
+            tree.itemOf(cell.box).?.held_contents = hasContents(tree, cell.box);
             const end = box.padding[bottom] + box.style.border[bottom];
             const inside: Contents = .of(tree, cell.box);
             if (isOnBaseline(box.style) and !std.math.isNan(inside.baseline)) {

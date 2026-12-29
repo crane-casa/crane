@@ -19,6 +19,8 @@ pub const Mask = struct {
     width: u32 = 0,
     height: u32 = 0,
     coverage: []const u8 = &.{},
+    /// Of a letter that is a block (`Font.blockOf`): that, from its origin.
+    block: ?@import("display_list").Rect = null,
 
     pub fn at(self: *const Mask, x: i32, y: i32) u8 {
         if (x < self.left or y < self.top or x - self.left >= self.width or y - self.top >= self.height) return 0;

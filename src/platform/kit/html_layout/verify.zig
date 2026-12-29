@@ -77,9 +77,11 @@ const Check = struct {
             return self.say("box of node {d} where the whole layout has node {d}", .{ a.node.id, b.node.id });
         if (a.kind != b.kind or a.replaced != b.replaced or a.out_of_flow != b.out_of_flow or a.html_role != b.html_role)
             return self.say("node {d}: kind {s}/{s}/{s}/{s}, the whole layout {s}/{s}/{s}/{s}", .{ node, @tagName(a.kind), @tagName(a.replaced), @tagName(a.out_of_flow), @tagName(a.html_role), @tagName(b.kind), @tagName(b.replaced), @tagName(b.out_of_flow), @tagName(b.html_role) });
-        if (!style_mod.sameStyle(a.style, b.style)) return self.say("node {d}: a stale style ({s})", .{ node, style_mod.firstDifference(a.style, b.style) });
-        if (a.node.id != 0) {
-            if (self.a.of(a.node) != ia) return self.say("node {d}: its box is not the one the node maps to", .{node});
+        if (!style_mod.sameStyle(a.style, b.style)) return self.say("node {d}: a stale style ({s}) of a {t} in node {d}", .{ node, style_mod.firstDifference(a.style, b.style), a.kind, if (a.parent == box_tree.none) 0 else self.a.get(a.parent).node.id });
+        // (The box around what a details element shows says whose style it has, and is the element's: nobody asks for it.)
+        if (a.node.id != 0 and a.node_kind != .details_content) {
+            // (A Text with a ::first-letter in it has several, and is named with the first of them.)
+            if (self.a.of(a.node) != ia and self.a.text_cuts.count() == 0) return self.say("node {d}: its box is not the one the node maps to", .{node});
         }
         const at_a = self.a.onPage(ia);
         const at_b = self.b.onPage(ib);

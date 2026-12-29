@@ -69,7 +69,7 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
 }
 
 /// `clientRects` as the layout has them.
-fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
+pub fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
     const scroll = frame.scrolledBy(tree, index);
     if (tree.piecesOf(index)) |pieces| return seenAt(tree.cornerOf(index), pieces, scroll, allocator);
@@ -217,7 +217,7 @@ pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const box = tree.get(index);
     return .{
         .offset = .{ .width = box.width, .height = box.height },
-        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index),
+        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else ownClientBox(tree, index),
     };
 }
 
@@ -314,14 +314,14 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
         return .{ .width = room.width, .height = room.height };
     }
     // What it was laid out in; an inline box keeps none.
-    if (!isInline(box)) return .{ .width = box.cache.width, .height = given(box.cache.height) };
+    if (!isInline(box)) return .{ .width = box.cache.width, .height = block.heightAround(box) };
     const around = tree.frameOf(index);
     if (around == box_tree.none) return .{ .width = tree.page.size(viewport).width, .height = tree.page.size(viewport).height };
     const container = tree.get(around);
     const content = contentBox(tree, around);
     const definite: ?f64 = if (container.kind == .anonymous_block)
-        given(container.cache.height)
-    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
+        block.heightAround(container)
+    else if (!style_mod.isAuto(container.style, container.style.height, block.heightAround(container)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
         content.height
     else
         null;
@@ -329,10 +329,6 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
 }
 
 /// A height that a layout cache keeps, where it has one.
-fn given(height: f64) ?f64 {
-    return if (std.math.isNan(height)) null else height;
-}
-
 /// Whether the insets of an absolutely positioned box make its height.
 fn fillsDown(tree: *const Tree, viewport: platform.Size, index: Index) bool {
     const style = tree.get(index).style;
@@ -424,9 +420,14 @@ fn standsForWindow(tree: *const Tree, frame: Frame, index: Index) callconv(hot) 
 /// That of a fieldset that scrolls begins below its legend, which is no part of what it scrolls (`paddingTop`; Firefox 162 and Safari 27.3. In Chrome 160 it begins at the
 /// border and is as much too high: with less than that to scroll, `scrollHeight` is less than `clientHeight`).
 fn clientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
+    if (tree.has_turned) if (framedClientBox(tree, index)) |own| return own;
+    return ownClientBox(tree, index);
+}
+
+/// The same of a box that has its border itself.
+fn ownClientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
-    if (tree.has_turned) if (framedClientBox(tree, index)) |own| return own;
     const size = tree.sizeOf(index);
     const border = box.edges();
     if (box.replaced == .text_input) return fieldClientBox(box, border);
@@ -586,15 +587,17 @@ pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
     return tree.get(index).html_role == .body and index == bodyOfViewport(tree);
 }
 
-/// 2 and 3: the first body child of an HTML html root whose overflow is
-/// visible in both axes, no containment on either; none where there is no such.
+/// 2 and 3: the body element of an HTML html root whose overflow is
+/// visible in both axes, no containment on either; none where there is no such,
+/// or it has no box: another body element keeps its own overflow (Chrome 160,
+/// Firefox 162 and Safari 27.3).
 pub fn bodyOfViewport(tree: *const Tree) Index {
     if (tree.root == box_tree.none) return box_tree.none;
     const root = tree.get(tree.root);
     if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible or root.style.contained) return box_tree.none;
     var child = root.first_child;
     while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
-        if (tree.get(child).html_role == .body) return if (tree.get(child).style.contained) box_tree.none else child;
+        if (tree.get(child).html_role == .body) return if (tree.get(child).style.contained or tree.get(child).node.id != tree.body) box_tree.none else child;
     }
     return box_tree.none;
 }
@@ -611,7 +614,7 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed or box.style.top_layer) return null;
     // (A pseudo-element's too, for a DevTools client.)
     switch (box.node_kind) {
-        .element, .before, .after, .marker, .backdrop => {},
+        .element, .before, .after, .marker, .backdrop, .first_letter, .details_content => {},
         else => return null,
     }
     var at = box.parent;

@@ -3871,7 +3871,7 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
 const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: []const []const u8 = &.{} }{
     .{ .name = "sorting", .root = "src/base/sorting.zig" },
     .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
-    .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{"display_list"} },
+    .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{ "sorting", "display_list" } },
     .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
     .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
@@ -5625,6 +5625,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dom", .module = testing_graph.dom },
             .{ .name = "interfaces", .module = testing_graph.interfaces },
             .{ .name = "html", .module = testing_graph.html },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         addTestFilesFromDir(b, test_step, "tests/webdriver", target, &webdriver_test_imports, true, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add webdriver test files: {}\n", .{err});
@@ -13163,6 +13164,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     intl_mod.addImport("infra", infra_mod);
     intl_mod.addImport("host", host_mod);
     html_mod.addImport("intl", intl_mod);
+    // Grapheme clusters: how wide a counter's text is (Counter Styles 3 3.6).
+    css_mod.addImport("intl", intl_mod);
     // Perform Actions takes a letter of several code points.
     webdriver_remote_mod.addImport("intl", intl_mod);
 

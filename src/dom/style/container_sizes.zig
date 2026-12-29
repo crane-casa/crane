@@ -90,6 +90,9 @@ pub const Containers = struct {
     /// The document is laid out for a style that is read: what that reads on its
     /// way asks for no other layout.
     settling: bool = false,
+    /// A style that nobody keeps asked for a size: that of a first letter or of a first line (`engine.styleUnder`), which the layout alone has. No element is stale by it, so
+    /// the document is laid out as a whole again when a container says another size, or its first.
+    unkept: bool = false,
 
     pub fn create(allocator: Allocator) Allocator.Error!*Containers {
         const self = try allocator.create(Containers);

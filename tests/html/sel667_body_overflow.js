@@ -76,3 +76,12 @@ globalThis.bodyChanges = () => {
   }
   frame.remove(); return off.length ? off.join('\n') : 'ok';
 };
+// The first body element behind a frameset, which is the document's body for a script: how far below its top its first box is.
+globalThis.bodyBehindFrameset = () => {
+  const frame = windowOf(), doc = frame.contentDocument;
+  doc.open(); doc.write('<!doctype html><html><body></body></html>'); doc.close();
+  doc.body.remove(); doc.documentElement.append(doc.createElement('frameset'), doc.createElement('body'));
+  const b = doc.documentElement.lastChild; b.innerHTML = titled;
+  const said = ['', 'overflow: hidden', 'overflow: hidden; contain: paint'].map((style) => { b.style.cssText = style; return n(b.firstChild.getBoundingClientRect().top - b.getBoundingClientRect().top); }).join();
+  frame.remove(); return said === '0,0,30' ? 'ok' : said;
+};

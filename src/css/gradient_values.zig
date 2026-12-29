@@ -18,13 +18,23 @@ const Value = values.Value;
 const Color = values.Color;
 
 pub const Kind = enum { linear, radial, conic };
-pub const Function = struct { kind: Kind, repeating: bool };
+pub const Function = struct {
+    kind: Kind,
+    repeating: bool,
+    /// `-webkit-linear-gradient()` and its kin (Compatibility 3.1), which many pages have still: the side is that where it begins, an angle is counted from the right side
+    /// against the clock, a line into a corner runs from corner to corner, and the place of a radial one stands first.
+    prefixed: bool = false,
+};
 
 pub fn function(token: tokens.Token) ?Function {
     if (token.token_type != .function) return null;
     inline for (.{ "linear", "radial", "conic" }) |kind| {
         if (tokens.nameEql(token.value, kind ++ "-gradient")) return .{ .kind = @field(Kind, kind), .repeating = false };
         if (tokens.nameEql(token.value, "repeating-" ++ kind ++ "-gradient")) return .{ .kind = @field(Kind, kind), .repeating = true };
+    }
+    inline for (.{ "linear", "radial" }) |kind| {
+        if (tokens.nameEql(token.value, "-webkit-" ++ kind ++ "-gradient")) return .{ .kind = @field(Kind, kind), .repeating = false, .prefixed = true };
+        if (tokens.nameEql(token.value, "-webkit-repeating-" ++ kind ++ "-gradient")) return .{ .kind = @field(Kind, kind), .repeating = true, .prefixed = true };
     }
     return null;
 }
@@ -85,9 +95,26 @@ pub const Stop = struct {
     }
 };
 
+/// The sides that the line runs to, whatever they were said as.
 const Corner = struct {
     horizontal: ?enum { left, right } = null,
     vertical: ?enum { top, bottom } = null,
+
+    /// The sides that it runs from.
+    fn opposite(self: Corner) Corner {
+        return .{
+            .horizontal = if (self.horizontal) |side| (if (side == .left) .right else .left) else null,
+            .vertical = if (self.vertical) |side| (if (side == .top) .bottom else .top) else null,
+        };
+    }
+
+    fn serialize(self: Corner, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (self.horizontal) |side| try out.appendSlice(allocator, @tagName(side));
+        if (self.vertical) |side| {
+            if (self.horizontal != null) try out.append(allocator, ' ');
+            try out.appendSlice(allocator, @tagName(side));
+        }
+    }
 };
 const Extent = enum { closest_side, closest_corner, farthest_side, farthest_corner };
 pub const Method = struct { space: spaces.Space, hue: spaces.HueMethod = .shorter };
@@ -237,22 +264,26 @@ pub const Gradient = struct {
     }
 
     pub fn serialize(self: Gradient, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (self.function.prefixed) try out.appendSlice(allocator, "-webkit-");
         if (self.function.repeating) try out.appendSlice(allocator, "repeating-");
         try out.appendSlice(allocator, @tagName(self.function.kind));
         try out.appendSlice(allocator, "-gradient(");
         const start = out.items.len;
+        if (self.function.prefixed) if (self.position) |position| {
+            try position.serialize(out, allocator);
+            if (self.function.kind == .radial and (self.circle or self.numbers[1] != null or self.extent != .farthest_corner)) try out.appendSlice(allocator, ", ");
+        };
+        const behind_place = out.items.len;
         switch (self.function.kind) {
             .linear => {
                 if (self.numbers[0]) |number| {
-                    if (!number.defaultAngle(180)) try number.serialize(out, allocator);
+                    if (self.function.prefixed or !number.defaultAngle(180)) try number.serialize(out, allocator);
                 } else if (self.corner) |corner| {
-                    if (corner.horizontal != null or corner.vertical != .bottom) {
+                    if (self.function.prefixed) {
+                        try corner.opposite().serialize(out, allocator);
+                    } else if (corner.horizontal != null or corner.vertical != .bottom) {
                         try out.appendSlice(allocator, "to ");
-                        if (corner.horizontal) |side| try out.appendSlice(allocator, @tagName(side));
-                        if (corner.vertical) |side| {
-                            if (corner.horizontal != null) try out.append(allocator, ' ');
-                            try out.appendSlice(allocator, @tagName(side));
-                        }
+                        try corner.serialize(out, allocator);
                     }
                 }
             },
@@ -266,7 +297,7 @@ pub const Gradient = struct {
                 } else {
                     if (self.circle) try out.appendSlice(allocator, "circle");
                     if (self.extent != .farthest_corner) {
-                        try separate(out, start, allocator);
+                        try separate(out, behind_place, allocator);
                         try out.appendSlice(allocator, extentName(self.extent));
                     }
                 }
@@ -278,13 +309,13 @@ pub const Gradient = struct {
                 }
             },
         }
-        if (self.position) |position| {
+        if (!self.function.prefixed) if (self.position) |position| {
             if (!computedCenter(position)) {
                 try separate(out, start, allocator);
                 try out.appendSlice(allocator, "at ");
                 try position.serialize(out, allocator);
             }
-        }
+        };
         if (self.method) |method| {
             const default: spaces.Space = if (self.legacy) .srgb else .oklab;
             if (method.space != default or method.hue != .shorter) {
@@ -410,7 +441,8 @@ fn geometry(result: *Gradient, options: properties.ParseOptions, stream: *proper
         .linear => {
             result.numbers[0] = try numeric(options, stream, .angle, false);
             if (result.numbers[0] != null) return true;
-            if (!keyword(stream, "to")) return false;
+            const prefixed = result.function.prefixed;
+            if (!prefixed and !keyword(stream, "to")) return false;
             var corner = Corner{};
             for (0..2) |_| {
                 if (keyword(stream, "left")) {
@@ -427,63 +459,26 @@ fn geometry(result: *Gradient, options: properties.ParseOptions, stream: *proper
                     corner.vertical = .bottom;
                 } else break;
             }
-            if (corner.horizontal == null and corner.vertical == null) return null;
-            result.corner = corner;
+            if (corner.horizontal == null and corner.vertical == null) return if (prefixed) false else null;
+            result.corner = if (prefixed) corner.opposite() else corner;
             return true;
         },
         .radial => {
-            var shape_seen = false;
-            var size_seen = false;
-            for (0..2) |_| {
-                if (keyword(stream, "circle")) {
-                    if (shape_seen) return null;
-                    result.circle = true;
-                    shape_seen = true;
-                    present = true;
-                    continue;
-                }
-                if (keyword(stream, "ellipse")) {
-                    if (shape_seen) return null;
-                    shape_seen = true;
-                    present = true;
-                    continue;
-                }
-                var extent: ?Extent = null;
-                inline for (@typeInfo(Extent).@"enum".field_values) |field_value| {
-                    const candidate: Extent = @fromBackingInt(@intCast(field_value));
-                    if (extent == null and keyword(stream, extentName(candidate))) extent = candidate;
-                }
-                if (extent) |found| {
-                    if (size_seen) return null;
-                    result.extent = found;
-                    size_seen = true;
-                    present = true;
-                    continue;
-                }
+            if (result.function.prefixed) {
                 const start = stream.*;
-                const first = try numeric(options, stream, .length_percentage, true) orelse break;
-                if (size_seen) {
-                    first.release();
-                    return null;
-                }
-                result.numbers[1] = first;
-                result.numbers[2] = try numeric(options, stream, .length_percentage, true);
-                if (result.numbers[2] == null) {
-                    // Images3 §3.2.1 / Q31: a lone radius must be LENGTH.
-                    // Reparse the same tokens under that grammar; ParseScope
-                    // is immutable and locates random keys by source offset.
-                    first.release();
-                    result.numbers[1] = null;
+                result.position = try positions.parse(options, stream, .position);
+                if (result.position == null) {
                     stream.* = start;
-                    result.numbers[1] = try numeric(options, stream, .length, true) orelse return null;
+                } else {
+                    const behind = stream.*;
+                    if (stream.next().token_type != .comma) return null;
+                    // (Its colours may stand behind that at once.)
+                    if (try shape(result, options, stream) orelse return null) return true;
+                    stream.* = behind;
+                    return true;
                 }
-                size_seen = true;
-                present = true;
             }
-            if (result.numbers[1] != null) {
-                if (shape_seen and result.circle != (result.numbers[2] == null)) return null;
-                result.circle = result.numbers[2] == null;
-            }
+            return shape(result, options, stream);
         },
         .conic => {
             if (keyword(stream, "from")) {
@@ -492,11 +487,72 @@ fn geometry(result: *Gradient, options: properties.ParseOptions, stream: *proper
             }
         },
     }
-    if (keyword(stream, "at")) {
-        result.position = try positions.parse(options, stream, .position) orelse return null;
+    return try placeOf(result, options, stream, present);
+}
+
+fn placeOf(result: *Gradient, options: properties.ParseOptions, stream: *properties.Stream, present: bool) Allocator.Error!?bool {
+    if (result.function.prefixed or !keyword(stream, "at")) return present;
+    result.position = try positions.parse(options, stream, .position) orelse return null;
+    return true;
+}
+
+/// The shape and the size of a radial gradient, and its place where that stands behind them.
+fn shape(result: *Gradient, options: properties.ParseOptions, stream: *properties.Stream) Allocator.Error!?bool {
+    var present = false;
+    var shape_seen = false;
+    var size_seen = false;
+    for (0..2) |_| {
+        if (keyword(stream, "circle")) {
+            if (shape_seen) return null;
+            result.circle = true;
+            shape_seen = true;
+            present = true;
+            continue;
+        }
+        if (keyword(stream, "ellipse")) {
+            if (shape_seen) return null;
+            shape_seen = true;
+            present = true;
+            continue;
+        }
+        var extent: ?Extent = if (!result.function.prefixed) null else if (keyword(stream, "cover")) .farthest_corner else if (keyword(stream, "contain")) .closest_side else null;
+        inline for (@typeInfo(Extent).@"enum".field_values) |field_value| {
+            const candidate: Extent = @fromBackingInt(@intCast(field_value));
+            if (extent == null and keyword(stream, extentName(candidate))) extent = candidate;
+        }
+        if (extent) |found| {
+            if (size_seen) return null;
+            result.extent = found;
+            size_seen = true;
+            present = true;
+            continue;
+        }
+        const start = stream.*;
+        const first = try numeric(options, stream, .length_percentage, true) orelse break;
+        if (size_seen) {
+            first.release();
+            return null;
+        }
+        result.numbers[1] = first;
+        result.numbers[2] = try numeric(options, stream, .length_percentage, true);
+        if (result.numbers[2] == null and result.function.prefixed) return null;
+        if (result.numbers[2] == null) {
+            // Images3 §3.2.1 / Q31: a lone radius must be LENGTH.
+            // Reparse the same tokens under that grammar; ParseScope
+            // is immutable and locates random keys by source offset.
+            first.release();
+            result.numbers[1] = null;
+            stream.* = start;
+            result.numbers[1] = try numeric(options, stream, .length, true) orelse return null;
+        }
+        size_seen = true;
         present = true;
     }
-    return present;
+    if (result.numbers[1] != null) {
+        if (shape_seen and result.circle != (result.numbers[2] == null)) return null;
+        result.circle = result.numbers[2] == null;
+    }
+    return placeOf(result, options, stream, present);
 }
 
 /// Room on the stack for the stops of a gradient that `readPlain` reads.
@@ -602,9 +658,9 @@ pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Alloc
     var result = Gradient{ .function = kind };
     var transferred = false;
     defer if (!transferred) result.release(options.allocator);
-    if (keyword(stream, "in")) result.method = interpolation(stream) orelse return null;
+    if (!kind.prefixed and keyword(stream, "in")) result.method = interpolation(stream) orelse return null;
     const header = try geometry(&result, options, stream) orelse return null;
-    if (header and result.method == null and keyword(stream, "in")) result.method = interpolation(stream) orelse return null;
+    if (header and !kind.prefixed and result.method == null and keyword(stream, "in")) result.method = interpolation(stream) orelse return null;
     if (header or result.method != null) if (stream.next().token_type != .comma) return null;
     var stops: std.ArrayList(Stop) = .empty;
     defer {

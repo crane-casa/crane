@@ -57,9 +57,8 @@ pub fn parseColumns(options: properties.ParseOptions, stream: *Stream, out: *std
         height = try properties.parseLonghand(options, .column_height, stream) orelse return false;
     }
     if (!stream.atEnd()) return false;
-    // Q9: column-wrap's reset waits with its held grammar (CSSWG #11754).
-    // Every currently registered constituent is reset by the shorthand.
-    const components = [_]Value{ width orelse Value.kw(.auto), count orelse Value.kw(.auto), height };
+    // "This property also resets the column-wrap property to its initial value."
+    const components = [_]Value{ width orelse Value.kw(.auto), count orelse Value.kw(.auto), height, Value.kw(.auto) };
     try out.ensureUnusedCapacity(options.allocator, components.len);
     for (properties.Shorthand.columns.longhands(), components) |longhand, value| {
         value.retain();
@@ -73,6 +72,8 @@ pub fn serializeColumns(assigned: []const properties.Assigned, out: *std.ArrayLi
     const width = assigned[0].value;
     const count = assigned[1].value;
     const height = assigned[2].value;
+    // (Nothing in the shorthand says `column-wrap`.)
+    if (!assigned[3].value.isKeyword(.auto)) return false;
     const write_width = !width.isKeyword(.auto);
     const write_count = !count.isKeyword(.auto);
     if (write_width) try properties.serializeValue(.column_width, width, out, allocator);

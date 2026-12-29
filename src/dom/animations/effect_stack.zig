@@ -33,6 +33,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const css = @import("css");
 const model = @import("model.zig");
+pub const Link = model.Link;
 const hooks = @import("hooks.zig");
 const registry_mod = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
@@ -179,7 +180,7 @@ pub const TargetIndex = struct {
         while (it.next()) |entry| {
             const effects = &entry.value_ptr.effects;
             if (effects.items.len != 0) {
-                sorting.stable(model.Link, effects.items, context, lessThan);
+                if (effects.items.len > 1) sorting.stable(model.Link, effects.items, context, lessThan);
                 try self.addresses.append(allocator, entry.key_ptr.address);
                 continue;
             }
@@ -224,6 +225,39 @@ fn applies(registry: *registry_mod.Registry, animation: *model.Animation, effect
     }
     if (animation.replace_state == .removed) return false;
     return effect.isInEffect();
+}
+
+/// Whether `effect` is in the index: one that `applies`, and one that waits and makes something of its element's box even so (`animated`).
+fn isIndexed(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) bool {
+    return applies(registry, animation, effect) or (onlyWaits(effect) and mayApply(registry, animation, effect));
+}
+
+/// Whether `effect` `applies` once its time has come.
+fn mayApply(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) bool {
+    return effect.keyframe_effect and effect.targetElement() != null and animation.replace_state != .removed and committing(registry, effect) == null;
+}
+
+/// Whether `effect`, one of the index, gives its element no value yet.
+fn onlyWaits(effect: *model.Effect) bool {
+    return madeBy(effect).holds() and !effect.isInEffect() and effect.isCurrent();
+}
+
+/// What the properties that `effect` is on make of the box of its element, whatever their values are. (Kept until it has other keyframes: a page may have a thousand that
+/// wait, and this is asked in each frame. A transition knows it as it is made.)
+fn madeBy(effect: *model.Effect) model.Effect.Layer {
+    if (effect.layer.known) return effect.layer;
+    var made: model.Effect.Layer = .{ .known = true };
+    for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
+        const found = css.properties.lookup(property.name) orelse continue;
+        if (found == .longhand) made.meets(found.longhand);
+    };
+    effect.layer = made;
+    return made;
+}
+
+/// Whether `effect` makes a stacking context of its element's box: while it is current or in effect (`animated`).
+pub fn makesLayer(effect: *model.Effect) bool {
+    return madeBy(effect).stacks and (effect.isCurrent() or effect.isInEffect());
 }
 
 /// The commit that asks for the stack which `effect` is in: its target's own.
@@ -281,7 +315,7 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
         index.activity = activityOf(instance);
         const animation = hooks.animationOf(instance) orelse continue;
         const effect = animation.effectModel() orelse continue;
-        if (!applies(registry, animation, effect)) continue;
+        if (!isIndexed(registry, animation, effect)) continue;
         const target = effect.targetElement().?;
         index.add(registry.allocator, keyOf(target), model.Link.to(effect.instance)) catch return null;
     }
@@ -333,7 +367,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
             stack.effects.shrinkRetainingCapacity(kept);
             break :had before != 0;
         } else false;
-        if (applies(registry, animation, effect)) {
+        if (isIndexed(registry, animation, effect)) {
             try index.add(registry.allocator, key, model.Link.to(effect.instance));
             if (!had) try index.addresses.append(registry.allocator, key.address);
         }
@@ -343,7 +377,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
             layoutHears(key);
             continue;
         }
-        sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
+        if (stack.effects.items.len > 1) sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
         const made_from = madeFrom(stack.effects.items);
         if (made_from == stack.made_from) continue;
         stack.made_from = made_from;
@@ -361,7 +395,7 @@ fn auditGiven(registry: *registry_mod.Registry, index: *const TargetIndex) void 
     for (registry.animations.items) |link| {
         const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
         const effect = animation.effectModel() orelse continue;
-        if (!applies(registry, animation, effect)) continue;
+        if (!isIndexed(registry, animation, effect)) continue;
         walked += 1;
         const found = for (index.effectsOf(keyOf(effect.targetElement().?)) orelse &.{}) |held| {
             if (held.instance == effect.instance and held.generation == runtime.SlabAllocator.generationOf(effect.instance)) break true;
@@ -395,20 +429,21 @@ pub fn assertIndexed(registry: *registry_mod.Registry, animation: *model.Animati
     const found = for (index.effectsOf(keyOf(target)) orelse &.{}) |link| {
         if (link.instance == effect.instance) break true;
     } else false;
-    invariant.assert(found == applies(registry, animation, effect), @src());
+    invariant.assert(found == isIndexed(registry, animation, effect), @src());
 }
 
 /// Goes over the effects that apply now to an element, of any document of the tab whose realm `realm` is, and that `asks` says
-/// yes to; null where the tab has no animation. No index is made to know them, and between two of them a style may be resolved.
-pub fn applying(realm: runtime.Context, asks: *const fn (*model.Effect) bool) ?Applying {
+/// yes to, and those that wait for their time if it `waits`; null where the tab has no animation. No index is made to know them, and between two of them a style may be resolved.
+pub fn applying(realm: runtime.Context, asks: *const fn (*model.Effect) bool, waits: bool) ?Applying {
     const registry = registry_mod.of(realm) orelse return null;
     if (registry.animations.items.len == 0) return null;
-    return .{ .registry = registry, .asks = asks };
+    return .{ .registry = registry, .asks = asks, .waits = waits };
 }
 
 pub const Applying = struct {
     registry: *registry_mod.Registry,
     asks: *const fn (*model.Effect) bool,
+    waits: bool,
     at: usize = 0,
 
     pub fn next(self: *Applying) ?*model.Effect {
@@ -417,7 +452,7 @@ pub const Applying = struct {
             self.at += 1;
             const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
             const effect = animation.effectModel() orelse continue;
-            if (self.asks(effect) and applies(self.registry, animation, effect)) return effect;
+            if (self.asks(effect) and (applies(self.registry, animation, effect) or self.waits and mayApply(self.registry, animation, effect))) return effect;
         }
         return null;
     }
@@ -457,7 +492,8 @@ fn samePseudo(effect: *const model.Effect, pseudo: ?[]const u8) bool {
     return std.ascii.eqlIgnoreCase(bare, wanted);
 }
 
-fn effectsOf(element: *runtime.Instance) ?[]const model.Link {
+/// The effects on `element` and on its pseudo-elements, in their order: until the next change of one, or of what animates.
+pub fn effectsOf(element: *runtime.Instance) ?[]const Link {
     const registry = registry_mod.of(element.ctx) orelse return null;
     if (registry.animations.items.len == 0) return null;
     const index = current(registry) orelse return null;
@@ -681,8 +717,7 @@ fn levelOf(effect: *const model.Effect) Level {
 /// animations), as declarations for the cascade level `level`: typed entries
 /// of computed values, range-checked (Values 4 3.1). Null when no effect of
 /// that level applies. OWNED.
-pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, pseudo: ?[]const u8, base: *const ComputedStyle, cascader: Cascader, level: Level) Allocator.Error!?DeclarationBlock {
-    const effects = effectsOf(element) orelse return null;
+pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, effects: []const Link, pseudo: ?[]const u8, base: *const ComputedStyle, cascader: Cascader, level: Level) Allocator.Error!?DeclarationBlock {
     // 5.3.2: "the computed values of dependencies held by value must be
     // calculated first". Two rounds, as Blink's StyleCascade applies its
     // high-priority interpolations first: the properties other values
@@ -702,7 +737,7 @@ pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, pseudo: ?
     var any = false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or levelOf(effect) != level) continue;
+        if (!samePseudo(effect, pseudo) or levelOf(effect) != level or onlyWaits(effect)) continue;
         any = true;
         try applyEffect(allocator, effect, base, cascader, null, .early, &early, &customs, &typed);
     }
@@ -1222,12 +1257,31 @@ pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *con
     return drives(element, pseudo, style, .display, null, null);
 }
 
+/// What those of an element's `effects` that are on it or on its `pseudo` make of the box by the properties that they are on, whatever the values of these are: "the user agent must act as if the will-change property ... on the element
+/// additionally includes all the properties animated by the animation" (CSS Animations 1 3; Web Animations 1 5.6). What is fixed in it it holds, as `will-change: transform` does, while one is current: a fixed
+/// box does not jump in the frames whose value is `none`. That it is a stacking context too moves nothing, and no style says it: who paints the page, or looks for what is at a point, asks for all of those at
+/// once (`makesLayer`). A page that lets a thousand items fade is not laid out for it (GitHub #1543).
+///
+/// One that is over and fills holds nothing by that, as in Chrome 160, Firefox 162 and Safari 27.3, for all that it is in effect: a card that has come in with `transform: none` and `forwards` opens what covers the
+/// window from in there (docs/deviations.md).
+pub fn animated(effects: []const Link, pseudo: ?[]const u8) css.computed_style.Animated {
+    var out: css.computed_style.Animated = .{};
+    for (effects) |link| {
+        const effect = liveEffect(link) orelse continue;
+        const made = madeBy(effect);
+        if (!made.holds() or !samePseudo(effect, pseudo) or !effect.isCurrent()) continue;
+        out.moves = out.moves or made.moves;
+        out.filters = out.filters or made.filters;
+    }
+    return out;
+}
+
 /// `level`: of effects of that one alone.
 fn drives(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8, level: ?Level) bool {
     const effects = effectsOf(element) orelse return false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.?) continue;
+        if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.? or onlyWaits(effect)) continue;
         for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
             if (custom) |name| {
                 if (std.mem.eql(u8, property.name, name)) return true;

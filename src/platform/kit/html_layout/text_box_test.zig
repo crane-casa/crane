@@ -698,3 +698,14 @@ test "the first line of a block begins with its letters, and its last one ends w
         },
     });
 }
+
+test "a box whose lines go down has them trimmed as any other, and nothing of them for a box around it whose lines lie across (CSS Inline 3 6.2)" {
+    // (Ahem at 10 px in lines of 20: its letters go 8 px above the baseline and 2 below it, and their middle, by which such a line goes, is 3 above it.)
+    try test_page.expectBrowser(&.{
+        // (The tops of its letters, 5 px from the middle of the line, are at the side where the block ends, and their baseline, 3 px from it, is where it begins.)
+        .{ .what = "the end of lines that go to the right", .page = "<div t=a style=\"writing-mode:vertical-lr;height:50px;line-height:20px;text-box-trim:trim-end;text-box-edge:cap alphabetic\">AA</div>", .browser = "a=0,0,15,50" },
+        .{ .what = "their start", .page = "<div t=a style=\"writing-mode:vertical-lr;height:50px;line-height:20px;text-box-trim:trim-start;text-box-edge:cap alphabetic\">AA</div>", .browser = "a=0,0,13,50" },
+        // (Chrome 160 makes b 10 px high.)
+        .{ .what = "nor of lines that lie across", .page = "<div t=a style=\"writing-mode:vertical-lr;height:50px;width:fit-content;line-height:20px;text-box-trim:trim-both\"><div t=b style=\"writing-mode:horizontal-tb\">AA</div></div>", .browser = "a=0,0,20,50 | b=0,0,20,20" },
+    });
+}

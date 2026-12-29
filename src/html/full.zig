@@ -363,6 +363,7 @@ pub const page_press = @import("page_press.zig");
 pub const page_text = @import("page_text.zig");
 /// The lines of a page, for a caret that goes over them.
 pub const line_axes = @import("line_axes.zig");
+/// The lines of a page, for a caret that goes over them.
 pub const page_lines = @import("page_lines.zig");
 /// The rectangles of a Range.
 pub const range_rects = @import("range_rects.zig");

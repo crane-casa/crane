@@ -75,7 +75,7 @@ pub const Page = struct {
     /// The grids that its styles say, and the places in them.
     grids: std.heap.ArenaAllocator = .init(testing.allocator),
 
-    const Named = struct { name: []const u8, node: u64 };
+    pub const Named = struct { name: []const u8, node: u64 };
 
     pub fn init(html: []const u8, around: []const u8) !Page {
         var page: Page = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator), .host = 0 };
@@ -225,6 +225,8 @@ const Reader = struct {
         var attributes = tag[name_end..];
         var declared: []const u8 = "";
         var named: []const u8 = "";
+        var letter: []const u8 = "";
+        var line: []const u8 = "";
         const created = try tree.element(parent, name, style);
         while (true) {
             attributes = std.mem.trimStart(u8, attributes, " \n");
@@ -236,7 +238,7 @@ const Reader = struct {
             const to = std.mem.indexOfScalarPos(u8, attributes, from, if (quoted) '"' else ' ') orelse attributes.len;
             const value = attributes[from..to];
             attributes = attributes[@min(attributes.len, to + 1)..];
-            if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else try tree.setAttribute(created, key, value);
+            if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else if (std.mem.eql(u8, key, "letter")) letter = value else if (std.mem.eql(u8, key, "line")) line = value else try tree.setAttribute(created, key, value);
         }
         // Its box is in that of the nearest one that has any.
         var up = parent;
@@ -248,6 +250,23 @@ const Reader = struct {
         // (`min-block-size: 1.2em`, of the font size that the page says.)
         const least = if (style.writing_mode == .horizontal_tb) &style.min_height else &style.min_width;
         if (std.mem.eql(u8, name, "option") and least.kind == .auto) least.* = LayoutLength.fixed(1.2 * style.font_size);
+        // (`letter="..."`: what a rule for the ::first-letter of the element says. Its box is called "letter".)
+        if (letter.len != 0) {
+            const own = try self.page.grids.allocator().create(LayoutStyle);
+            own.* = inherited(&style);
+            own.display = .{ .outer = .inline_ };
+            try Style.read(self.page.grids.allocator(), own, letter, &style);
+            tree.at(created).letter = own;
+            style.first_letter = .of_one;
+        }
+        // (`line="..."`: the same of its ::first-line.)
+        if (line.len != 0) {
+            const own = try self.page.grids.allocator().create(LayoutStyle);
+            own.* = inherited(&style);
+            try Style.read(self.page.grids.allocator(), own, line, &style);
+            tree.at(created).line = own;
+            style.has_first_line = true;
+        }
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)
         if (std.mem.indexOf(u8, declared, "border-radius:")) |at| {
@@ -255,6 +274,7 @@ const Reader = struct {
             tree.at(created).corners = .{ .radii = @splat(@splat(try Style.pixels(value[0 .. std.mem.indexOfScalar(u8, value, ';') orelse value.len]))) };
         }
         if (named.len != 0) try self.page.names.append(testing.allocator, .{ .name = named, .node = created });
+        if (letter.len != 0) try self.page.names.append(testing.allocator, .{ .name = "letter", .node = created | @TypeOf(tree.*).letter_node });
         if (of(&void_elements, name)) return;
         try self.children(created);
         const close = self.text[self.at..];
@@ -391,6 +411,10 @@ pub const Style = struct {
         }
         // (What `normal` is, which every container of columns says here that has no gap of its own.)
         if ((out.column_count != 0 or !std.math.isNan(out.column_width)) and (std.mem.indexOf(u8, declarations, "gap") == null or std.mem.indexOf(u8, declarations, "column-gap:normal") != null)) out.column_gap = LayoutLength.fixed(out.font_size);
+        if (out.grid) |grid| if ((grid.columns.subgrid or grid.rows.subgrid) and std.mem.indexOf(u8, declarations, "gap") == null) {
+            out.column_gap = .{};
+            out.row_gap = .{};
+        };
         // CSS Display 4 2.7, CSS 2 9.7: what the source has done to `display`.
         const in_container = around.display.inner == .flex or around.display.inner == .grid;
         const positioned = out.position == .absolute or out.position == .fixed;
@@ -525,6 +549,10 @@ pub const Style = struct {
             out.column_count = if (eql(u8, value, "auto")) 0 else try std.fmt.parseInt(u32, value, 10);
         } else if (eql(u8, name, "column-width")) {
             out.column_width = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-height")) {
+            out.column_height = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
+        } else if (eql(u8, name, "column-wrap")) {
+            out.columns_wrap = eql(u8, value, "wrap");
         } else if (eql(u8, name, "column-fill")) {
             out.column_fill_auto = eql(u8, value, "auto");
         } else if (eql(u8, name, "column-span")) {
@@ -534,7 +562,11 @@ pub const Style = struct {
         } else if (eql(u8, name, "break-after")) {
             out.break_after = try columnBreak(value);
         } else if (eql(u8, name, "break-inside")) {
-            out.avoids_break = try columnBreak(value) == .avoid;
+            const own = try columnBreak(value);
+            out.avoids_break = own == .avoid or own == .avoid_column;
+            out.avoids_page_break = own == .avoid or own == .avoid_page;
+        } else if (eql(u8, name, "box-decoration-break")) {
+            out.frames_each_piece = eql(u8, value, "clone");
         } else if (eql(u8, name, "orphans")) {
             out.orphans = try std.fmt.parseInt(u16, value, 10);
         } else if (eql(u8, name, "widows")) {
@@ -561,14 +593,21 @@ pub const Style = struct {
     }
 
     fn columnBreak(value: []const u8) !LayoutStyle.ColumnBreak {
-        if (std.mem.eql(u8, value, "column")) return .always;
-        if (std.mem.eql(u8, value, "avoid") or std.mem.eql(u8, value, "avoid-column")) return .avoid;
-        if (std.mem.eql(u8, value, "auto") or std.mem.eql(u8, value, "avoid-page") or std.mem.eql(u8, value, "page")) return .auto;
+        inline for (@typeInfo(LayoutStyle.ColumnBreak).@"enum".field_names) |name| if (std.mem.eql(u8, value, comptime spelled: {
+            var out = name[0..name.len].*;
+            std.mem.replaceScalar(u8, &out, '_', '-');
+            const own = out;
+            break :spelled &own;
+        })) return @field(LayoutStyle.ColumnBreak, name);
         return error.UnknownValue;
     }
 
     fn flex(out: *LayoutStyle, name: []const u8, value: []const u8) !void {
         const eql = std.mem.eql;
+        if (eql(u8, name, "flex-line-count")) {
+            out.flex_line_count = try std.fmt.parseInt(u16, value, 10);
+            return;
+        }
         if (eql(u8, name, "flex-direction")) out.flex_direction = try keyword(LayoutStyle.FlexDirection, value) else if (eql(u8, name, "flex-wrap")) out.flex_wrap = try keyword(LayoutStyle.FlexWrap, value) else if (eql(u8, name, "flex-flow")) {
             var words = std.mem.tokenizeScalar(u8, value, ' ');
             while (words.next()) |word| if (keyword(LayoutStyle.FlexDirection, word)) |direction| {

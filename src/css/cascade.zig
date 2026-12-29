@@ -263,6 +263,8 @@ pub const Context = struct {
     /// highlight declares (§3.6, highlight_copied).
     highlight: bool = false,
     highlight_parent: ?*const ComputedStyle = null,
+    /// The style of the element around, where `parent` is what it has on the first line of a block.
+    beyond_first_line: ?*const ComputedStyle = null,
     /// GH #426: the document's custom-property store cache
     /// (custom_store_cache.zig), handed only by the style engine's
     /// matched-properties miss path. Null: every custom property is
@@ -628,6 +630,8 @@ const marker_longhands: LonghandSet = blk: {
         .overflow_wrap,          .tab_size,                 .text_transform,      .word_break,
         .word_spacing,           .text_decoration_skip_ink, .text_emphasis_style, .text_emphasis_color,
         .text_emphasis_position, .text_shadow,              .cursor,              .text_indent,
+        // (WPT css-writing-modes/text-orientation-020: so in Chrome, Firefox and Safari.)
+        .text_orientation,
     });
     for (0..Longhand.count) |i| {
         const l: Longhand = @fromBackingInt(@intCast(i));
@@ -643,7 +647,7 @@ fn appliesTo(pseudo: ?[]const u8) ?*const LonghandSet {
     const name = pseudo orelse return null;
     if (std.mem.eql(u8, name, "first-letter")) return &first_letter_longhands;
     if (std.mem.eql(u8, name, "first-line")) return &first_line_longhands;
-    if (std.mem.eql(u8, name, "marker")) return &marker_longhands;
+    if (std.mem.eql(u8, name, "marker") or std.mem.endsWith(u8, name, "::marker")) return &marker_longhands;
     return null;
 }
 
@@ -969,7 +973,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .column_width, .column_count, .contain, .container_type, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.
@@ -1050,6 +1054,11 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
     var declared: LonghandSet = .empty;
     var it = own.block.typed();
     while (it.next()) |d| declared.insert(builder.target(d.longhand));
+    // (Whether the box is zoomed is of all that it is in.)
+    if (declared.contains(.zoom)) return null;
+    // (And what the page says of a control's look of what it says anywhere, `declares`: with `revert` it says nothing.)
+    if (declared.contains(.appearance)) return null;
+    if (rules.keyword(.appearance) != .none and !declared.intersectWith(appearance_disabling).eql(.empty)) return null;
     const adjusts = !declared.intersectWith(adjusting).eql(.empty);
     if (adjusts and facts.adjusted) return null;
     if (facts.important) for (matched) |*m| {
@@ -1074,6 +1083,8 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
         if (!try builder.storeAlone(l, d, &own.source)) return null;
     }
     if (adjusts) try builder.adjust();
+    // (What the page's rules say of a control's look: the attribute says nothing of that.)
+    style.flags.has_own_look = rules.flags.has_own_look;
     // The rules' custom properties are the element's: what a var() here asked for.
     if (ctx.custom_reads) |reads| style.custom_reads = reads.end(rules.custom_reads);
     made = true;
@@ -1102,7 +1113,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.holds_inline != fresh.flags.holds_inline or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -1217,6 +1228,22 @@ const low_priority: LonghandSet = blk: {
         if (l.logical() == null and !isHighPriority(l)) set.insert(l);
     }
     for (font_choice) |l| set.remove(l);
+    break :blk set;
+};
+
+/// CSS Pseudo 4 3.3.1, "Paired Defaults": where the page says either of the two of what is selected, the browser's own colours are neither.
+const highlight_colors: LonghandSet = .initMany(&.{ .color, .background_color });
+
+/// CSS UI 4 7.2: "background-color, background-image, background-attachment, background-position, background-clip, background-origin, background-size, border-*".
+const appearance_disabling: LonghandSet = blk: {
+    @setEvalBranchQuota(100_000);
+    var set: LonghandSet = .empty;
+    for (0..Longhand.count) |i| {
+        const l: Longhand = @fromBackingInt(@intCast(i));
+        if (l.logical() != null or l == .border_collapse or l == .border_spacing) continue;
+        const name = @tagName(l);
+        if (std.mem.startsWith(u8, name, "border_") or (std.mem.startsWith(u8, name, "background_") and l != .background_blend_mode and l != .background_repeat)) set.insert(l);
+    }
     break :blk set;
 };
 
@@ -2320,6 +2347,36 @@ const Builder = struct {
         self.appearance_state = .done;
     }
 
+    fn zooms(own: Value) bool {
+        return own == .number and own.number != 1;
+    }
+
+    /// Whether one of `longhands` has the page's value: an "appearance disabling property" (CSS UI 4 7.2; Blink's HasAuthorBackground and HasAuthorBorder), or a colour of what is highlighted. Values
+    /// that `revert` leaves to the browser's sheet are not the page's.
+    noinline fn declares(self: *Builder, longhands: LonghandSet) bool {
+        var declared = self.index.declared;
+        declared.setIntersection(longhands);
+        var it = declared.iterator();
+        while (it.next()) |l| {
+            var below = self.index.heads[@backingInt(l)];
+            var rolled: RolledBack = .{};
+            defer rolled.deinit(self.ctx.allocator);
+            while (true) {
+                const picked = (self.pick(l, &below, &rolled) catch return true) orelse break;
+                const winner = picked.candidate;
+                if (winner.source.origin == .user_agent) break;
+                if (picked.assigned != .css_wide) return true;
+                switch (picked.assigned.css_wide) {
+                    .initial, .inherit, .unset => return true,
+                    .revert => break,
+                    .revert_layer => rolled.revertLayer(winner.source, winner.decl.important),
+                    .revert_rule => rolled.revertRule(self.ctx.allocator, winner.source, winner.decl.important) catch return true,
+                }
+            }
+        }
+        return false;
+    }
+
     /// Whether the element has base appearance, once `appearance` is
     /// computed (Blink StyleCascade::ResolveAutoBaseInto and StyleAdjuster).
     fn hasBaseAppearance(self: *const Builder) bool {
@@ -2573,6 +2630,8 @@ const Builder = struct {
             // Every other property at the root: its initial value.
             return computed_mod.initialComputed(l);
         }
+        // CSS Pseudo 4 2.1.3, on a ::first-line: "for all other properties [...] inheritance is from the non-pseudo parent".
+        if (!l.inherited()) if (self.ctx.beyond_first_line) |p| return p.get(l);
         if (self.ctx.parent) |p| return p.get(l);
         return computed_mod.initialComputed(l);
     }
@@ -3361,8 +3420,10 @@ const Builder = struct {
         const own_lh = self.lineHeightOf(if (of_parent) self.ctx.parent else self.style);
         const root_self = self.ctx.is_root and !font_affecting;
         const root_em = if (root_self) self.fontSize() else self.ctx.root_font_size;
-        const mode = if (font_affecting) self.parentValue(.writing_mode).keyword else self.writing_mode;
-        const orientation = if (font_affecting) self.parentValue(.text_orientation).keyword else self.style.keyword(.text_orientation);
+        // The lines of what is highlighted are its element's: `svi` of a highlight is measured along those (CSS Pseudo-Elements 4 3.5).
+        const highlighted: ?*const ComputedStyle = if (self.ctx.highlight) self.ctx.parent else null;
+        const mode = if (highlighted) |h| h.keyword(.writing_mode) else if (font_affecting) self.parentValue(.writing_mode).keyword else self.writing_mode;
+        const orientation = if (highlighted) |h| h.keyword(.text_orientation) else if (font_affecting) self.parentValue(.text_orientation).keyword else self.style.keyword(.text_orientation);
         return .{
             .random_base = self.ctx.random_base,
             .container = self.ctx.container,
@@ -3375,7 +3436,7 @@ const Builder = struct {
             .upright = orientation == .upright,
             .root_vertical = if (root_self) self.writing_mode == .vertical_rl or self.writing_mode == .vertical_lr else self.ctx.root_vertical,
             .root_upright = if (root_self) self.style.keyword(.text_orientation) == .upright else self.ctx.root_upright,
-            .viewport_vertical = self.writing_mode != .horizontal_tb,
+            .viewport_vertical = (if (highlighted == null) self.writing_mode else mode) != .horizontal_tb,
             .viewport_width = self.ctx.viewport_width,
             .viewport_height = self.ctx.viewport_height,
             .percentage_basis = if (l == .font_size) parent_em else if (l == .line_height) self.fontSize() else null,
@@ -3607,7 +3668,8 @@ const Builder = struct {
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
         const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
-        if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified();
+        const in_ruby = if (self.ctx.parent) |p| p.flags.holds_inline and self.ctx.slot != .block and !self.ctx.is_root else false;
+        if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified() else if (in_ruby) display = display.inlinified();
         // (A legend's is what the page says: "This does not change the computed value",
         // HTML 15.3.12. dom.style.rendered_legend.)
         // Display 4 2.8: "a display of contents computes to block on the root
@@ -3626,7 +3688,8 @@ const Builder = struct {
         // a line-clamp container"; `-webkit-legacy` is the same for those above
         // alone (5.1.1).
         display.clamps_lines = switch (continues) {
-            .collapse => display.isBlockContainer(),
+            // (A container of columns is none, whose lines are in those: Chrome 160, Firefox 162 and Safari 27.3 show them all.)
+            .collapse => display.isBlockContainer() and s.get(.column_width) == .keyword and s.get(.column_count) == .keyword,
             ._webkit_legacy => is_legacy,
             else => false,
         };
@@ -3642,6 +3705,16 @@ const Builder = struct {
             .contents => parent_blockifies,
             else => false,
         };
+        s.flags.holds_inline = switch (display.box) {
+            // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
+            .normal => display.inner == .ruby or display.outer == .inline_ and display.inner == .flow and in_ruby and !out_of_flow and !floated,
+            .internal => switch (display.internal) {
+                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
+                else => false,
+            },
+            .contents => in_ruby,
+            .none => false,
+        };
         s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| (if (self.ctx.slot == .block and p.flags.box_context == .grid) .other else p.flags.box_context) else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
@@ -3656,9 +3729,9 @@ const Builder = struct {
         // establish an independent formatting context. Contain 2 §§3.3,
         // 3.5 and §4: layout/paint containment, including content-visibility.
         const content_visibility = s.keyword(.content_visibility);
-        const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden;
         s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
-            (parent_box != .grid or out_of_flow or independent);
+            (parent_box != .grid or out_of_flow or containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden or
+                @import("container_values.zig").sizeType(s.get(.container_type)) != null);
 
         // Contain 2 §4 `auto` and Sizing 4 §5.2 by the resolution of csswg-drafts #8407: an element that skips its contents while nobody sees them remembers how large
         // it was, so its intrinsic size gains an `auto`, whatever its box is and also where it is `none` (Chrome 160, Firefox 162 and Safari 27.3).
@@ -3684,6 +3757,8 @@ const Builder = struct {
         // an element that supports base appearance and has it, inherited,
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
+        s.flags.zoomed = (if (self.ctx.parent) |p| p.flags.zoomed else false) or (s.held.isSet(comptime computed_mod.groups.location[@backingInt(Longhand.zoom)].group) and zooms(s.get(.zoom)));
+        s.flags.has_own_look = if (self.ctx.highlight) self.declares(highlight_colors) or (if (self.ctx.highlight_parent) |p| p.flags.has_own_look else false) else s.keyword(.appearance) != .none and self.declares(appearance_disabling);
 
         // A drop-down box with native appearance has the line of its font,
         // whatever the page says: its `line-height` computes to `normal` in
@@ -3986,6 +4061,40 @@ test "revert rolls back to the UA origin; revert-layer to the earlier layer" {
     defer style.destroy();
     try expectResolved(style, .display, "block");
     try expectResolved(style, .color, "rgb(0, 128, 0)");
+}
+
+test "revert-layer: of a style attribute to the sheets, of an outer tree to the inner one, and of an important one to what is below its normal level" {
+    var sheet = try TestBlock.make("color: green; width: 1px !important; height: 1px");
+    defer sheet.deinit();
+    var attr = try TestBlock.make("color: revert-layer; width: revert-layer !important");
+    defer attr.deinit();
+    var outer = try TestBlock.make("height: revert-layer");
+    defer outer.deinit();
+    const attached = try cascade(.{ .allocator = testing.allocator, .parent = null }, &.{
+        .{ .block = &sheet.block, .source = .{ .origin = .author, .tree_depth = 1 } },
+        .{ .block = &outer.block, .source = .{ .origin = .author } },
+        .{ .block = &attr.block, .source = .{ .origin = .author, .element_attached = true } },
+    });
+    defer attached.destroy();
+    try expectResolved(attached, .color, "rgb(0, 128, 0)");
+    try expectResolved(attached, .width, "1px");
+    try expectResolved(attached, .height, "1px");
+    var first = try TestBlock.make("color: green");
+    defer first.deinit();
+    var second = try TestBlock.make("color: revert-layer !important");
+    defer second.deinit();
+    var third = try TestBlock.make("color: red !important");
+    defer third.deinit();
+    var fourth = try TestBlock.make("color: blue");
+    defer fourth.deinit();
+    const layered = try cascade(.{ .allocator = testing.allocator, .parent = null }, &.{
+        .{ .block = &first.block, .source = .{ .origin = .author, .layer = 0, .order = 1 } },
+        .{ .block = &second.block, .source = .{ .origin = .author, .layer = 1, .order = 2 } },
+        .{ .block = &third.block, .source = .{ .origin = .author, .layer = 2, .order = 3 } },
+        .{ .block = &fourth.block, .source = .{ .origin = .author, .layer = 2, .order = 4 } },
+    });
+    defer layered.destroy();
+    try expectResolved(layered, .color, "rgb(0, 128, 0)");
 }
 
 test "logical longhands map by writing mode and direction and cascade with physical ones" {

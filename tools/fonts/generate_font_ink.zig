@@ -13,8 +13,12 @@ const Input = struct { face: []const u8, name: []const u8, sha256: []const u8 };
 const inputs = [_]Input{
     .{ .face = "liberation_serif", .name = "LiberationSerif-Regular.ttf", .sha256 = "350f4ffd773cae53560c63dca3d89a5070595614fde12f772bf43feb63d81064" },
     .{ .face = "liberation_serif_bold", .name = "LiberationSerif-Bold.ttf", .sha256 = "bb033fae52dcbf67a55494a08829aaa788324624d72a195af7f93da3061c928f" },
+    .{ .face = "liberation_serif_italic", .name = "LiberationSerif-Italic.ttf", .sha256 = "c1882fbb05e78537b9c39dad3c07c4f231c987a3747b20c8745737aed50cd488" },
+    .{ .face = "liberation_serif_bold_italic", .name = "LiberationSerif-BoldItalic.ttf", .sha256 = "10ec0fa22bc6f12a239d600c051752884d155997aafd19ebc24c4f4a8d2b98d0" },
     .{ .face = "liberation_sans", .name = "LiberationSans-Regular.ttf", .sha256 = "075e71be4c58beda172ecb574a799308f04c3d054c6a5b7434954d3b0f1b28d8" },
     .{ .face = "liberation_sans_bold", .name = "LiberationSans-Bold.ttf", .sha256 = "b72c65e551d653b54217ffad0d1454ce0657e4e8d4a28bcc79e0acd2598f4bf3" },
+    .{ .face = "liberation_sans_italic", .name = "LiberationSans-Italic.ttf", .sha256 = "4ccb79043bd3a6d131b5a53901abb21261b1417f6052b38a9fa9716a4e5a3d81" },
+    .{ .face = "liberation_sans_bold_italic", .name = "LiberationSans-BoldItalic.ttf", .sha256 = "64263238517af60213cdb469165fc7e9acd0c09c35f4155f924a379f97125a57" },
     .{ .face = "liberation_mono", .name = "LiberationMono-Regular.ttf", .sha256 = "d18235f1e874771f4eaec3ddd6ddb4db849d334bdc6930c5c2185d9344834e62" },
     .{ .face = "dejavu_serif", .name = "DejaVuSerif.ttf", .sha256 = "a52c2a69dfc93d0b511b98c1019a57eb3d6a62d328bdf1387f00851b02e3a315" },
     .{ .face = "dejavu_serif_bold", .name = "DejaVuSerif-Bold.ttf", .sha256 = "3f704f75238454f68a8202e5098cb0687887480dd63d3dc20b34bdbdfa9d9f3f" },

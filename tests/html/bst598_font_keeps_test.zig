@@ -48,6 +48,18 @@ const frames = before ++
     \\})().catch((x) => { said = 'threw ' + x; });
 ;
 
+// (WPT css/css-fonts/variations/variable-opsz-size-adjust.html, by the widths alone.)
+const adjusted = before ++
+    \\
+    \\(async () => {
+    \\  // (The font has no "h".)
+    \\  text.textContent = 'tree'; const url = `url(data:font/ttf;base64,${file})`; document.head.appendChild(document.createElement('style')).textContent = `@font-face { font-family: plain; src: ${url} } @font-face { font-family: adjusted; src: ${url}; size-adjust: 200% }`;
+    \\  await Promise.all([document.fonts.load('40px plain'), document.fonts.load('20px adjusted')]); text.style.font = '40px plain'; const own = wide(); if (own === none) rows.push('the font is not there');
+    \\  text.style.font = '20px adjusted'; is('drawn twice as large', own); text.style.fontVariationSettings = '"opsz" 14'; const set = wide(); text.style.font = '40px plain'; text.style.fontVariationSettings = '"opsz" 14'; is('with a size of its own', set);
+    \\  said = rows.join('; ') || 'ok';
+    \\})().catch((x) => { said = 'threw ' + x; });
+;
+
 fn says(script: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -84,4 +96,12 @@ test "bst598 font keeps: a font with sizes is the text's again when a better fac
 
 test "bst598 font keeps: a face that a frame made for the page keeps its font when the frame goes" {
     try helpers.onFreshThread(ofFrames);
+}
+
+fn ofAdjusted() !void {
+    try says(adjusted);
+}
+
+test "a font with an axis for optical sizes has the letters of the size that `size-adjust` has it drawn in (CSS Fonts 5 4.2; GitHub #717)" {
+    try helpers.onFreshThread(ofAdjusted);
 }

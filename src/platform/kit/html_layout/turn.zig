@@ -208,7 +208,7 @@ pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
     if (style.display.box == .normal) style.display.inner = .flow_root;
     // (The box of nobody has its contents where these say, down its own lines: `Builder.insideStyle`. A button is no cell, whatever its display is, and stands on a line.)
     if (style.display.box == .internal and !role.isButton() and Turn.of(style.writing_mode).crosses) style.vertical_align = .{ .kind = .top };
-    inline for (.{ "flex_direction", "flex_wrap", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty" }) |name| @field(style, name) = @field(initial, name);
+    inline for (.{ "flex_direction", "flex_wrap", "flex_line_count", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_height", "columns_wrap", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty" }) |name| @field(style, name) = @field(initial, name);
 }
 
 /// The style of the box of nobody that holds what is in an element of `own` style, in a space that lies `space` on the page: all that the element says of
@@ -226,7 +226,7 @@ pub fn inside(own: *const LayoutStyle, space: Turn, role: box_tree.HtmlRole) Lay
     }
     out.display.inner = if (own.display.box == .normal and own.display.inner != .flow) own.display.inner else .flow_root;
     out.space = @bitCast(space);
-    inline for (.{ "flex_direction", "flex_wrap", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty", "table_layout_fixed", "border_spacing", "details", "details_open", "combines" }) |name| @field(out, name) = @field(own, name);
+    inline for (.{ "flex_direction", "flex_wrap", "flex_line_count", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_height", "columns_wrap", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty", "table_layout_fixed", "border_spacing", "details", "details_open", "has_rules", "combines" }) |name| @field(out, name) = @field(own, name);
     out.steps = own.steps;
     out.step_count = own.step_count;
     return out;

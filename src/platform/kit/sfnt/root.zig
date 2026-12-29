@@ -42,6 +42,13 @@ pub fn decodeFont(allocator: std.mem.Allocator, data: platform.Bytes, postscript
     return decoded.font;
 }
 
+/// The protocol's openTypeFont.
+pub fn openTypeFont(allocator: std.mem.Allocator, data: platform.Bytes, postscript_name: platform.Str, limits: platform.FontLimits) FontError!platform.Bytes {
+    var decoded = try decode(allocator, data.slice(), postscript_name.slice(), limits, .{ .standalone = true });
+    decoded.font.deinit(allocator);
+    return .from(decoded.standalone.?);
+}
+
 pub const Options = struct {
     /// Also return the chosen face as a standalone sfnt (darwin hands it to
     /// CoreText).
@@ -70,13 +77,13 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8, postscript_name: [
         unwrapped = try woff2.decode(allocator, data, limits.max_sfnt_bytes);
         break :blk unwrapped.?;
     } else return error.UnsupportedFormat;
-    return decodeSfnt(allocator, font_data, postscript_name, options) catch |err| switch (err) {
+    return decodeSfnt(allocator, font_data, postscript_name, options, if (limits.features) |features| features[0..limits.feature_count] else &.{}) catch |err| switch (err) {
         error.Corrupt => error.Corrupt,
         error.OutOfMemory => error.OutOfMemory,
     };
 }
 
-fn decodeSfnt(allocator: std.mem.Allocator, data: []const u8, postscript_name: []const u8, options: Options) (error{ Corrupt, OutOfMemory })!Decoded {
+fn decodeSfnt(allocator: std.mem.Allocator, data: []const u8, postscript_name: []const u8, options: Options, features: []const platform.FontFeature) (error{ Corrupt, OutOfMemory })!Decoded {
     var single = [_]u32{0};
     var collection: ?[]u32 = null;
     defer if (collection) |c| allocator.free(c);
@@ -111,7 +118,7 @@ fn decodeSfnt(allocator: std.mem.Allocator, data: []const u8, postscript_name: [
     var font = try describe_.describe(allocator, checked, try describe_.metrics(checked));
     errdefer font.deinit(allocator);
     font.matched_name = matched;
-    font.letters = try letters.read(allocator, face, checked);
+    font.letters = try letters.read(allocator, face, checked, features);
     const standalone = if (options.standalone) try sfnt.writeStandalone(allocator, face) else null;
     return .{ .font = font, .standalone = standalone };
 }

@@ -136,10 +136,10 @@ pub const Entry = union(enum) {
         };
     }
 
-    /// A declaration of a scroll-margin-* or a scroll-padding-*. A CSS-wide keyword sets none (`all: unset`): it takes the initial value, the parent's or another
-    /// rule's.
+    /// A declaration of a scroll-margin-* or a scroll-padding-*. A CSS-wide keyword sets none (`all: unset`): it takes the initial value or another rule's. But `inherit` takes the parent's, whose own `style`
+    /// attribute may say one.
     pub fn setsScrollSide(self: *const Entry) bool {
-        return self.* == .typed and self.typed.value != .css_wide and longhands_say[@backingInt(self.typed.longhand)].scroll_sides;
+        return self.* == .typed and (self.typed.value != .css_wide or self.typed.value.css_wide == .inherit) and longhands_say[@backingInt(self.typed.longhand)].scroll_sides;
     }
 
     /// A declaration of contain-intrinsic-* that says `auto`, by which an element remembers how large it was (CSS Sizing 4 5.2.1), or one of content-visibility that
@@ -2277,6 +2277,7 @@ test "page-break repair preserves every preferred shorthand in its original orde
         "border-style",
         "border-width",
         "column-rule-inset",
+        "columns",
         "corner-shape",
         "font-synthesis",
         "grid-area",
@@ -2300,7 +2301,6 @@ test "page-break repair preserves every preferred shorthand in its original orde
         "border-right",
         "border-top",
         "column-rule",
-        "columns",
         "flex",
         "grid-template",
         "line-clamp",

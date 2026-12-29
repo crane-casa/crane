@@ -613,6 +613,8 @@ pub const protocol = struct {
         // kit/sfnt (decision 20): web fonts in Zig, and fixed default,
         // installed and system faces, so no answer depends on the machine.
         c.font_decoding = .native;
+        // It is asked, and has none, so that no answer depends on the machine.
+        c.font_fallback = .emulated;
         // layout: Crane never computes a box itself (D3, the user 2026-11-09
         // 22:21 UTC: geometry is a read on the compiled-in platform's
         // renderer) - kit/html_layout's below.
@@ -917,6 +919,8 @@ pub const protocol = struct {
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
     pub const textBoxes = layout_ops.textBoxes;
+    pub const displayList = layout_ops.displayList;
+    pub const printList = layout_ops.printList;
     pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const textInk = layout_ops.textInk;
@@ -1074,10 +1078,12 @@ pub const protocol = struct {
     pub const imageEncodingMimeTypeSupported = image_encoding.imageEncodingMimeTypeSupported;
     pub const encodeImage = image_encoding.encodeImage;
     pub const decodeFont = fonts.decodeFont;
+    pub const openTypeFont = fonts.openTypeFont;
     pub const genericFontFace = fonts.genericFontFace;
     pub const installedFontFace = fonts.installedFontFace;
     pub const localFontFace = fonts.localFontFace;
     pub const systemFont = fonts.systemFont;
+    pub const fallbackFont = fonts.fallbackFont;
     pub const mediaDecodingInfo = headless.mediaDecodingInfo;
     pub const openCodec = headless.openCodec;
     pub const codecInput = headless.codecInput;

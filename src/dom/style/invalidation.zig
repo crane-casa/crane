@@ -4257,7 +4257,7 @@ fn isSummary(node: *const NodeBase) callconv(invariant.hot) bool {
 /// The summary that `parent`, a closed details, shows once `removed`, a
 /// summary, is not among its children.
 fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
-    if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
+    if (!details_contents.isDetails(parent) or details_contents.isShown(parent)) return null;
     var child = parent.firstChild();
     while (child) |node| : (child = node.next_sibling) {
         if (node != removed and isSummary(node)) return node;

@@ -53,6 +53,9 @@ fn changes() !void {
         .{ "h.style.width = '60px'; at(b)", "10+20 0+20" },
         .{ "h.style.width = '100px'; p.dir = 'ltr'; p.firstChild.data = 'aa '; b.firstChild.data = 'bb'; b.nextSibling.data = ' cc'; at(b) + ' ' + letter(p.firstChild, 0)", "30+20 0" },
         .{ "b.style.cssText = 'direction: rtl; padding: 0 7px 0 3px'; at(b) + ' ' + letter(b.firstChild, 0)", "30+30 33" },
+        // A space that ends a line under `break-spaces` stays between its words: Chrome 160 and Firefox 162. (Safari 27.3 has it at the end of the line, -10 and 0.)
+        .{ "h.style.width = '30px'; p.style.whiteSpace = 'break-spaces'; p.dir = 'rtl'; p.textContent = 'XXX X'; [0, 3, 4].map((i) => letter(p.firstChild, i)).join()", "-10,20,20" },
+        .{ "p.style.whiteSpace = 'pre-wrap'; [0, 4].map((i) => letter(p.firstChild, i)).join()", "0,20" },
     }) |case| {
         const source, const expected = case;
         errdefer std.debug.print("{s}\n", .{source});

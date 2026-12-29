@@ -123,3 +123,10 @@ test "hr size and width (HTML 15.3.11)" {
     try page.run(cs);
     try page.expect("[cs('a','borderBottomWidth'), cs('b','height')].join()", "0px,3px");
 }
+
+test "hr size beside color or noshade (HTML 15.3.11)" {
+    const page = try Page.open("<!doctype html><body><hr id=a size=5 color=nonsense><hr id=b size=50 noshade><hr id=c noshade>");
+    defer page.close();
+    try page.run(cs);
+    try page.expect("['a','b','c'].map(id => cs(id,'borderTopWidth') + ' ' + cs(id,'borderLeftWidth') + ' ' + cs(id,'height') + ' ' + cs(id,'borderTopStyle')).join()", "2px 2px 0px solid,25px 25px 0px solid,1px 1px 0px solid");
+}

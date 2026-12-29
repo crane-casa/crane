@@ -374,6 +374,8 @@ pub const Context = struct {
     viewport_width: f64 = 1024,
     viewport_height: f64 = 768,
     percentage_basis: ?f64 = null,
+    /// What a percentage is a part of: of a turn it is an angle (CSS Images 4 3.7, `<angle-percentage>`).
+    percentage_unit: Unit = .px,
     tree_counts: ?TreeCounts = null,
     /// Pending substitution keys ask lazily, after branch selection. The
     /// borrowed provider caches at the cascade boundary and never escapes.
@@ -456,11 +458,11 @@ pub const Context = struct {
             .rem => self.root_font_size,
             .ex => self.font_size * self.figure(.own, .ex_height, 0.5),
             .rex => self.root_font_size * self.figure(.root, .ex_height, 0.5),
-            // A "0" that is set upright takes its height, "1em tall" where the font has none for it.
-            .ch => self.font_size * (if (self.vertical and self.upright) 1 else self.figure(.own, .ch_width, 0.5)),
-            .rch => self.root_font_size * (if (self.root_vertical and self.root_upright) 1 else self.figure(.root, .ch_width, 0.5)),
-            .ic => self.font_size,
-            .ric => self.root_font_size,
+            // A "0" that is set upright takes its height, "1em tall" where the font has none for it; U+6C34 an em on both axes.
+            .ch => self.font_size * (if (self.vertical and self.upright) self.figure(.own, .ch_height, 1) else self.figure(.own, .ch_width, 0.5)),
+            .rch => self.root_font_size * (if (self.root_vertical and self.root_upright) self.figure(.root, .ch_height, 1) else self.figure(.root, .ch_width, 0.5)),
+            .ic => self.font_size * self.figure(.own, if (self.vertical) .ic_height else .ic_width, 1),
+            .ric => self.root_font_size * self.figure(.root, if (self.root_vertical) .ic_height else .ic_width, 1),
             .lh => self.line_height orelse self.normalLine(.own),
             .rlh => self.root_line_height orelse self.normalLine(.root),
             // "the font's ascent must be used" where there is no cap-height: Times New Roman's is 0.89 em.
@@ -478,7 +480,7 @@ pub const Context = struct {
             .cqb => (self.containerScale(.block_axis, length_result) orelse return number),
             .cqmin => @min((self.containerScale(.inline_axis, length_result) orelse return number), (self.containerScale(.block_axis, length_result) orelse return number)),
             .cqmax => @max((self.containerScale(.inline_axis, length_result) orelse return number), (self.containerScale(.block_axis, length_result) orelse return number)),
-            .percent => if (self.percentage_basis) |basis| basis / 100 else return number,
+            .percent => return .{ .value = number.value * (self.percentage_basis orelse return number) / 100, .unit = self.percentage_unit },
             else => return .{ .value = number.value * (number.unit.absoluteScale() orelse 1), .unit = number.unit.canonical() },
         };
         return .{ .value = number.value * scale, .unit = .px };
@@ -2019,20 +2021,21 @@ test "a length in ex, cap or ch is made of the figures of its font, and of half 
         try std.testing.expectApproxEqAbs(case[1], length.value, 1e-9);
     }
     try std.testing.expectEqual(@as(usize, 6), font.asked);
-    // No other unit asks, nor a "0" that is set upright.
-    for ([_]Unit{ .px, .em, .rem, .lh, .ic, .vw, .percent }) |unit| _ = context.resolve(.{ .value = 1, .unit = unit });
+    // No other unit asks but `ic`, whose figure this font has not.
+    for ([_]Unit{ .px, .em, .rem, .lh, .vw, .percent }) |unit| _ = context.resolve(.{ .value = 1, .unit = unit });
     var upright = context;
     upright.vertical = true;
     upright.upright = true;
     try std.testing.expectEqual(@as(f64, 10), upright.resolve(.{ .value = 1, .unit = .ch }).value);
-    try std.testing.expectEqual(@as(usize, 6), font.asked);
+    try std.testing.expectEqual(@as(f64, 10), upright.resolve(.{ .value = 1, .unit = .ic }).value);
+    try std.testing.expectEqual(@as(usize, 8), font.asked);
     // How high a normal line is, the font says too, and nobody else asks it.
     var normal = context;
     normal.line_height = null;
     normal.root_line_height = null;
     try std.testing.expectEqual(@as(f64, 22), normal.resolve(.{ .value = 2, .unit = .lh }).value);
     try std.testing.expectEqual(@as(f64, 120), normal.resolve(.{ .value = 1, .unit = .rlh }).value);
-    try std.testing.expectEqual(@as(usize, 8), font.asked);
+    try std.testing.expectEqual(@as(usize, 10), font.asked);
     // A caller without an element.
     const alone: Context = .{ .font_size = 10 };
     try std.testing.expectEqual(@as(f64, 5), alone.resolve(.{ .value = 1, .unit = .ex }).value);

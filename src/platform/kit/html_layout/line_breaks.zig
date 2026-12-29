@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const classes = @import("line_break_classes.zig");
+const text_metrics = @import("text_metrics.zig");
 
 const Class = classes.Class;
 const Unit = classes.Unit;

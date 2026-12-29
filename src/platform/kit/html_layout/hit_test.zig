@@ -3,7 +3,7 @@
 //! 2.2): each stacking context paints its own box, then its negative z-index
 //! layers, then its flow (`Flow`), then its positioned descendants with z-index
 //! auto or 0 in tree order, and those that make a stacking context by anything
-//! else (`Box.stacks`), then its positive layers. A transformed box is hit where
+//! else (`layerOf`), then its positive layers. A transformed box is hit where
 //! it is seen (moved.zig), and a round corner is no part of it (corners.zig), nor
 //! what a clip path cuts off of it and of what is in it (clip_paths.zig). A
 //! box with visibility other than visible or pointer-events: none is not hit (its
@@ -115,11 +115,29 @@ const Layer = struct {
 /// be considered part of the parent stacking context" (Appendix E.2, step 8): a
 /// menu is above what comes after the box that it hangs in. (A layer that is not
 /// positioned at all is an item with a `z-index`, or stacks for another reason.)
-fn isContext(box: *const Box) bool {
+fn isContext(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
     return switch (box.style.position) {
         .static, .fixed, .sticky => true,
-        .relative, .absolute => !box.style.z_index_auto or box.holdsFixed() or box.style.stacks,
+        .relative, .absolute => !box.style.z_index_auto or box.holdsFixed() or tree.isLayered(index),
     };
+}
+
+/// Which layer of the stacking context around it box `index` is painted in, by its `z-index`; null for one that is painted in its place there.
+///
+/// A box that holds its contents is a stacking context, `z-index` or not (CSS Contain 2 3.3, 3.4), and so is one with a transform, an opacity and the like, which are seen as one picture (CSS
+/// Transforms 1 3, Color 4 3.2). "z-index values other than auto create a stacking context even if position is static" for an item (CSS Flexbox 1 5.4).
+pub fn layerOf(tree: *const Tree, index: Index) ?i32 {
+    const box = tree.get(index);
+    if (box.kind == .text) return null;
+    const item = isItem(tree, box);
+    if (!box.holdsPositioned() and !tree.isLayered(index) and (!item or box.style.z_index_auto)) return null;
+    return if (box.style.z_index_auto or (box.style.position == .static and !item)) 0 else box.style.z_index;
+}
+
+/// Whether box `index` makes a stacking context.
+pub fn isStackingContext(tree: *const Tree, index: Index) bool {
+    return layerOf(tree, index) != null and isContext(tree, index);
 }
 
 /// What is in the flow of a stacking context, in the order that it is painted in
@@ -172,23 +190,16 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layer
     if (box.kind == .text) return flow.lines.append(arena, index);
     // One in the top layer is no part of what is around it.
     if (box.style.top_layer) return;
-    const item = isItem(tree, box);
-    // A box that holds its contents is a stacking context, `z-index` or not
-    // (CSS Contain 2 3.3, 3.4), and so is one with a transform, an opacity and
-    // the like, which are seen as one picture (CSS Transforms 1 3, Color 4 3.2).
-    // "z-index values other than auto create a stacking context even if position is
-    // static" for an item (CSS Flexbox 1 5.4).
-    if (box.stacks() or (item and !box.style.z_index_auto)) {
-        const at_0 = box.style.z_index_auto or (box.style.position == .static and !item);
+    if (layerOf(tree, index)) |z| {
         const place = layers.items.len;
-        try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = place, .box = index });
-        if (isContext(box)) return;
+        try layers.append(arena, .{ .z = z, .order = place, .box = index });
+        if (isContext(tree, index)) return;
         const own = try inOnePlace(tree, arena, index, layers);
         layers.items[place].own = own;
         return;
     }
     const floats = box.out_of_flow == .float_left or box.out_of_flow == .float_right;
-    if (floats or box.kind == .atomic_inline or item) return (if (floats) &flow.floats else &flow.lines).appendSlice(arena, try inOnePlace(tree, arena, index, layers));
+    if (floats or box.kind == .atomic_inline or isItem(tree, box)) return (if (floats) &flow.floats else &flow.lines).appendSlice(arena, try inOnePlace(tree, arena, index, layers));
     // An inline box is around the blocks in it too, and under them.
     const on_lines = box.isInlineLevel() and !box.flags.block_line;
     try (if (on_lines) &flow.lines else &flow.blocks).append(arena, index);
@@ -218,10 +229,16 @@ fn holdsItems(container: *const Box) bool {
     return container.isFlexContainer() or (container.style.display.inner == .grid and container.isFrame() and container.replaced == .no and container.html_role != .input_button);
 }
 
+/// Whether all of the flow in box `index` is painted at the place of that (`inOnePlace`).
+pub fn isInOnePlace(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    return box.out_of_flow.isFloat() or box.kind == .atomic_inline or isItem(tree, box);
+}
+
 /// Whether `box` is one: painted as an inline-block is, and by its `z-index` though it
 /// is not positioned (CSS Flexbox 1 5.4, CSS Grid 1 17). (An absolutely positioned one
 /// is none.)
-fn isItem(tree: *const Tree, box: *const Box) bool {
+pub fn isItem(tree: *const Tree, box: *const Box) bool {
     return box.parent != box_tree.none and box.out_of_flow == .no and holdsItems(tree.get(box.parent));
 }
 

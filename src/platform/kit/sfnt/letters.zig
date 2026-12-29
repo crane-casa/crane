@@ -17,6 +17,8 @@ const sfnt = @import("sfnt.zig");
 const tables = @import("tables.zig");
 const pairs = @import("pairs.zig");
 const ligatures = @import("ligatures.zig");
+const joining = @import("glyphs").joining;
+const substitutes = @import("substitutes.zig");
 const Variation = @import("variation.zig").Variation;
 
 const Allocator = std.mem.Allocator;
@@ -37,7 +39,7 @@ const units_per_em = 2048;
 const Error = error{ Corrupt, OutOfMemory };
 
 /// The letters of `face`, which `checked` describes; null where the face has no character.
-pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked) error{OutOfMemory}!?*platform.FontLetters {
+pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, features: []const platform.FontFeature) error{OutOfMemory}!?*platform.FontLetters {
     const map = checked.cmap orelse return null;
     const self = try allocator.create(Letters);
     self.* = .{ .allocator = allocator, .arena = .init(allocator), .letters = .{ .context = self, .functions = &Letters.functions }, .units = checked.units_per_em };
@@ -46,20 +48,31 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked) erro
     self.average = i16At(face.find(tag("OS/2")) orelse &.{}, 2) catch 0;
     if (face.find(tag("head"))) |head| self.widest = @as(i32, i16At(head, 40) catch 0) - (i16At(head, 36) catch 0);
     self.zero = tables.glyphFor(checked, '0');
-    const whole: Characters = .{ .map = map, .hmtx = checked.hmtx, .num_metrics = checked.hhea.num_metrics, .num_glyphs = checked.num_glyphs };
+    const whole: Characters = .{ .map = map, .hmtx = checked.hmtx, .num_metrics = checked.hhea.num_metrics, .num_glyphs = checked.num_glyphs, .instead = try substitutes.read(arena, allocator, face, checked.num_glyphs, features) };
+    self.letters.has_small_capitals = whole.instead != null and try substitutes.hasSmallCapitals(allocator, face, features);
     var few: Few = .{ .allocator = allocator };
     defer few.list.deinit(allocator);
     if (face.find(tag("GPOS")) != null or face.find(tag("kern")) != null or face.find(tag("GSUB")) != null) {
         try eachCharacter(&whole, &few, Few.take);
     }
     const variation: ?Variation = if (face.find(tag("fvar"))) |fvar| Variation.of(face, fvar) catch null else null;
-    self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0);
-    self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units));
+    if (!isOff(features, tag("kern"))) self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0);
+    self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units), features);
+    if (map.glyphOf(checked.num_glyphs, 0x628) != null or map.glyphOf(checked.num_glyphs, 0x712) != null or map.glyphOf(checked.num_glyphs, 0x7CC) != null) if (face.find(tag("GSUB"))) |gsub| {
+        var forms: joining.Forms = try .ofTable(allocator, gsub);
+        defer forms.deinit(allocator);
+        const shapes = try arena.create(joining.Shapes);
+        shapes.* = .of(&whole, &forms);
+        self.shapes = shapes;
+    };
     if (variation) |*found| {
         // Another instance is made when a style asks for it: what that takes stays.
         var glyphs: Glyphs = .{ .allocator = allocator, .seen = try .initEmpty(allocator, checked.num_glyphs) };
         defer glyphs.deinit();
-        if (found.hvar.len == 0) try eachCharacter(&whole, &glyphs, Glyphs.take);
+        if (found.hvar.len == 0) {
+            try eachCharacter(&whole, &glyphs, Glyphs.takeOf);
+            if (self.shapes) |shapes| try shapes.each(&glyphs);
+        }
         self.variation = try found.keep(arena, allocator, face, checked, glyphs.list.items);
         for (found.axes[0..found.count]) |axis| if (axis.tag == tag("opsz")) {
             self.letters.has_sizes = true;
@@ -80,6 +93,12 @@ const Characters = struct {
     hmtx: []const u8,
     num_metrics: u16,
     num_glyphs: u16,
+    /// By glyph the one that the features have in its place.
+    instead: ?[]const u16 = null,
+
+    pub fn glyphOf(self: *const Characters, character: u21) u16 {
+        return self.map.glyphOf(self.num_glyphs, character) orelse 0;
+    }
 
     /// By glyph, in 1/2048 em, as the font itself is drawn.
     fn advances(self: *const Characters, units: u16) struct {
@@ -116,8 +135,13 @@ const Glyphs = struct {
         self.list.deinit(self.allocator);
     }
 
-    fn take(self: *Glyphs, _: u21, glyph: u16) error{OutOfMemory}!void {
-        if (self.seen.isSet(glyph)) return;
+    fn takeOf(self: *Glyphs, _: u21, glyph: u16) error{OutOfMemory}!void {
+        return self.take(glyph);
+    }
+
+    pub fn take(self: *Glyphs, glyph: u16) error{OutOfMemory}!void {
+        // (A `GSUB` may name one that the font has not got.)
+        if (glyph >= self.seen.bit_length or self.seen.isSet(glyph)) return;
         self.seen.set(glyph);
         try self.list.append(self.allocator, glyph);
     }
@@ -134,6 +158,8 @@ const Letters = struct {
     zero: ?u16 = null,
     kerning: pairs.Kerning = .{},
     ligatures: platform.FontLigatures = .{},
+    /// The shapes of letters that are joined, where the font has some of Arabic, Syriac or N'Ko.
+    shapes: ?*const joining.Shapes = null,
     /// Of a variable font: what an instance is made of.
     variation: ?Variation = null,
     characters: ?Characters = null,
@@ -192,6 +218,22 @@ const Letters = struct {
         defer self.allocator.free(scalars);
         var steps: usize = Variation.most_steps;
         if (self.kerning.moves) |*moves| advances.pairs.moved = try moves.at(arena, self.allocator, place, &steps);
+        if (self.shapes) |shapes| {
+            const Reader = struct {
+                of: *const Letters,
+                characters: *const Characters,
+                scalars: []const f32,
+                steps: *usize,
+
+                pub fn unitsOf(reader: @This(), glyph: u16) i32 {
+                    if (glyph >= reader.characters.num_glyphs) return 0;
+                    return reader.of.scaled(reader.of.unitsOf(reader.characters, reader.scalars, glyph, reader.steps));
+                }
+            };
+            const widths = try arena.create(joining.Widths);
+            widths.* = .of(Reader{ .of = self, .characters = &characters, .scalars = scalars, .steps = &steps }, shapes);
+            advances.joins = .{ .letters = &widths.letters, .lam_alef = widths.lam_alef };
+        }
         advances.average, advances.widest = self.ofFields(if (self.zero) |glyph| self.unitsOf(&characters, scalars, glyph, &steps) else null);
         var pages: Pages = .{ .allocator = self.allocator };
         defer pages.deinit();
@@ -223,8 +265,32 @@ fn scaledTo(units_of_font: u16, units: i32) u16 {
     return std.math.cast(u16, wide) orelse std.math.maxInt(u16);
 }
 
+/// Whether `features` say no to what a text has without asking.
+pub fn isOff(features: []const platform.FontFeature, name: u32) bool {
+    var i = features.len;
+    while (i != 0) {
+        i -= 1;
+        if (features[i].tag == name) return features[i].value == 0;
+    }
+    return false;
+}
+
 /// Gives `take` each character of the face and its glyph, in their order; `.notdef` is no glyph.
 fn eachCharacter(characters: *const Characters, context: anytype, comptime take: fn (@TypeOf(context), u21, u16) error{OutOfMemory}!void) error{OutOfMemory}!void {
+    const instead = characters.instead orelse return eachOfMap(characters, context, take);
+    const Taker = struct {
+        instead: []const u16,
+        context: @TypeOf(context),
+
+        fn other(self: *const @This(), character: u21, glyph: u16) error{OutOfMemory}!void {
+            return take(self.context, character, self.instead[glyph]);
+        }
+    };
+    const taker: Taker = .{ .instead = instead, .context = context };
+    return eachOfMap(characters, &taker, Taker.other);
+}
+
+fn eachOfMap(characters: *const Characters, context: anytype, comptime take: fn (@TypeOf(context), u21, u16) error{OutOfMemory}!void) error{OutOfMemory}!void {
     const map = &characters.map;
     // (Of a symbol font each of the first ones may be the one from U+F000 on.)
     const least: u21 = if (map.is_of_symbols) 0x100 else 0;

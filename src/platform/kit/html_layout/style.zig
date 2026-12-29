@@ -50,6 +50,12 @@ pub fn resolveOr(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, f
     return resolve(style, length, basis) orelse fallback;
 }
 
+/// How wide `gap` is between two items or two columns: `basis` null, a percentage of it is one of 0 ("cyclic percentages resolve against zero", CSS Box Alignment 3 8.3), which leaves the
+/// lengths beside it. `normal` is 0 here.
+pub fn gapOf(style: *const LayoutStyle, gap: LayoutLength, basis: ?f64) f64 {
+    return @max(0, resolve(style, gap, basis orelse 0) orelse 0);
+}
+
 /// Whether one of the sizes of a box of `style` is `stretch`: as large as makes the box's margin
 /// box fill what it is in (CSS Sizing 3 4.2), which its layout says (block.zig `stretchedStyle`).
 pub fn stretches(style: *const LayoutStyle) bool {
@@ -191,9 +197,10 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
 fn sameGrid(one: ?*const LayoutGrid, other: ?*const LayoutGrid) bool {
     const a = one orelse return other == null;
     const b = other orelse return false;
-    if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense) return false;
+    if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense or
+        a.lanes != b.lanes or a.fill_reverse != b.fill_reverse or a.track_reverse != b.track_reverse or a.packs != b.packs or !std.meta.eql(a.tolerance, b.tolerance)) return false;
     for ([_]*const LayoutTracks{ &a.columns, &a.rows }, [_]*const LayoutTracks{ &b.columns, &b.rows }) |x, y| {
-        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid) return false;
+        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid or x.subgrid_lines != y.subgrid_lines) return false;
         if (!sameItems(x.explicit(), y.explicit()) or !sameItems(x.implicit(), y.implicit()) or !sameItems(x.lineNames(), y.lineNames())) return false;
     }
     return sameItems(a.areasOf(), b.areasOf());
@@ -213,13 +220,14 @@ fn sameItems(a: anytype, b: @TypeOf(a)) bool {
 /// A copy of `grid`, all of it, for who keeps the style: `freeGrid` lets it go.
 pub fn copyGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) std.mem.Allocator.Error!*const LayoutGrid {
     const copy = try allocator.create(LayoutGrid);
-    copy.* = .{ .area_columns = grid.area_columns, .area_rows = grid.area_rows, .by_columns = grid.by_columns, .dense = grid.dense };
+    copy.* = .{ .area_columns = grid.area_columns, .area_rows = grid.area_rows, .by_columns = grid.by_columns, .dense = grid.dense, .lanes = grid.lanes, .fill_reverse = grid.fill_reverse, .track_reverse = grid.track_reverse, .packs = grid.packs, .tolerance = grid.tolerance };
     errdefer freeGrid(allocator, copy);
     for ([_]*LayoutTracks{ &copy.columns, &copy.rows }, [_]*const LayoutTracks{ &grid.columns, &grid.rows }) |to, from| {
         to.repeat_first = from.repeat_first;
         to.repeat_count = from.repeat_count;
         to.fits = from.fits;
         to.subgrid = from.subgrid;
+        to.subgrid_lines = from.subgrid_lines;
         if (from.track_count != 0) {
             to.tracks = (try allocator.dupe(platform.LayoutTrack, from.explicit())).ptr;
             to.track_count = from.track_count;
@@ -255,7 +263,8 @@ pub fn freeGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) void {
 pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
         std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
-        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts and a.letters == b.letters;
+        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts and a.letters == b.letters and a.capitals == b.capitals and a.emojis == b.emojis and
+        a.without_kerning == b.without_kerning;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.
@@ -282,7 +291,10 @@ pub fn samePictures(a: *const LayoutStyle, b: *const LayoutStyle) bool {
 /// found them so.
 pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 {
     inline for (@typeInfo(LayoutStyle).@"struct".field_names) |name| {
-        if (!std.meta.eql(@field(a, name), @field(b, name))) return name;
+        // (As `sameStyle` compares them: a number that is none is the same as itself.)
+        var other = a.*;
+        @field(other, name) = @field(b, name);
+        if (!sameStyle(a, &other)) return name;
     }
     return "nothing";
 }
@@ -305,9 +317,9 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     if (style.step_count == 0 and style.grid == null and style.placement == null and style.picture_count == 0) return values;
     var hasher = std.hash.Wyhash.init(values);
     if (style.grid) |grid| {
-        std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense });
+        std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense, grid.lanes, grid.fill_reverse, grid.track_reverse, grid.packs, grid.tolerance.kind, @as(u64, @bitCast(grid.tolerance.px)), @as(u64, @bitCast(grid.tolerance.percent)) });
         for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
-            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.track_count, tracks.automatic_count });
+            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.subgrid_lines, tracks.track_count, tracks.automatic_count });
             for ([_][]const platform.LayoutTrack{ tracks.explicit(), tracks.implicit() }) |list| for (list) |*track| {
                 std.hash.autoHash(&hasher, .{ track.kind, @as(u64, @bitCast(track.flex)) });
                 for ([_]*const LayoutLength{ &track.min, &track.max }) |length| std.hash.autoHash(&hasher, .{ length.kind, length.first_step, length.step_count, @as(u64, @bitCast(length.px)), @as(u64, @bitCast(length.percent)) });

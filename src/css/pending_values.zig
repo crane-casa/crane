@@ -133,7 +133,7 @@ pub const Pending = struct {
             .allocator = options.allocator,
             .arena = room,
             .property = property,
-            .quirks = options.quirks,
+            .quirks = options.quirks or options.quirks_in_references,
             .svg_presentation = options.svg_presentation,
             .source = options.resource_source,
             .namespaces = options.namespaces,
@@ -398,7 +398,9 @@ pub const Pending = struct {
         const options = properties.ParseOptions{
             .allocator = allocator,
             .quirks = self.quirks,
-            .svg_presentation = self.svg_presentation,
+            // (What is put in is of a style sheet, where a length has its unit: Chrome 160 and Firefox 162, where Safari 27.3 takes a number in standards mode too. WPT svg/styling/
+            // css-var-on-length-attributes-02.svg, -04.svg and -quirk.html.)
+            .svg_presentation = self.svg_presentation and self.quirks,
             .resource_source = self.source,
             .url_resolver = if (self.had_resolver or url_resolver != null) .{ .context = &urls, .resolve = UrlContext.resolve } else null,
             .tainted_ranges = taint,

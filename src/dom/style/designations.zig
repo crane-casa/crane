@@ -123,12 +123,11 @@ pub fn abovePointed(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     return flatTreeParentElement(element);
 }
 
-/// :focus-within (html/focus.zig `matchesFocusWithin`): the shadow-including ancestors, as
-/// far, a customizable select's open picker among the bounds.
-fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
+/// :focus-within (html/focus.zig `matchesFocusWithin`): the flat tree's ancestors, as far, a
+/// customizable select's open picker among the bounds.
+pub fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     if (layer) |top| if (top.find(element) != null or top.findKind(element, true) != null or top.findModal(element) != null) return null;
-    const node = instance_bridge.getNodeBase(element) orelse return null;
-    return elementOf(node.parent_node orelse return null);
+    return flatTreeParentElement(element);
 }
 
 /// :focus and :focus-visible (`matchesFocus`): the hosts of the shadow trees it is in.
@@ -249,6 +248,7 @@ pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
 /// it is what it was, and the elements around the slot have the state with it, or no more
 /// (GitHub #1142). A removal says it here before the designation goes on to another element.
 pub fn slotMoved(base: *NodeBase, slot: *NodeBase, node: *NodeBase) void {
+    focusInSlotMoved(base, node);
     if (!base.documentBits().designations_seen or !mayHoldDesignated(node)) return;
     const document = base.registeredInstance() orelse return;
     for (pointer_states.everyOf(document), [_]?Designation{ .hover, .active, null }) |maybe, state| {
@@ -258,6 +258,17 @@ pub fn slotMoved(base: *NodeBase, slot: *NodeBase, node: *NodeBase) void {
         // A slot that has left the document does not say any more what was around it.
         if (slot.is_connected) walk(&moving, document, state.?, slot.registeredInstance(), null, &abovePointed) else moving.everything();
     }
+}
+
+/// The same for `:focus-within`, whose elements are few.
+fn focusInSlotMoved(base: *NodeBase, node: *NodeBase) void {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return;
+    const document = base.registeredInstance() orelse return;
+    const area = focused_area.get(document) orelse return;
+    if (!area.isLive() or !comesUpTo(area.element, node)) return;
+    waysMoved(document);
+    var moving = Moving.begin(base, .focus_within) orelse return;
+    moving.everything();
 }
 
 /// Nearly every node that a slot gets has no element that was ever designated in it.

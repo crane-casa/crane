@@ -69,7 +69,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             break :ratio held;
         } else known) orelse level.heightWithLegend(ctx, index, available, try lineWithin(ctx, index, own, around));
         const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), around);
-        tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents };
+        tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents, .tracks = tree.subgridNumber(own) };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else high, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
         // (The rows of a table fill the least height that is said of it, as they fill a height.)
@@ -77,7 +77,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             const says = level.heightWithLegend(ctx, index, available, 0);
             break :least if (says > 0) says else null;
         } else null;
-        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null };
+        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null, .tracks = tree.subgridNumber(own) };
         // (How far its items reach is asked then, `neededBy`, and one that is measured does not say that.)
         const measuring = ctx.measuring;
         defer ctx.measuring = measuring;
@@ -89,7 +89,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             const needs = level.usedHeight(ctx, index, available, needed);
             // (Items stand in all of the height that they make.)
             if (standsInAll(tree, own) and needs > tree.get(own).height + 0.001) {
-                tree.itemOf(own).?.offered = .{ .width = width, .height = needs, .definite = true };
+                tree.itemOf(own).?.offered = .{ .width = width, .height = needs, .definite = true, .tracks = tree.subgridNumber(own) };
                 _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = needs, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
             }
         }
@@ -98,7 +98,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             const high_own = tree.get(own).height;
             const held = level.usedHeight(ctx, index, available, high_own);
             if (@abs(held - high_own) > 0.001) {
-                tree.itemOf(own).?.offered = .{ .width = width, .height = held };
+                tree.itemOf(own).?.offered = .{ .width = width, .height = held, .tracks = tree.subgridNumber(own) };
                 _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = null, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
             }
         }
@@ -162,7 +162,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. What is in it goes by that width then, and makes it no wider but for what needs more.)
     const extra: [2]f64 = if (style.aspect_ratio > 0) .{ style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, true), style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, false) } else undefined;
     const by_ratio: ?f64 = if (style.aspect_ratio > 0 and !block.holdsTable(tree, index)) block.ratioWidth(style, line, extra[0], extra[1]) else null;
-    var question: box_tree.Item.Across = .{ .available_width = by_ratio orelse 0, .available_height = block.optional(of_table), .height = line, .definite = by_ratio != null, .asked = tree.itemOf(own).?.across.asked };
+    var question: box_tree.Item.Across = .{ .available_width = by_ratio orelse 0, .available_height = block.optional(of_table), .height = line, .definite = by_ratio != null, .asked = tree.itemOf(own).?.across.asked, .tracks = tree.subgridNumber(own) };
     if (asked) |one| {
         // (One that is as wide as its contents has said where its line is with how wide it is.)
         const last = &tree.itemOf(own).?.across;
@@ -172,7 +172,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         // (As `layout` offers it to one of that width.)
         const said: ?f64 = of_table orelse if (question.definite or (question.available_width != 0 and style_mod.resolve(style, style.width, null) != null)) question.available_width else null;
-        tree.itemOf(own).?.offered = if (said orelse if (question.available_width != 0) question.available_width else null) |high| .{ .width = line, .height = high, .definite = said != null } else .{ .width = line, .by_contents = true };
+        tree.itemOf(own).?.offered = if (said orelse if (question.available_width != 0) question.available_width else null) |high| .{ .width = line, .height = high, .definite = said != null, .tracks = question.tracks } else .{ .width = line, .by_contents = true, .tracks = question.tracks };
         // (For good, whoever is only measured now: a table, a grid or a flex container that is measured does not say where its line is.)
         ctx.measuring = false;
         if (has_sides) tree.get(own).flags.needs_layout = true;
@@ -191,7 +191,10 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         const own_width = by_ratio orelse block.ratioWidth(style, line, extra[0], extra[1]);
         width = if (block.hasRatioMinimum(style)) @max(own_width, width) else own_width;
     }
-    if (is_current) {
+    if (is_current and question.tracks != 0) {
+        // (Where the tracks are that it shares with the grid around is not known while that asks: it is laid out once it is.)
+        @import("flex.zig").layOutAfter(ctx, own);
+    } else if (is_current) {
         // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
         ctx.measuring = false;
         if (has_sides) {
@@ -201,6 +204,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         tree.itemOf(own).?.offered = given;
         _ = try block.layoutBlockLevel(ctx, own, was, .normal);
     }
+    // (What is stale in it is so in what is around it: `Tree.invalidateOverflow` stops at the first one that is.)
+    if (!tree.get(own).flags.overflow_valid) tree.invalidateOverflow(index);
     // (Of one that says its width only a table is asked: at the least what its rows need, whatever the ratio makes of its lines.)
     if (style.aspect_ratio > 0 and style_mod.resolve(style, style.width, around[0]) != null) return .{ .min = contents, .max = @max(contents, width) };
     return block.evenly(width);

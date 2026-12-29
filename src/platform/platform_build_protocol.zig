@@ -443,6 +443,7 @@ pub const capability_names = [_][]const u8{
     "image_decoding",
     "image_encoding",
     "font_decoding",
+    "font_fallback",
     "brotli",
     "deflate_decoding",
     "persistent_storage",
@@ -880,7 +881,7 @@ test "the capability and link-plan names are each named once; `all` is the last 
         try testing.expect(list.len > 0);
         for (list, 0..) |name, i| for (list[i + 1 ..]) |other| try testing.expect(!std.mem.eql(u8, name, other));
     }
-    try testing.expectEqual(@as(usize, 74), capability_names.len);
+    try testing.expectEqual(@as(usize, 75), capability_names.len);
     try testing.expectEqualStrings("page_process_copies", try last(&capability_names));
     try testing.expectEqualStrings("all", try last(&static_items));
 }

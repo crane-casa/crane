@@ -67,17 +67,16 @@ const Registry = runtime.InstanceRegistry(.svg_image_element, InternalState);
 
 pub fn installHooks() void {
     resources.installAttributeSteps();
-    dom.image_sources.installSvgImageElement(pictureSize, usabilityOf);
+    dom.image_sources.installSvgImageElement(pictureOf, usabilityOf);
     dom.style.hooks.install(.{ .svg_image_resource_changed = queueUpdate });
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
 }
 
-/// The size of the element's picture, from its header: `width` and `height` are of it where they are `auto`.
-fn pictureSize(instance: *runtime.Instance) ?[2]u32 {
+/// The element's picture: `width` and `height` are of it where they are `auto`.
+fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     const internal = Registry.get(instance) orelse return null;
-    const image = (internal.loader orelse return null).image orelse return null;
-    return .{ image.width, image.height };
+    return (internal.loader orelse return null).image;
 }
 
 /// HTML "check the usability of the image argument" for an SVG image element: one whose image could not be had is broken, and one whose image has not come draws nothing.
@@ -193,7 +192,11 @@ const UpdateMicrotask = struct {
 fn updateNow(instance: *runtime.Instance) void {
     const internal = Registry.get(instance) orelse return;
     const source = resources.href(instance) orelse {
-        if (internal.loader) |loader| loader.cancel();
+        // Without an address it has no picture either.
+        if (internal.loader) |loader| {
+            _ = loader.forget();
+            loader.answered = false;
+        }
         return;
     };
     if (internal.loader == null) internal.loader = images.Loader.create(instance) catch return;

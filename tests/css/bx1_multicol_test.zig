@@ -15,13 +15,13 @@ test "columns separates unitless zero width from a positive integer count" {
         try h.check(testing.allocator, "columns", input, "", false);
 }
 
-test "columns resets three registered constituents and preserves priority" {
+test "columns resets its registered constituents and preserves priority" {
     var block = h.Block.init(testing.allocator);
     defer block.deinit();
     try testing.expect(css.properties.lookup("columns") != null);
     _ = try block.setProperty(.{ .allocator = testing.allocator }, "columns", "2em 3 / 4em", "important");
-    try testing.expectEqual(@as(usize, 3), block.length());
-    inline for (.{ "column-width", "column-count", "column-height" }) |name|
+    try testing.expectEqual(@as(usize, 4), block.length());
+    inline for (.{ "column-width", "column-count", "column-height", "column-wrap" }) |name|
         try testing.expect(block.getPropertyPriority(name));
     const style = try h.compute(testing.allocator, &block, null);
     defer style.destroy();

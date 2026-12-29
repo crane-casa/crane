@@ -33,6 +33,7 @@ const platform = @import("platform");
 const sfnt = @import("kit_sfnt");
 
 pub const decodeFont = sfnt.decodeFont;
+pub const openTypeFont = sfnt.openTypeFont;
 
 const Face = struct {
     family: []const u8,
@@ -190,4 +191,10 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
         .stretch = 100,
         .strings = .from(strings),
     };
+}
+
+/// None, whatever the machine has: no answer of a test hangs on it.
+pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+    _ = .{ request, out };
+    return false;
 }

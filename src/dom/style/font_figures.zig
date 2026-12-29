@@ -90,7 +90,7 @@ fn readLine(document: *Instance, font: View) ?Line {
     const request = requestOf(font);
     const metrics = for (font.families) |family| switch (family) {
         .named => |named| {
-            if (set) |fonts| switch (fonts.figuresOf(named.name, request) catch .undeclared) {
+            if (set) |fonts| switch (fonts.figuresOf(named.name, request, .space) catch .undeclared) {
                 .font => |loaded| return .{ .ascent = loaded.line.ascent, .descent = loaded.line.descent, .gap = loaded.line.line_gap },
                 .absent => continue,
                 .undeclared => {},
@@ -163,14 +163,24 @@ fn requestOf(font: View) font_loading.MatchRequest {
     return request;
 }
 
-/// CSS Fonts 4 5.1, "first available font": "the first font that would be matched for the U+0020 (space) character".
+/// CSS Fonts 4 5.1, "first available font": "the first font that would be matched for the U+0020 (space) character"; and for `ch` the one that has the "0": "the used advance measure of the '0'
+/// (ZERO, U+0030) glyph found in the font used to render it" (CSS Values 4 6.1.1), which is another where a face of the page's leaves it out of its `unicode-range`.
 fn read(document: *Instance, font: View) Figures {
     const set = setOf(document);
+    var figures = readBy(document, font, set, .space);
+    if (set != null) {
+        const others = readBy(document, font, set, .zero);
+        for ([_]Metric{ .ch_width, .ch_height }) |which| figures.set(which, others.get(which));
+    }
+    return figures;
+}
+
+fn readBy(document: *Instance, font: View, set: ?*font_loading.Set, letter: anytype) Figures {
     const request = requestOf(font);
     for (font.families) |family| switch (family) {
         .named => |named| {
             // (Without memory for the search the page's own font is not there.)
-            if (set) |fonts| switch (fonts.figuresOf(named.name, request) catch .undeclared) {
+            if (set) |fonts| switch (fonts.figuresOf(named.name, request, letter) catch .undeclared) {
                 .font => |loaded| return figuresOf(loaded.metrics, loaded.line.scale),
                 // (It hides an installed one of its name, 5.1.)
                 .absent => continue,
@@ -193,6 +203,7 @@ fn figuresOf(metrics: platform.FontMetrics, scale: f64) Figures {
     figures.set(.cap_height, scale * (metrics.cap_height.ratio(em) orelse @as(f64, metrics.ascent) / @as(f64, @floatFromInt(em))));
     figures.set(.ch_width, scale * (metrics.zero_advance.ratio(em) orelse 0.5));
     figures.set(.ic_width, scale * (metrics.ideographic_advance.ratio(em) orelse 1));
+    figures.set(.ch_height, scale * (metrics.zero_vertical_advance.ratio(em) orelse 1));
     figures.set(.ic_height, scale * (metrics.ideographic_vertical_advance.ratio(em) orelse 1));
     return figures;
 }

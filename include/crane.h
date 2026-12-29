@@ -102,6 +102,10 @@ typedef struct {
      * "": none (each page's realm built from scratch: a slower start).
      * Never searched for. */
     const char *snapshot_path;
+    /* No font of this machine is asked for a character that neither the
+     * page's fonts nor Crane's own have: a page has the same picture on
+     * every machine, and such a character is an empty frame. */
+    bool without_system_fonts;
 } crane_process_options_t;
 
 /* Once, first in main, before the embedder makes any thread that will run

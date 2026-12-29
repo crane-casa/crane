@@ -788,6 +788,13 @@ pub const NthPattern = struct {
 };
 
 /// Pseudo-element selector: its name, ASCII-lowercased (Selectors 4 3.6.1).
+/// What `::placeholder` was called first, and is still in the sheets of many pages: Chrome and Safari take it for the same (Firefox for one that matches nothing), and write it as it was
+/// written.
+pub const old_placeholder = "-webkit-input-placeholder";
+
+/// The name that the button of a file's control had before CSS Pseudo-Elements 4 gave it one, in Chrome and Safari, and in style sheets of today beside the new one. (Firefox 162 matches nothing with it.)
+pub const old_file_button = "-webkit-file-upload-button";
+
 /// A pseudo-element is no element of the tree, so a compound holding one
 /// matches no element - except for the style engine, which matches
 /// ::slotted() against the elements assigned to a slot and ::part() against
@@ -804,7 +811,7 @@ pub const PseudoElementSelector = struct {
     /// The name a named pseudo-element selects: a named view transition
     /// pseudo-element's <pt-name-selector> <custom-ident> (View Transitions
     /// 1 §5.2.1; null for `*`, which matches every name) or ::highlight()'s
-    /// <custom-ident> (CSS Highlight API 1 §4.1). Decoded, case-sensitive.
+    /// <custom-ident> (CSS Highlight API 1 §4.1; null for its `*`). Decoded, case-sensitive.
     name_argument: ?[]const u8 = null,
     /// A named view transition pseudo-element's <pt-class-selector> (View
     /// Transitions 2 §10.4): classes the captured element's class list must
@@ -868,7 +875,8 @@ pub const PseudoElementSelector = struct {
         // View Transitions 2 §10.4: a named view transition pseudo-element
         // with a <custom-ident> name or at least one class has a type
         // selector's specificity; with `*` and no class, zero.
-        if (self.isNamedViewTransition() and self.name_argument == null and self.class_arguments.len == 0) return .{};
+        // (`::highlight(*)` is as that one: what is said of one highlight goes before what is said of all of them.)
+        if ((self.isNamedViewTransition() or std.mem.eql(u8, self.name, "highlight")) and self.name_argument == null and self.class_arguments.len == 0) return .{};
         const own = Specificity{ .element = 1 };
         const list = self.argument orelse return own;
         if (list.selectors.len == 0) return own;
@@ -2165,7 +2173,8 @@ pub const Parser = struct {
                     // three browsers): the source text lowercased, so an
                     // escape stays an escape.
                     try self.serializeAs(token.start, token.end, try self.lowercase(self.tokenizer.input[token.start..token.end]));
-                    break :blk try self.lowercase(token.value);
+                    const name = try self.lowercase(token.value);
+                    break :blk if (std.mem.eql(u8, name, old_placeholder)) "placeholder" else if (std.mem.eql(u8, name, old_file_button)) "file-selector-button" else name;
                 }
                 return error.InvalidSelector;
             },
@@ -2265,7 +2274,13 @@ pub const Parser = struct {
             }
             pseudo.part_names = try self.allocator.dupe([]const u8, names.items);
         } else if (std.mem.eql(u8, name, "highlight")) {
-            pseudo.name_argument = (try singleToken(args, .ident)).value;
+            // (`*` is every name: Chrome 160, Firefox 162 and Safari 27.3, and WPT css-highlight-api/custom-highlight-universal-parsing-and-computed-style.html.)
+            const token = stream.peek();
+            if (token.tag == .delim and token.delim == '*') {
+                stream.advance();
+                _ = stream.skipWhitespace();
+                if (!stream.atEnd()) return error.InvalidSelector;
+            } else pseudo.name_argument = (try singleToken(args, .ident)).value;
         } else if (std.mem.eql(u8, name, "picker")) {
             // CSS Forms 1: ::picker(<form-control-identifier>), `select`
             // the one identifier (ASCII case-insensitive), which CSSOM

@@ -239,6 +239,8 @@ pub const protocol = struct {
         if (media_decoding_built_in) c.media_decoding = .native;
         // CoreText, after kit/sfnt's sanitizing (fonts.zig).
         if (font_decoding) c.font_decoding = .native;
+        // kit/font_files.
+        if (font_decoding) c.font_fallback = .native;
         // The trust settings domains' anchors and denials on macOS
         // (trust_anchors.zig), Chrome's and Firefox's reading of them.
         if (trust_settings) c.system_trust_store = .native;
@@ -274,7 +276,10 @@ pub const protocol = struct {
         thread_locals.keep();
         posix.initializeBeforeThreadCreation();
     }
-    pub const initializePlatform = posix.initializePlatform;
+    pub fn initializePlatform(options: *const platform.PlatformOptions) platform.Error!void {
+        if (font_decoding) fonts.setFallback(!options.without_font_fallback);
+        return posix.initializePlatform(options);
+    }
     pub const deinitializePlatform = posix.deinitializePlatform;
     pub const endProcess = posix.endProcess;
     pub const defaultDataDirectory = posix.defaultDataDirectory;
@@ -395,6 +400,8 @@ pub const protocol = struct {
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
     pub const textBoxes = layout_ops.textBoxes;
+    pub const displayList = layout_ops.displayList;
+    pub const printList = layout_ops.printList;
     pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const textInk = layout_ops.textInk;
@@ -446,10 +453,12 @@ pub const protocol = struct {
     pub const imageEncodingMimeTypeSupported = image_encoding.imageEncodingMimeTypeSupported;
     pub const encodeImage = image_encoding.encodeImage;
     pub const decodeFont = fonts.decodeFont;
+    pub const openTypeFont = fonts.openTypeFont;
     pub const genericFontFace = fonts.genericFontFace;
     pub const installedFontFace = fonts.installedFontFace;
     pub const localFontFace = fonts.localFontFace;
     pub const systemFont = fonts.systemFont;
+    pub const fallbackFont = fonts.fallbackFont;
     pub const mediaDecodingInfo = headless.mediaDecodingInfo;
     pub const openCodec = headless.openCodec;
     pub const codecInput = headless.codecInput;

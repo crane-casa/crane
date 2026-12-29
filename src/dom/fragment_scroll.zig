@@ -361,7 +361,7 @@ fn fragmentOf(url: []const u8) ?[]const u8 {
 /// URL "percent-decode" a string (as its UTF-8 bytes): each "%" followed by
 /// two ASCII hex digits is the byte they spell; every other byte is itself.
 /// OWNED.
-fn percentDecode(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+pub fn percentDecode(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     var output = try std.ArrayList(u8).initCapacity(allocator, input.len);
     errdefer output.deinit(allocator);
     var i: usize = 0;
