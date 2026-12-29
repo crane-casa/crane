@@ -119,7 +119,8 @@ test "Page.stopLoading ends the requests of a page that has loaded, and nothing 
     const tab: Tab = .first(&fx);
     try tab.go("/start");
     fx.site.hold("/held");
-    // The socket has said something, and the timer comes once the page is asked for it.
+    // The socket has said something and stays, and the timer comes once the page is asked for it.
+    fx.site.holdHalf("/socket", false);
     try tab.expect("message", "(s = new WebSocket(origin.replace('http', 'ws') + '/socket'), new Promise(r => s.onmessage = e => r(e.type)))");
     try tab.run("log = []; s.onclose = () => log.push('socket');" ++
         "x = new XMLHttpRequest; x.open('GET', '/held'); x.onabort = () => log.push('xhr abort'); x.send();" ++
@@ -129,6 +130,7 @@ test "Page.stopLoading ends the requests of a page that has loaded, and nothing 
     _ = try tab.ok("Page.stopLoading", .{});
     const said = try tab.says("new Promise(r => { const l = () => log.length == 3 ? r(log.sort().join()) : setTimeout(l, 1); l() })");
     try testing.expectEqualStrings("fetch TypeError,source 2,xhr abort", said);
+    try tab.expect("1", "String(s.readyState)");
     fx.site.letGo();
 }
 
