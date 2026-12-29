@@ -2348,6 +2348,8 @@ pub const Browser = struct {
         /// CreateNewTarget, NavigateParams(..., PAGE_TRANSITION_AUTO_TOPLEVEL)).
         /// Null: typed, as the address bar's.
         transition: ?PageTransition = null,
+        /// Its window's bounds (viewport.openWindow). Null: the platform's.
+        window: ?@import("viewport.zig").WindowChange = null,
         /// Headers for its first navigation's request alone
         /// (`NavigateNavigableOptions.request_headers`). BORROWED for the
         /// call.
@@ -2408,6 +2410,7 @@ pub const Browser = struct {
         };
         const id = bc.id;
         self.tabs.appendAssumeCapacity(ctx);
+        if (options.window) |window| @import("viewport.zig").openWindow(bc, window);
         // The tab that was active loses the system focus to it (as a
         // browser window's tab strip moves it), its pages hearing so.
         if (foreground and self.narrowsFocus()) if (self.activeTab()) |previous| if (previous != id) {

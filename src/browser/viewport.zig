@@ -52,7 +52,7 @@ pub const WindowBounds = struct { rect: WindowRect, state: WindowState };
 
 /// The headless platform's window when nothing has said otherwise
 /// (kit/headless windowRect: the default viewport at the origin).
-const default_window: WindowRect = .{ .width = 1024, .height = 768 };
+pub const default_window: WindowRect = .{ .width = 1024, .height = 768 };
 
 /// Tab `tab`'s window (CDP Browser.getWindowForTarget / getWindowBounds):
 /// the rect the platform, a host or the page set, else the window its
@@ -106,6 +106,20 @@ pub const WindowChangeError = error{
 /// next rendering opportunity.
 pub fn setWindowBounds(scope: *runtime.BrowserScope, tab: u64, change: WindowChange) WindowChangeError!void {
     const traversable = topLevel(scope, tab) orelse return error.NoSuchTab;
+    const before = traversable.traversableViewport();
+    try place(traversable, change);
+    changed(traversable, before);
+}
+
+/// `traversable`, a tab that is being made, is in a window of these bounds from the first
+/// (`setWindowBounds` has them of one that is there): nothing has been resized, and no page hears so.
+pub fn openWindow(traversable: *BrowsingContext, bounds: WindowChange) void {
+    // (A new window is normal, which is all that edges ask of it.)
+    place(traversable, bounds) catch {};
+    traversable.layoutInputsMoved();
+}
+
+fn place(traversable: *BrowsingContext, change: WindowChange) error{NotNormal}!void {
     var rect = currentRect(traversable);
     if (change.state) |state| if (state == .normal and traversable.window_state != .normal) {
         rect = traversable.restore_rect orelse rect;
@@ -127,10 +141,8 @@ pub fn setWindowBounds(scope: *runtime.BrowserScope, tab: u64, change: WindowCha
             if (state != .minimized) rect = screenRect(traversable, state == .fullscreen);
         },
     };
-    const before = traversable.traversableViewport();
     traversable.window_rect = rect;
     traversable.viewport = .{ .width = rect.width, .height = rect.height };
-    changed(traversable, before);
 }
 
 /// The screen the tab's window is on - the tab's (html.screen_info: an

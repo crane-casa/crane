@@ -308,7 +308,7 @@ const RendererProcess = struct {
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         switch (try ipc.wire.decode(message.bytes, arena_state.allocator(), messages.ToPage)) {
-            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.restores),
+            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.window, t.restores),
             .close_tab => |t| switch (t.at) {
                 .in_order => browser_target.CloseTabTask.post(side, t.tab),
                 .task_boundary => browser_target.CloseTabTask.postAt(side, t.tab, .task_boundary, t.prompt_unload),
@@ -404,7 +404,6 @@ const RendererProcess = struct {
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
-            .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
             .clear_sessions => |k| try @import("domains/site_storage.zig").clearSessions(side, .initBorrowed(k.origin, k.top_level_site, k.has_cross_site_ancestor)),
             // Not waited for here: all that a Browser does as it leaves asks over this channel. Behind it the
@@ -729,11 +728,12 @@ const MakeTab = struct {
     url: []u8,
     background: bool,
     hold: bool,
+    window: ?browser.viewport.WindowChange,
     /// The history that it takes over (CreateTabTask.history), OWNED.
     history: ?joint_history.Saved,
     current: joint_history.RestoreCurrent,
 
-    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, restores: ?messages.Restored) ipc.wire.Error!void {
+    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange, restores: ?messages.Restored) ipc.wire.Error!void {
         const allocator = process.allocator;
         const task = try allocator.create(MakeTab);
         errdefer allocator.destroy(task);
@@ -741,14 +741,14 @@ const MakeTab = struct {
         errdefer allocator.free(copy);
         // What the browser holds was read there before it was sent.
         const history: ?joint_history.Saved = if (restores) |r| joint_history.Saved.of(allocator, &r.history) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed else null;
-        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .history = history, .current = if (restores) |r| r.current else .kept };
+        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .window = window, .history = history, .current = if (restores) |r| r.current else .kept };
         _ = process.host.?.post(task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *MakeTab = @ptrCast(@alignCast(context.?));
         defer drop(context);
-        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .transition = .auto_toplevel });
+        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .transition = .auto_toplevel });
         task.process.tell(.{ .tab_made = .{ .tab = task.tab, .made = made catch null } });
     }
 
@@ -786,30 +786,6 @@ const Marker = struct {
     fn drop(context: ?*anyopaque) void {
         const task: *Marker = @ptrCast(@alignCast(context.?));
         task.process.allocator.destroy(task);
-    }
-};
-
-/// `resize`: the tab's window, behind its making.
-const Resize = struct {
-    allocator: Allocator,
-    tab: host_bridge.TabId,
-    change: browser.viewport.WindowChange,
-
-    fn post(process: *RendererProcess, host: *host_bridge.BrowserHost, tab: host_bridge.TabId, change: browser.viewport.WindowChange) Allocator.Error!void {
-        const task = try process.allocator.create(Resize);
-        task.* = .{ .allocator = process.allocator, .tab = tab, .change = change };
-        _ = host.post(task, run, drop);
-    }
-
-    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
-        const task: *Resize = @ptrCast(@alignCast(context.?));
-        browser.viewport.setWindowBounds(b.scope, task.tab, task.change) catch {};
-        drop(context);
-    }
-
-    fn drop(context: ?*anyopaque) void {
-        const task: *Resize = @ptrCast(@alignCast(context.?));
-        task.allocator.destroy(task);
     }
 };
 

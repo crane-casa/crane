@@ -155,6 +155,10 @@ pub const Session = struct {
         has_moved: bool = false,
         /// Its page did not answer `settle`, and has said nothing since.
         is_busy: bool = false,
+        /// How large the client has made it (Set Window Rect), or the one that was the current one when it was opened. Null: nobody has.
+        size: ?Size = null,
+
+        const Size = struct { width: i64, height: i64 };
 
         fn destroy(self: *Window, allocator: Allocator) void {
             self.dropPrompt(allocator);
@@ -754,8 +758,11 @@ pub const Session = struct {
     pub fn newWindow(self: *Session, allocator: Allocator) Error![]u8 {
         self.acquire();
         defer self.release();
-        _ = try self.currentWindow();
-        var answer = self.client.call("Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}", "", command_ms) catch |err| return errorOf(err);
+        // As large as the current one, as with Chrome 160's driver and geckodriver (GitHub #1539).
+        const size = (try self.currentWindow()).size;
+        var buffer: [128]u8 = undefined;
+        const params = if (size) |its| std.fmt.bufPrint(&buffer, "{{\"url\":\"about:blank\",\"background\":true,\"width\":{d},\"height\":{d}}}", .{ its.width, its.height }) catch return error.BrowserGone else "{\"url\":\"about:blank\",\"background\":true}";
+        var answer = self.client.call("Target.createTarget", params, "", command_ms) catch |err| return errorOf(err);
         defer answer.deinit();
         const made = devtools.ids.parseFrameId(textOf(answer.result() orelse return error.BrowserGone, "targetId")) orelse return error.BrowserGone;
         const deadline: Deadline = .after(command_ms);
@@ -763,6 +770,7 @@ pub const Session = struct {
             const left = deadline.leftNs() orelse return error.Timeout;
             _ = self.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
         }
+        self.windowById(made.navigable_id).?.size = size;
         return handleOf(allocator, made.navigable_id);
     }
 
@@ -802,7 +810,13 @@ pub const Session = struct {
             .set_permission => return self.setPermission(allocator, trimmed),
             else => {},
         };
-        return self.ask(allocator, name, id, id2, trimmed);
+        const answer = try self.ask(allocator, name, id, id2, trimmed);
+        // (The page answers with the rect that the window has now.)
+        if (name == .set_window_rect and answer == .success) if (std.json.parseFromSlice(Window.Size, self.allocator, answer.success, .{ .ignore_unknown_fields = true })) |rect| {
+            defer rect.deinit();
+            if (self.currentWindow()) |window| window.size = rect.value else |_| {}
+        } else |_| {};
+        return answer;
     }
 
     /// The cookie commands (14): the page says which document it is, and the browser has its cookies.

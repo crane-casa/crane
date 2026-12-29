@@ -95,7 +95,8 @@ pub const Options = struct {
     max_download_bytes: u64 = 1 << 30,
     /// chrome-devtools-mcp's `--isolated`: a profile-less in-memory Browser.
     isolated: bool = false,
-    /// chrome-devtools-mcp's `--viewport=<WxH>`: the first window's size.
+    /// chrome-devtools-mcp's `--viewport=<WxH>`: the browser's window's size, which each tab has that a
+    /// client makes, and each page of a dump (GitHub #1539).
     viewport: ?Viewport = null,
     /// Chrome's `--no-startup-window` (switches::kNoStartupWindow): no first
     /// tab; a client makes the tabs it wants (Playwright passes it for a
@@ -326,6 +327,12 @@ pub const Options = struct {
     dump_run_flag: ?[]const u8 = null,
 
     pub const Viewport = struct { width: i32, height: i32 };
+
+    /// `viewport` as a new tab takes it (Browser.CreateTabOptions.window).
+    fn window(self: *const Options) ?browser_mod.viewport.WindowChange {
+        const size = self.viewport orelse return null;
+        return .{ .width = size.width, .height = size.height };
+    }
 
     /// Whether a dump is asked for: the run is `runDump`'s.
     pub fn dumping(self: *const Options) bool {
@@ -2148,7 +2155,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             }
             continue;
         }
-        const tab = browser.createTab(.{ .url = page.requested, .request_headers = request_headers }) catch |err| {
+        const tab = browser.createTab(.{ .url = page.requested, .window = options.window(), .request_headers = request_headers }) catch |err| {
             page.failure = if (err == error.InvalidUrl) "net::ERR_INVALID_URL" else @errorName(err);
             continue;
         };
@@ -2294,7 +2301,7 @@ fn loadMarkdownAlternates(allocator: std.mem.Allocator, browser: *Browser, progr
         url.* = browser_mod.page_dump.markdownAlternate(browser, tab, allocator) catch null;
         const link = url.* orelse continue;
         alternate.* = .{ .requested = link };
-        alternate.tab = browser.createTab(.{ .url = link }) catch {
+        alternate.tab = browser.createTab(.{ .url = link, .window = options.window() }) catch {
             alternate.failure = "net::ERR_INVALID_URL";
             continue;
         };
