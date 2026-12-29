@@ -372,7 +372,7 @@ fn observed(document: *runtime.Instance) bool {
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else: an element of it that remembers its size too.
 pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
+    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or @import("auto_sizes.zig").has(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
