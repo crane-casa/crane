@@ -32,6 +32,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 pub fn Fifo(comptime T: type) type {
     return FifoCounting(T, builtin.is_test or builtin.mode == .debug, 0);
@@ -62,11 +63,11 @@ fn FifoCounting(comptime T: type, comptime counts_moves: bool, comptime own: u32
 
         pub const empty: Self = .{};
 
-        inline fn storage(self: *const Self) [*]T {
+        fn storage(self: *const Self) callconv(hot) [*]T {
             return if (own != 0 and self.cap == 0) @constCast(&self.room) else self.buffer;
         }
 
-        inline fn capacity(self: *const Self) u32 {
+        fn capacity(self: *const Self) callconv(hot) u32 {
             return if (own != 0 and self.cap == 0) own else self.cap;
         }
 

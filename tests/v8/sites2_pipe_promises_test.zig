@@ -18,7 +18,7 @@ fn turns(page: *rounds_lib.Page) !void {
     for (0..8) |_| try protocol.performMicrotaskCheckpoint(page.agent);
 }
 
-test "a pipe makes no promise for a chunk or for its close" {
+test "a pipe makes no promise for a chunk or for its close, nor one that nobody gets" {
     if (builtin.mode != .debug) return error.SkipZigTest; // the counter is Debug's
     var page: rounds_lib.Page = undefined;
     try page.start("https://sites2-pipes.test");
@@ -38,9 +38,9 @@ test "a pipe makes no promise for a chunk or for its close" {
         try rounds_lib.expectEval(page.realm, "done", chunks);
     }
     errdefer std.debug.print("{d} promises for 3 chunks, {d} for 103\n", .{ counts[0], counts[1] });
-    // The two pipes' own, pipeThrough()'s and pipeTo()'s.
-    try testing.expectEqual(@as(u64, 2), counts[0]);
-    try testing.expectEqual(@as(u64, 2), counts[1]);
+    // The one that pipeTo() gives. Nobody gets pipeThrough()'s.
+    try testing.expectEqual(@as(u64, 1), counts[0]);
+    try testing.expectEqual(@as(u64, 1), counts[1]);
 }
 
 test "a pipe's writes, its close and its end come in their turns" {
