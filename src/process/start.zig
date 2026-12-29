@@ -483,6 +483,11 @@ test "a test start waits for a process start under way, holding nothing it needs
             start.installForTest(install);
         }
     };
+    // (As at first, where the test runs more than once in this process.)
+    Order.start = .{};
+    Order.started_finishing.store(false, .monotonic);
+    Order.test_start_ran.store(false, .monotonic);
+    Order.ran_after_finish = false;
     try std.testing.expect(Order.start.begin());
     const thread = try std.Thread.spawn(.{}, Order.testStart, .{});
     // The test start is blocked on the start's lock: it has not run.
