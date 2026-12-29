@@ -954,6 +954,8 @@ pub const StyleEngine = struct {
         /// A layout asked for the language of a text, whose `line-break` goes by it
         /// (layout_source.zig `elementState`).
         language_laid_out: bool = false,
+        /// It was asked of the end of a source line, which no style says (layout_source.zig `isTextIdeographic`).
+        line_ends_by_language: bool = false,
         /// A box of it was laid out to skip its contents (layout_source.skipsAnything).
         skips_laid_out: bool = false,
         /// The figures of the fonts that lengths in ex, cap and ch were made of,

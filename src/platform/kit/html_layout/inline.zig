@@ -38,6 +38,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
+const segment_breaks = @import("segment_breaks.zig");
 const justified = @import("justified.zig");
 const ruby = @import("ruby.zig");
 const columns = @import("columns.zig");
@@ -52,6 +53,7 @@ const Index = box_tree.Index;
 const Tree = box_tree.Tree;
 const Font = text_metrics.Font;
 const LayoutStyle = platform.LayoutStyle;
+const Reader = @import("source.zig").Reader;
 const Allocator = std.mem.Allocator;
 
 const top = style_mod.top;
@@ -179,6 +181,10 @@ pub const Collector = struct {
     /// Text 3 5.5: "inline box boundaries do not introduce a ... soft wrap
     /// opportunity").
     place: line_breaks.Before = .{},
+    /// The last character that was shown before the text which comes next (segment_breaks.zig `lastOf`); null where a box or a line's end was.
+    before: ?u21 = null,
+    /// White space that begins the text which comes next is none: it goes on from the end of a source line that is none (`isNoSpace`).
+    skips: bool = false,
     /// How wide the hyphen is of the soft one that `place` ends with (`softHyphen`).
     hyphen: f32 = 0,
     /// A letter runs from right to left here, or a box: what is on a line may be in
@@ -204,9 +210,11 @@ pub const Collector = struct {
             .open, .close => invariant.fail(@src(), "the edge of an inline box is `emitEdge`'s"),
             .atomic, .out_of_flow, .word_break => {
                 self.letter = null;
+                if (piece.kind == .atomic) self.before = null;
                 if (piece.kind != .out_of_flow) self.over = null;
             },
             .forced_break, .block => {
+                self.before = null;
                 self.last = null;
                 self.letter = null;
                 self.over = null;
@@ -587,8 +595,8 @@ pub const Collector = struct {
         const style = box.style;
         // Read from the source (borrowed until its next read: nothing below
         // reads it again before the text is segmented).
-        const read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
-        const data = read.shown;
+        var read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
+        var data = read.shown;
         const font = self.ctx.tree.fontOf(index);
         const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
@@ -611,7 +619,7 @@ pub const Collector = struct {
         if (self.letter) |last| if (it.word.autospace.any()) {
             it.first = last;
         };
-        var i: usize = 0;
+        var i: usize = if (self.skips) self.skipped(data, 0) else 0;
         while (i < data.len) {
             const first = data[i];
             // A word begins behind a space, or goes on.
@@ -651,6 +659,20 @@ pub const Collector = struct {
                         self.stood(&it, if (tab) 0 else ' ');
                         self.after_space = false;
                     } else if (!self.after_space) {
+                        // The end of a source line is in what collapses here, or may be: in another text, behind the last space of this one.
+                        if (style.white_space_collapse == .collapse and (is_newline or i + 1 == data.len or data[i + 1] <= ' ')) {
+                            self.settle(&it, data[0..i]);
+                            if (self.asksOfEnd(data, i)) {
+                                const is_none = isNoSpace(self.ctx.tree, self.ctx.reader, index, i, if (i == 0) self.before else segment_breaks.lastOf(data[0..i]));
+                                // (That one read others, and this one has to be read again.)
+                                read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
+                                data = read.shown;
+                                if (is_none) {
+                                    i = self.skipped(data, i);
+                                    continue;
+                                }
+                            }
+                        }
                         const by = self.joins(&it, ' ');
                         if (by != 0) self.beside_space = .{ .piece = it.ended, .by = by };
                         try self.append(.{ .kind = .space, .box = index, .width = it.spaceWidth(), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = 1 });
@@ -705,8 +727,11 @@ pub const Collector = struct {
             }
             if (it.start == null) {
                 // (A space of this text says itself whether a line may end at it, and one of the others is told here.)
-                if (it.stands and self.pieces.items[it.ended].rare.separator) {
-                    if (may_end and wrap) self.pieces.items[it.ended].break_after = true;
+                // (So does the word that the end of a source line stands behind which is none: the two are as one that a line may end in.)
+                if (it.stands and !space_before) {
+                    const before = &self.pieces.items[it.ended];
+                    if (may_end and wrap) before.break_after = true else if (goes_on) self.lineMayEndInWord(&it, style);
+                    if (may_end and before.kind == .word) before.rare.may_stretch = self.spreads;
                 } else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 _ = self.joins(&it, cp);
                 it.start = i;
@@ -721,6 +746,7 @@ pub const Collector = struct {
             i = next;
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
+        if (segment_breaks.lastOf(data)) |cp| self.before = cp;
         self.settle(&it, data);
         if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size } else if (self.letter) |last| {
             // (A non-joiner alone in its element parts the letters on both sides of that, as one between them does.)
@@ -730,6 +756,29 @@ pub const Collector = struct {
             self.last = it.ended;
             self.around = box.parent;
         }
+    }
+
+    /// Whether `isNoSpace` has to be asked of the white space at `at` in `data`: between two letters of ASCII, as most of all are, it is a space.
+    noinline fn asksOfEnd(self: *const Collector, data: []const u8, at: usize) bool {
+        var end = at;
+        while (end < data.len and isCollapsed(data[end])) end += 1;
+        if (end == data.len or data[end] >= 0x80) return true;
+        return if (at == 0) self.before == null or self.before.? >= 0x80 else data[at - 1] >= 0x80;
+    }
+
+    /// Where the white space ends that is at `at` in `data`, and is none. What comes next begins with more of it if that is the end of the text.
+    fn skipped(self: *Collector, data: []const u8, at: usize) usize {
+        var end = at;
+        while (end < data.len and isCollapsed(data[end])) end += 1;
+        self.skips = end == data.len;
+        return end;
+    }
+
+    fn isCollapsed(byte: u8) bool {
+        return switch (byte) {
+            ' ', '\t', '\n', '\r', 0x0c => true,
+            else => false,
+        };
     }
 
     /// "overflow-wrap ... may be broken ... between the last character of a word and the first space of a sequence of preserved spaces" that takes up room.
@@ -1029,6 +1078,53 @@ fn breaksAnywhere(style: *const LayoutStyle) bool {
     return style.overflow_wrap == .anywhere and style.text_wrap_mode == .wrap;
 }
 
+/// Whether the white space at `at` in what is shown of the text of box `index` has the end of a source line in it that is none (segment_breaks.zig). It collapses, begins there, and `before` is the last
+/// character before it. "The white space processing rules have already removed any tabs and spaces around the segment break before this context is evaluated" (CSS Text 3 4.1.3): so it is looked for in
+/// the texts behind this one too, through the edges of inline boxes, as far as there is nothing else in them.
+pub fn isNoSpace(tree: *const Tree, reader: Reader, index: Index, at: usize, before: ?u21) bool {
+    var ends_line = false;
+    var next: segment_breaks.Next = .of(box_tree.shownOf(tree, reader, index).shown[at..], &ends_line);
+    var box = index;
+    while (next == .white_space and tree.given_text == null) {
+        box = textBehind(tree, box) orelse break;
+        if (tree.get(box).style.white_space_collapse != .collapse) break;
+        next = .of(box_tree.shownOf(tree, reader, box).shown, &ends_line);
+    }
+    if (!ends_line) return false;
+    return switch (segment_breaks.between(before, if (next == .letter) next.letter else null)) {
+        .space => false,
+        .none => true,
+        .by_language => tree.given_text == null and box_tree.isIdeographic(tree, reader, index),
+    };
+}
+
+/// The text behind box `index` on the lines that it is on, through the edges of inline boxes and past what floats or is positioned; null where another box, a line break or the end of the lines is.
+pub fn textBehind(tree: *const Tree, index: Index) ?Index {
+    var at = index;
+    while (true) {
+        var box = tree.get(at);
+        while (box.next_sibling == box_tree.none) {
+            if (box.parent == box_tree.none) return null;
+            at = box.parent;
+            box = tree.get(at);
+            if (box.kind != .inline_box) return null;
+        }
+        at = box.next_sibling;
+        while (true) {
+            box = tree.get(at);
+            if (box.out_of_flow != .no) break;
+            switch (box.kind) {
+                .text => return at,
+                .inline_box => {
+                    if (box.first_child == box_tree.none) break;
+                    at = box.first_child;
+                },
+                else => return null,
+            }
+        }
+    }
+}
+
 /// Where the text of `style` has a line end (CSS Text 3 5.1, 5.2).
 pub fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
     return .{
@@ -1248,6 +1344,8 @@ pub const TextLine = struct {
     /// How much wider its spaces are than in the font (`Line.spread`), and other places in it; behind its last letter there is none.
     spread: f64 = 0,
     spreads_last: bool = false,
+    /// Its text is in Chinese or Japanese, where a line of the source ends beside a wide mark in it (`Letters.ideographic`).
+    ideographic: bool = false,
     /// It is on a first line where the text is in another style, and may be shown as another one (first_line.zig).
     under: ?*const Under = null,
 

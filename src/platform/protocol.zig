@@ -3233,6 +3233,10 @@ pub const LayoutSource = extern struct {
     shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode, by: LayoutNode) callconv(.c) LayoutShownText = null,
     /// The style of the ::first-letter of `block`, an element with `LayoutStyle.first_letter`, where the letter is in `around`, whose style it inherits from: the element that the letter's text is in, or a
     /// pseudo-element of it (CSS Pseudo 4 2.2). The node of the letter's box: `style`, `paint` and all that is asked of a node answer for that from here on. None: it looks as what is around it.
+    /// Whether the text of `node`, a Text or a pseudo-element's box, is in a language that is written in Chinese or Japanese (CSS Text 3 Appendix F). Asked where the end of a source line
+    /// stands beside a wide mark (4.1.3), and nowhere else: `LayoutStyle.line_break_ideographic` says it of two values of `line-break` alone. A language that moves is reported from then on
+    /// (`invalidateLayout`, .style). Optional: no.
+    isIdeographic: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) bool = null,
     letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
     /// What is asked from here on is asked of what stands on the first line in element `holder`, which is the first formatted one of `blocks` too, elements with `LayoutStyle.has_first_line`, the outermost
     /// first (CSS Pseudo 4 2.1). The style of `holder` is that of the line then: its own with what each of their ::first-line says, the backgrounds of the innermost one's among that, and nothing of its box.

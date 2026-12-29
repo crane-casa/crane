@@ -70,6 +70,12 @@ pub const Reader = struct {
         return .{ .own = read.text.slice(), .shown = read.shown.slice(), .starts = read.starts };
     }
 
+    /// Whether the text of `node` is in Chinese or Japanese.
+    pub fn isIdeographic(self: Reader, node: LayoutNode) bool {
+        const ask = self.source.isIdeographic orelse return false;
+        return ask(self.source.context, node);
+    }
+
     /// An element's local name (borrowed: compare it at once) and namespace.
     pub fn name(self: Reader, node: LayoutNode) struct { []const u8, platform.LayoutNamespace } {
         var namespace: platform.LayoutNamespace = .other;
