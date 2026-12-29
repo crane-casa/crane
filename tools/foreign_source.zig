@@ -235,23 +235,36 @@ pub fn answer(arena: Allocator, place: Place, text: []const u8, out: *Io.Writer,
         },
         .closed => |why| {
             try about.print("{s} {s} at {s}: REFUSED, {s}\n", .{ place.repository, place.path, at, why });
-            try licenceLines(about, text, &.{ "copyright", "license", "licence", "mpl", "gpl" });
+            try licenceLines(about, text, &.{ "copyright", "license", "licence", "mozilla.org/MPL" });
             try about.writeAll("What it does is asked of the browser from outside: a probe, web-platform-tests, its documentation, its bug tracker. If it is wrong that this is refused, ask \"main\".\n");
             return false;
         },
     }
 }
 
-/// The lines of `text`'s head that have one of `words`, a dozen at most.
+/// The lines of the comment that `text` begins with that have one of `words`, a dozen at most. Never a line of
+/// the program behind it.
 fn licenceLines(w: *Io.Writer, text: []const u8, words: []const []const u8) !void {
-    var lines = std.mem.splitScalar(u8, text[0..@min(4096, text.len)], '\n');
+    var lines = std.mem.splitScalar(u8, text[0..@min(head_len, text.len)], '\n');
+    var in_block = false;
     var left: usize = 12;
-    while (lines.next()) |line| for (words) |word| if (std.ascii.findIgnoreCase(line, word) != null) {
-        if (left == 0) return;
-        left -= 1;
-        try w.print("  {s}\n", .{std.mem.trim(u8, line[0..@min(200, line.len)], " \t\r/*#")});
-        break;
-    };
+    while (lines.next()) |whole_line| {
+        const line = std.mem.trim(u8, whole_line, " \t\r");
+        if (line.len == 0) continue;
+        const is_comment = in_block or for ([_][]const u8{ "//", "/*", "<!--", ";", "# ", "#!", "--" }) |mark| {
+            if (std.mem.startsWith(u8, line, mark)) break true;
+        } else std.mem.eql(u8, line, "#");
+        if (!is_comment) return;
+        if (std.mem.lastIndexOf(u8, line, "/*") orelse std.mem.lastIndexOf(u8, line, "<!--")) |open| {
+            in_block = std.mem.findPos(u8, line, open, "*/") == null and std.mem.findPos(u8, line, open, "-->") == null;
+        } else if (std.mem.find(u8, line, "*/") != null or std.mem.find(u8, line, "-->") != null) in_block = false;
+        for (words) |word| if (std.ascii.findIgnoreCase(line, word) != null) {
+            if (left == 0) return;
+            left -= 1;
+            try w.print("  {s}\n", .{std.mem.trim(u8, line[0..@min(200, line.len)], " /*#")});
+            break;
+        };
+    }
 }
 
 /// What a program that is asked with `argv` says; null where it is not there or ends with a fault.
@@ -422,7 +435,7 @@ test "of a refused file nobody sees more than its licence" {
     var out: Io.Writer.Allocating = .init(arena);
     var about: Io.Writer.Allocating = .init(arena);
     const secret = "int secretStep() { return 42; }  // GNU style\n";
-    try testing.expect(!try answer(arena, place, "// This Source Code Form is subject to the terms of the Mozilla Public License\n// What this file does: secretStep\n" ++ secret, &out.writer, &about.writer));
+    try testing.expect(!try answer(arena, place, "// This Source Code Form is subject to the terms of the Mozilla Public License\n// What this file does: secretStep\n#include \"LicenseOfSecretStep.h\"\n// How secretStep is licensed.\n" ++ secret, &out.writer, &about.writer));
     try testing.expectEqualStrings("", out.written());
     try testing.expect(std.mem.find(u8, about.written(), "Mozilla Public License") != null);
     try testing.expect(std.mem.find(u8, about.written(), "secretStep") == null);
