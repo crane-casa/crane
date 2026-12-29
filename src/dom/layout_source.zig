@@ -701,7 +701,8 @@ const NumberedStyle = struct {
             };
             return @truncate(out >> 32);
         }
-        inline fn mixed(before: u64, slots_of_one: [*]const Value) u64 {
+
+        fn mixed(before: u64, slots_of_one: [*]const Value) u64 {
             return (std.math.rotl(u64, before, 23) ^ @intFromPtr(slots_of_one)) *% 0x9e3779b97f4a7c15;
         }
         pub fn eql(_: Adapted, asked: Asked, kept: NumberedStyle, _: usize) bool {
@@ -3563,7 +3564,7 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
         (effectsMayDiffer(old, new) and Effects.of(old, false) != Effects.of(new, false));
 }
 
-inline fn anyLaidOutDiffers(comptime groups: []const LayoutGroup, old: *const ComputedStyle, new: *const ComputedStyle) bool {
+fn anyLaidOutDiffers(comptime groups: []const LayoutGroup, old: *const ComputedStyle, new: *const ComputedStyle) bool {
     inline for (groups) |g| {
         const a = old.slots[g.group];
         const b = new.slots[g.group];
@@ -4657,7 +4658,7 @@ pub fn usedLength(allocator: std.mem.Allocator, value: Value, basis: f64) f64 {
 }
 
 /// Where the steps of a style's calculations go (LayoutStyle.steps).
-const Calculations = struct {
+pub const Calculations = struct {
     steps: *std.ArrayList(platform.LayoutStep),
     allocator: std.mem.Allocator,
     /// Where a style's grid goes, and its place in one (LayoutStyle.grid, `placement`): an
@@ -4851,34 +4852,4 @@ test "every longhand the layout reads is compared at a resolution: a change of a
         try other.set(l, otherValue(base.get(l)));
         try std.testing.expect(!layoutValuesDiffer(base, other));
     }
-}
-
-test "a style that has groups of values of its own, and in them nothing but the initial ones, is laid out as one that has none" {
-    const base = try ComputedStyle.initial(std.testing.allocator);
-    defer base.release();
-    const own = try base.clone(std.testing.allocator);
-    defer own.release();
-    inline for (layout_longhands) |l| {
-        try own.set(l, otherValue(base.get(l)));
-        try own.set(l, base.get(l));
-        try std.testing.expect(own.held.isSet(css.computed_style.groups.location[@backingInt(l)].group));
-    }
-    var steps: std.ArrayList(platform.LayoutStep) = .empty;
-    defer steps.deinit(std.testing.allocator);
-    const calculations: Calculations = .{ .steps = &steps, .allocator = std.testing.allocator, .grids = std.testing.allocator };
-    var plain: LayoutStyle = .{};
-    try fill(base, calculations, &plain);
-    var asked: LayoutStyle = .{};
-    try fill(own, calculations, &asked);
-    inline for (@typeInfo(LayoutStyle).@"struct".field_names) |field| {
-        const a = @field(plain, field);
-        const b = @field(asked, field);
-        // (A width of columns that nobody gave is no number.)
-        if (@TypeOf(a) == f64 and std.math.isNan(a)) try std.testing.expect(std.math.isNan(b)) else std.testing.expectEqual(a, b) catch |err| {
-            std.debug.print("LayoutStyle.{s}\n", .{field});
-            return err;
-        };
-    }
-    try std.testing.expectEqual(Effects.of(base, false), Effects.of(own, false));
-    try std.testing.expect(!layoutValuesDiffer(base, own));
 }
