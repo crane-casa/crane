@@ -19,6 +19,7 @@
 //! Spec: https://drafts.csswg.org/web-animations-1/#animations
 const std = @import("std");
 const invariant = @import("invariant");
+const Longhand = @import("css").properties.Longhand;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -103,7 +104,7 @@ pub const Timeline = struct {
 pub const Effect = struct {
     /// (One byte, which an effect has room for: a page has one for each row of a list that fades, and sixteen more made each a size class larger.)
     pub const Layer = packed struct(u8) {
-        /// It is found (effect_stack.zig `madeBy`), and nothing was given since (registry.zig `effectChanged`).
+        /// It is found (effect_stack.zig `madeBy`), and the keyframes are the same since (`setKeyframes`).
         known: bool = false,
         /// A stacking context.
         stacks: bool = false,
@@ -114,6 +115,22 @@ pub const Effect = struct {
 
         pub fn holds(self: Layer) bool {
             return self.moves or self.filters;
+        }
+
+        /// It is on `longhand`, which has no logical name.
+        pub fn meets(self: *Layer, longhand: Longhand) void {
+            switch (longhand) {
+                .transform, .translate, .rotate, .scale, .offset_path, .perspective => {
+                    self.stacks = true;
+                    self.moves = true;
+                },
+                .filter, .backdrop_filter => {
+                    self.stacks = true;
+                    self.filters = true;
+                },
+                .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => self.stacks = true,
+                else => {},
+            }
         }
     };
 
@@ -169,6 +186,13 @@ pub const Effect = struct {
         self.timing.deinit(self.allocator);
         if (self.pseudo) |pseudo| self.allocator.free(pseudo);
         self.keyframes.deinit(self.allocator);
+    }
+
+    /// 5.3 its keyframes are `list`, which it owns from here on.
+    pub fn setKeyframes(self: *Effect, list: keyframes_mod.List) void {
+        self.keyframes.deinit(self.allocator);
+        self.keyframes = list;
+        self.layer = .{};
     }
 
     /// The associated animation's model, while it lives.

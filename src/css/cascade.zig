@@ -2008,7 +2008,7 @@ const Builder = struct {
         var position = state.first;
         while (position < state.end) : (position += 1) {
             const c = self.custom_candidates[position];
-            if (excluded.excludesSource(c.source, c.decl.important)) continue;
+            if (excluded.any and excluded.excludesSource(c.source, c.decl.important)) continue;
             self.noteCustomCandidate(c, name);
             var note: @import("math_values.zig").UnavailableNote = .{};
             const outer = self.ctx.container;
@@ -2068,7 +2068,7 @@ const Builder = struct {
                 .unset => return retained(self.defaultCustom(name)),
                 .revert => {
                     if (c.source.origin == .user_agent) return retained(self.defaultCustom(name));
-                    excluded.revert_class_at_least = @min(excluded.revert_class_at_least, c.source.origin.revertClass());
+                    excluded.addFrom(@min(excluded.revert_class_at_least, c.source.origin.revertClass()));
                 },
                 .revert_layer => excluded.addLevel(c.source.*, c.decl.important),
                 .revert_rule => excluded.addRule(c.source),
@@ -2668,7 +2668,7 @@ const Builder = struct {
                     // user level."
                     .revert => {
                         if (winner.source.origin == .user_agent) return self.unset(l);
-                        excluded.revert_class_at_least = winner.source.origin.revertClass();
+                        excluded.addFrom(winner.source.origin.revertClass());
                     },
                     // "revert-layer: ... rolled back to the earlier layer, so
                     // that the specified value is calculated as if no rules
@@ -2699,7 +2699,7 @@ const Builder = struct {
         var position = self.index.heads[@backingInt(l)];
         while (position != CandidateIndex.none) : (position = self.index.links[position]) {
             const c = self.candidates[position];
-            if (excluded.excludes(c) or std.mem.indexOfScalar(usize, excluded.positions.items, position) != null) continue;
+            if (excluded.any and (excluded.excludes(c) or std.mem.indexOfScalar(usize, excluded.positions.items, position) != null)) continue;
             // Q17/Q23–25: unavailable cap-height/ascent cannot enter scalar
             // consumers. Only geometry lengths may remain unresolved; the
             // next retained candidate/default wins, with no hidden CSSOM history.
@@ -2966,6 +2966,7 @@ const Builder = struct {
                 // Q97: one indexed candidate, never its whole layer. The
                 // set allocates only on this uncommon retry path.
                 try excluded.positions.append(self.ctx.allocator, spec.value.position);
+                excluded.any = true;
                 continue;
             }
             try self.style.set(l, computed);
@@ -3859,6 +3860,8 @@ const Specified = union(enum) {
 };
 
 const Exclusions = struct {
+    /// Something is discarded: nearly every longhand is given by the first declaration that is looked at, and that is asked nothing.
+    any: bool = false,
     /// Q97: exact indexed winners rejected after computation, stack-owned
     /// by the caller. Unlike revert-layer, this has no fixed depth limit.
     positions: std.ArrayList(usize) = .empty,
@@ -3878,7 +3881,14 @@ const Exclusions = struct {
         self.addLevel(c.source.*, c.decl.important);
     }
 
+    /// The candidates of revert class `class`, or later, are discarded.
+    fn addFrom(self: *Exclusions, class: u4) void {
+        self.any = true;
+        self.revert_class_at_least = class;
+    }
+
     fn addLevel(self: *Exclusions, source: Source, important: bool) void {
+        self.any = true;
         if (self.count == self.layers.len) {
             // Deeper than any real chain: discard the whole origin.
             self.revert_class_at_least = @min(self.revert_class_at_least, source.origin.revertClass());
@@ -3889,6 +3899,7 @@ const Exclusions = struct {
     }
 
     fn addRule(self: *Exclusions, source: *const Source) void {
+        self.any = true;
         if (self.rule_count == self.rules.len) {
             // Deeper than any real chain: discard the rule's whole layer.
             self.addLevel(source.*, false);

@@ -89,8 +89,7 @@ pub fn setKeyframes(effect: *model.Effect, keyframe_input: ?JSValue) !void {
     errdefer list.deinit(effect.allocator);
     // (Blink's EffectInput::Convert parses with the target's document, or the window's where there is no target.)
     if (effect.targetElement() orelse registry.documentOfRealm(effect.instance.ctx)) |node| try list.resolve(effect.allocator, .{ .node = node });
-    effect.keyframes.deinit(effect.allocator);
-    effect.keyframes = list;
+    effect.setKeyframes(list);
     css_transitions.keyframesReplaced(effect);
     css_animations.keyframesReplaced(effect);
     if (effect.animationModel()) |animation| animation.settle();
@@ -109,8 +108,7 @@ pub fn copyKeyframeEffect(effect_instance: *runtime.Instance, source_instance: *
     effect.iteration_accumulate = source.iteration_accumulate;
     effect.timing.deinit(effect.allocator);
     effect.timing = try source.timing.clone(effect.allocator);
-    effect.keyframes.deinit(effect.allocator);
-    effect.keyframes = try source.keyframes.clone(effect.allocator);
+    effect.setKeyframes(try source.keyframes.clone(effect.allocator));
 }
 
 // ============================================================================
