@@ -5,7 +5,6 @@
 
 const std = @import("std");
 const testing = std.testing;
-const runtime = @import("runtime");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const BrowserHost = browser_mod.BrowserHost;
@@ -35,21 +34,24 @@ const Named = struct {
     }
 };
 
-/// A task in which the thread stands until the test has said what comes behind it. With a `policy` it pauses in between, until one message
-/// has run.
+/// A task in which the thread stands until the test has said what comes behind it, and pauses in between, until one message has run.
 const Stand = struct {
+    host: *BrowserHost,
     log: *const Log,
-    policy: ?runtime.browser_pause.Policy,
+    pauses: Pauses,
     goes_on: std.Io.Event = .unset,
     has_paused: std.Io.Event = .unset,
     ends: std.Io.Event = .unset,
 
-    fn run(context: ?*anyopaque, browser: *Browser) void {
+    const Pauses = enum { never, in_the_debugger, for_a_dialog };
+
+    fn run(context: ?*anyopaque, _: *Browser) void {
         const self: *Stand = @ptrCast(@alignCast(context.?));
         self.goes_on.waitUncancelable(testing.io);
-        if (self.policy) |policy| {
-            const pause = browser.scope.of(runtime.BrowserPause) catch @panic("no memory");
-            pause.pauseUntil(.{ .context = self, .met = oneHasRun }, policy);
+        switch (self.pauses) {
+            .never => {},
+            .in_the_debugger => self.host.pause.?.pauseUntil(.{ .context = self, .met = oneHasRun }, .debugger),
+            .for_a_dialog => self.host.pause.?.pauseUntil(.{ .context = self, .met = oneHasRun }, .dialog),
         }
         self.has_paused.set(testing.io);
         self.ends.waitUncancelable(testing.io);
@@ -68,28 +70,29 @@ test "a message that has run ahead of its turn leaves it to none that comes late
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const host = try BrowserHost.start(gpa.allocator(), .{});
     defer host.stop();
-    for ([_]struct { policy: ?runtime.browser_pause.Policy, expected: []const u8 }{
-        .{ .policy = null, .expected = "first navigation task later " },
-        .{ .policy = .debugger, .expected = "first task later " },
-        .{ .policy = .dialog, .expected = "first task later " },
+    for ([_]struct { Stand.Pauses, []const u8 }{
+        .{ .never, "first navigation task later " },
+        .{ .in_the_debugger, "first task later " },
+        .{ .for_a_dialog, "first task later " },
     }) |case| {
+        const pauses, const expected = case;
         var buffer: [64]u8 = undefined;
         var log: Log = .{ .said = .fixed(&buffer) };
         var first: Named = .{ .log = &log, .name = "first" };
         var navigation: Named = .{ .log = &log, .name = "navigation" };
         var task: Named = .{ .log = &log, .name = "task" };
         var later: Named = .{ .log = &log, .name = "later" };
-        var stand: Stand = .{ .log = &log, .policy = case.policy };
+        var stand: Stand = .{ .host = host, .log = &log, .pauses = pauses };
         try testing.expect(host.post(&stand, Stand.run, Named.drop));
         // (One that a dialog does not hold up, for the pause in one.)
         try testing.expect(host.postSessionMessageBesideDialogs(&first, Named.run, Named.drop));
-        if (case.policy == null) try testing.expect(host.postSessionMessageUrgent(&navigation, Named.run, Named.drop));
+        if (pauses == .never) try testing.expect(host.postSessionMessageUrgent(&navigation, Named.run, Named.drop));
         try testing.expect(host.post(&task, Named.run, Named.drop));
         stand.goes_on.set(testing.io);
         stand.has_paused.waitUncancelable(testing.io);
         try testing.expect(host.postSessionMessage(&later, Named.run, Named.drop));
         stand.ends.set(testing.io);
         try host.call(null, nothing);
-        try testing.expectEqualStrings(case.expected, log.said.buffered());
+        try testing.expectEqualStrings(expected, log.said.buffered());
     }
 }
