@@ -110,7 +110,7 @@ test "node650: what a young collection found dead is freed at the next read that
     try testing.expectEqual(entries + 1, queue.probe.binding_entries);
 }
 
-test "node650: in a Browser that made an isolated world the page's calls stay direct, and the world's are the generic callback's" {
+test "node650: in a Browser that made an isolated world the page's calls stay direct, and what the world makes and reads is its own" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
@@ -127,10 +127,11 @@ test "node650: in a Browser that made an isolated world the page's calls stay di
     try testing.expectEqual(before + 40, try direct());
     try testing.expectEqual(entries, queue.probe.binding_entries);
 
-    // The world's document is another object: what it makes and reads are its world's wrappers.
+    // The world's document is another object: what it makes and reads are its world's wrappers. The element that it makes is the generic
+    // callback's; the child that nobody has read there gets that world's wrapper in the direct call (GitHub #2148).
     before = try direct();
     try ok(world, "globalThis.made = document.createElement('p'); globalThis.first = document.body.firstChild; made instanceof HTMLParagraphElement && first instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
-    try testing.expectEqual(before, try direct());
+    try testing.expectEqual(before + 1, try direct());
     try ok(world, "made.mark = first.mark = 'world'; made.ownerDocument === document && document.body.firstChild === first ? 'ok' : 'not its own'");
     try ok(page.realm, "'mark' in document.body.firstChild ? 'the world shows in the page' : 'ok'");
 }

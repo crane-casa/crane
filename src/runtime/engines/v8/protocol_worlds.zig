@@ -357,8 +357,8 @@ pub fn worldOf(realm: Context) WorldId {
 /// engine.mainRealmOf, as cheap as `worldOf` without worlds.
 pub fn mainRealmOf(realm: Context) Context {
     if (!realmMayHaveWorlds(realm)) return realm;
-    const w = stateOf(realm) orelse return realm;
-    return w.main;
+    const cache = cacheOf(realm) orelse return realm;
+    return cache.world_main orelse realm;
 }
 
 /// engine.worldInfoOf.
@@ -542,6 +542,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     noteActive(worlds, isolate, main);
     noteAround(worlds, main);
     noteAround(worlds, realm);
+    if (cacheOf(realm)) |cache| cache.world_main = main;
     // Its cached `document` (lane docfast1): the Window's Document as this
     // world wraps it, which only a registered world realm can (`wrapperRealm`).
     // A wrapper that could not be made (memory) leaves it undefined until
@@ -677,6 +678,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     if (worlds.observer) |observer| observer.destroyed(worlds.observer_host, w.realm);
     if (worlds.realms.remove(w.realm)) worlds.realms_guard.noteRemoval(&worlds.realms);
     const realm = w.realm;
+    if (cacheOf(realm)) |cache| cache.world_main = null;
     const context = w.context;
     const isolate = isolateOf(realm);
 
