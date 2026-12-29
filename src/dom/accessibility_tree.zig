@@ -8,8 +8,10 @@
 //! so it holds nodes by plain pointer only for that extent (src/AGENTS.md,
 //! "DOM lifetime"). With no DevTools session asking, none is ever built.
 //!
-//! Blink's rules are reproduced, not copied (Chromium tag 157.0.8103.78,
-//! BSD-3; each function cites the one it follows):
+//! The rules follow Blink's function by function (third_party/blink/renderer/
+//! modules/accessibility/ax_node_object.cc and ax_object.cc, and ui/
+//! accessibility/ax_role_properties.cc, at 157.0.8103.78; BSD-3-Clause,
+//! changed: THIRD_PARTY_NOTICES.md; each function cites the one it follows):
 //! - which nodes get an object (AXObjectCacheImpl DetermineAXObjectType,
 //!   IsLayoutTextRelevantForAccessibility, CanIgnoreSpace,
 //!   IsRelevantPseudoElement, IsSubtreePrunedForAccessibility);
@@ -25,9 +27,8 @@
 //! Crane has no layout. "Has a layout object" is answered from the cascade:
 //! an element has a box when it and its flat-tree ancestors are rendered and
 //! its display is not contents (style.engine.isBeingRendered); a Text has one
-//! when its parent renders children and Blink's layout tree builder would make
-//! one (the white-space rules of Text::TextLayoutObjectIsNeeded). None of it
-//! is geometry. Where a rule needs geometry (a scrollable container, a 1x1
+//! when its parent renders children and it has more than white space that
+//! collapses away (CSS Text 3, 4.1). None of it is geometry. Where a rule needs geometry (a scrollable container, a 1x1
 //! canvas) Crane answers as for content that is not, and says so there.
 //!
 //! The accessible name stays dom/accessibility.zig's AccName implementation,

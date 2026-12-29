@@ -444,8 +444,8 @@ pub fn forUrls(arena: Allocator, jar: *CookieJar, urls: []const []const u8, top_
 }
 
 /// Network.getAllCookies and Storage.getCookies: every cookie of the jar,
-/// sorted as CookieMonster::GetAllCookies sorts (longer paths first, then
-/// earlier creation), expired ones collected first, none touched.
+/// in the order of Chrome's answer (longer paths first, then the one that was
+/// made earlier), expired ones collected first, none touched.
 pub fn all(arena: Allocator, jar: *CookieJar) ![]const N.Cookie {
     var cookies = blk: {
         jar.lock();
