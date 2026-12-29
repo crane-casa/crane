@@ -65,6 +65,13 @@ pub const Counts = struct {
     style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
+    /// Elements and pseudo-elements whose starting style was looked for, which matches all rules again (style/engine.zig `startingStyle`).
+    starting_styles: u64 = 0,
+    /// Sheets whose rules were gone through for the names that a change of an element is held against (style/engine.zig `invalidationFeatures`,
+    /// `extendFeaturesWith`).
+    sheets_named: u64 = 0,
+    /// Names in the sheets' selectors that were given their numbers, or found again by them (style/invalidation.zig `Numbers`).
+    names_numbered: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };

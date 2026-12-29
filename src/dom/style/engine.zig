@@ -1405,8 +1405,14 @@ pub const StyleEngine = struct {
         // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
         rare.invalidation.gathering +%= 1;
         const gathering = rare.invalidation.gathering;
-        for (active.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
-        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
+        for (active.sheets.items) |s| if (s.contents.isNewTo(gathering)) {
+            @import("../work_counts.zig").add(.sheets_named);
+            try features.addContents(s.contents);
+        };
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| if (s.contents.isNewTo(gathering)) {
+            @import("../work_counts.zig").add(.sheets_named);
+            try features.addContents(s.contents);
+        };
         rare.invalidation.features = features;
         return features;
     }
@@ -1422,6 +1428,7 @@ pub const StyleEngine = struct {
     fn extendFeaturesWith(self: *StyleEngine, rare: *Rare, active: *const Active, contents: *const Contents) void {
         const features = rare.invalidation.features orelse return;
         if (features.extended > 64 + active.sheets.items.len + active.scopes.count()) return rare.invalidation.dropFeatures(self.allocator);
+        @import("../work_counts.zig").add(.sheets_named);
         features.extend(contents) catch return rare.invalidation.dropFeatures(self.allocator);
     }
 
@@ -8144,6 +8151,7 @@ fn noteMovedCustoms(style: *ComputedStyle) void {
 /// element with no before-change style, after the after-change style.
 /// (`startingStyleRules`: whether anybody has any.)
 noinline fn startingStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, after_change: css.cascade.Context, parent_after_change: ?*const ComputedStyle) Error!?*ComputedStyle {
+    @import("../work_counts.zig").add(.starting_styles);
     // The after-change cascade's own list stays for the animated cascade
     // (resolveAnimated reads it): this one is the starting style's alone.
     const after_matched = res.matched;

@@ -1918,6 +1918,7 @@ const Numbers = struct {
         errdefer self.deinit(features.allocator);
         var names = features.names.iterator();
         while (names.next()) |entry| {
+            @import("../work_counts.zig").add(.names_numbered);
             const key = entry.key_ptr.*;
             const kind = std.enums.fromInt(Kind, key[0]).?;
             const number: u32 = switch (kind) {
