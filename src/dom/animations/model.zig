@@ -101,15 +101,18 @@ pub const Timeline = struct {
 // ============================================================================
 
 pub const Effect = struct {
-    pub const Layer = struct {
-        of: u64 = std.math.maxInt(u64),
+    /// (One byte, which an effect has room for: a page has one for each row of a list that fades, and sixteen more made each a size class larger.)
+    pub const Layer = packed struct(u8) {
+        /// It is found (effect_stack.zig `madeBy`), and nothing was given since (registry.zig `effectChanged`).
+        known: bool = false,
         /// A stacking context.
         stacks: bool = false,
         /// What holds the fixed boxes in it, as one with a `transform` does, and as one with a `filter`.
         moves: bool = false,
         filters: bool = false,
+        _: u4 = 0,
 
-        pub fn holds(self: *const Layer) bool {
+        pub fn holds(self: Layer) bool {
             return self.moves or self.filters;
         }
     };
@@ -139,7 +142,7 @@ pub const Effect = struct {
     /// target, a composition, a timing, a state (`Animation.settle`,
     /// `registry.effectChanged`). What the time alone moves is its `place`.
     given: u64 = 0,
-    /// What the properties that it is on make of the box of its element, as they were when that number was `given`'s (effect_stack.zig `madeBy`).
+    /// What the properties that it is on make of the box of its element.
     layer: Layer = .{},
     /// Its `place` that was told last: when it was given something, or in a
     /// frame (`Animation.timeMoved`).

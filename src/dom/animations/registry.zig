@@ -411,6 +411,7 @@ pub fn wake(animation: *model.Animation) void {
 /// they move its target.
 pub fn effectChanged(effect: *model.Effect) void {
     effect.given +%= 1;
+    effect.layer = .{};
     effect.seen_at = effect.place();
     if (effect.animationModel()) |animation| wake(animation);
     if (of(effect.instance.ctx)) |registry| {

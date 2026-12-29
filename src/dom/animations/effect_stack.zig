@@ -229,7 +229,7 @@ fn applies(registry: *registry_mod.Registry, animation: *model.Animation, effect
 
 /// Whether `effect` is in the index: one that `applies`, and one that waits and makes something of its element's box even so (`animated`).
 fn isIndexed(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) bool {
-    return applies(registry, animation, effect) or (mayApply(registry, animation, effect) and onlyWaits(effect));
+    return applies(registry, animation, effect) or (onlyWaits(effect) and mayApply(registry, animation, effect));
 }
 
 /// Whether `effect` `applies` once its time has come.
@@ -239,24 +239,30 @@ fn mayApply(registry: *registry_mod.Registry, animation: *model.Animation, effec
 
 /// Whether `effect`, one of the index, gives its element no value yet.
 fn onlyWaits(effect: *model.Effect) bool {
-    return !effect.isInEffect() and effect.isCurrent() and madeBy(effect).holds();
+    return madeBy(effect).holds() and !effect.isInEffect() and effect.isCurrent();
 }
 
 /// What the properties that `effect` is on make of the box of its element, whatever their values are. (None of them has a logical name. Kept until it is given something: a page may have a thousand that
 /// wait, and this is asked in each frame.)
-fn madeBy(effect: *model.Effect) *const model.Effect.Layer {
-    const made = &effect.layer;
-    if (made.of == effect.given) return made;
-    made.* = .{ .of = effect.given };
+fn madeBy(effect: *model.Effect) model.Effect.Layer {
+    if (effect.layer.known) return effect.layer;
+    var made: model.Effect.Layer = .{ .known = true };
     for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
         const found = css.properties.lookup(property.name) orelse continue;
         if (found == .longhand) switch (found.longhand) {
-            .transform, .translate, .rotate, .scale, .offset_path, .perspective => made.* = .{ .of = made.of, .stacks = true, .moves = true, .filters = made.filters },
-            .filter, .backdrop_filter => made.* = .{ .of = made.of, .stacks = true, .moves = made.moves, .filters = true },
+            .transform, .translate, .rotate, .scale, .offset_path, .perspective => {
+                made.stacks = true;
+                made.moves = true;
+            },
+            .filter, .backdrop_filter => {
+                made.stacks = true;
+                made.filters = true;
+            },
             .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => made.stacks = true,
             else => {},
         };
     };
+    effect.layer = made;
     return made;
 }
 
