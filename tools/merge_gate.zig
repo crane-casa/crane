@@ -11838,10 +11838,16 @@ test "suite counts: every counted column, summed over a suite's lines; the floor
         \\test_launcher: tests-b: seed 0x1, batch 1: PASS 7 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 0.1 s
         \\test_launcher: tests-a: seed 0x1, batch 10: PASS 10 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 0.1 s
         \\  test_launcher: tests-c: seed 0x1, batch 1: PASS 99 SKIP 0 FAIL 0
+        \\test_launcher: wpt_runner-config: 18 tests of the files that it imports are left to their own programs; seed 0x1, batch 10: PASS 19 SKIP 1 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 0.1 s
+        \\test_launcher: wpt_runner-ab: 7 tests of the files that it imports are left to their own programs; filter a*: 2 of 40 tests; seed 0x1, batch 10: PASS 2 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 0.1 s
         \\
     ;
     const s = try suiteCounts(ar, text);
-    try testing.expectEqual(@as(usize, 2), s.len);
+    try testing.expectEqual(@as(usize, 3), s.len);
+    // The tests that are left to their own programs ran there and are counted there too; a reference from before #2043 has them in this suite, and so
+    // the floor holds across the change. A filtered line is no whole run, with or without them.
+    try testing.expectEqualStrings("wpt_runner-config", s[2].name);
+    try testing.expectEqual(@as(u64, 20 + 18), s[2].tests);
     try testing.expectEqualStrings("tests-a", s[0].name);
     try testing.expectEqual(@as(u64, 21 + 10), s[0].tests);
     try testing.expectEqualStrings("tests-b", s[1].name);
@@ -16413,6 +16419,13 @@ test "the red's logs: failing tests by name under their suite, a dirty tree, ver
     try testing.expectEqualStrings(red_test_1, whole.filter.?);
     try testing.expect(whole.allPassed() and whole.selects(red_test_1) and !whole.selects(red_test_2));
     try testing.expect(parseBatchLine("test_launcher: tools-mcp_diff: filter *GH #395*: no test of 17 matches, nothing run", "") == null);
+    const left = parseBatchLine("test_launcher: wpt_runner-config: 18 tests of the files that it imports are left to their own programs; seed 0x1, batch 10: PASS 19 SKIP 1 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 1 s", "").?;
+    try testing.expectEqualStrings("wpt_runner-config", left.suite);
+    try testing.expectEqual(@as(u64, 19), left.pass);
+    try testing.expectEqual(@as(?[]const u8, null), left.filter);
+    const left_filtered = parseBatchLine("test_launcher: wpt_runner-ab: 7 tests of the files that it imports are left to their own programs; filter " ++ red_test_1 ++ ": 1 of 40 tests; seed 0x1, batch 10: PASS 1 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 1 s", "").?;
+    try testing.expectEqualStrings(red_test_1, left_filtered.filter.?);
+    try testing.expectEqual(@as(?u64, 1), left_filtered.selected);
 }
 
 test "the red's names: the declaration a test name came from, as Zig source writes it; the policy's lines" {
