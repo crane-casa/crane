@@ -7,6 +7,9 @@
 //! newest that all of those have passed, so that now and then a commit has passed everything:
 //! the last of them is where main goes back to, and what a nightly is made from.
 //!
+//! A check that is `daily` begins once a day, on the commit that main could go back to: soon after
+//! midnight that is the nightly's. It takes changes out as the others do, and nothing waits for it.
+//!
 //! When an hour after the failure (`search_minutes`) nobody knows whose it is, main goes back to that commit's
 //! tree in one commit of its own. Its checks are those that the tree has passed; only the
 //! release is started once more. The changes that nothing speaks against are handed in anew,
@@ -47,6 +50,9 @@ const Pass = struct {
     /// The reverts that it waits for.
     waits_for: []const []const u8 = &.{},
     told: []const u8 = "",
+    /// The day on which a daily one began last.
+    day: []const u8 = "",
+    daily: bool = false,
 };
 
 /// Looks once at every check behind main. Answers whether it moved main.
@@ -59,6 +65,7 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
         try passes.append(arena, for (known) |p| {
             if (std.mem.eql(u8, p.check, c.name)) break p;
         } else .{ .check = c.name, .passed = try arena.dupe([]const u8, &.{main}) });
+        passes.items[passes.items.len - 1].daily = c.daily;
     };
     defer l.write(arena, "passes.json", passes.items) catch {};
     if (try l.read(arena, Search, "search.json")) |s| try search(l, arena, s);
@@ -96,7 +103,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
                         p.failed = l.now;
                         try l.tell(arena, .{ .at = l.now, .what = .stuck, .change = name, .commit = commit.commit, .text = why });
                     }
-                    if (l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
+                    if (c.daily or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
                     const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], chain[0]);
                     return wayBack(l, arena, chain, passes, &range, c);
                 },
@@ -104,7 +111,11 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             return false;
         }
         p.waits_for = &.{};
-        const newest = pick(chain, passes, p, l.checks, c.within <= soon) orelse return false;
+        const day = if (c.daily) try land.dayOf(arena, l.now) else "";
+        if (c.daily and std.mem.eql(u8, p.day, day)) return false;
+        const newest = (if (c.daily) lastGood(chain, passes) else pick(chain, passes, p, l.checks, c.within <= soon)) orelse return false;
+        // Every other one takes what is newer than its last one.
+        if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
         const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest) else newest;
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
@@ -118,6 +129,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         }
         if (!try l.mayBegin(arena)) return false;
         p.at = next;
+        p.day = day;
         p.since = l.now;
         p.failed = null;
     }
@@ -162,7 +174,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             }
         },
     }
-    if (p.failed == null or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
+    if (c.daily or p.failed == null or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
     return wayBack(l, arena, chain, passes, &range, c);
 }
 
@@ -244,11 +256,11 @@ fn hasPassed(p: *const Pass, commit: []const u8) bool {
     return false;
 }
 
-/// The newest commit of main that every check behind it passed, or null.
+/// The newest commit of main that every check behind it passed, but for the daily ones, or null.
 fn lastGood(chain: []const []const u8, passes: []const Pass) ?[]const u8 {
     for (chain) |commit| {
         for (passes) |*p| {
-            if (!hasPassed(p, commit)) break;
+            if (!p.daily and !hasPassed(p, commit)) break;
         } else return commit;
     }
     return null;
@@ -910,4 +922,59 @@ test "a check that may take its time takes the newest commit that the quick ones
     try testing.expectEqualStrings("3", lastGood(&chain, &later).?);
     const newest = [_]Pass{.{ .check = "slow", .passed = &.{"5"} }};
     try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false));
+}
+
+test "a daily check begins once a day, on the commit that the others have passed, and holds nothing back" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "daily", .command = "all of it", .stands = .behind, .within = 24, .daily = true, .minutes = 9 }});
+    _ = try step(&d.lander, arena);
+    const began = struct {
+        fn began(desk: *const land.Desk) usize {
+            var n: usize = 0;
+            for (desk.fake.started.items) |a| n += @intFromBool(std.mem.eql(u8, a.name, "daily"));
+            return n;
+        }
+    }.began;
+    try d.handIn("one", "main", "src/a.zig", "1", 6);
+    try t.work(arena);
+    const first = try d.at("main");
+    try testing.expectEqual(1, began(d));
+    // It runs still, and that commit is proven.
+    d.fake.slow = &.{"daily"};
+    d.lander.now += std.time.s_per_day;
+    try d.handIn("two", "main", "src/b.zig", "2", 7);
+    try t.work(arena);
+    const second = try d.at("main");
+    try testing.expectEqual(2, began(d));
+    try testing.expectEqualStrings(second, d.fake.started.getLast().commit);
+    try testing.expectEqualStrings(second, (try good(&d.lander, arena)).?);
+    d.fake.slow = &.{};
+    try t.work(arena);
+    // The same day has no second one; the next day has, and takes out what it finds, once.
+    try d.handIn("bad", "main", "src/c.zig", "3", 8);
+    d.fake.ends = &.{.{ .name = "daily", .exit = 1, .log = try Trial.log(arena, "src/c.zig") }};
+    try t.work(arena);
+    try testing.expectEqual(2, began(d));
+    try testing.expect(!std.mem.eql(u8, first, try d.at("main")));
+    d.lander.now += std.time.s_per_day;
+    try t.work(arena);
+    try testing.expectEqual(3, began(d));
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "takes_out bad\n"));
+    try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/c.zig" }));
+    // Nobody waits an hour for it, and main does not go back.
+    d.fake.ends = &.{.{ .name = "daily", .exit = 1, .log = "crane-remote: tree {commit} clean\nSegmentation fault\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }};
+    d.lander.now += std.time.s_per_day;
+    try d.handIn("last", "main", "src/d.zig", "4", 9);
+    try t.work(arena);
+    d.lander.now += 2 * 60 * 60;
+    try t.work(arena);
+    try testing.expect(std.mem.find(u8, try d.told(), "goes_back") == null);
+    try testing.expectEqualStrings("4", (try d.world.repository.git.run(arena, &.{ "show", "main:src/d.zig" })).?);
 }

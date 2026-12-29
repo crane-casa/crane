@@ -20,6 +20,8 @@ pub const Check = struct {
     /// It measures: a landing whose work is speed or memory is measured by itself, so that
     /// what it gains hides no other one's loss.
     apart: bool = false,
+    /// Once a day, on the commit that a nightly would be made from; nothing waits for it.
+    daily: bool = false,
     minutes: u32,
 
     pub const When = union(enum) {
@@ -185,6 +187,7 @@ test "a Crane that has every page in its one process is tested behind main" {
         try testing.expect(std.mem.startsWith(u8, c.command, "zig build test ") and c.stands == .behind and c.when == .always);
         // A test that does not compile there has no name: who is asked again compiles them all.
         try testing.expect(std.mem.startsWith(u8, c.retry.?, "zig build check-tests -Dplatform-without=page_processes "));
+        try testing.expectEqual(c.system == .macos, c.daily);
         (if (c.system == .macos) &on_macos else &on_linux).* += 1;
     };
     try testing.expectEqual(1, on_linux);

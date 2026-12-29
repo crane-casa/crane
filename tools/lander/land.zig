@@ -693,6 +693,13 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
     try w.writeByte('\n');
 }
 
+/// "2026-12-30", the day in New York.
+pub fn dayOf(arena: Allocator, now: i64) ![]const u8 {
+    var buf: [32]u8 = undefined;
+    const text = change_times.common.easternTime(&buf, now, true);
+    return arena.dupe(u8, text[(std.mem.findScalarLast(u8, text, ' ') orelse return error.NoDay) + 1 ..]);
+}
+
 /// "nightly-2026-12-30" and "libcrane-nightly-2026-12-30".
 fn isOfANight(tag: []const u8) bool {
     const date = std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, tag, "libcrane-") orelse tag, "nightly-") orelse return false;
