@@ -896,7 +896,7 @@ pub const Server = struct {
         reply.ok(.{});
         const marker = NavigateMarker.create(self.allocator, target.tab) catch return;
         const side = target.context.side;
-        var watch: PageWatch = .{ .kind = .page_close, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + self.options.close_wait_ms, .marker = marker, .left = tellings(target.context) };
+        var watch: PageWatch = .{ .kind = .page_close, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + self.options.close_wait_ms, .since_ns = platform.monotonicNow().ns, .marker = marker, .left = tellings(target.context) };
         if (side.remote) |remote| {
             marker.release();
             watch.number = remote.newMarker(&marker.passed) catch return marker.release();
@@ -931,7 +931,7 @@ pub const Server = struct {
                 },
             }
         }
-        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .left = tellings(context) });
+        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .since_ns = platform.monotonicNow().ns, .left = tellings(context) });
     }
 
     /// How often a page of `context` that closes is told that its time is over, every `abort_renew_ms`. A process has gone from its tab after what an abort
@@ -974,11 +974,12 @@ pub const Server = struct {
         host_bridge.abortTabScript(context.side.host, tab, document);
     }
 
-    /// The time that the page of `tab` has for its end is over, or for the question whether it may go.
-    fn abortEnd(self: *Server, context: *targets.Context, tab: host_bridge.TabId) void {
+    /// The time that the page of `watch` has for its end is over, or for the question whether it may go.
+    fn abortEnd(self: *Server, watch: *const PageWatch) void {
         const has_ms = self.options.close_wait_ms;
-        if (context.side.remote) |remote| return remote.tell(.{ .abort_end = .{ .tab = tab, .page_has_ms = has_ms } }) catch {};
-        host_bridge.abortTabEnd(context.side.host, tab, has_ms);
+        const side = watch.context.side;
+        if (side.remote) |remote| return remote.tell(.{ .abort_end = .{ .tab = watch.tab, .page_has_ms = has_ms, .since_ns = watch.since_ns } }) catch {};
+        host_bridge.abortTabEnd(side.host, watch.tab, has_ms, watch.since_ns);
     }
 
     /// Ask again while that is undecided: whether it may still be.
@@ -1108,7 +1109,7 @@ pub const Server = struct {
             }
             // What a page has done of its end by then is kept, in a process of its own as in one (GitHub #691): it goes by itself.
             if (w.kind != .navigation and w.left != 0) {
-                self.abortEnd(w.context, w.tab);
+                self.abortEnd(w);
                 self.watchAbort(w.context, w.tab);
                 w.deadline_ms = now + abort_renew_ms;
                 // One that is asked whether it may go says when it has answered, whatever has its thread until then.
@@ -5350,6 +5351,8 @@ const PageWatch = struct {
     leaves: ?u64 = null,
     /// How often a page that closes is told yet that its time is over (`Server.tellings`).
     left: u32 = 0,
+    /// When it was told to close, before it heard of that (BrowserHost.abortTabEnd).
+    since_ns: u64 = 0,
 
     const Kind = enum {
         /// Page.navigate, Page.reload, Page.navigateToHistoryEntry.

@@ -2715,14 +2715,14 @@ pub const Browser = struct {
     }
 
     /// `tabOfRealm`, and the document that the tab is on its way from (`TraversableState.document_generation`,
-    /// `.navigating`): null while it stays where it is.
-    pub fn pageOfRealm(realm: runtime.Context) ?struct { tab: TabId, leaves: ?u64 } {
+    /// `.navigating`): null while it stays where it is. And when its user let it stay (`BrowsingContext.stayed_ns`).
+    pub fn pageOfRealm(realm: runtime.Context) ?struct { tab: TabId, leaves: ?u64, stayed_ns: u64 } {
         const record = realm.getRealm() orelse return null;
         const global = record.global_object orelse return null;
         const window: *runtime.Instance = @ptrCast(@alignCast(global));
         const top = (@import("dom").browser_state.browsingContextOf(window) orelse return null).getTop();
         const document: ?*const runtime.Instance = if (top.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-        return .{ .tab = top.id, .leaves = if (document) |d| if (isOnItsWay(top)) runtime.SlabAllocator.generationOf(d) else null else null };
+        return .{ .tab = top.id, .leaves = if (document) |d| if (isOnItsWay(top)) runtime.SlabAllocator.generationOf(d) else null else null, .stayed_ns = top.stayed_ns };
     }
 
     /// `listener` hears the Browser's events from now on (host_events), on
