@@ -454,6 +454,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // access check on every access to its WindowProxy from another realm,
     // as for any Window realm (cross_origin.zig).
     protocol_agents.restrictCodeGenerationFromStrings(isolate, context);
+    @import("isolate_templates.zig").countContext(isolate, .worlds);
     ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
     ffi.v8_Realm_InstallErrorStack(isolate, context);
     // Entered while it is made, and left at the end - it is entered for

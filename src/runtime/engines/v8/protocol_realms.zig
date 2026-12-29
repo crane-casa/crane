@@ -572,7 +572,7 @@ pub fn makeContext(isolate: *ffi.Isolate, from_snapshot: bool, secure_context: b
     // [code_generation_checks]: eval and Function in it reach the agent's
     // host, when the host checks them.
     protocol_agents.restrictCodeGenerationFromStrings(isolate, fresh.context);
-    @import("isolate_templates.zig").countWindowContext(isolate);
+    @import("isolate_templates.zig").countContext(isolate, .windows);
     // WebAssembly constructors use NewTarget's realm for prototype fallback;
     // Memory/Table also adapt V8 13.1's old `index` descriptor spelling.
     ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, fresh.context);
