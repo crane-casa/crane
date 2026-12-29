@@ -215,8 +215,17 @@ pub const Git = struct {
         return self.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}^{{commit}}", .{rev}) });
     }
 
+    /// An error when git cannot say: a commit that is not here is nobody's ancestor by that.
     pub fn isAncestor(self: Git, arena: Allocator, a: []const u8, b: []const u8) !bool {
-        return (try self.run(arena, &.{ "merge-base", "--is-ancestor", a, b })) != null;
+        const r = try std.process.run(arena, self.io, .{ .argv = &.{ "git", "-C", self.dir, "merge-base", "--is-ancestor", a, b } });
+        return switch (r.term) {
+            .exited => |code| switch (code) {
+                0 => true,
+                1 => false,
+                else => error.GitFailed,
+            },
+            else => error.GitFailed,
+        };
     }
 
     const Move = struct { at: i64, commit: []const u8, what: []const u8 };

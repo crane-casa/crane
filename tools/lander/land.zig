@@ -508,8 +508,7 @@ pub const Lander = struct {
         // A chance is told with its issue (chance.zig).
         for (notes) |n| if (n.kind != .chance) try self.tell(arena, .{ .at = self.now, .what = .note, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s}: {s}: {s}: {s}", .{ n.check, if (n.failure.names.len > 0) n.failure.names[0] else n.failure.step, switch (n.kind) {
             .chance => unreachable,
-            .there_before => "it failed before this round too",
-            .known => "it has an issue",
+            .known => "it ends its process or leaks now and then, and has an issue",
         }, n.log }) });
     }
 

@@ -209,8 +209,10 @@ pub const Fake = struct {
     /// `{commit}` in a log is the job's commit.
     pub const End = struct { name: []const u8, exit: u8 = 0, log: []const u8 = passed };
 
-    /// What a job says that nothing is told of: it ran, and three tests passed.
-    pub const passed = "crane-remote: tree {commit} clean\ntest_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\ncrane-remote: exit 0 at 3:51 PM ET 2026-12-28\n";
+    const ran = "test_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\n";
+
+    /// What a job says that nothing is told of: it ran three times, and three tests passed.
+    pub const passed = "crane-remote: tree {commit} clean\n" ++ ran ++ ran ++ ran ++ "crane-remote: exit 0 at 3:51 PM ET 2026-12-28\n";
 
     pub fn jobs(self: *Fake) Jobs {
         return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy, .end_ = end };

@@ -293,7 +293,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const root = (try git.run(arena, &.{ "rev-parse", "--show-toplevel" })) orelse return refuse(r, "this is no checkout", .{});
     const branch = (try git.run(arena, &.{ "branch", "--show-current" })) orelse "";
     if (branch.len == 0 or std.mem.eql(u8, branch, r.settings.main)) return refuse(r, "not on a change's branch", .{});
-    const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse "";
+    const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse return refuse(r, "git does not say whether the checkout is clean", .{});
     if (dirty.len > 0) return refuse(r, "the checkout is not clean:\n{s}", .{dirty});
     const tip = (try git.commit(arena, "HEAD")).?;
     if (options.base) |rev| if (try git.commit(arena, rev) == null) return refuse(r, "--base={s} is no commit here", .{rev});
@@ -316,7 +316,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     change.tests = tests.items;
 
     // The failing test, or why there is none.
-    const red_table = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_red_paths.txt", .{base}) })) orelse "";
+    const red_table = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_red_paths.txt", .{base}) })) orelse return refuse(r, "{s} has no tools/merge_gate_red_paths.txt, which says what needs a failing test", .{below.name});
     const code = for (change.paths) |p| {
         if (needsRed(red_table, p)) break p;
     } else null;
@@ -795,6 +795,23 @@ test "text and the lists of the web tests can ride with the next round, without 
     try testing.expectEqualStrings(tip, (try lane.repository.git.commit(arena, "ready/list")).?);
     const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ lane.settings.ready, "list.json" }), arena, .unlimited);
     try testing.expect((try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).rides);
+}
+
+test "what git does not answer is no answer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const git = lane.repository.git;
+    // A file that is not there has no tests; a commit that is not there says nothing about it.
+    try testing.expectEqual(0, (try reaches.titlesOf(arena, git, "HEAD", "tests/csp/gone_test.zig")).len);
+    try testing.expectError(error.GitFailed, reaches.titlesOf(arena, git, "0123456789012345678901234567890123456789", "tests/csp/a_test.zig"));
+    try testing.expect(try git.isAncestor(arena, "HEAD~1", "HEAD"));
+    try testing.expect(!try git.isAncestor(arena, "HEAD", "HEAD~1"));
+    try testing.expectError(error.GitFailed, git.isAncestor(arena, "0123456789012345678901234567890123456789", "HEAD"));
 }
 
 test "a test that stands beside the code in src/ is repeated and seen to fail as one below tests/ is" {
