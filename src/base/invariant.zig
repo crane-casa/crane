@@ -86,7 +86,18 @@ pub const fn_separator = " in ";
 /// grows with the square of the calls (GitHub #1453: 630,000 of them took
 /// 20 minutes before LLVM began). `inline fn` stays for a function whose
 /// caller must know its result, or an argument, at compile time.
-pub const hot: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
+///
+/// A plain one to the compiler in a release as well where the build has LLVM
+/// make the copies (build.zig `addProgram`, tools/llvm_parts/copied.zig): the
+/// program is the same, and is made with half of the work.
+pub const hot: std.builtin.CallingConvention = if (builtin.mode == .debug or @import("copied").by_llvm) .auto else .@"inline";
+
+/// The same for a function whose result is an error union, on a path where every instruction
+/// counts: the copies are the compiler's in every release. LLVM hands such a result on in
+/// memory when it copies a function: it is written in two pieces and read as one, and the
+/// function that it is copied into guards its stack for it. The call of a member that does
+/// nearly nothing took 15 instructions more, of 210 (`dom.method-loop`).
+pub const hot_union: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
 
 /// Asserts `ok`, as std.debug.assert does, naming this site when it fails:
 /// `invariant.assert(list.items.len == 0, @src());`. The check is inline
