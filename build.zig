@@ -4438,7 +4438,7 @@ pub fn build(b: *std.Build) void {
     // Each is read where it is made. The memory: the most that was seen of a release on any
     // system in December 2026, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 3_800_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -11422,9 +11422,9 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // 10,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 10.7 GB with debug information and 9.3 without, the most that was seen in December
         // 2026, and a fifth more.
-        .memory = if (program.strip == true) 10_600_000_000 else 12_800_000_000,
+        .memory = if (program.strip == true) 11_100_000_000 else 12_800_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
@@ -11451,8 +11451,8 @@ fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_b
 const machine_code_parts = 8;
 
 /// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
-/// process that optimizes it, and holds both then: 12.4 GB for a Mac's program, where the
-/// optimization alone holds 5.6 and each part 1.9 (GitHub #2039). Only a test has it do so.
+/// process that optimizes it, and holds both then: 13.3 GB for a Mac's program, where the
+/// optimization alone holds 6.0 and each part 2.0 (GitHub #2039). Only a test has it do so.
 const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its

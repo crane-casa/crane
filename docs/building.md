@@ -65,18 +65,18 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own, and so is the machine code of each eighth of a release. LLVM's two optimizations hold the most, one after the other: about 10 GB on Linux and 5.6 GB on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own, and so is the machine code of each eighth of a release. LLVM's two optimizations hold the most, one after the other: 10 to 11 GB on Linux and 6 to 7 GB on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 9.1 GB | 8.3 GB | 4.2 GB |
-| `zig build crane-release` | 10.3 GB | 10.2 GB | 5.6 GB |
+| `zig build crane-release -Dstrip-programs` | 9.8 GB | 8.9 GB | 4.5 GB |
+| `zig build crane-release` | 11.5 GB | 11.1 GB | 6.9 GB |
 
-`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). None of them holds more than 12 GB, which is the aim ([docs/research/compile-redesign.md](research/compile-redesign.md)).
+`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). None of them holds more than 12 GB, which is the aim ([docs/research/compile-redesign.md](research/compile-redesign.md)). A release on Linux is close to it, and holds more as Crane grows.
 
-A release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of a profile that fits 87 % of the counts and more. LLVM's first optimization has no counts, and stays as it is.
+A release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of profiles that fit 97 % of the counts and more. LLVM's first optimization has no counts, and stays as it is.
 
 ### What a step may hold, and what a build held
 
@@ -161,11 +161,11 @@ In billion instructions and GB for each process, with a counted profile that fit
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | the first two in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
-| the analysis | 1,725, 3.6 GB | 1,510, 3.6 GB | 1,143, 3.5 GB |
-| LLVM's first optimization | 2,881, 9.6 GB | 2,678, 9.1 GB | 2,729, 5.3 GB |
+| the analysis | 1,725, 3.9 GB | 1,510, 3.9 GB | 1,143, 3.8 GB |
+| LLVM's first optimization | 2,881, 10.3 GB | 2,678, 9.8 GB | 2,729, 5.7 GB |
 | the next two in one process, before | 5,259, 28.4 GB | 4,817, 39.2 GB | 4,524, 21.6 GB |
-| LLVM's second optimization | 1,511, 9.8 GB | 1,448, 9.9 GB | 1,464, 5.6 GB |
-| the machine code, in eight processes | 2,998, up to 2.2 GB each | 2,775, up to 3.0 GB each | 2,748, up to 1.9 GB each |
+| LLVM's second optimization | 1,511, 10.5 GB | 1,448, 10.6 GB | 1,464, 6.0 GB |
+| the machine code, in eight processes | 2,998, up to 2.4 GB each | 2,775, up to 3.5 GB each | 2,748, up to 2.0 GB each |
 
 ## Getting V8
 
