@@ -3049,7 +3049,12 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     inputs = combine(inputs, navigables.animated);
     // A frame's window is as large as its container's box, and what nobody reports of the page around it - a rule, a sheet - may give that another size. (Its
     // reports and its passes make this document's layout ask anew: `pulledFrom`.)
-    return if (containerOf(resolved.node)) |container| combine(inputs, pulledInputs(context, nodeId(interfaces.Node.get_ownerDocument(container) catch null))) else inputs;
+    return if (containerOf(resolved.node)) |container| withPageAround(context, inputs, container) else inputs;
+}
+
+/// (Out of the way of the reads in a top-level document, which come here never.)
+noinline fn withPageAround(context: ?*anyopaque, inputs: u64, container: *Instance) u64 {
+    return combine(inputs, pulledInputs(context, nodeId(interfaces.Node.get_ownerDocument(container) catch null)));
 }
 
 /// The element that the navigable of `document`'s window is in; null for a top-level one.
