@@ -9523,6 +9523,24 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_notices_module }), "tools-lint_notices", null).step);
 
     // ========================================================================
+    // A FILE OF ANOTHER PROJECT, where its licence lets Crane follow it
+    // ========================================================================
+    // tools/foreign_source.zig (GitHub #2220). An agent runs it on his own machine.
+    const foreign_source_module = b.createModule(.{
+        .root_source_file = b.path("tools/foreign_source.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    // (For any machine of its system: one builds it for all of them.)
+    const foreign_source_exe = b.addExecutable(.{ .name = "foreign_source", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/foreign_source.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_model = .baseline }),
+        .optimize = .ReleaseSafe,
+    }) });
+    b.step("foreign-source-exe", "Build only zig-out/bin/foreign_source: shows a file of another project if its own licence is one that MIT can carry").dependOn(&b.addInstallArtifact(foreign_source_exe, .{}).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = foreign_source_module }), "tools-foreign_source", null).step);
+
+    // ========================================================================
     // LINT: AGENTS.md is short
     // ========================================================================
     // Every agent has the whole of it in front of it at every call. tools/lint_agents_size.zig
