@@ -98,7 +98,7 @@ fn wantedRect(parameters: std.json.Value) Wanted {
         };
         if (number) |n| {
             if (!(n >= least and n <= std.math.maxInt(i32))) return .{ .failure = invalid(name ++ " is out of its range") };
-            @field(change, name) = @intFromFloat(n);
+            @field(change, name) = std.math.lossyCast(i32, n);
         }
     }
     return .{ .change = change };
