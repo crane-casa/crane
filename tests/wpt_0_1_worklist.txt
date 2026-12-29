@@ -19968,6 +19968,14 @@ scroll-animations/view-timelines/fieldset-source.html
 scroll-animations/view-timelines/get-keyframes-with-timeline-offset.html
 scroll-animations/view-timelines/inline-subject.html
 scroll-animations/view-timelines/intermediate-transform.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-containing-block-clamp.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-1.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-2.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-3.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-4.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-5.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-6.html
+scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-7.html
 scroll-animations/view-timelines/sticky/view-timeline-sticky-orthogonal-axis-only.html
 scroll-animations/view-timelines/subject-br-crash.html
 scroll-animations/view-timelines/svg-graphics-element-001.html
@@ -19987,7 +19995,10 @@ scroll-animations/view-timelines/view-timeline-relative-subject.html
 scroll-animations/view-timelines/view-timeline-root-source.html
 scroll-animations/view-timelines/view-timeline-snapport.html
 scroll-animations/view-timelines/view-timeline-source-single-axis-inner.html
+scroll-animations/view-timelines/view-timeline-sticky-block.html
 scroll-animations/view-timelines/view-timeline-sticky-inline-ancestor.html
+scroll-animations/view-timelines/view-timeline-sticky-inline.html
+scroll-animations/view-timelines/view-timeline-sticky-subpixel-adjustment.html
 scroll-animations/view-timelines/view-timeline-subject-size-changes.html
 selection/Document-open.html
 selection/addRange-00.html

@@ -796,6 +796,20 @@ pub fn mapRect(element: *runtime.Instance, rect: platform.Rect, way: platform.Bo
     }
 }
 
+/// The boxes with `position: sticky` that `element`'s box is, or is in, and that stick in `scroller`'s, or in the viewport of the page for null: the outermost first, as they are with
+/// nothing scrolled (protocol 6.9 stickyBoxes). OWNED. What an svg element draws sticks to nothing by itself: those that its drawing is in.
+pub fn stickyBoxes(element: *runtime.Instance, scroller: ?*runtime.Instance, allocator: std.mem.Allocator) ![]platform.StickyBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return allocator.alloc(platform.StickyBox, 0);
+    } else {
+        var at = element;
+        while (isDrawn(at)) at = (interfaces.Node.get_parentElement(at) catch null) orelse break;
+        const browser, const document = laidOut(at, .place) orelse return allocator.alloc(platform.StickyBox, 0);
+        const page = dom.layout_source.nodeId(document);
+        return platform.stickyBoxes(browser, page, dom.layout_source.nodeId(at), if (scroller) |box| dom.layout_source.nodeId(box) else page, allocator);
+    }
+}
+
 /// How many pixels of the viewport one of `element`'s box is long, across and down: 1 where nothing around it is transformed. (Of one that is
 /// turned, along its own edges.)
 pub fn stretchOf(element: *runtime.Instance) [2]f64 {

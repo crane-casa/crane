@@ -129,34 +129,127 @@ const Span = struct {
     }
 };
 
-fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
-    const box = tree.get(index);
-    const style = box.style;
-    var sticks = false;
-    for (style.inset) |inset| sticks = sticks or inset.kind != .auto;
-    if (!sticks) return .{};
+/// What says how far a sticky box goes, all of it on the page, whichever way the
+/// lines there run.
+const Stuck = struct {
+    own: platform.Rect,
+    view: [2]Span,
+    around: [2]Span,
+    holder: Index,
+    margin: [4]f64,
+    inset: [4]?f64,
+
+    /// Null for one that sticks to nothing. `scroller`: the box that it sticks in.
+    fn of(tree: *Tree, frame: fragments.Frame, index: Index, scroller: Index) ?Stuck {
+        const style = tree.get(index).style;
+        const holder = holderOf(tree, index);
+        if (holder == box_tree.none) return null;
+        var self: Stuck = .{
+            .own = tree.onPage(index),
+            .view = viewOf(tree, frame, index, scroller),
+            .around = if (holder == scroller) scrolledArea(tree, scroller) else contentArea(tree, holder),
+            .holder = holder,
+            .margin = undefined,
+            .inset = undefined,
+        };
+        const space = tree.spaceOf(index);
+        // (The one that is asked for: a block's used one takes what is left of the
+        // width of what it is in.)
+        for (&self.margin, space.sidesOut(platform.LayoutLength, style.margin)) |*side, asked| side.* = style_mod.resolveOr(style, asked, self.around[0].to - self.around[0].from, 0);
+        for (&self.inset, space.sidesOut(platform.LayoutLength, style.inset), 0..) |*side, asked, i| {
+            const along = self.view[if (i % 2 == 0) 1 else 0];
+            side.* = style_mod.resolve(style, asked, along.to - along.from);
+        }
+        return self;
+    }
+};
+
+/// Whether the sticky box `index` has an inset to stick by, and the box that it
+/// sticks in, `none` for the viewport.
+fn scrollerOf(tree: *const Tree, index: Index) ?Index {
+    const sticks = for (tree.get(index).style.inset) |inset| {
+        if (inset.kind != .auto) break true;
+    } else false;
+    if (!sticks) return null;
     var scroller = tree.scrolledIn(index);
     while (scroller != box_tree.none and !fragments.isScrollContainer(tree, scroller)) scroller = tree.scrolledIn(scroller);
-    const view = viewOf(tree, frame, index, scroller);
-    const holder = holderOf(tree, index);
-    if (holder == box_tree.none) return .{};
-    const around = if (holder == scroller) scrolledArea(tree, scroller) else contentArea(tree, holder);
-    // (All of it is on the page, whichever way the lines there run; and how far it goes is of the space that it is in.)
-    const space = tree.spaceOf(index);
-    const own = tree.onPage(index);
-    var margin: [4]f64 = undefined;
-    // (The one that is asked for: a block's used one takes what is left of the
-    // width of what it is in.)
-    for (&margin, space.sidesOut(platform.LayoutLength, style.margin)) |*side, asked| side.* = style_mod.resolveOr(style, asked, around[0].to - around[0].from, 0);
-    var inset: [4]?f64 = undefined;
-    for (&inset, space.sidesOut(platform.LayoutLength, style.inset), 0..) |*side, asked, i| {
-        const along = view[if (i % 2 == 0) 1 else 0];
-        side.* = style_mod.resolve(style, asked, along.to - along.from);
-    }
-    return space.back().point(.{
-        .x = Span.of(own.x, own.width).shift(view[0], .{ inset[left], inset[right] }, around[0], .{ margin[left], margin[right] }),
-        .y = Span.of(own.y, own.height).shift(view[1], .{ inset[top], inset[bottom] }, around[1], .{ margin[top], margin[bottom] }),
+    return scroller;
+}
+
+fn shiftOf(tree: *Tree, frame: fragments.Frame, index: Index) Point {
+    const stuck = Stuck.of(tree, frame, index, scrollerOf(tree, index) orelse return .{}) orelse return .{};
+    const own = stuck.own;
+    // (How far it goes is of the space that it is in.)
+    return tree.spaceOf(index).back().point(.{
+        .x = Span.of(own.x, own.width).shift(stuck.view[0], .{ stuck.inset[left], stuck.inset[right] }, stuck.around[0], .{ stuck.margin[left], stuck.margin[right] }),
+        .y = Span.of(own.y, own.height).shift(stuck.view[1], .{ stuck.inset[top], stuck.inset[bottom] }, stuck.around[1], .{ stuck.margin[top], stuck.margin[bottom] }),
     });
+}
+
+/// Whether box `index` is `outer`, or in it.
+fn isIn(tree: *const Tree, index: Index, outer: Index) bool {
+    var at = index;
+    while (at != box_tree.none) : (at = tree.get(at).parent) if (at == outer) return true;
+    return false;
+}
+
+/// Protocol 6.9 stickyBoxes: those that box `index` is, or is in, and that stick
+/// in `scroller` (`none`: the viewport), the outermost first. OWNED.
+pub fn boxesAround(tree: *Tree, frame: fragments.Frame, index: Index, scroller: Index, allocator: Allocator) Allocator.Error![]platform.StickyBox {
+    var found: std.ArrayList(Index) = .empty;
+    defer found.deinit(allocator);
+    var at = index;
+    while (at != box_tree.none and at != scroller) {
+        const box = tree.get(at);
+        if (box.style.position == .sticky and scrollerOf(tree, at) == scroller) try found.append(allocator, at);
+        // (One that is placed goes with the box that it is placed in.)
+        at = if (box.out_of_flow.isPositioned()) tree.containingBlock(at) else box.parent;
+    }
+    std.mem.reverse(Index, found.items);
+    const out = try allocator.alloc(platform.StickyBox, found.items.len);
+    errdefer allocator.free(out);
+    // As they were with nothing scrolled, from the corner of what is scrolled.
+    var still = frame;
+    still.scroll = .{};
+    still.positions = null;
+    const corner: Point = if (scroller == box_tree.none) .{} else corner: {
+        const box = tree.onPage(scroller);
+        const border = tree.spaceOf(scroller).sidesOut(f64, tree.borderOf(scroller));
+        break :corner .{ .x = box.x + border[left], .y = box.y + border[top] };
+    };
+    var kept: usize = 0;
+    // How far each of them, and those around it, have it moved from there now.
+    var moved: Point = .{};
+    for (found.items) |each| {
+        const own = tree.spaceOf(each).point(tree.offsetOf(each));
+        const stuck = Stuck.of(tree, still, each, scroller) orelse continue;
+        // What it stays in is moved by those of them that it is in, or is.
+        var with: usize = 0;
+        var its: Point = .{};
+        for (found.items[0..kept]) |outer| {
+            if (!isIn(tree, stuck.holder, outer)) break;
+            const by = tree.spaceOf(outer).point(tree.offsetOf(outer));
+            its = .{ .x = its.x + by.x, .y = its.y + by.y };
+            with += 1;
+        }
+        moved = .{ .x = moved.x + own.x, .y = moved.y + own.y };
+        const rectOf = struct {
+            fn of(spans: [2]Span, by: Point) platform.Rect {
+                return .{ .x = spans[0].from - by.x, .y = spans[1].from - by.y, .width = spans[0].to - spans[0].from, .height = spans[1].to - spans[1].from };
+            }
+        }.of;
+        found.items[kept] = each;
+        out[kept] = .{
+            .box = .{ .x = stuck.own.x - moved.x - corner.x, .y = stuck.own.y - moved.y - corner.y, .width = stuck.own.width, .height = stuck.own.height },
+            .holder = rectOf(stuck.around, .{ .x = its.x + corner.x, .y = its.y + corner.y }),
+            .holder_in = @intCast(with),
+            .view = rectOf(stuck.view, corner),
+            .margin = stuck.margin,
+            .inset = stuck.inset,
+        };
+        kept += 1;
+    }
+    return if (kept == out.len) out else allocator.realloc(out, kept);
 }
 
 /// "The sticky view rectangle" but for the insets: what `scroller`, or the viewport
