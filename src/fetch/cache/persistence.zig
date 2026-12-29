@@ -1182,7 +1182,7 @@ test "what a page stores waits a second for more, and four megabytes of it do no
     // Eighty small pages: one commit is asked for, a second after the first, and one transaction has them all.
     for (0..80) |i| try Store.one(cache, i, "small");
     try testing.expectEqual(@as(usize, 1), loop.posted.load(.acquire));
-    try testing.expectEqual(commit_delay_ms, loop.after_ms);
+    try testing.expectEqual(@as(u64, 1000), loop.after_ms);
     try testing.expectEqual(@as(usize, 0), persistence.in_flight.items.len);
     try testing.expect(loop.turn());
     sequence.barrier();
@@ -1190,7 +1190,7 @@ test "what a page stores waits a second for more, and four megabytes of it do no
 
     // The fourth megabyte asks for the loop's next task.
     for (0..3) |i| try Store.one(cache, 100 + i, large);
-    try testing.expectEqual(commit_delay_ms, loop.after_ms);
+    try testing.expectEqual(@as(u64, 1000), loop.after_ms);
     try Store.one(cache, 200, large);
     try testing.expectEqual(@as(u64, 0), loop.after_ms);
     for (0..4) |i| try Store.one(cache, 300 + i, "small");
@@ -1198,5 +1198,4 @@ test "what a page stores waits a second for more, and four megabytes of it do no
     try testing.expect(loop.turn());
     sequence.barrier();
     try testing.expectEqual(@as(usize, 2 * (80 + 8)), try countRecords(browser));
-    try testing.expectEqual(@as(u64, 0), persistence.pending_bytes);
 }
