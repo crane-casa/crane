@@ -34,6 +34,10 @@ pub const Relayed = struct {
     passwords: relay_passwords.Sent = .{},
     /// It is the CORS preflight of this request, as far as that needs one. OWNED.
     preflight: ?*InternalRequest = null,
+    /// And of one that a page's process left behind (`FromPage.later`), which goes out once this has let it through: what that said of
+    /// it. OWNED. Under the relay's `mutex`, and so is whether the answer was looked at for that.
+    then: ?[]const u8 = null,
+    is_judged: bool = false,
     route: Route = .{},
     /// The request, for another go: only where there may be one.
     again: ?NetworkRequest = null,
@@ -68,6 +72,7 @@ pub const Relayed = struct {
     pub fn destroy(self: *Relayed) void {
         if (self.cached) |cached| cached.unref();
         if (self.preflight) |request| request.deinit();
+        if (self.then) |bytes| self.allocator.free(bytes);
         self.arena.deinit();
         self.allocator.destroy(self);
     }

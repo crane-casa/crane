@@ -350,8 +350,8 @@ pub const RemoteRenderer = struct {
     waiters: ?u64 = null,
     /// The tabs that the browser named there (`makeTab`) and has not heard the making of. Under `lines_lock`.
     to_come: std.ArrayListUnmanaged(TabId) = .empty,
-    /// What its process said of each of its tabs, for the next page of it, and for a client that asks
-    /// for the tab's history (`navigationHistory`). Under `lines_lock`.
+    /// Each of its tabs, from its `tab_created` on, and what its process said of it since: for the next page of it, and
+    /// for a client that asks for the tab's history (`navigationHistory`). Under `lines_lock`.
     held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
     /// The cookies of the requests that clients hold.
     told_cookies: @import("paused_cookies.zig").Told = .{},
@@ -424,7 +424,7 @@ pub const RemoteRenderer = struct {
         errdefer side.release();
         // (Its reference is made with the thread, below.)
         relays.shared_workers.frame_token = side.token;
-        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .release = NetworkTold.release };
+        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .tabs = NetworkTold.tabs, .release = NetworkTold.release };
         errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
         // (One that has gone already is heard of as at any other time: Server.beginsAgain.)
@@ -1026,6 +1026,7 @@ pub const RemoteRenderer = struct {
                     lock(&self.lines_lock);
                     defer unlock(&self.lines_lock);
                     if (!self.gave(e.tab) and self.placeToCome(e.tab) == null) return error.Malformed;
+                    _ = try self.held.getOrPutValue(self.allocator, e.tab, .{});
                 }
                 self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held, .behind = if (e.opened_by != null) self.holdForOpened() else &.{} } });
             },
@@ -1051,12 +1052,12 @@ pub const RemoteRenderer = struct {
             .history => |h| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
-                try (try self.heldOf(h.tab)).take(self.allocator, &h.change);
+                try (self.held.getPtr(h.tab) orelse return error.Malformed).take(self.allocator, &h.change);
             },
             .window => |w| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
-                (try self.heldOf(w.tab)).window = w.bounds;
+                (self.held.getPtr(w.tab) orelse return error.Malformed).window = w.bounds;
             },
             .navigated => |e| {
                 const url = try self.allocator.dupe(u8, e.url);
@@ -1210,13 +1211,6 @@ pub const RemoteRenderer = struct {
         return held_tab.listed(arena, &saved) catch null;
     }
 
-    /// (Under `lines_lock`.)
-    fn heldOf(self: *RemoteRenderer, tab: TabId) Allocator.Error!*held_tab.Held {
-        const at = try self.held.getOrPut(self.allocator, tab);
-        if (!at.found_existing) at.value_ptr.* = .{};
-        return at.value_ptr;
-    }
-
     // Workers. The devtools thread has a record of each (WorkerRelay.createRemote), and
     // hears of it by the door of the browser context, as it does of a worker of this process.
 
@@ -1288,6 +1282,14 @@ pub const RemoteRenderer = struct {
         /// (The channel's thread, which holds the record.)
         fn iconTold(context: *anyopaque, url: []const u8, again: bool) bool {
             return fetch_observer.iconTold(of(context).side, url, again);
+        }
+
+        /// (The same.)
+        fn tabs(context: *anyopaque) usize {
+            const self = of(context);
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            return @max(self.held.count(), 1);
         }
 
         fn sent(context: *anyopaque, watched: Watched, url: []const u8, headers: []const fetch.network.NetworkRequest.Header) void {

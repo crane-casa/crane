@@ -707,6 +707,38 @@ pub const FetchJob = struct {
         return self.mainFetch();
     }
 
+    /// What would go over the network for the request if it were fetched now (put_off.zig): the request itself, and the CORS preflight
+    /// before it where it needs one, which is the caller's (http_fetch.freeNetworkRequest). Null: nothing would.
+    pub const Foreseen = struct { request: *const NetworkRequest, preflight: ?NetworkRequest };
+
+    /// In place of `start`, of a job that goes no further. Nobody hears of it. BORROWED from the job.
+    pub fn foresee(self: *FetchJob) FetchError!?Foreseen {
+        self.agent_observer = &watched_by_nobody;
+        const first = try self.start();
+        if (first != .network) return null;
+        if (!self.network_request_is_preflight) return .{ .request = first.network.request, .preflight = null };
+        const behind = (try self.behindPreflight()) orelse return null;
+        const preflight = self.network_request.?;
+        self.network_request = behind;
+        return .{ .request = &self.network_request.?, .preflight = preflight };
+    }
+
+    /// The request that goes out once the preflight that waits, a page's process's, has let it through. The caller's
+    /// (http_fetch.freeNetworkRequest). Null: none would.
+    pub fn behindPreflight(self: *FetchJob) FetchError!?NetworkRequest {
+        const begun = http_fetch.httpNetworkOrCacheFetchStart(self.allocator, self.params, self.networkOrCacheOptions()) catch |err| return if (err == error.OutOfMemory) FetchError.OutOfMemory else null;
+        switch (begun) {
+            .network => |needed| {
+                var its = needed;
+                if (its.cache) |*transaction| transaction.deinit();
+                return its.request;
+            },
+            .response => |response| response.deinit(),
+            .wait => |record| record.release(),
+        }
+        return null;
+    }
+
     /// The request the last `.network` step asked for, while it waits.
     pub fn pendingNetworkRequest(self: *const FetchJob) ?*const NetworkRequest {
         return if (self.network_request) |*r| r else null;
