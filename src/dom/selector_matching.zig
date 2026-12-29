@@ -4189,8 +4189,9 @@ fn namespaceIs(data: ElementData, ns: []const u8) bool {
 /// (Selectors 4 13.4 "same type"). Their name records' `matches` (Blink's
 /// QualifiedName::Matches): one pointer compare for two elements of a
 /// known name (lane nd2 N2).
-fn sameType(a: ElementData, b: ElementData) bool {
-    return a.name.matches(b.name);
+fn sameType(a: ElementData, b: ElementData) callconv(hot) bool {
+    // (The one compare stands in the loops that count: `matches` is a call there, for each sibling.)
+    return a.name == b.name or a.name.matches(b.name);
 }
 
 // ============================================================================
@@ -5516,41 +5517,11 @@ const Matcher = struct {
             return matchesNth(index, pattern);
         }
         if (self.cachedIndices(node)) |indices| return matchesNth(if (from_end) indices.last_child else indices.child, pattern);
-        return matchesNth(if (from_end) self.placeOf(node, {}, .last_child) else self.placeOf(node, {}, .child), pattern);
-    }
-
-    /// `countPlace`, from the place in the same list that was asked for last while the styles of a page are made: an update goes in the order of the tree, so that
-    /// is a sibling or a few away, and each element of a list of 10,000 counted all before it (GitHub #2258). Nothing is counted further than without it but the
-    /// same number of steps the other way.
-    fn placeOf(self: *const Matcher, node: *NodeBase, data: anytype, comptime kind: Places.Kind) i64 {
-        const cache = self.has_cache orelse return countPlace(node, data, kind);
-        const parent = node.parent_node orelse return countPlace(node, data, kind);
-        const known = cache.places.find(parent, data, kind) orelse {
-            const index = countPlace(node, data, kind);
-            if (index > Places.worth) cache.places.keep(.{ .parent = parent, .node = node, .index = index, .kind = kind });
-            return index;
-        };
-        if (known.node == node) return known.index;
-        // To the end that the place is counted from, and away from it, a step each.
-        var to = node;
-        var counted: i64 = 0;
-        var away: ?*NodeBase = node;
-        var passed: i64 = 0;
-        const index = while (true) {
-            to = kind.next(to) orelse break counted + 1;
-            if (kind.counts(data, to)) counted += 1;
-            if (to == known.node) break known.index + counted;
-            if (away) |from| {
-                away = kind.previous(from);
-                if (away) |sibling| {
-                    if (kind.counts(data, sibling)) passed += 1;
-                    if (sibling == known.node) break known.index - passed;
-                }
-            }
-        };
-        known.node = node;
-        known.index = index;
-        return index;
+        if (self.has_cache) |cache| return matchesNth(if (from_end) placeOf(cache, node, {}, .last_child) else placeOf(cache, node, {}, .child), pattern);
+        var index: i64 = 1;
+        var sibling = if (from_end) nextElementSibling(node) else previousElementSibling(node);
+        while (sibling) |s| : (sibling = if (from_end) nextElementSibling(s) else previousElementSibling(s)) index += 1;
+        return matchesNth(index, pattern);
     }
 
     /// Whether the element is the first (or the last) of its type among its siblings: the next one of it is the answer, which most lists have beside it.
@@ -5580,7 +5551,9 @@ const Matcher = struct {
     /// same type, from the first (or the last).
     fn typeIndex(self: *const Matcher, node: *NodeBase, data: ElementData, from_end: bool) i64 {
         if (self.cachedIndices(node)) |indices| return if (from_end) indices.last_of_type else indices.of_type;
-        return if (from_end) self.placeOf(node, data, .last_of_type) else self.placeOf(node, data, .of_type);
+        // (A query has no places. The count is a loop of its own for it, in which nothing is called: GitHub #2291.)
+        if (self.has_cache) |cache| return if (from_end) placeOf(cache, node, data, .last_of_type) else placeOf(cache, node, data, .of_type);
+        return countTypeIndex(node, data, from_end);
     }
 
     fn matchesHeading(self: *const Matcher, element: *runtime.Instance, levels: u9) bool {
@@ -5735,18 +5708,53 @@ pub fn isContent(node: *const NodeBase) bool {
     };
 }
 
-/// Selectors 4, 13.3 and 13.4: the element's 1-based index among its inclusive siblings, or among those of its type (`data` its own), from the first or from the
-/// last, counted.
-fn countPlace(node: *NodeBase, data: anytype, comptime kind: Places.Kind) i64 {
+/// The element's 1-based index among its inclusive siblings of the same
+/// type, from the first (or the last), counted.
+fn countTypeIndex(node: *NodeBase, data: ElementData, from_end: bool) i64 {
     var index: i64 = 1;
-    var at = node;
-    while (kind.next(at)) |sibling| : (at = sibling) {
-        if (kind.counts(data, sibling)) index += 1;
+    var sibling = if (from_end) nextElementSibling(node) else previousElementSibling(node);
+    while (sibling) |s| : (sibling = if (from_end) nextElementSibling(s) else previousElementSibling(s)) {
+        const other = dataOf(s) orelse continue;
+        if (sameType(data, other)) index += 1;
     }
     return index;
 }
 
-/// Where elements of long lists are among their siblings, one for each list and way of counting: the last that was asked for (`Matcher.placeOf`). A few, as lists of
+/// Selectors 4, 13.3 and 13.4: the element's 1-based index among its inclusive siblings, or among those of its type (`data` its own), from the first or from the
+/// last. While the styles of a page are made it is counted from the place in the same list that was asked for last: an update goes in the order of the tree, so that
+/// is a sibling or a few away, and each element of a list of 10,000 counted all before it (GitHub #2258). Nothing is counted further than without it but the same
+/// number of steps the other way.
+///
+/// noinline: its four forms have one call each, and copied into the loops of a query (`Matcher.typeIndex`, `matchesNthChild`) they made each of those dearer.
+noinline fn placeOf(cache: *HasCache, node: *NodeBase, data: anytype, comptime kind: Places.Kind) i64 {
+    const known = if (node.parent_node) |parent| cache.places.find(parent, data, kind) else null;
+    if (known) |last| if (last.node == node) return last.index;
+    // To the end that the place is counted from and, where one is known, away from it, a step each.
+    var to = node;
+    var counted: i64 = 0;
+    var away: ?*NodeBase = node;
+    var passed: i64 = 0;
+    const index = while (true) {
+        to = kind.next(to) orelse break counted + 1;
+        if (kind.counts(data, to)) counted += 1;
+        const last = known orelse continue;
+        if (to == last.node) break last.index + counted;
+        if (away) |from| {
+            away = kind.previous(from);
+            if (away) |sibling| {
+                if (kind.counts(data, sibling)) passed += 1;
+                if (sibling == last.node) break last.index - passed;
+            }
+        }
+    };
+    if (known) |last| {
+        last.node = node;
+        last.index = index;
+    } else if (index > Places.worth) cache.places.keep(.{ .parent = node.parent_node orelse return index, .node = node, .index = index, .kind = kind });
+    return index;
+}
+
+/// Where elements of long lists are among their siblings, one for each list and way of counting: the last that was asked for (`placeOf`). A few, as lists of
 /// lists are; the one that was not asked for the longest goes. In an extent of `HasCache`, in which the tree does not change.
 const Places = struct {
     /// The latest first.
