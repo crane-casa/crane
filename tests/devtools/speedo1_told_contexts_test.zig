@@ -100,14 +100,16 @@ test "a client is told of the first document's contexts, and none is made" {
     _ = try h.call("DOM.getDocument", "{}");
     try testing.expectEqual(Made{ .pages = 0, .worlds = 0 }, try made(&h));
 
-    // The next page's are others, and it alone has made any.
+    // The next page's are others, and it has none made either until it needs one
+    // (GitHub #1981).
     const from = h.seen.items.len;
     try h.load("data:text/html,<p>text");
     const next = try told(&h, 0, from);
     try testing.expectEqual(1, next.len);
     for (contexts) |before| try testing.expect(before.id != next[0].id);
-    try testing.expectEqual(Made{ .pages = 1, .worlds = 0 }, try made(&h));
+    try testing.expectEqual(Made{ .pages = 0, .worlds = 0 }, try made(&h));
     try testing.expectEqualStrings("text function", try say(&h, "", "document.body.textContent + ' ' + typeof bound"));
+    try testing.expectEqual(Made{ .pages = 1, .worlds = 0 }, try made(&h));
 }
 
 test "a context that a client uses is the one that it was told of" {
@@ -362,4 +364,32 @@ test "a frame that goes takes its contexts with it, made or not" {
         try testing.expectEqualSlices(i64, &numbers[i], try gone(&h, from));
         try testing.expectEqualStrings("Cannot find context with specified id", try h.errorMessage(try h.sendOn(0, "Runtime.evaluate", try format(&h, "{{\"contextId\":{d},\"expression\":\"1\"}}", .{numbers[i][1]}))));
     }
+}
+
+test "a client is told of the contexts of frames without a script, and each is made when it is used" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    _ = try h.call("Runtime.enable", "{}");
+    var from = h.seen.items.len;
+    try h.load("data:text/html,<iframe srcdoc=one></iframe><iframe srcdoc=two></iframe>");
+    const contexts = try told(&h, 0, from);
+    try testing.expectEqual(3, contexts.len);
+    try testing.expectEqual(Made{ .pages = 0, .worlds = 0 }, try made(&h));
+    const first = try say(&h, try format(&h, "\"contextId\":{d},", .{contexts[1].id}), "document.body.textContent");
+    try testing.expectEqualStrings(if (std.mem.eql(u8, first, "one")) "two" else "one", try say(&h, try format(&h, "\"contextId\":{d},", .{contexts[2].id}), "document.body.textContent"));
+    try testing.expectEqual(Made{ .pages = 2, .worlds = 0 }, try made(&h));
+
+    // A client that comes later hears of the same ones, waiting or made.
+    from = h.seen.items.len;
+    _ = try h.call("Runtime.disable", "{}");
+    _ = try h.call("Runtime.enable", "{}");
+    const again = try told(&h, 0, from);
+    try testing.expectEqual(3, again.len);
+    for (contexts) |context| {
+        for (again) |other| {
+            if (other.id == context.id) break;
+        } else return error.ContextGone;
+    }
+    try testing.expectEqual(Made{ .pages = 2, .worlds = 0 }, try made(&h));
 }
