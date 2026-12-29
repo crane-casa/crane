@@ -202,6 +202,9 @@ answered or kept its reply.
   under the locks of each storage (browser.clear_site_data, as a response's Clear-Site-Data does); a
   page's session storage goes on its own thread, ahead of what its sessions are sent next. A Browser
   without a Profile does all of it on its thread, and answers.
+- Storage.getUsageAndQuota says how much a site keeps, by kind (service_worker.site_usage, which the page's
+  own estimate() has too): on the storage sequence of a Profile with a directory, behind what its pages
+  have written, else at once.
 - A storage key has Chrome's written form (`storage_keys.write` and `read`), which Storage.getStorageKey
   answers and the DOMStorage domain names an area by.
 

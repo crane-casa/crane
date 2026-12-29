@@ -4682,6 +4682,10 @@ struct CraneWrapperCell {
     /// [SameObject] child then. One that becomes one loses the stamp, and is
     /// asked for by its generation, as every object no constructor made
     /// (wrapper_cache.zig `freshStampOf`).
+    ///
+    /// Of an isolated world's wrapper of a NODE (kWrapperCellWorldNode) it is none of
+    /// these: what that world keeps for the node (held_objects.zig, "Isolated worlds"),
+    /// which is Zig's to read and to write.
     void* same_object_owner;
 };
 /// `bits`: a full collection's marking reached the record's anchor
@@ -4697,6 +4701,9 @@ static constexpr uint32_t kWrapperCellMarked = 1u << 31;
 /// and the caches look for the empty ones at that collection's end
 /// (v8_Isolate_QueueResetWrappers).
 static constexpr uint32_t kWrapperCellWeakHandle = 1u << 29;
+/// `bits`: the wrapper is an isolated world's of a node (wrapper_cache.zig
+/// `world_counted`).
+static constexpr uint32_t kWrapperCellWorldNode = 1u << 30;
 /// `bits`: the record, one of the weak-handle kind, names its wrapper's anchor
 /// where another keeps its stamp: whoever finds its handle empty has no other
 /// way to the anchor (`nameAnchor`). Written here alone.
@@ -9295,6 +9302,14 @@ static CraneWrapperCell* platformRecordOf(Isolate* isolate, Local<Object> object
     return named;
 }
 
+/// `record`, a wrapper's or null, says of what platform object it is the [SameObject]
+/// child from here (CraneWrapperCell::same_object_owner). Nothing for an isolated
+/// world's wrapper of a node, whose word is another's: a read of such an attribute asks
+/// for its edges each time, as one of the page's own does.
+static void noteSameObjectOwner(CraneWrapperCell* record, void* owner) {
+    if (record && !(record->bits & kWrapperCellWorldNode)) record->same_object_owner = owner;
+}
+
 /// THE read of a platform object's instance: what `object` - a wrapper of any
 /// kind, or the Location proxy around one - reaches, or null.
 /// Blink's ToAnyScriptWrappable is one Object::Unwrap under the range of every
@@ -10794,6 +10809,24 @@ extern "C" void v8_PlatformWrapper_MakePlain(Isolate* isolate, const Global<Obje
     HandleScope scope(isolate);
     const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
     holdPlatformWrapper(isolate, pattern->Clone(isolate), cell, 0, bits, holds_nodes, held);
+}
+
+/// The wrapper of a node in an isolated world, whose cache's record `cell` is, made
+/// in one entry (world_node_wrap.zig; GitHub #2148): as above, with the anchor of a
+/// holder of nodes, and held by a droppable traced reference whatever the interface
+/// is, for the walk of the node's tree keeps it. The figure of what the objects behind
+/// wrappers hold has nothing of a node.
+extern "C" void v8_PlatformWrapper_MakeForWorld(Isolate* isolate, const Global<Object>* prepared, CraneWrapperCell* cell, uint32_t bits) {
+    HandleScope scope(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    Local<Object> object = pattern->Clone(isolate);
+    PlatformAnchor* anchor = linkPlatformWrapper(isolate, isolateData(isolate), object, cell->instance, true);
+    anchor->attach(cell, false);
+    TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
+    traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
+    cell->fresh = 0;
+    cell->same_object_owner = nullptr;
+    cell->bits = bits;
 }
 
 /// The same for the object V8 made for the construct call `info` is, whose
@@ -18585,7 +18618,7 @@ bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, 
     first->SetInternalField(a_field, second);
     second->SetInternalField(b_field, first);
     if (same_object_owner) {
-        if (CraneWrapperCell* record = platformRecordOf(isolate, second)) record->same_object_owner = same_object_owner;
+        noteSameObjectOwner(platformRecordOf(isolate, second), same_object_owner);
     }
     return true;
 }
@@ -18797,7 +18830,7 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, vo
     drawOwnerEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
-    if (CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>())) child_record->same_object_owner = owner_instance;
+    noteSameObjectOwner(platformRecordOf(isolate, child.As<Object>()), owner_instance);
 }
 
 /// Whether `child_handle`'s wrapper - a [SameObject] attribute's value its
@@ -18828,7 +18861,7 @@ void v8_Value_NoteSameObjectOwner(Isolate* isolate, Global<Value>* child_handle,
     HandleScope handle_scope(isolate);
     Local<Value> child = child_handle->Get(isolate);
     if (child.IsEmpty() || !child->IsObject()) return;
-    if (CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>())) child_record->same_object_owner = owner_instance;
+    noteSameObjectOwner(platformRecordOf(isolate, child.As<Object>()), owner_instance);
 }
 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
@@ -20857,11 +20890,11 @@ void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, uint32_t* kind) {
 }
 
 /// The instance of the node that `object`, a held object, is of, for a caller
-/// that has a handle; null for any other object.
+/// that has a handle; null for any other object. Its field has the node's own
+/// wrapper, or - of one that a node keeps for an isolated world - that world's.
 static void* heldInstanceOf(Isolate* isolate, Local<Object> object) {
-    void* slot = heldNodeSlot(isolate, object);
-    IsolateData* record = slot ? isolateData(isolate) : nullptr;
-    return record && record->node_wrapper_instance ? record->node_wrapper_instance(slot) : nullptr;
+    Local<Object> wrapper = heldNodeWrapper(isolate, object);
+    return wrapper.IsEmpty() ? nullptr : instanceOfObject(isolate, wrapper);
 }
 void* v8_Object_HeldInstance(Isolate* isolate, Global<Object>* object) {
     HandleScope scope(isolate);
@@ -20893,9 +20926,7 @@ void v8_FunctionCallbackInfo_ReturnHeld(const FunctionCallbackInfo<Value>* info,
 /// (v8_Tracer_TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing
 /// returned, without memory for one - or without a number for the cell in the
 /// object's field, which takes 67 million holds in one agent.
-void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell, uint32_t kind) {
-    Isolate* isolate = info->GetIsolate();
-    HoldCell* hold = static_cast<HoldCell*>(cell);
+V8_INLINE static HoldCell* makeKept(Isolate* isolate, Global<Object>* prepared, Local<Object> of, HoldCell* hold, uint32_t kind, Local<Object>* result) {
     if (!hold) hold = holdSlabOf(isolate)->take();
     if (!hold) return nullptr;
     const uint32_t number = HoldSlab::numberOf(hold);
@@ -20905,11 +20936,31 @@ void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info
         return nullptr;
     }
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
-    made->SetInternalField(0, info->This());
+    made->SetInternalField(0, of);
     setKeptField(made, number, kind);
     hold->ref.Reset(isolate, made.As<Value>(), TracedReference<Value>::IsDroppable{});
-    info->GetReturnValue().Set(made);
+    *result = made;
     return hold;
+}
+void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell, uint32_t kind) {
+    Local<Object> made;
+    HoldCell* hold = makeKept(info->GetIsolate(), prepared, info->This(), static_cast<HoldCell*>(cell), kind, &made);
+    if (hold) info->GetReturnValue().Set(made);
+    return hold;
+}
+
+/// `v8_FunctionCallbackInfo_ReturnKept`'s object, by a handle, of the node whose
+/// wrapper `wrapper` is, for a caller that has no call to answer. BORROWED, and maybe
+/// a word that keeps nothing: it is read before the copy is made. `cell` has the hold
+/// from here. OWNED; null, with nothing changed, for an empty `wrapper` too.
+Global<Object>* v8_Object_NewKept(Isolate* isolate, Global<Object>* prepared, Global<Object>* wrapper, void** cell, uint32_t kind) {
+    HandleScope scope(isolate);
+    Local<Object> of = wrapper->Get(isolate), made;
+    if (of.IsEmpty()) return nullptr;
+    HoldCell* hold = makeKept(isolate, prepared, of, static_cast<HoldCell*>(*cell), kind, &made);
+    if (!hold) return nullptr;
+    *cell = hold;
+    return trackHandle(new Global<Object>(isolate, made));
 }
 
 /// `v8_FunctionCallbackInfo_ReturnHeld` when the call runs in the context
@@ -35899,8 +35950,9 @@ public:
     /// with the name, origin and auxData CDP reports
     /// (Runtime.ExecutionContextDescription). A context belongs to one group:
     /// the caller forgets it first if it was known elsewhere. Answers its
-    /// execution context id, 0 on failure.
-    int ContextCreated(Local<Context> context, int group, v8_inspector::StringView name, v8_inspector::StringView origin, v8_inspector::StringView aux) {
+    /// execution context id, 0 on failure: the next one but `passed_over`.
+    /// `unique`: the halves of its unique id, drawn before (DrawUnique), or null.
+    int ContextCreated(Local<Context> context, int group, v8_inspector::StringView name, v8_inspector::StringView origin, v8_inspector::StringView aux, int passed_over, const int64_t* unique) {
         if (!inspector_) return 0;
         // InspectedContext's constructor gives the context's `console` a
         // createTask (async stack tagging, inspected-context.cc). That is
@@ -35918,10 +35970,19 @@ public:
                 had_create_task = console->HasOwnProperty(context, String::NewFromUtf8Literal(isolate_, "createTask")).FromMaybe(true);
             }
         }
+        // V8 counts the contexts that it is told of. For one that never came it is
+        // told of this one, in a group that no session is in.
+        for (; passed_over > 0; --passed_over) {
+            inspector_->contextCreated(v8_inspector::V8ContextInfo(context, kGroupOfNobody, v8_inspector::StringView()));
+            inspector_->contextDestroyed(context);
+        }
         v8_inspector::V8ContextInfo info(context, group, name);
         info.origin = origin;
         info.auxData = aux;
+        drawn_ = unique;
+        drawn_end_ = unique ? unique + 2 : nullptr;
         inspector_->contextCreated(info);
+        drawn_ = drawn_end_ = nullptr;
         if (!console.IsEmpty() && !had_create_task) {
             TryCatch try_catch(isolate_);
             (void)console->Delete(context, String::NewFromUtf8Literal(isolate_, "createTask"));
@@ -36008,10 +36069,17 @@ public:
     /// random, as Chrome's are (ThreadDebuggerCommonImpl::generateUniqueId), but never
     /// from the isolate's own generator, as V8 does by default: a seeded agent's
     /// Math.random is seeded from that (engine.capabilities.seeded_random).
+    ///
+    /// Of a context whose unique id was drawn before it was made, that one's halves.
     int64_t generateUniqueId() override {
+        if (drawn_ != drawn_end_) return *drawn_++;
         int64_t id;
         random_(reinterpret_cast<uint8_t*>(&id), sizeof(id));
         return id;
+    }
+    void DrawUnique(int64_t* halves) {
+        halves[0] = generateUniqueId();
+        halves[1] = generateUniqueId();
     }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
@@ -36141,6 +36209,11 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     void (*random_)(uint8_t* bytes, size_t length);
+    /// What generateUniqueId answers first, while V8 makes the record of a context.
+    const int64_t* drawn_ = nullptr;
+    const int64_t* drawn_end_ = nullptr;
+    /// Above every group that protocol_inspector.zig numbers.
+    static constexpr int kGroupOfNobody = 0x7ffffff1;
     /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
     bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
@@ -36480,11 +36553,17 @@ void v8_Inspector_SetHooks(CraneInspector* inspector, const CraneInspectorHooks*
     if (inspector) inspector->SetHooks(hooks);
 }
 
+/// The two halves of a unique id for a context that is to come.
+void v8_Inspector_DrawUnique(CraneInspector* inspector, int64_t* halves) {
+    inspector->DrawUnique(halves);
+}
+
 /// contextCreated for `context` (BORROWED) in `group`; the execution context
-/// id, 0 on failure.
+/// id, 0 on failure. `passed_over`: how many ids are left out before it.
+/// `unique`: its unique id's halves (v8_Inspector_DrawUnique), or null.
 int v8_Inspector_ContextCreated(CraneInspector* inspector, Global<Context>* context, int group,
                                 const uint8_t* name, size_t name_length, const uint8_t* origin, size_t origin_length,
-                                const uint8_t* aux, size_t aux_length) {
+                                const uint8_t* aux, size_t aux_length, int passed_over, const int64_t* unique) {
     if (!inspector || !context || context->IsEmpty()) return 0;
     Isolate* isolate = inspector->isolate();
     HandleScope handle_scope(isolate);
@@ -36498,7 +36577,8 @@ int v8_Inspector_ContextCreated(CraneInspector* inspector, Global<Context>* cont
     return inspector->ContextCreated(local, group,
                                      CraneMessageView(name ? name : reinterpret_cast<const uint8_t*>(""), name ? name_length : 0, wide_name),
                                      CraneMessageView(origin ? origin : reinterpret_cast<const uint8_t*>(""), origin ? origin_length : 0, wide_origin),
-                                     CraneMessageView(aux ? aux : reinterpret_cast<const uint8_t*>(""), aux ? aux_length : 0, wide_aux));
+                                     CraneMessageView(aux ? aux : reinterpret_cast<const uint8_t*>(""), aux ? aux_length : 0, wide_aux),
+                                     passed_over, unique);
 }
 
 void v8_Inspector_ContextDestroyed(CraneInspector* inspector, int context_id) {

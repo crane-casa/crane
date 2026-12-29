@@ -326,6 +326,9 @@ pub const ScopeSettings = struct {
     /// The owner's mixed-content restriction, read on its thread. Opaque
     /// data workers inherit it independently of secure-context status.
     owner_prohibits_mixed_security_contexts: bool = false,
+    /// What a dedicated worker's page began to load with (dom.privacy_control), read on the
+    /// owner's thread; null: it is no one page's.
+    privacy_control: ?bool = null,
     /// The owner's top-level site (dom.global_settings.topLevelSiteOf), read
     /// on the owner's thread when a dedicated or shared worker started.
     /// BORROWED from the host; null for a service worker or an owner with none.
@@ -355,6 +358,7 @@ pub fn scopeSettings(ctx: runtime.Context) ?ScopeSettings {
         .time_origin_ns = wctx.time_origin_ns,
         .owner_is_secure_context = wctx.owner_is_secure_context,
         .owner_prohibits_mixed_security_contexts = wctx.owner_prohibits_mixed_security_contexts,
+        .privacy_control = wctx.privacy_control,
         .cross_origin_isolated = wctx.cross_origin_isolated,
         .top_level_site = wctx.top_level_site,
         .top_level_origin = wctx.top_level_origin,
@@ -811,6 +815,8 @@ pub const WorkerHost = struct {
 
     /// The creator's captured mixed-content restriction, by value.
     owner_prohibits_mixed_security_contexts: bool = false,
+    /// (`ScopeSettings.privacy_control`.)
+    privacy_control: ?bool = null,
 
     /// The worker global scope's cross-origin isolated capability, decided
     /// on the owner's thread (`ScopeSettings.cross_origin_isolated`) - or,
@@ -1033,6 +1039,7 @@ pub const WorkerHost = struct {
             .time_origin_ns = start.time_origin_ns,
             .owner_is_secure_context = start.owner_is_secure_context,
             .owner_prohibits_mixed_security_contexts = start.owner_prohibits_mixed_security_contexts,
+            .privacy_control = start.privacy_control,
             .cross_origin_isolated = start.cross_origin_isolated,
             .agent_cluster_cross_origin_isolated = start.agent_cluster_cross_origin_isolated,
             .animation_frames_owner_supported = start.owner_supports_animation_frames,
@@ -3201,6 +3208,7 @@ pub const SharedAsk = struct {
             // mode" step 4).
             .client_has_cross_site_ancestor = outside.has_cross_site_ancestor,
             .client_reach = outside.reach.value(),
+            .global_privacy_control = outside.privacy_control,
             .shared = true,
             // The outside settings' policy container: its CSP decides
             // whether the script may be fetched at all.
@@ -4998,6 +5006,8 @@ const ThreadHost = struct {
         agent_cluster_cross_origin_isolated: bool = false,
         /// The owner's mixed-content answer, read on that same thread.
         owner_prohibits_mixed_security_contexts: bool,
+        /// (`ScopeSettings.privacy_control`.)
+        privacy_control: ?bool = null,
         /// Whether a dedicated worker's global scope will be a supported
         /// AnimationFrameProvider, read on the owner's thread
         /// (`ownerSupportsAnimationFrames`).
@@ -5141,6 +5151,7 @@ const ThreadHost = struct {
                 // 1.2.1 asks owner set[0]'s relevant settings object.
                 .owner_is_secure_context = if (outside) |its| its.is_secure_context else ownerIsSecureContext(start.owner_realm.?),
                 .owner_prohibits_mixed_security_contexts = owner_prohibits_mixed_security_contexts,
+                .privacy_control = if (start.shared == null) if (start.owner_realm) |realm| @import("dom").privacy_control.ofRealm(realm) else null else null,
                 // On the owner's thread: its capability and the worker's
                 // embedder policy decide the worker's.
                 .cross_origin_isolated = workerCrossOriginIsolated(start),

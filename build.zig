@@ -572,6 +572,18 @@ const suite_configs = [_]struct { name: []const u8, config: SuiteConfig }{
     // Browsers through the library.
     .{ .name = "tests-c_abi", .config = .{ .batch = 1 } },
     .{ .name = "tests-codegen", .config = .{ .slow = &codegen_slow } },
+    .{ .name = "tests-devtools", .config = .{ .heavy = &devtools_heavy } },
+};
+
+// Tests that hold more than 1 GB, each measured alone (December 2026, GitHub #2160). The engine
+// ends a page at its heap's limit, and to let the script end first it gives the heap room for one
+// large piece more, a gigabyte: up to four times.
+const devtools_heavy = [_]test_suites.DeclaredTest{
+    .{ .name = "bst598_page_ends_test.test.a page whose heap is full before its script hears of it, ends alone", .reason = "4.5 GB: the script is never asked whether to go on, and fills all four rooms" },
+    .{ .name = "bst598_page_ends_test.test.a page with an expression that * cannot compile, ends alone", .reason = "3.6 GB: the expression has 268 million characters, or the engine compiles it" },
+    .{ .name = "bst598_page_ends_test.test.a page whose worker does not hear that it is over, ends alone", .reason = "1.3 GB: a worker's heap has the first of the rooms" },
+    .{ .name = "cmds1_metrics_test.test.a script's time is the page's from when the client measures it, and no longer", .reason = "1.5 GB: its page crashes at the limit of its heap, and has the first of the rooms" },
+    .{ .name = "mcp_crashed_page_test.test.a call whose page runs out of memory ends with the crash, and so do the next ones, until the page is reloaded", .reason = "1.5 GB: the same" },
 };
 
 // Slow tests: over 45 s alone on chat.local in Debug (lane tlaunch2,
@@ -587,6 +599,12 @@ const html_tsan_skip = [_]DeclaredTest{
 };
 
 const html_slow = [_][]const u8{
+    // GitHub #2202, December 2026: fixed steps, each of which every collection, element or drawing has to answer
+    // for. Alone they take 34, 35 and 29 s of a processor; in a whole run beside many builds the
+    // first ran into 300 s, and the others took 209 and 184 s.
+    "bst598_root_variable_test.test.bst598 root variable: every element answers what a copy of it made after the write answers",
+    "bind621_name_answers_test.test.every kind of collection answers for its elements' names after every change of the page, in any order",
+    "parse2_kept_drawing_test.test.what a drawing that is read again says is true after every kind of change (GitHub #1096)",
     // 74.6, 78.9 and 50.4 s: 300,000 live ranges; two Browsers churning.
     "rangeuaf_live_range_walk_test.test.removing a node after 300,000 ranges were made in it moves every live range it holds",
     "rangeuaf_live_range_walk_test.test.splitting text after 300,000 ranges were made in it moves every live range it holds",
@@ -674,7 +692,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
-    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    addDeclaredTests(b, run, "", config);
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
         addThreadSanitizerFiles(b, launch, run);
@@ -940,16 +958,26 @@ fn addHeldLoop(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunc
     return true;
 }
 
+/// The tests of a suite that are declared slow or heavy, for the launcher of each form that the suite
+/// runs in. `prefix`: of the suite's names in a one-binary executable.
+fn addDeclaredTests(b: *std.Build, run: *std.Build.Step.Run, prefix: []const u8, config: SuiteConfig) void {
+    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ prefix, slow }));
+    for (config.heavy) |heavy| {
+        run.addArg(b.fmt("--heavy={s}{s}", .{ prefix, heavy.name }));
+        run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
+    }
+}
+
 /// The launcher arguments of the member suites of a one-binary executable
 /// (`SuiteGroup`): each one's batch size (`--group`; -Dlaunch-batch
 /// overrides every one, so batch 0 is still each suite in one process), its
-/// slow, alone and tsan_skip names with its prefix, and `--plain` for one
+/// slow, heavy, alone and tsan_skip names with its prefix, and `--plain` for one
 /// whose own executable linked no engine. `batches`: false for test-verify,
 /// which runs its own shapes.
 fn addGroupArgs(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunch, groups: []const SuiteGroup, many_browsers: bool, batches: bool) void {
     for (groups) |g| {
         if (batches) run.addArg(b.fmt("--group={s}={d}", .{ g.prefix, launch.batch orelse g.config.batch }));
-        for (g.config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ g.prefix, slow }));
+        addDeclaredTests(b, run, g.prefix, g.config);
         if (launch.sanitize_thread) for (g.config.tsan_skip) |skip| {
             run.addArg(b.fmt("--tsan-skip={s}{s}", .{ g.prefix, skip.name }));
             run.addArg(b.fmt("--tsan-skip-reason={s}", .{skip.reason}));
@@ -3456,7 +3484,7 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
-    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    addDeclaredTests(b, run, "", config);
     run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
     run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
     run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
@@ -4982,6 +5010,7 @@ pub fn build(b: *std.Build) void {
         const release_imports = [_]std.Build.Module.Import{
             .{ .name = "release_linkage", .module = release_linkage },
             .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_night_tags", .module = b.createModule(.{ .root_source_file = b.path("tools/release/night_tags.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
             .{ .name = "release_package", .module = b.createModule(.{ .root_source_file = b.path("tools/release/package.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
             .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = target, .optimize = optimize }) }, .{ .name = "release_linkage", .module = release_linkage } } }) },
@@ -6200,6 +6229,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "storage", .module = testing_graph.storage },
         .{ .name = "platform", .module = testing_graph.platform },
         .{ .name = "devtools", .module = testing_graph.devtools },
+        // What a client grants a site (tests/browser/cmds1_estimate_kept_test.zig).
+        .{ .name = "permissions", .module = testing_graph.permissions },
     };
     if (addTestFilesFromDirCompile(b, test_browser_step, "tests/browser", target, &browser_test_imports, true, test_selection) catch |err| blk: {
         std.debug.print("Warning: Failed to add browser test files: {}\n", .{err});
@@ -7229,6 +7260,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_night_tags", .module = b.createModule(.{ .root_source_file = b.path("tools/release/night_tags.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }, .{ .name = "release_linkage", .module = release_tool_linkage } } }) },
                 .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "crane_channel", .module = release_tool_channel },
@@ -13033,6 +13065,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)
         devtools_mod.addImport("webdriver_remote", webdriver_remote_mod); // a WebDriver session's commands in a page (GitHub #691)
         devtools_mod.addImport("permissions", permissions_mod); // Browser.grantPermissions and its kin (GitHub #1001)
+        devtools_mod.addImport("service_worker", service_worker_mod); // how much a site keeps (site_storage.zig; GitHub #2161)
+        devtools_mod.addImport("storage", storage_mod); // and the sequence of a Profile, where that is counted
         // The page-side domains read documents and nodes through their
         // generated interfaces (DOM.describeNode, Page.getFrameTree), as the
         // console does - never an impl.

@@ -1346,6 +1346,21 @@ pub const Manager = struct {
         };
     }
 
+    /// How many bytes the scripts of the registrations of `storage_key`, serialized, take, with their addresses: Storage 6 "storage
+    /// usage". Any thread.
+    pub fn usage(self: *Manager, storage_key: []const u8) u64 {
+        self.lock();
+        defer self.unlock();
+        var total: u64 = 0;
+        for (self.registry.registrations.items) |registration| {
+            if (!std.mem.eql(u8, registration.storage_key, storage_key)) continue;
+            for ([_]?*registry_mod.Worker{ registration.installing, registration.waiting, registration.active }) |worker| {
+                for ((worker orelse continue).resources.items) |resource| total += resource.url.len + resource.body.len;
+            }
+        }
+        return total;
+    }
+
     /// Note the Browser's cookie jar, if none is noted yet.
     pub fn noteCookieJar(self: *Manager, jar: ?*@import("fetch").internal.CookieJar) void {
         self.lock();

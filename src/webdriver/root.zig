@@ -34,6 +34,7 @@
 //! | POST, GET | /timeouts | Set Timeouts, Get Timeouts |
 //! | POST, GET | /alert/... | the user prompt commands |
 //! | POST | /permissions | Set Permission (Permissions B.1.1) |
+//! | POST, GET | /privacy | Set and Get Global Privacy Control (GPC 8) |
 //! | ... | /webauthn/authenticator/... | the WebAuthn extension commands |
 //!
 //! A session is a DevTools server with the session's pages, and a client of it

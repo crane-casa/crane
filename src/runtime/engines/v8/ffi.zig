@@ -157,6 +157,13 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCal
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
 pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
+/// An isolated world's wrapper of the node that `cell` is a record of, its world's cache's: a copy of `prepared`, with the anchor of
+/// a holder of nodes, held by the record from here, whose bits are `bits` (world_node_wrap.zig). It may collect before that.
+pub extern fn v8_PlatformWrapper_MakeForWorld(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, bits: u32) void;
+/// `v8_FunctionCallbackInfo_ReturnKept` for a caller that has the node's wrapper, `wrapper` (BORROWED: read before anything is
+/// allocated), and no call: the object, OWNED, and in `cell` the hold that keeps it, the one it had or a new one. Null, with
+/// nothing changed, where that one returns nothing.
+pub extern fn v8_Object_NewKept(isolate: *Isolate, prepared: *Object, wrapper: *Object, cell: *?*anyopaque, kind: u32) ?*Object;
 /// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is (BORROWED: read before
 /// anything is allocated). OWNED; null for an empty one.
 pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
@@ -6322,9 +6329,13 @@ pub const InspectorHooks = extern struct {
 pub extern fn v8_Inspector_New(isolate: *Isolate, random: *const fn (bytes: [*]u8, length: usize) callconv(.c) void) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;
 pub extern fn v8_Inspector_SetHooks(inspector: *Inspector, hooks: ?*const InspectorHooks) void;
+/// The two halves of a unique id for a context that is to come.
+pub extern fn v8_Inspector_DrawUnique(inspector: *Inspector, halves: *[2]i64) void;
 /// contextCreated for `context` (BORROWED) in `group`; its execution context
-/// id, 0 on failure. `name`, `origin` and `aux` UTF-8, BORROWED.
-pub extern fn v8_Inspector_ContextCreated(inspector: *Inspector, context: *Context, group: c_int, name: [*]const u8, name_length: usize, origin: [*]const u8, origin_length: usize, aux: [*]const u8, aux_length: usize) c_int;
+/// id, 0 on failure. `name`, `origin` and `aux` UTF-8, BORROWED. `passed_over`:
+/// how many ids are left out before it. `unique`: its unique id's halves
+/// (`v8_Inspector_DrawUnique`), BORROWED, or null.
+pub extern fn v8_Inspector_ContextCreated(inspector: *Inspector, context: *Context, group: c_int, name: [*]const u8, name_length: usize, origin: [*]const u8, origin_length: usize, aux: [*]const u8, aux_length: usize, passed_over: c_int, unique: ?*const [2]i64) c_int;
 pub extern fn v8_Inspector_ContextDestroyed(inspector: *Inspector, context_id: c_int) void;
 pub extern fn v8_Inspector_ResetGroup(inspector: *Inspector, group: c_int) void;
 pub extern fn v8_Inspector_DetachContexts(inspector: *Inspector) void;

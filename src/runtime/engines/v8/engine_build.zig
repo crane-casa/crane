@@ -989,8 +989,15 @@ const tests: engine_build.Tests = .{
         // (`addSanitizerTestPrograms`).
         "header_check_programs",
     },
-    .suite = .{ .batch = 1, .alone = &alone, .standalone_runtime = .process_start },
+    .suite = .{ .batch = 1, .alone = &alone, .heavy = &heavy, .standalone_runtime = .process_start },
     .late_start = "*platform_start_once_test.*",
+};
+
+/// tests/v8's tests that hold more than 1 GB (`SuiteConfig.heavy`, GitHub #2160): the subject of
+/// each is one piece of a gigabyte that its script asks for.
+const heavy = [_]engine_build.DeclaredTest{
+    .{ .name = "oom418_memory_limit_test.test.an agent whose script asks for one text of a gigabyte is killed at its limit, not the process", .reason = "1.2 GB: the text" },
+    .{ .name = "bst598_refused_memory_test.test.a piece of the heap that is more than its limit ends the agent right after a refusal too", .reason = "1.2 GB: the piece" },
 };
 
 /// tests/v8's tests that need their process to themselves under the

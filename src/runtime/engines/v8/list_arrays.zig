@@ -106,8 +106,7 @@ pub fn Nodes(comptime Interface: type, comptime holder: direct_members.Holder, c
             const isolate = layout.isolateOfProperty(info);
             const list = direct_members.holderState(Interface, holder, isolate, info, true) catch |why| switch (why) {
                 error.AskGeneric => return 0,
-                // A kept list is the page's.
-                error.Elsewhere => return if (comptime holder == .kept) 0 else world_members.wrappersOf(Interface, Definer, read, info, from, places[0..room]),
+                error.Elsewhere => return world_members.wrappersOf(Interface, holder, Definer, read, info, from, places[0..room]),
             };
             if (comptime whole) {
                 // The nodes, and then in the place of each where its wrapper is.
