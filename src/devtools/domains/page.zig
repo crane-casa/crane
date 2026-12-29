@@ -180,7 +180,7 @@ fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_
         .hasBrowserHandler = isHeardByAnother(session),
         .defaultPrompt = if (opening.kind == .prompt) opening.default_prompt else null,
     });
-    opening.claim.* = true;
+    if (opening.claim.* == .nobody) opening.claim.* = .clients;
 }
 
 /// Whether a session on the tab beside `session` hears of its dialogs too.
@@ -346,6 +346,7 @@ pub fn disable(session: *PageSession, params: P.disable.Params) !P.disable.Resul
     _ = params;
     const s = state(session);
     s.enabled = false;
+    session.disables_page.store(false, .release);
     s.lifecycle_events = false;
     s.intercept_file_chooser = false;
     s.intercept_file_chooser_cancel = false;

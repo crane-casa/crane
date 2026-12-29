@@ -321,7 +321,13 @@ const RendererProcess = struct {
                 // The page's thread may stand in a request that it holds.
                 fetch_interception.release(side, session, .blocking);
             },
+            .disables_page => |line| if (self.sessions.get(line)) |session| session.disables_page.store(true, .release),
+            .dialog_left => |tab| browser_side.DialogLeftTask.post(side, tab),
             .detach => |line| if (self.sessions.fetchSwapRemove(line)) |session| {
+                // It hears nothing more, though the page's thread comes to its end later: that may stand in a dialog which only
+                // this session heard of.
+                session.value.link.end();
+                browser_side.DialogLeftTask.post(side, session.value.tab);
                 fetch_interception.disablePage(side, session.value);
                 fetch_interception.release(side, session.value, .blocking);
                 browser_side.DetachTask.post(side, session.value);

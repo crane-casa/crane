@@ -54,6 +54,16 @@ pub const DialogAnswer = struct {
     }
 };
 
+/// Who answers a prompt.
+pub const Claim = enum {
+    /// Nobody who hears of it: the platform's own dialog does.
+    nobody,
+    /// DevTools clients, which may go before they have answered: then it is `nobody` (`PendingPrompt.abandon`; GitHub #1845).
+    clients,
+    /// The host: an embedder, a WebDriver session.
+    host,
+};
+
 /// A prompt opening, before the Browser thread pauses for it. Every slice
 /// BORROWED for the call.
 pub const Opening = struct {
@@ -72,8 +82,8 @@ pub const Opening = struct {
     /// A host that will answer the prompt itself through `answer` - a CDP
     /// session with the Page domain enabled (Chrome waits for
     /// Page.handleJavaScriptDialog), a WebDriver session - sets this. Left
-    /// false by everyone, the platform's own dialog answers.
-    claim: *bool,
+    /// as it is by everyone, the platform's own dialog answers.
+    claim: *Claim,
 };
 
 /// A prompt closed: after its answer, whoever gave it.

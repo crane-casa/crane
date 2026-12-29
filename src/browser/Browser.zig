@@ -1958,6 +1958,11 @@ pub const Browser = struct {
         return outcome;
     }
 
+    /// No DevTools client hears of the dialog that `tab` stands in any more (GitHub #1845).
+    pub fn abandonDialog(self: *Browser, tab: TabId) void {
+        if (html_mod.simple_dialogs.pendingOf(self.scope)) |pending| pending.abandon(tab);
+    }
+
     /// Whether navigation `id` (`navigateNavigable`'s `started`) is on its way still: it has not ended, and has not brought its document.
     pub fn hasNavigation(self: *Browser, id: u64) bool {
         const navigables = @import("dom").browser_state.existingNavigablesIn(self.scope) orelse return false;

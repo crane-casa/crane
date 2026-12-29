@@ -31,6 +31,7 @@ pub const DialogOpening = @import("html").navigation.user_prompts.Opening;
 pub const DialogClosed = @import("html").navigation.user_prompts.Closed;
 pub const DialogAnswer = @import("html").navigation.user_prompts.DialogAnswer;
 pub const DialogKind = @import("html").navigation.user_prompts.Kind;
+pub const DialogClaim = @import("html").navigation.user_prompts.Claim;
 pub const DialogLeave = @import("html").navigation.user_prompts.Leave;
 /// A page asking for a new window (html.navigation.window_open).
 pub const WindowOpen = @import("html").navigation.window_open.Opened;
