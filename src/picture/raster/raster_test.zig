@@ -151,11 +151,14 @@ test "the lists made by hand, pixel by pixel" {
 test "random lists" {
     const environ = testing.environ;
     const one: ?u64 = if (environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
-    const count: u64 = if (one != null) 1 else if (environ.getPosix("CRANE_LISTS")) |text| try std.fmt.parseInt(u64, text, 10) else 60;
+    const count: u64 = if (environ.getPosix("CRANE_LISTS")) |text| try std.fmt.parseInt(u64, text, 10) else 60;
     var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
     var wrong: usize = 0;
-    for (0..count) |_| {
-        const seed = one orelse seeds.random().int(u32);
+    // Three lines that are wider than what the curves turn around that they are along, one of these no longer than a 300th of a pixel; a picture of which the middle of a row comes right between two of its own;
+    // and one sheet in another, each with `hard-light` (GitHub #2194).
+    const known = [_]u32{ 282621071, 3825461243, 3158948335, 4163524638, 2223253040 };
+    for (0..if (one != null) 1 else count + known.len) |turn| {
+        const seed = one orelse if (turn < known.len) known[turn] else seeds.random().int(u32);
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
