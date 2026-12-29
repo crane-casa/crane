@@ -1087,6 +1087,41 @@ test "it can be told to take one change alone, and what takes a change out is al
     try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
 }
 
+test "main moves over a checkout that somebody works in, but not over what the landing changes too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const git = d.world.repository.git;
+    try join.World.write(arena, git, "notes.txt", "one");
+    _ = try d.world.repository.commit("notes", 5);
+    try d.world.repository.do(&.{ "push", "-q", d.settings.remote, "main" });
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    const write = struct {
+        fn write(a: Allocator, g: Git, path: []const u8, text: []const u8) !void {
+            try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ g.dir, path }), .data = text });
+        }
+    }.write;
+    try write(arena, git, "notes.txt", "one, and what I think");
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+    try testing.expectEqualStrings("one, and what I think", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ git.dir, "notes.txt" }), arena, .unlimited));
+    // It is tried again until that file is as main has it.
+    try d.world.repository.do(&.{ "checkout", "-q", "notes.txt" });
+    try d.handIn("two", "main", "notes.txt", "two", 8);
+    try write(arena, git, "notes.txt", "mine");
+    const before = try d.at("main");
+    try testing.expectError(error.MainNotMoved, d.work());
+    try testing.expectEqualStrings(before, try d.at("main"));
+    try testing.expectEqualStrings("mine", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ git.dir, "notes.txt" }), arena, .unlimited));
+    try d.world.repository.do(&.{ "checkout", "-q", "notes.txt" });
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed two\n"));
+}
+
 test "without the word that lets it, it moves nothing, and goes on as if main had each round" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
