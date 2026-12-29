@@ -25,8 +25,8 @@
 //! `waits` takes the changes that landed in the last seven days, or on one day
 //! (US Eastern). A change that was handed in again waits from its first hand-in.
 //! With the directory of the agents' transcripts it also says how often they
-//! called their model in that time, and what they read and wrote, for each change
-//! that landed.
+//! called their model in that time, for each change that landed, which kind of
+//! agent did, and for what.
 //!
 //! Exit status: 0; 1 when a log does not say what it is given for; 2 for a usage error.
 
@@ -198,7 +198,7 @@ pub const Git = struct {
     dir: []const u8 = ".",
 
     /// What `git <argv>` prints, or null when it fails.
-    fn run(self: Git, arena: Allocator, argv: []const []const u8) !?[]const u8 {
+    pub fn run(self: Git, arena: Allocator, argv: []const []const u8) !?[]const u8 {
         var full: std.ArrayList([]const u8) = .empty;
         try full.appendSlice(arena, &.{ "git", "-C", self.dir });
         try full.appendSlice(arena, argv);
@@ -206,11 +206,11 @@ pub const Git = struct {
         return if (r.term.success()) std.mem.trimEnd(u8, r.stdout, "\n") else null;
     }
 
-    fn commit(self: Git, arena: Allocator, rev: []const u8) !?[]const u8 {
+    pub fn commit(self: Git, arena: Allocator, rev: []const u8) !?[]const u8 {
         return self.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}^{{commit}}", .{rev}) });
     }
 
-    fn isAncestor(self: Git, arena: Allocator, a: []const u8, b: []const u8) !bool {
+    pub fn isAncestor(self: Git, arena: Allocator, a: []const u8, b: []const u8) !bool {
         return (try self.run(arena, &.{ "merge-base", "--is-ancestor", a, b })) != null;
     }
 
@@ -259,6 +259,13 @@ fn startOf(arena: Allocator, git: Git, branch: []const u8, commit: []const u8, m
         if (std.mem.startsWith(u8, m.what, "commit") and try git.isAncestor(arena, m.commit, main_ref)) return start;
     }
     return .{ .at = birth.at, .from = "the branch's birth" };
+}
+
+/// The start of a change that is about to be handed in. Null where git knows none.
+pub fn startedAt(arena: Allocator, git: Git, known: []const Record, branch: []const u8, commit: []const u8, main_ref: []const u8) !?Record {
+    const change = changeName(branch);
+    const s = (try startOf(arena, git, branch, commit, main_ref, try othersBelow(arena, git, known, change, commit))) orelse return null;
+    return .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from };
 }
 
 /// The commits of other changes that are handed in and stand below `commit`.
@@ -424,18 +431,71 @@ pub fn spread(arena: Allocator, of: []const Life, wait: Wait) !?Spread {
 /// How long after its tests pass a change is to be on main (GitHub #2175): half of all changes.
 const goal = 90 * 60;
 
+/// What a call of a model was for, by the first tool that it asked for.
+pub const Doing = enum {
+    @"starts a job",
+    @"asks for its end",
+    @"reads a log",
+    @"looks at a host",
+    edits,
+    reads,
+    git,
+    @"writes a message",
+    @"other tools",
+    @"no tool",
+};
+
+/// `command`: of a shell; `path`: of a tool that reads or writes a file.
+fn doingOf(tool: []const u8, command: []const u8, path: []const u8) Doing {
+    const any = struct {
+        fn any(text: []const u8, words: []const []const u8) bool {
+            for (words) |w| if (std.mem.find(u8, text, w) != null) return true;
+            return false;
+        }
+        fn isOne(text: []const u8, words: []const []const u8) bool {
+            for (words) |w| if (std.mem.eql(u8, text, w)) return true;
+            return false;
+        }
+    };
+    const logs = [_][]const u8{ ".log", "/tasks/", ".output", ".out" };
+    if (any.isOne(tool, &.{ "Edit", "Write", "NotebookEdit" })) return .edits;
+    if (any.isOne(tool, &.{ "SendMessage", "Agent" })) return .@"writes a message";
+    if (any.isOne(tool, &.{ "Monitor", "TaskOutput", "TaskStop", "ListAgents" })) return .@"asks for its end";
+    if (any.isOne(tool, &.{ "Read", "Grep", "Glob" })) return if (any.any(path, &logs)) .@"reads a log" else .reads;
+    if (!std.mem.eql(u8, tool, "Bash")) return .@"other tools";
+    const c = command;
+    // A job that a loop waits for was started by another call, unless the same one starts it.
+    if (any.any(c, &.{ "remote.sh", "pool.sh wpt", "pool.sh queue ", "loop.sh", "loop2.sh", "gatepart.sh", "zig build", "lander prove" })) return .@"starts a job";
+    if (any.any(c, &.{ "until ", "sleep ", "pool.sh status", "pool.sh queue-", "ps -", "pgrep" })) return .@"asks for its end";
+    if (any.any(c, &.{ "sed -i", "perl -pi", "perl -0pi", "cat > ", "cat >> ", ".write(", "git apply" })) return .edits;
+    if (any.any(c, &.{ "ssh ", "scp ", "rsync ", "pool.sh on", "pool.sh fetch" })) return .@"looks at a host";
+    if (any.any(c, &.{ "git add", "git commit", "git merge", "git rebase", "git checkout", "git switch", "git branch", "git worktree", "git push", "git reset", "git cherry-pick", "gh " })) return .git;
+    if (any.any(c, &.{ "grep ", "cat ", "sed -n", "head ", "tail ", "ls ", "find ", "wc ", "awk ", "git ", "rg " })) return if (any.any(c, &logs)) .@"reads a log" else .reads;
+    return .@"other tools";
+}
+
 /// What the agents did in some time: calls of their model, and the tokens that it
 /// read and wrote. Reading again what it has read before is most of what it costs.
 pub const Work = struct {
     calls: u64 = 0,
     read: u64 = 0,
     written: u64 = 0,
+    /// The calls, by what they were for.
+    doing: std.enums.EnumArray(Doing, u64) = .initFill(0),
+
+    fn plus(self: *Work, other: Work) void {
+        self.calls += other.calls;
+        self.read += other.read;
+        self.written += other.written;
+        for (std.enums.values(Doing)) |d| self.doing.getPtr(d).* += other.doing.get(d);
+    }
 
     /// Adds a transcript: a line of JSON for each block of an answer, so that one call
     /// has several lines, which end with the call's whole figures.
     fn add(self: *Work, gpa: Allocator, transcript: []const u8, since: i64, until: i64) !void {
         const Usage = struct { input_tokens: u64 = 0, cache_creation_input_tokens: u64 = 0, cache_read_input_tokens: u64 = 0, output_tokens: u64 = 0 };
-        const Answer = struct { type: []const u8, timestamp: []const u8, message: struct { id: []const u8, usage: Usage } };
+        const Block = struct { type: []const u8, name: []const u8 = "", input: std.json.Value = .null };
+        const Answer = struct { type: []const u8, timestamp: []const u8, message: struct { id: []const u8, content: []const Block = &.{}, usage: Usage } };
         var last_id: [64]u8 = undefined;
         var last: []const u8 = "";
         var counted: Work = .{};
@@ -455,23 +515,40 @@ pub const Work = struct {
             const at = parseIso(std.fmt.bufPrint(&whole_second, "{s}Z", .{a.timestamp[0..19]}) catch unreachable) orelse continue;
             if (at < since or at >= until) continue;
             if (!std.mem.eql(u8, a.message.id, last)) {
-                self.calls += 1;
+                self.plus(counted);
                 @memcpy(last_id[0..a.message.id.len], a.message.id);
                 last = last_id[0..a.message.id.len];
-                counted = .{};
+                counted = .{ .calls = 1 };
+                counted.doing.set(.@"no tool", 1);
             }
             const u = a.message.usage;
-            const read = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;
-            self.read = self.read - counted.read + read;
-            self.written = self.written - counted.written + u.output_tokens;
-            counted = .{ .read = read, .written = u.output_tokens };
+            counted.read = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;
+            counted.written = u.output_tokens;
+            if (counted.doing.get(.@"no tool") == 0) continue;
+            for (a.message.content) |block| if (std.mem.eql(u8, block.type, "tool_use")) {
+                counted.doing = .initFill(0);
+                counted.doing.set(doingOf(block.name, stringIn(block.input, "command"), stringIn(block.input, "file_path")), 1);
+                break;
+            };
         }
+        self.plus(counted);
+    }
+
+    fn stringIn(object: std.json.Value, name: []const u8) []const u8 {
+        if (object != .object) return "";
+        const v = object.object.get(name) orelse return "";
+        return if (v == .string) v.string else "";
     }
 };
 
-/// Every transcript below `path` that was written since `since`.
-pub fn agentWork(gpa: Allocator, io: Io, path: []const u8, since: i64, until: i64) !Work {
-    var work: Work = .{};
+/// The work of each kind of agent, by the name of its kind.
+pub const Works = std.array_hash_map.String(Work);
+
+/// What every transcript below `path` has that was written since `since`. An agent that another
+/// one started has a file beside its own that says its kind; one without is the first, `main`.
+pub fn agentWork(arena: Allocator, io: Io, path: []const u8, since: i64, until: i64) !Works {
+    const gpa = std.heap.smp_allocator;
+    var works: Works = .empty;
     var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(gpa);
@@ -479,15 +556,56 @@ pub fn agentWork(gpa: Allocator, io: Io, path: []const u8, since: i64, until: i6
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".jsonl")) continue;
         if ((try dir.statFile(io, entry.path, .{})).mtime.toSeconds() < since) continue;
+        var kind: []const u8 = "main";
+        const beside = try std.fmt.allocPrint(arena, "{s}.meta.json", .{entry.path[0 .. entry.path.len - ".jsonl".len]});
+        if (dir.readFileAlloc(io, beside, arena, .limited(1 << 20))) |text| {
+            const meta = std.json.parseFromSliceLeaky(struct { agentType: []const u8 = "?" }, arena, text, .{ .ignore_unknown_fields = true }) catch null;
+            kind = if (meta) |m| m.agentType else "?";
+        } else |_| {}
         const text = try dir.readFileAlloc(io, entry.path, gpa, .unlimited);
         defer gpa.free(text);
+        var work: Work = .{};
         try work.add(gpa, text, since, until);
+        if (work.calls == 0) continue;
+        const known = try works.getOrPutValue(arena, kind, .{});
+        known.value_ptr.plus(work);
     }
-    return work;
+    return works;
+}
+
+/// Who called a model how often, and for what.
+fn writeWork(arena: Allocator, w: *Io.Writer, works: *const Works, landed: usize) !void {
+    var all: Work = .{};
+    for (works.values()) |k| all.plus(k);
+    const n: f64 = @floatFromInt(@max(1, landed));
+    const each = struct {
+        fn million(tokens: u64, changes: f64) f64 {
+            return @as(f64, @floatFromInt(tokens)) / 1e6 / changes;
+        }
+    }.million;
+    try w.print("the agents called their model {d} times: {d:.0} calls, {d:.1} million tokens read and {d:.2} million written for each change that landed\n", .{ all.calls, @as(f64, @floatFromInt(all.calls)) / n, each(all.read, n), each(all.written, n) });
+    const order = try arena.alloc(usize, works.count());
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, works.values(), struct {
+        fn more(of: []const Work, a: usize, b: usize) bool {
+            return of[a].calls > of[b].calls;
+        }
+    }.more);
+    // The kinds with the most calls have a column each.
+    const shown = order[0..@min(4, order.len)];
+    try w.print("{s: <20}{s: >9}{s: >7}", .{ "calls for", "all", "" });
+    for (shown) |i| try w.print("{s: >14}", .{works.keys()[i][0..@min(13, works.keys()[i].len)]});
+    try w.writeByte('\n');
+    for (std.enums.values(Doing)) |d| {
+        if (all.doing.get(d) == 0) continue;
+        try w.print("{t: <20}{d: >9}{d: >5} %", .{ d, all.doing.get(d), (100 * all.doing.get(d) + all.calls / 2) / all.calls });
+        for (shown) |i| try w.print("{d: >14}", .{works.values()[i].doing.get(d)});
+        try w.writeByte('\n');
+    }
 }
 
 /// The waits of the changes that landed from `since` until `until`, and what is missing.
-pub fn writeWaits(arena: Allocator, w: *Io.Writer, log: Log, work: ?Work, since: i64, until: i64) !void {
+pub fn writeWaits(arena: Allocator, w: *Io.Writer, log: Log, works: ?*const Works, since: i64, until: i64) !void {
     const every = try lives(arena, log.records);
     var here: std.ArrayList(Life) = .empty;
     var under_way: std.ArrayList(Life) = .empty;
@@ -516,10 +634,7 @@ pub fn writeWaits(arena: Allocator, w: *Io.Writer, log: Log, work: ?Work, since:
         if (s <= goal) soon += 1;
     };
     if (timed > 0) try w.print("on main within an hour and a half after the tests passed: {d} of {d}\n", .{ soon, timed });
-    if (work) |k| {
-        const n: f64 = @floatFromInt(@max(1, here.items.len));
-        try w.print("the agents called their model {d} times: {d:.0} calls, {d:.1} million tokens read and {d:.2} million written for each change that landed\n", .{ k.calls, @as(f64, @floatFromInt(k.calls)) / n, @as(f64, @floatFromInt(k.read)) / 1e6 / n, @as(f64, @floatFromInt(k.written)) / 1e6 / n });
-    }
+    if (works) |k| try writeWork(arena, w, k, here.items.len);
     for ([_]Event{ .started, .red, .green, .@"handed-in", .joined }) |event| {
         var n: usize = 0;
         for (here.items) |*l| if (l.at(event) == null) {
@@ -612,8 +727,7 @@ fn handIn(arena: Allocator, git: Git, known: []const Record, o: *const Options, 
     };
     const change = changeName(branch);
     var out: std.ArrayList(Record) = .empty;
-    if (try startOf(arena, git, branch, commit, o.main, try othersBelow(arena, git, known, change, commit))) |s|
-        try out.append(arena, .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from });
+    if (try startedAt(arena, git, known, branch, commit, o.main)) |s| try out.append(arena, s);
     // The first failure, and the last of the runs that had to pass.
     var red: ?Record = null;
     for (o.red.items) |path| {
@@ -686,8 +800,8 @@ pub fn main(init: std.process.Init) !u8 {
     const records: []const Record = if (std.mem.eql(u8, command, "waits") and words.len == 1) {
         const until = if (o.day) |d| fromEastern(d + 1, 0) else now;
         const since = if (o.day) |d| fromEastern(d, 0) else now - (o.days orelse 7) * std.time.s_per_day;
-        const work = if (o.transcripts) |dir| try agentWork(std.heap.smp_allocator, io, dir, since, until) else null;
-        try writeWaits(arena, w, log, work, since, until);
+        const works: ?Works = if (o.transcripts) |dir| try agentWork(arena, io, dir, since, until) else null;
+        try writeWaits(arena, w, log, if (works) |*k| k else null, since, until);
         return 0;
     } else if (std.mem.eql(u8, command, "landed") and words.len == 1)
         try landings(arena, git, log.records, o.main, o.except.items, now - (o.days orelse 3) * std.time.s_per_day)
@@ -885,7 +999,15 @@ test "a week's waits: who landed in it, what is missing, who is not on main, and
         .{ .change = "w", .commit = id(4), .event = .landed, .at = zero - h },
     };
     var text: Io.Writer.Allocating = .init(arena);
-    try writeWaits(arena, &text.writer, .{ .records = &records, .unread = 1 }, .{ .calls = 300, .read = 150_000_000, .written = 400_000 }, zero, zero + 24 * h);
+    var works: Works = .empty;
+    var lane: Work = .{ .calls = 200, .read = 100_000_000, .written = 300_000 };
+    lane.doing.set(.@"asks for its end", 120);
+    lane.doing.set(.edits, 80);
+    var main_: Work = .{ .calls = 100, .read = 50_000_000, .written = 100_000 };
+    main_.doing.set(.@"asks for its end", 100);
+    try works.put(arena, "main", main_);
+    try works.put(arena, "lane-xhigh", lane);
+    try writeWaits(arena, &text.writer, .{ .records = &records, .unread = 1 }, &works, zero, zero + 24 * h);
     try testing.expectEqualStrings(
         \\2 changes landed from 12:00 AM ET 2026-12-28 to 12:00 AM ET 2026-12-29; 0 handed in more than once, 0 taken out
         \\                             middle   worst tenth  counted
@@ -897,6 +1019,9 @@ test "a week's waits: who landed in it, what is missing, who is not on main, and
         \\start to landed              3h 25m        3h 25m        1
         \\on main within an hour and a half after the tests passed: 1 of 1
         \\the agents called their model 300 times: 150 calls, 75.0 million tokens read and 0.20 million written for each change that landed
+        \\calls for                 all           lane-xhigh          main
+        \\asks for its end          220   73 %           120           100
+        \\edits                      80   27 %            80             0
         \\no "started": y
         \\no "red": x, y
         \\no "green": y
@@ -911,22 +1036,63 @@ test "a transcript: an answer in several lines is one call, with the figures of 
     const transcript =
         \\{"type":"user","timestamp":"2026-12-28T10:00:00.000Z","message":{"role":"user","content":"\"type\":\"assistant\""}}
         \\{"message":{"id":"msg_1","content":[{"type":"thinking"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":1}},"type":"assistant","timestamp":"2026-12-28T10:00:01.000Z"}
-        \\{"message":{"id":"msg_1","content":[{"type":"text"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":50}},"type":"assistant","timestamp":"2026-12-28T10:00:02.000Z"}
+        \\{"message":{"id":"msg_1","content":[{"type":"tool_use","name":"Bash","input":{"command":"tail -5 x.log"}}],"usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":50}},"type":"assistant","timestamp":"2026-12-28T10:00:02.000Z"}
         \\{"message":{"id":"msg_2","usage":{"input_tokens":3,"output_tokens":7}},"type":"assistant","timestamp":"2026-12-28T10:05:00.000Z"}
         \\{"message":{"id":"msg_3","usage":{"input_tokens":3,"output_tokens":7}},"type":"assistant","timestamp":"2026-12-29T10:05:00.000Z"}
         \\{"message":{"id":"msg_4","usa
     ;
     var work: Work = .{};
     try work.add(testing.allocator, transcript, parseIso("2026-12-28T05:00:00Z").?, parseIso("2026-12-29T05:00:00Z").?);
-    try testing.expectEqualDeep(Work{ .calls = 2, .read = 115, .written = 57 }, work);
+    try testing.expectEqual(2, work.calls);
+    try testing.expectEqual(115, work.read);
+    try testing.expectEqual(57, work.written);
+    try testing.expectEqual(1, work.doing.get(.@"reads a log"));
+    try testing.expectEqual(1, work.doing.get(.@"no tool"));
 }
 
-/// A repository of its own, with a branch `main` that has one commit.
-const Repository = struct {
+test "what a call was for" {
+    for ([_]struct { []const u8, []const u8, []const u8, Doing }{
+        .{ "Bash", "until grep -q '^exit' x.log; do sleep 5; done", "", .@"asks for its end" },
+        .{ "Bash", "bash tmp/remote/crane-remote.sh --os linux x 'zig build lints' > x.log; tail -5 x.log", "", .@"starts a job" },
+        .{ "Bash", "grep -n error x.log | head", "", .@"reads a log" },
+        .{ "Bash", "grep -n 'fn x' src/dom/node.zig", "", .reads },
+        .{ "Bash", "git diff main...HEAD", "", .reads },
+        .{ "Bash", "git add -A; git commit -qm x", "", .git },
+        .{ "Bash", "python3 - <<'E'\nopen(p,'w').write(s)\nE", "", .edits },
+        .{ "Bash", "ssh -n x uptime", "", .@"looks at a host" },
+        .{ "Read", "", "/x/y.log", .@"reads a log" },
+        .{ "Read", "", "/x/y.zig", .reads },
+        .{ "Edit", "", "/x/y.zig", .edits },
+        .{ "SendMessage", "", "", .@"writes a message" },
+        .{ "ToolSearch", "", "", .@"other tools" },
+    }) |c| try testing.expectEqual(c[3], doingOf(c[0], c[1], c[2]));
+}
+
+test "the transcripts of a directory: an agent's kind is in the file beside its own" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const now = Io.Clock.real.now(testing.io).toSeconds();
+    var time: [20]u8 = undefined;
+    const line = try std.fmt.allocPrint(arena, "{{\"type\":\"assistant\",\"timestamp\":\"{s}.123Z\",\"message\":{{\"id\":\"msg_1\",\"usage\":{{\"input_tokens\":5}}}}}}\n", .{isoTime(&time, now)[0..19]});
+    try tmp.dir.createDirPath(testing.io, "s/subagents");
+    for ([_][]const u8{ "s.jsonl", "s/subagents/a.jsonl", "s/subagents/b.jsonl" }) |f| try tmp.dir.writeFile(testing.io, .{ .sub_path = f, .data = line });
+    for ([_][]const u8{ "s/subagents/a.meta.json", "s/subagents/b.meta.json" }) |f| try tmp.dir.writeFile(testing.io, .{ .sub_path = f, .data = "{\"agentType\":\"lane-xhigh\",\"model\":\"x\"}" });
+    const works = try agentWork(arena, testing.io, try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{&tmp.sub_path}), now - 10, now + 10);
+    try testing.expectEqual(2, works.count());
+    try testing.expectEqual(1, works.get("main").?.calls);
+    try testing.expectEqual(2, works.get("lane-xhigh").?.calls);
+    try testing.expectEqual(10, works.get("lane-xhigh").?.read);
+}
+
+/// For tests: a repository of its own, with a branch `main` that has one commit.
+pub const Repository = struct {
     arena: Allocator,
     git: Git,
 
-    fn init(arena: Allocator, sub_path: []const u8) !Repository {
+    pub fn init(arena: Allocator, sub_path: []const u8) !Repository {
         const r: Repository = .{ .arena = arena, .git = .{ .io = testing.io, .dir = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{sub_path}) } };
         try r.do(&.{ "init", "-q", "-b", "main" });
         for ([_][2][]const u8{ .{ "user.name", "x" }, .{ "user.email", "x@example.com" }, .{ "commit.gpgsign", "false" }, .{ "core.logAllRefUpdates", "true" }, .{ "core.hooksPath", "none" } }) |c| try r.do(&.{ "config", c[0], c[1] });
@@ -934,15 +1100,15 @@ const Repository = struct {
         return r;
     }
 
-    fn do(self: *const Repository, argv: []const []const u8) !void {
+    pub fn do(self: *const Repository, argv: []const []const u8) !void {
         if ((try self.git.run(self.arena, argv)) == null) {
             std.debug.print("git {s} failed\n", .{try std.mem.join(self.arena, " ", argv)});
             return error.GitFailed;
         }
     }
 
-    /// An empty commit that was written at `at`.
-    fn commit(self: *const Repository, message: []const u8, at: i64) ![]const u8 {
+    /// A commit of what is staged, or of nothing, that was written at `at`.
+    pub fn commit(self: *const Repository, message: []const u8, at: i64) ![]const u8 {
         try self.do(&.{ "commit", "-q", "--allow-empty", "-m", message, try std.fmt.allocPrint(self.arena, "--date=@{d} +0000", .{at}) });
         return (try self.git.commit(self.arena, "HEAD")).?;
     }
