@@ -21,13 +21,13 @@ const Fixture = events.Fixture;
 const markup = events.markup;
 
 const pages = [_]events.Page{
-    .{ "/a", markup("a", ""), "" },
-    .{ "/b", markup("b", "<a id=link href=/c>go on</a> <button id=again onclick=\"location.reload()\">again</button>"), "" },
-    .{ "/c", markup("c", ""), "" },
-    .{ "/framed", markup("framed", "<iframe src=/f1></iframe>"), "" },
-    .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
-    .{ "/f2", "<!doctype html><title>f2</title>f2", "" },
-    .{ "/f3", "<!doctype html><title>f3</title>f3", "" },
+    .{ "/a", markup("a", ""), events.asked_again },
+    .{ "/b", markup("b", "<a id=link href=/c>go on</a> <button id=again onclick=\"location.reload()\">again</button>"), events.asked_again },
+    .{ "/c", markup("c", ""), events.asked_again },
+    .{ "/framed", markup("framed", "<iframe src=/f1></iframe>"), events.asked_again },
+    .{ "/f1", "<!doctype html><title>f1</title>f1", events.asked_again },
+    .{ "/f2", "<!doctype html><title>f2</title>f2", events.asked_again },
+    .{ "/f3", "<!doctype html><title>f3</title>f3", events.asked_again },
 };
 
 /// A tab with /a and /b behind each other, which asks the site for a page that

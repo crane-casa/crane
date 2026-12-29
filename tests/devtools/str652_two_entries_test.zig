@@ -12,7 +12,7 @@ const events = @import("page_events.zig");
 const Fixture = events.Fixture;
 
 fn page(comptime name: []const u8) events.Page {
-    return .{ "/" ++ name, "<!doctype html><title>" ++ name ++ "</title>" ++ name, "" };
+    return .{ "/" ++ name, "<!doctype html><title>" ++ name ++ "</title>" ++ name, events.asked_again };
 }
 
 const pages = [_]events.Page{ page("1"), page("2"), page("3"), page("4"), page("5") };
