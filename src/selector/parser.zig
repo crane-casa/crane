@@ -1932,6 +1932,9 @@ pub const Parser = struct {
         .{ "muted", .Muted },                        .{ "volume-locked", .VolumeLocked },
         .{ "heading", .{ .Heading = 0b111111111 } }, .{ "target", .Target },
         .{ "defined", .Defined },                    .{ "host", .{ .Host = null } },
+        // No part of the standard: Chrome and Safari have it beside :fullscreen, and 9 of 54 saved pages have
+        // rules of its own for it (GitHub #2173, docs/deviations.md).
+        .{ "-webkit-full-screen", .Fullscreen },
     });
 
     /// Those of a user agent style sheet alone.

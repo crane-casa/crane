@@ -102,11 +102,8 @@ pub const Inspector = struct {
         errdefer allocator.destroy(self);
         // What it calls itself, its contexts and every object that a client has a name for is no other agent's: a
         // client has sessions on pages of several processes, and may still have the names of a page that crashed,
-        // which the next one is not to answer to. (V8 would draw them from the isolate's generator, as Chrome's
-        // do, and a seeded agent's Math.random comes from that one.)
-        var names: [6]u8 = undefined;
-        platform.fillRandom(&names);
-        const native = ffi.v8_Inspector_New(isolate, std.mem.readInt(u48, &names, .little)) orelse return error.OperationFailed;
+        // which the next one is not to answer to.
+        const native = ffi.v8_Inspector_New(isolate, fillRandom) orelse return error.OperationFailed;
         self.* = .{ .allocator = allocator, .isolate = isolate, .native = native, .client = client };
         self.hooks = .{
             .host = self,
@@ -406,6 +403,11 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
 
 fn inspectorOfHost(host: ?*anyopaque) ?*Inspector {
     return @ptrCast(@alignCast(host orelse return null));
+}
+
+/// (Not V8's own stream, nor a seeded Browser's, which a page's Math.random goes on from.)
+fn fillRandom(bytes: [*]u8, length: usize) callconv(.c) void {
+    platform.fillRandom(bytes[0..length]);
 }
 
 fn runIfWaiting(host: ?*anyopaque, group: c_int) callconv(.c) void {

@@ -114,7 +114,7 @@ fn clearProfile(context: *anyopaque, site: Site, types: Types) void {
     if (types.cache) clearCaches(profile_scope, site);
     const key = storageKeyOf(site) orelse return;
     if (!types.storage and !types.cache) return;
-    if (types.storage) clearShared(profile_scope, key);
+    if (types.storage) clearShared(profile_scope, key, .full);
     const browsers = profile_scope.existing(ProfileBrowsers) orelse return;
     std.Io.Threaded.mutexLockUncancelable(&browsers.mutex);
     defer std.Io.Threaded.mutexUnlock(&browsers.mutex);
@@ -136,8 +136,35 @@ fn clear(context: *anyopaque, site: Site, types: Types) void {
     if (types.cache) clearCaches(scope, site);
     const key = storageKeyOf(site) orelse return;
     if (!types.storage and !types.cache) return;
-    if (types.storage) clearShared(scope, key);
+    if (types.storage) clearShared(scope, key, .full);
     clearInWindow(scope, key, .{ .sessions = types.storage, .local = types.storage, .pages = types.cache });
+}
+
+/// What a DevTools client empties of a site (domains/storage.zig).
+pub const Named = struct {
+    shared: std.EnumSet(Shared) = .empty,
+    /// Its local storage and its session storages.
+    areas: bool = false,
+};
+
+/// `named` of `key` in the Profile whose scope this is, on any thread. Each of its Browsers then has `clearSessionsOf` to do,
+/// where `named.areas`.
+pub fn clearOfProfile(profile_scope: *runtime.BrowserScope, key: storage.StorageKey, named: Named) void {
+    clearShared(profile_scope, key, named.shared);
+    if (named.areas) if (profile_scope.existing(storage.UserAgentStorage)) |local| dom.storage_events.clearLocal(local, key, null);
+}
+
+/// The session storages of `key` that a Browser of a Profile, or of a page's process, has, on its window thread; and it knows
+/// from here on what has gone of the local storage, before its task for that has run.
+pub fn clearSessionsOf(scope: *runtime.BrowserScope, key: storage.StorageKey) void {
+    dom.storage_events.hearNow(scope);
+    clearHere(scope, key, .{ .sessions = true });
+}
+
+/// `named` of `key` in a Browser that has its storages to itself, on its window thread.
+pub fn clearOfBrowser(scope: *runtime.BrowserScope, key: storage.StorageKey, named: Named) void {
+    clearShared(scope, key, named.shared);
+    if (named.areas) clearHere(scope, key, .{ .sessions = true, .local = true });
 }
 
 // Of 4.2's other steps: "cookies" (4.2.4) is fetch's own, whose request
@@ -163,24 +190,28 @@ fn storageKeyOf(site: Site) ?storage.StorageKey {
     return .initBorrowed(site.origin, partition.top_level_site, partition.has_cross_site_ancestor);
 }
 
+/// The storages of a site that are under a lock of their own, but for its cookies and its local storage.
+const Shared = enum { databases, workers, caches };
+
 /// 4.2.5 "clear DOM-accessible storage for origin" for what `scope` - a
-/// Browser's, or the Profile's of several - keeps under a lock of its own.
-fn clearShared(scope: *runtime.BrowserScope, key: storage.StorageKey) void {
+/// Browser's, or the Profile's of several - keeps under a lock of its own:
+/// what `of` has of it. Any thread.
+fn clearShared(scope: *runtime.BrowserScope, key: storage.StorageKey, of: std.EnumSet(Shared)) void {
     const serialized = key.serialize(scope.allocator) catch |err| return log.err("a site's storage could not be cleared ({s})", .{@errorName(err)});
     defer scope.allocator.free(serialized);
     // 3. "For each database in the set of databases with the origin (...),
     // delete the database." By force, as the browsers do (IDBServer.clear).
-    if (scope.existing(storage.indexeddb.IDBServer)) |databases| databases.clear(key);
+    if (of.contains(.databases)) if (scope.existing(storage.indexeddb.IDBServer)) |databases| databases.clear(key);
     // 4. Every service worker registration whose scope URL's origin is the
     // origin: unregistered - at once, as Chrome and Safari do
     // (Registry.clearStorageKey says why).
-    if (scope.existing(service_worker.Manager)) |manager| manager.clearStorageKey(serialized);
+    if (of.contains(.workers)) if (scope.existing(service_worker.Manager)) |manager| manager.clearStorageKey(serialized);
     // 6. "Clear any other data that is accessible to script": Cache Storage.
     // TODO(Clear-Site-Data storage): the origin private file system, once
     // navigator.storage.getDirectory() is there.
-    if (scope.existing(service_worker.cache.store.Storage)) |caches| {
+    if (of.contains(.caches)) if (scope.existing(service_worker.cache.store.Storage)) |caches| {
         if (scope.existing(@import("html").platform_state.PlatformState)) |state| if (state.browser) |browser| caches.clear(browser, serialized);
-    }
+    };
 }
 
 /// What a Browser's window thread alone clears of a site.

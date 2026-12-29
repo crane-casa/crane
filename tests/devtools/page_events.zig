@@ -363,6 +363,10 @@ pub const Fixture = struct {
     own_processes: ?bool = null,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
+    /// How long a page that closes has for its handlers: a test whose handlers all return gives them as long as it waits itself, for a machine that is busy.
+    close_wait_ms: ?i64 = null,
+    /// How many threads, or processes, the pages may have. A page that stands in a dialog has every other of its thread stand too.
+    renderer_limit: u32 = 2,
     pipe: ?ServerOptions.Pipe = null,
     gpa: replay.LeakChecked = .init,
     arena_state: std.heap.ArenaAllocator = undefined,
@@ -402,7 +406,7 @@ pub const Fixture = struct {
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = self.renderer_limit, .context_config = config };
         if (self.inProcesses()) {
             self.looker = try .start(allocator);
             self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };
@@ -412,6 +416,11 @@ pub const Fixture = struct {
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
+        if (self.close_wait_ms) |wait| {
+            options.close_wait_ms = wait;
+            // What its handlers send has as long to leave.
+            if (@hasField(browser_mod.BrowserConfig, "send_wait_ms")) @field(options.context_config, "send_wait_ms") = @intCast(wait);
+        }
         self.server = try devtools.Server.start(allocator, options);
         errdefer self.server.stop();
         const arena = self.arena_state.allocator();

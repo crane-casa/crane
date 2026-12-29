@@ -411,7 +411,7 @@ pub const Decoder = struct {
     }
 
     /// Whether the handler has nothing of a sequence, nor of its output.
-    fn isBetweenSequences(self: *const Decoder) bool {
+    pub fn isBetweenSequences(self: *const Decoder) bool {
         return switch (self.state) {
             .neutral, .single_byte, .x_user_defined => true,
             .utf8 => |state| state.bytes_needed == 0,

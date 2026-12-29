@@ -662,8 +662,9 @@ fn ScopeConstructs(comptime scope: helpers.GlobalScope) type {
 
 /// `scope`'s exposed constructs that every realm of it has, as lazy data
 /// properties of `global_template` - the template the scope's globals are
-/// made from (Window's instance template): once per isolate, when the
-/// template is made, and in the snapshot generator.
+/// made from (a worker's or a worklet's scope, a ShadowRealm): once per isolate,
+/// when the template is made. The Windows of the snapshot have theirs on the
+/// global (`installWindowConstructs`).
 pub fn installExposedConstructs(comptime scope: helpers.GlobalScope, global_template: *v8.ObjectTemplate) void {
     const getter = global_constructor_handler.lazyConstructGetter;
     for (ScopeConstructs(scope).always) |i| {
@@ -678,19 +679,44 @@ pub fn installExposedConstructs(comptime scope: helpers.GlobalScope, global_temp
 /// secure_context, recorded before this). A realm that is not one never has
 /// them - nothing is installed and then hidden.
 pub fn installConditionalConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
-    if (interface_mod.realmIsSecureContext(context)) installSecureConstructs(scope, context);
+    if (interface_mod.realmIsSecureContext(context)) installOnGlobal(context, &ScopeConstructs(scope).secure_only);
 }
 
-/// Those constructs, on the global of a context of a secure page: the snapshot
-/// generator's too, where no realm says so.
-pub fn installSecureConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
+/// A Window's exposed constructs, on `context`'s global: those that every Window
+/// has, and in the context of a secure page the [SecureContext] ones. For a
+/// context of the snapshot, whose global's template does not have them, though its
+/// attributes and operations are there: V8 keeps two more
+/// objects that it made of that template in each context, for as long as the
+/// context lives (bootstrapper.cc Genesis::ConfigureApiObject and the global
+/// proxy's function). So a realm held the names of some 720 interface objects three
+/// times, and V8 read them from the snapshot for each page (GitHub #2163,
+/// tests/v8/speedo1_realm_size_test.zig). The attributes stay there, for only a
+/// template can say that their functions are made when something reads them, and
+/// the operations' 54 names come to 1 KB of a realm. (A context that is made
+/// afresh, in tests, has them from its template, `windowTemplate`: V8 makes a
+/// thousand properties of one in less time and memory than one by one.)
+pub fn installWindowConstructs(context: *v8.Context, secure: bool) void {
+    installOnGlobal(context, &ScopeConstructs(.Window).always);
+    if (secure) installOnGlobal(context, &ScopeConstructs(.Window).secure_only);
+}
+
+/// The exposed constructs that a Window context made afresh does not have from
+/// its template: the [SecureContext] ones on a secure page, and all of them where
+/// the template is the snapshot's, whose own context could not be restored.
+pub fn installFreshWindowConstructs(isolate: *v8.Isolate, context: *v8.Context) void {
+    if (v8.v8_Isolate_IsFromSnapshot(isolate)) return installWindowConstructs(context, interface_mod.realmIsSecureContext(context));
+    installConditionalConstructs(.Window, context);
+}
+
+fn installOnGlobal(context: *v8.Context, indices: []const u16) void {
     // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
-    const getter = global_constructor_handler.lazyConstructGetter;
-    for (ScopeConstructs(scope).secure_only) |i| {
+    for (indices) |i| {
+        // V8 has put one there itself: installNamespaces keeps that and gives the realm Crane's.
+        if (i == comptime constructNamed("console").?) continue;
         const c = constructs[i];
-        _ = v8.v8_Object_SetLazyDataPropertyIndexed(global, context, c.name.ptr, @intCast(c.name.len), getter, i);
+        _ = v8.v8_Object_SetLazyDataPropertyIndexed(global, context, c.name.ptr, @intCast(c.name.len), global_constructor_handler.lazyConstructGetter, i);
     }
 }
 

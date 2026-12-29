@@ -3483,6 +3483,8 @@ test "protocol: a page that the back/forward cache lets go owes a collection, as
     const agent: *protocol.Agent = @ptrCast(test_isolate.?);
     v8.protocol_agents.setNavigationCollectionThreshold(test_isolate.?, megabyte);
     try expectEval(kept, "globalThis.state = []; for (let i = 0; i < 50000; i++) state.push('s' + i); String(state.length)", "50000");
+    // A compile of that loop which still runs holds the page, and the collection would leave it (GitHub #546). The cache keeps a page for much longer.
+    ffi.v8_test_Isolate_FinishConcurrentCompiles(test_isolate.?);
     var host_next: WindowHost = .{};
     const next = try windowRealm(&host_next, false, .new_window_proxy);
     const sent_before = navigationCollections();
@@ -3493,8 +3495,13 @@ test "protocol: a page that the back/forward cache lets go owes a collection, as
     try std.testing.expectEqual(sent_before, navigationCollections());
     _ = protocol.runEngineTasks(agent);
     try std.testing.expectEqual(sent_before + 1, navigationCollections());
-    // 50,000 strings and their array are gone with it.
-    try std.testing.expect(heapHeld() + megabyte < held_before);
+    // 50,000 strings and their array go with it, once V8 is through: it marks
+    // beside the page that is there (GitHub #2147).
+    const waiting: give_up.Deadline = .default();
+    while (heapHeld() + megabyte >= held_before) {
+        if (!waiting.on("the collection takes the page that was let go")) return error.PageStays;
+        _ = protocol.runEngineTasks(agent);
+    }
     try expectEval(next, "typeof state + ',' + (self === globalThis)", "undefined,true");
 
     // The tab closes: nothing is left behind for a page to come, and who closes
