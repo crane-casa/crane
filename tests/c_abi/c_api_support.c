@@ -208,6 +208,21 @@ static void program_of(pid_t pid, char *path, size_t path_len) {
 
 #endif
 
+/* Whether `program` finds names for the thread checker: the launcher gives it
+ * tools/symbolizer.zig, which goes by the first of them, and without that its
+ * runtime takes what the system has. */
+static bool is_the_checkers(const char *program) {
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    const char *slash = strrchr(program, '/');
+    const char *name = slash != NULL ? slash + 1 : program;
+    return strcmp(name, "llvm-symbolizer") == 0 || strcmp(name, "addr2line") == 0 || strcmp(name, "atos") == 0;
+#endif
+#endif
+    (void)program;
+    return false;
+}
+
 bool crane_c_has_child(char *which, size_t which_len) {
     int status = 0;
     const pid_t ended = waitpid(-1, &status, WNOHANG);
@@ -217,9 +232,11 @@ bool crane_c_has_child(char *which, size_t which_len) {
     for (size_t i = 0; i < count; i++) {
         char program[PATH_MAX];
         program_of(pids[i], program, sizeof program);
+        if (is_the_checkers(program)) continue;
         snprintf(which, which_len, "%ld, %s", (long)pids[i], program[0] != '\0' ? program : "whose program the system does not say");
         return true;
     }
+    if (count != 0) return false;
     if (ended > 0) snprintf(which, which_len, "%ld, which has ended", (long)ended);
     else snprintf(which, which_len, "one that the system does not list");
     return true;

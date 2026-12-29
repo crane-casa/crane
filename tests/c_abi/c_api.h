@@ -147,7 +147,9 @@ crane_status crane_c_open(crane_browser_t *b, const char *url, crane_tab_id *out
 /* ---- Processes --------------------------------------------------------- */
 
 /* Whether this process has started one that lives, or that has ended and that
- * nobody has waited for: `which` says which. */
+ * nobody has waited for: `which` says which. But for the thread checker's own:
+ * its runtime starts a program that finds the names for a report, for one too
+ * that a suppression then drops, and keeps it for the next. */
 bool crane_c_has_child(char *which, size_t which_len);
 
 /* ---- Events ------------------------------------------------------------ */
