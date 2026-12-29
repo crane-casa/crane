@@ -1579,6 +1579,10 @@ pub const Engine = struct {
     /// Called once a partition passes 90% of its address space, after the
     /// quarantine is purged and every empty span decommitted (design 5.4).
     pressure_hook: ?PressureHook = null,
+    /// Called once after each `askOfFree`, when something that a thread freed in a partition that threads share waits for its idle pass: such a heap, a
+    /// Profile's, has no loop that would look for it (GitHub #2197). Under the partition's lock, inside a free: it takes no lock and frees nothing.
+    free_hook: ?FreeHook = null,
+    asks_of_free: std.atomic.Value(bool) = .init(false),
     /// A test build's failure injector (design 7 batch A item 1): asked
     /// before a span opens, as the state arena's chunk growth asked its
     /// backing allocator, so a scope made over std.testing's FailingAllocator
@@ -1662,6 +1666,11 @@ pub const Engine = struct {
     pub const PressureHook = struct {
         context: *anyopaque,
         call: *const fn (context: *anyopaque, partition: PartitionId) void,
+    };
+
+    pub const FreeHook = struct {
+        context: *anyopaque,
+        call: *const fn (context: *anyopaque) void,
     };
 
     /// Where a heap's engine is: after its header, in the header's super
@@ -1759,6 +1768,8 @@ pub const Engine = struct {
         engine.need_looked_ms = 0;
         engine.retired = .init(0);
         engine.pressure_hook = null;
+        engine.free_hook = null;
+        engine.asks_of_free = .init(false);
         engine.grow_hook = null;
         engine.realm_hook = null;
         engine.realms = .init(!config.general_heap);
@@ -3761,6 +3772,18 @@ pub const Engine = struct {
         }
         const budget = self.emptyBudget(p);
         if (emptyWaiting(p) > budget) self.shrinkEmpty(p, @min(emptyWaiting(p) / 2, budget));
+        if (self.free_hook != null) self.tellOfFree();
+    }
+
+    /// The next thing that is freed and waits is told of (`free_hook`). Asked before a look at what waits, it leaves nothing untold that comes during the look.
+    pub fn askOfFree(self: *Engine) void {
+        self.asks_of_free.store(true, .release);
+    }
+
+    noinline fn tellOfFree(self: *Engine) void {
+        if (!self.asks_of_free.load(.monotonic) or !self.asks_of_free.swap(false, .acq_rel)) return;
+        const hook = self.free_hook.?;
+        hook.call(hook.context);
     }
 
     fn resizeBytesLarge(self: *Engine, offset: usize, old_run: usize, new_run: usize, old_size: usize, new_size: usize) bool {
@@ -4705,6 +4728,7 @@ pub const Engine = struct {
                 return;
             }
             self.emptied(p, @intCast(index));
+            if (self.free_hook != null) self.tellOfFree();
         }
     }
 
@@ -5620,6 +5644,11 @@ pub const Engine = struct {
         self.flushCachesOfThisThread(now_ms -% min_age_ms);
         self.decommitShared(now_ms, min_age_ms, shared_slice, &result);
         return result;
+    }
+
+    /// What this thread's agents keep of such a heap for their next allocations goes back to it, as old as the idle stretch that is behind them.
+    pub fn giveBackWhatAgentsKeep(self: *Engine, now_ms: u32, idle_ms: u32) void {
+        self.flushCachesOfThisThread(now_ms -% idle_ms);
     }
 
     /// The most spans or runs that `decommitSharedAged` gives back at a time.

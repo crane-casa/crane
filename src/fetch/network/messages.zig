@@ -254,7 +254,7 @@ pub const Request = struct {
     proxy_password_for: u32,
     preflight: ?NetworkRequest.PreflightAsk,
     watched: ?NetworkRequest.Watched,
-    tells_certificate: bool,
+    tells_details: bool,
 
     /// What the browser's process has its own values for, or hears of by itself.
     const not_said = [_][]const u8{ "http_version", "connect_timeout_ms", "tls_handshake_timeout_ms", "timeout_ms", "follow_redirects", "max_redirects", "verbose", "owned_values", "early" };
@@ -299,7 +299,7 @@ pub const Request = struct {
             .proxy_password_for = request.proxy_password_for,
             .preflight = request.preflight,
             .watched = request.watched,
-            .tells_certificate = request.tells_certificate,
+            .tells_details = request.tells_details,
         };
     }
 
@@ -331,7 +331,7 @@ pub const Request = struct {
             .proxy_password_for = self.proxy_password_for,
             .preflight = self.preflight,
             .watched = self.watched,
-            .tells_certificate = self.tells_certificate,
+            .tells_details = self.tells_details,
         };
     }
 };
@@ -368,10 +368,11 @@ pub const Head = struct {
     queue_wait_ms: f64,
 
     // A field that `NetworkResponse` gets has to cross as well. (`is_clients`: what crosses is
-    // the network's.)
+    // the network's. `head_text` has the cookies in it that come, which are the browser's: its
+    // process tells the client of it.)
     comptime {
         for (@typeInfo(NetworkResponse).@"struct".field_names) |name| {
-            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body") or std.mem.eql(u8, name, "is_clients")) continue;
+            if (std.mem.eql(u8, name, "allocator") or std.mem.eql(u8, name, "body") or std.mem.eql(u8, name, "is_clients") or std.mem.eql(u8, name, "head_text")) continue;
             if (!@hasField(Head, name)) @compileError("NetworkResponse." ++ name ++ " does not cross to the page's process: messages.Head has no such field");
         }
     }
@@ -387,6 +388,7 @@ pub const Head = struct {
     pub fn toResponse(self: *const Head, allocator: Allocator) Allocator.Error!NetworkResponse {
         var response: NetworkResponse = undefined;
         response.is_clients = false;
+        response.head_text = "";
         inline for (@typeInfo(Head).@"struct".field_names) |name| @field(response, name) = if (comptime std.mem.eql(u8, name, "headers")) &.{} else @field(self, name);
         response.allocator = allocator;
         response.body = null;
@@ -485,7 +487,7 @@ test "what a request says is what the browser's process hears" {
         .proxy_password_for = 3,
         .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .goes_out = true, .includes_credentials = true, .is_always_needed = true },
         .watched = .{ .request = 1, .tab = 2, .worker = 3 },
-        .tells_certificate = true,
+        .tells_details = true,
     };
     const said: Request = .of(&request);
     try testing.expectEqualDeep(request, said.asked());

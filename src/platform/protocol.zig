@@ -1464,6 +1464,10 @@ pub const WebSocketRequest = extern struct {
     network: WebSocketNetworkOptions = .{},
     /// `webSocketHandshakeText` will be asked for.
     keeps_text: bool = false,
+    /// How long it may take to be connected, all of the server's addresses together, and how long the TLS handshake may take after that. 0: as long as the
+    /// platform lets it. What is connected waits for the server's answer without one.
+    connect_timeout_ms: u32 = 0,
+    tls_handshake_timeout_ms: u32 = 0,
 };
 
 pub const WebSocketFrameKind = enum(u8) { text, binary, close, ping, pong };
