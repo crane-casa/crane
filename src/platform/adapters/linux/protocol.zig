@@ -396,6 +396,7 @@ pub const protocol = struct {
     pub const mapRect = layout_ops.mapRect;
     pub const stickyBoxes = layout_ops.stickyBoxes;
     pub const scrollPosition = layout_ops.scrollPosition;
+    pub const lastScrollPosition = layout_ops.lastScrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
     pub const hitTest = layout_ops.hitTest;
     pub const isRendered = layout_ops.isRendered;

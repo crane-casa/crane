@@ -476,6 +476,10 @@ pub const Style = struct {
             out.combines = eql(u8, value, "all");
             return;
         }
+        if (eql(u8, name, "overflow-anchor")) {
+            out.overflow_anchor_none = eql(u8, value, "none");
+            return;
+        }
         if (eql(u8, name, "text-indent")) {
             out.text_indent = try length(value);
             return;

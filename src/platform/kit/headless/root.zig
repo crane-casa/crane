@@ -216,6 +216,11 @@ pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: Lay
     return .{};
 }
 
+pub fn lastScrollPosition(browser: *BrowserPlatform, document: LayoutNode) platform.Point {
+    _ = .{ browser, document };
+    return .{};
+}
+
 pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
     _ = .{ browser, document, node, point, behavior };
 }

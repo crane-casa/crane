@@ -52,6 +52,7 @@ pub const fragments = @import("fragments.zig");
 const grid = @import("grid.zig");
 pub const hit_test = @import("hit_test.zig");
 pub const scroll = @import("scroll.zig");
+const anchoring = @import("anchoring.zig");
 pub const source = @import("source.zig");
 pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
@@ -129,6 +130,9 @@ pub const DocumentLayout = struct {
     /// (Element::SavedLayerScrollOffset), and Firefox and Safari answer as if
     /// they did - and gone with a removal (`Layout.invalidate`).
     positions: scroll.Positions = .empty,
+    /// What each of those is held by when the contents change (anchoring.zig), and whether they were looked at since the last pass.
+    anchors: anchoring.Anchors = .{},
+    anchored: bool = true,
     /// The changes reported since the last layout, in order.
     reports: std.ArrayList(Report) = .empty,
     /// More were reported than an incremental layout is worth: the next is
@@ -236,6 +240,7 @@ pub const DocumentLayout = struct {
         self.tree.deinit(allocator);
         self.control.deinit(allocator);
         self.positions.deinit(allocator);
+        self.anchors.deinit(allocator);
         self.reports.deinit(allocator);
         self.postponed.deinit(allocator);
         self.containers.deinit(allocator);
@@ -459,7 +464,7 @@ pub const Layout = struct {
         // box in this document's layout, which this change may move before
         // any pass of it (GitHub #585).
         self.inputsMoved();
-        if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
+        if (reason == .removed and (doc.positions.count() != 0 or doc.scroll.x != 0 or doc.scroll.y != 0)) self.leaves(doc, child);
         // Its boxes went back (`giveBack`): as for a document not laid out yet.
         if (doc.revision == null and !doc.in_pass) return true;
         const read_again = switch (reason) {
@@ -501,6 +506,7 @@ pub const Layout = struct {
     /// A pseudo-element's change is told of its element.
     fn boxMoved(self: *Layout, doc: *DocumentLayout, node: LayoutNode) void {
         const tree = &doc.tree;
+        if (doc.scroll.x != 0 or doc.scroll.y != 0 or doc.positions.count() != 0) doc.anchors.transformed.put(self.allocator, node.id, {}) catch {};
         // (A pass that is running has its own number.)
         if (!doc.in_pass) {
             doc.epoch = self.nextNumber();
@@ -563,7 +569,12 @@ pub const Layout = struct {
 
     /// `removed` has left the document: the elements in it begin again where
     /// they are inserted.
-    noinline fn forgetIn(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
+    noinline fn leaves(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
+        doc.anchors.leaves(self.allocator, removed);
+        if (doc.positions.count() != 0) self.forgetIn(doc, removed);
+    }
+
+    fn forgetIn(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
         const src = self.sourceNow() orelse return;
         var i = doc.positions.count();
         while (i > 0) {
@@ -761,6 +772,7 @@ pub const Layout = struct {
     noinline fn pass(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
         doc.in_pass = true;
         defer doc.in_pass = false;
+        const is_held = (doc.scroll.x != 0 or doc.scroll.y != 0 or doc.positions.count() != 0) and self.holdPlaces(doc, src, document, now);
         self.passes += 1;
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
@@ -779,6 +791,11 @@ pub const Layout = struct {
             doc.tree.unsaid.clearRetainingCapacity();
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
+        }
+        if (is_held) {
+            var frame = doc.frame;
+            frame.scroll = doc.scroll;
+            anchoring.letGo(&doc.anchors, &doc.tree, frame, document, &doc.positions, src, self.allocator) catch {};
         }
         doc.tree.defers = src.containerSized != null;
         doc.said.clearRetainingCapacity();
@@ -849,6 +866,24 @@ pub const Layout = struct {
         const after = source.revision(src, document);
         self.passed(doc, src, document, after.tree == now.tree and after.document == now.document);
         return doc;
+    }
+
+    /// Something in the document is scrolled: what holds its place is known before the pass that may move it (anchoring.zig).
+    /// Whether something is held by what that layout had, and what goes in this pass is asked for (`anchoring.letGo`).
+    noinline fn holdPlaces(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) bool {
+        const was_anchored = doc.anchored;
+        doc.anchored = false;
+        // (What was held before the boxes were given back is held still.)
+        const was = doc.revision orelse return false;
+        sticky.unstick(&doc.tree);
+        var frame = doc.frame;
+        frame.scroll = doc.scroll;
+        anchoring.prepare(&doc.anchors, &doc.tree, frame, document, &doc.positions, was_anchored, src, self.allocator) catch {};
+        if (doc.anchors.held.count() == 0) return false;
+        if (was.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0) {
+            for (doc.tree.by_node.keys()) |id| anchoring.note(&doc.anchors, &doc.tree, .{ .id = id }, self.allocator) catch break;
+        } else for (doc.reports.items) |*report| anchoring.note(&doc.anchors, &doc.tree, report.node, self.allocator) catch break;
+        return was_anchored;
     }
 
     fn forgetReports(doc: *DocumentLayout) void {
@@ -1364,14 +1399,21 @@ pub const Layout = struct {
 
     /// The scroll position of `node`'s scrolling box (protocol 6.9
     /// scrollPosition). The viewport's when `node` is the document: that lays
-    /// nothing out - the position kept, which a set clamped and a read
-    /// re-clamps against the layout it reads. An element's is the origin for
+    /// nothing out at the origin; elsewhere what a layout moves may take the
+    /// position with it (anchoring.zig). An element's is the origin for
     /// one with no box, or whose box does not scroll, and clamped to its
     /// contents as they are now: with no element scrolled that lays nothing out
     /// either.
     pub fn scrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode) platform.Point {
         const kept = self.documents.get(document.id) orelse return .{};
-        if (node.id == document.id) return kept.scroll;
+        if (node.id == document.id) {
+            // (At its beginning it is held by nothing, and stays there.)
+            if (kept.scroll.x == 0 and kept.scroll.y == 0) return .{};
+            // (Nor are the boxes made again for it that were given back.)
+            if (kept.revision == null) return kept.scroll;
+            const page = self.ensure(document) orelse return kept.scroll;
+            return self.frameOf(document, page).scroll;
+        }
         if (kept.positions.count() == 0) return .{};
         const doc, const index = self.boxOf(document, node) orelse return .{};
         if (self.frameOf(document, doc).positions == null) return .{};
@@ -1401,13 +1443,16 @@ pub const Layout = struct {
             if (self.documents.get(document.id)) |doc| {
                 doc.scroll = .{};
                 doc.scrolls += 1;
+                doc.anchors.forget(self.allocator, document);
             }
             return;
         }
         const doc = self.ensure(document) orelse return;
         // The elements' positions with it, once in this epoch.
         _ = self.frameOf(document, doc);
-        doc.scroll = clampScroll(doc, point);
+        const to = clampScroll(doc, point);
+        if (!std.meta.eql(to, doc.scroll)) doc.anchors.forget(self.allocator, document);
+        doc.scroll = to;
         doc.scrolls += 1;
         doc.clamped_epoch = doc.epoch;
     }
@@ -1423,6 +1468,7 @@ pub const Layout = struct {
 
     fn keepPosition(self: *Layout, doc: *DocumentLayout, node: LayoutNode, point: platform.Point) Allocator.Error!void {
         doc.scrolls += 1;
+        if (!std.meta.eql(point, doc.positions.get(node.id) orelse platform.Point{})) doc.anchors.forget(self.allocator, node);
         if (point.x == 0 and point.y == 0) {
             _ = doc.positions.swapRemove(node.id);
         } else {
@@ -1548,10 +1594,24 @@ pub const Layout = struct {
     noinline fn clampAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout) void {
         doc.clamped_epoch = doc.epoch;
         doc.scrolls += 1;
-        const page = clampScroll(doc, doc.scroll);
+        // What was looked at stays where it is, as far as there is something to scroll.
+        if (!doc.anchored) {
+            doc.anchored = true;
+            const Told = struct { layout: *Layout, document: LayoutNode };
+            anchoring.follow(&doc.anchors, &doc.tree, doc.frame, document, &doc.positions, &doc.scroll, self.allocator, Told{ .layout = self, .document = document }, struct {
+                fn moved(told: Told, node: LayoutNode, from: platform.Point) void {
+                    told.layout.scrolledByLayout(told.document, node, from);
+                }
+            }.moved);
+        } else doc.anchors.stayed();
+        // (A page in a frame that is not displayed has no boxes and no room, and is where it was when the frame is displayed again, as in Chrome 160, Firefox 162 and
+        // Safari 27.3.)
+        const is_away = doc.tree.root == box_tree.none and doc.frame.viewport.width == 0 and doc.frame.viewport.height == 0;
+        const page = if (is_away) doc.scroll else clampScroll(doc, doc.scroll);
         if (page.x != doc.scroll.x or page.y != doc.scroll.y) {
+            const from = doc.scroll;
             doc.scroll = page;
-            self.scrolledByLayout(document, document);
+            self.scrolledByLayout(document, document, from);
         }
         var i = doc.positions.count();
         while (i > 0) {
@@ -1578,15 +1638,15 @@ pub const Layout = struct {
         if (now.x == was.x and now.y == was.y) return;
         doc.scrolls += 1;
         if (now.x == 0 and now.y == 0) doc.positions.swapRemoveAt(i) else doc.positions.values()[i] = now;
-        self.scrolledByLayout(document, node);
+        self.scrolledByLayout(document, node, was);
     }
 
-    /// Crane fires the scroll events of a position that a layout moved
-    /// (LayoutSource.scrolled).
-    fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode) void {
+    /// Crane fires the scroll events of a position that a layout moved, `from`
+    /// where it was (LayoutSource.scrolled).
+    fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode, from: platform.Point) void {
         const src = self.sourceNow() orelse return;
         const tell = src.scrolled orelse return;
-        tell(src.context, document, node);
+        tell(src.context, document, node, from);
     }
 
     /// Whether `node` has a box that is shown: one in contents that are skipped (`skippedBoxOf`) is not.
@@ -1682,6 +1742,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
             return layoutOf(browser).scrollPosition(document, node);
+        }
+
+        pub fn lastScrollPosition(browser: *BrowserPlatform, document: LayoutNode) platform.Point {
+            return if (layoutOf(browser).documents.get(document.id)) |doc| doc.scroll else .{};
         }
 
         pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
@@ -1786,6 +1850,7 @@ test {
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
+    _ = @import("anchoring_test.zig");
     _ = @import("moved_test.zig");
     _ = @import("corners.zig");
     _ = @import("corners_test.zig");
