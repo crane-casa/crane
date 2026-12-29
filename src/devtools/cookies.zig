@@ -287,12 +287,60 @@ const Sound = struct {
     expiry_ms: ?i64,
 };
 
-/// The host, the path and the expiry of a cookie that can be one, or null for one that
-/// RFC 6265bis (and Chrome 157, asked: tests/devtools) does not let be.
-/// TODO: to be written anew (GitHub #2225).
+/// What a client's cookie has to be to be one, or null for one that cannot be. Written from RFC 6265bis (draft 22), 5.5 to 5.7.
+///
+/// The standard reads a server's line, and a client gives the parts. So a cookie can be set if a line that says these parts would make this very
+/// cookie: what the line's reader cuts off, takes for something else or ignores is refused, and the client is told, rather than that another
+/// cookie is kept for it. Chrome 160's protocol and Firefox 162's driver answer so too. They part on a tab inside a name or a value: the standard and
+/// Firefox take it, Chrome does not. Safari was not asked.
 fn checked(arena: Allocator, cookie: Described) !?Sound {
-    _ = .{ arena, cookie };
-    @panic("to be written anew");
+    // The name and the value (5.6 steps 1 to 5, 5.7 steps 2 to 4). Without a name the value is sent alone: a "=" in it, or a prefix, would be read as
+    // a name's (5.7 step 22).
+    const nameless = cookie.name.len == 0;
+    if (!staysWhole(cookie.name, ";=") or !staysWhole(cookie.value, if (nameless) ";=" else ";")) return null;
+    if (nameless and (cookie.value.len == 0 or prefixOf(cookie.value) != .none)) return null;
+    if (cookie.name.len + cookie.value.len > max_name_value_size) return null;
+
+    // The path (5.6.4, 5.6 step 6). A URL's path has no tab, so no request would have such a cookie. Measured as it is kept.
+    const said_path = if (cookie.path.len == 0) "/" else cookie.path;
+    if (said_path[0] != '/' or !staysWhole(said_path, ";\t")) return null;
+    const path = try canonicalPath(arena, said_path);
+    if (path.len > max_attribute_value_size) return null;
+
+    // The host. A Domain attribute (5.6.3) is one as it stands. What stands for a URL's is read as in a URL, where a port may follow.
+    const host = if (cookie.domain.len != 0)
+        try attributeHost(arena, cookie.domain, cookie.url_host)
+    else if (try parseUrl(arena, try std.fmt.allocPrint(arena, "http://{s}", .{cookie.url_host}))) |parsed| parsed.host else null;
+    if (host == null or host.?.len == 0) return null;
+
+    // What a prefix promises, of the path as it was said (5.7 steps 20 and 21), and a partition's Secure (partitioned cookies, 2.3).
+    if (!prefixValid(cookie.name, cookie.secure, cookie.http_only, cookie.domain.len != 0, said_path)) return null;
+    if (cookie.partitioned and !cookie.secure) return null;
+
+    return .{
+        .host = host.?,
+        .path = path,
+        // No longer than the limit from now (5.5).
+        .expiry_ms = if (cookie.expiry_ms) |at| @min(at, cookie.now_ms +| age_limit_ms) else null,
+    };
+}
+
+/// Whether a line gives `text` back as it is: no control but a tab, which ends the reading of the whole line (5.6 step 1), none of `ends`, and no
+/// white space at either end, which is taken off (5.6 step 4).
+fn staysWhole(text: []const u8, ends: []const u8) bool {
+    if (std.mem.trim(u8, text, " \t").len != text.len) return false;
+    for (text) |c| if ((std.ascii.isControl(c) and c != '\t') or std.mem.indexOfScalar(u8, ends, c) != null) return false;
+    return true;
+}
+
+/// The host that a Domain attribute names, `name` without its dot in front, or null for one that names none or is too long (5.6 step 6).
+fn attributeHost(arena: Allocator, attribute: []const u8, name: []const u8) !?[]const u8 {
+    if (attribute.len > max_attribute_value_size or name.len == 0 or name[0] == '.') return null;
+    const host = url.host_parser.parseHost(arena, name, false, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    return try url.host_serializer.serializeHost(arena, host);
 }
 
 /// NetworkHandler::SetCookie's store: the cookie into `jar` through "Store
