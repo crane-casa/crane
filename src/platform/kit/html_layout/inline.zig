@@ -916,14 +916,15 @@ pub const Collector = struct {
         return by;
     }
 
-    /// How much wider the piece before `cp` is where that is joined to its last letter. Over the edge of an element each of the two has its own shape in its own box, and the word that begins with `cp`
-    /// has the rest. But a lam and an alef are one letter there too ("text shaping must not be broken across inline box boundaries when there is no effective change in formatting", CSS Text 3 7.3):
+    /// How much wider the piece before `cp` is where that is joined to its last letter. Over the edge of an element each of the two has its own shape in its own box, and so it is where a line may end
+    /// between them, which stay joined then (CSS Text 3 5.6): the word that begins with `cp` has the rest. But a lam and an alef are one letter there too ("text shaping must not be broken across inline box boundaries when there is no effective change in formatting", CSS Text 3 7.3):
     /// all of it is in the box of the lam, as in Chrome 160; Firefox 162 has a half of it in each.
     noinline fn widerAt(self: *const Collector, it: *Passage, cp: u21) i16 {
         const face = it.font.face;
         const before = it.word.before;
         if (before == 0 or !joining.joins(before, cp)) return 0;
-        if (self.pieces.items[it.ended].box == it.index) return face.joined(it.word.is_joined, before, cp);
+        const ended = &self.pieces.items[it.ended];
+        if (ended.box == it.index and !ended.break_after) return face.joined(it.word.is_joined, before, cp);
         if (face.areOne(it.word.is_joined, before, cp)) {
             const own = text_metrics.unitsOf(face, cp);
             it.word.units -= own;
@@ -1073,8 +1074,9 @@ pub const Collector = struct {
         var width = piece.width;
         var at: usize = piece.from;
         const end = at + piece.len;
-        // Letters that are joined are so over a line's end too (CSS Text 3 5.6), and each is as wide as that has it.
+        // Letters that are joined are so over a line's end too (CSS Text 3 5.6), and each is as wide as that has it: `more` is what the next one has of it.
         var is_joined = false;
+        var more: i32 = 0;
         while (at < end) {
             const len = word.letterAt(at, end);
             const letter = word.shown[at..][0..len];
@@ -1083,8 +1085,12 @@ pub const Collector = struct {
                 const last = text_metrics.lastLetter(letter);
                 const next = text_metrics.ends(word.shown[at + len .. end])[0];
                 own = font.width(letter) + font.between(last, next);
-                if (joining.isJoining(next)) {
-                    own += @as(f64, @floatFromInt(font.face.joined(is_joined, last, next))) * font.size / text_metrics.units_per_em;
+                if (more != 0 or joining.isJoining(next)) {
+                    const face = font.face;
+                    const all: i32 = face.joined(is_joined, last, next);
+                    const here: i32 = if (all == 0 or face.areOne(is_joined, last, next)) all else face.widerBy(is_joined, last, joining.joiner);
+                    own += @as(f64, @floatFromInt(more + here)) * font.size / text_metrics.units_per_em;
+                    more = all - here;
                     is_joined = joining.joins(last, next);
                 }
             }

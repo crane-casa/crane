@@ -1841,6 +1841,7 @@ fn edgeOn(line: *const Line, style: *const LayoutStyle, text: Text, offset: usiz
 fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     var letters: Letters = if (line.under) |under| .of(under.style, under.text, line.first, line.last, line.left) else .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
+    letters.line = line.first;
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;
     letters.spreads_last = line.spreads_last;

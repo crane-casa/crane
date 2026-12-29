@@ -88,6 +88,7 @@ pub const Face = struct {
     /// Which of the machine's fonts stands in for it, where it has not got a character (machine_fonts.zig).
     has_serifs: bool = false,
     is_bold: bool = false,
+    is_fixed: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
     letters: [256]u16 = @splat(0),
     /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
@@ -1630,6 +1631,7 @@ pub const liberation_sans_bold_italic: Face = .of(.{
 });
 
 pub const liberation_mono: Face = .of(.{
+    .is_fixed = true,
     .ink = &font_ink.liberation_mono,
     .ascent = 1705,
     .descent = 615,
@@ -1783,6 +1785,7 @@ pub const dejavu_sans_bold: Face = .of(.{
 });
 
 pub const dejavu_sans_mono: Face = .of(.{
+    .is_fixed = true,
     .ink = &font_ink.dejavu_sans_mono,
     .ascent = 1901,
     .descent = 483,
