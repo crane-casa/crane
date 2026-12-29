@@ -593,11 +593,7 @@ test "a side's install posted while the CPU throttle's debt holds the Browser, o
         fn post(context: *anyopaque, side: *devtools.BrowserSide, event: devtools.browser_side.TargetEvent) void {
             const self: *@This() = @ptrCast(@alignCast(context));
             self.posted += 1;
-            switch (event) {
-                .navigated => |navigated| side.allocator.free(navigated.url),
-                .title_changed => |changed| side.allocator.free(changed.title),
-                else => {},
-            }
+            event.deinit(side.allocator);
         }
     };
     var sink: Sink = .{};

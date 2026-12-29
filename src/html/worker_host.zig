@@ -5464,7 +5464,7 @@ const ThreadHost = struct {
             // A turn that moved the fetch - a transfer that ended, a step
             // of its job that follows - goes straight to the next one.
             if (progressed) continue;
-            if (fetches.scheduler.jobs.items.len > 0) {
+            if (fetches.scheduler.inFlight() > 0) {
                 fetches.scheduler.waitForSockets(fetch_slice_ms);
             } else {
                 // Nothing on the sockets - a service worker's answer is

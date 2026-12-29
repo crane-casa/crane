@@ -37,6 +37,11 @@ pub fn of(realm: runtime.Context) ?*AgentFetches {
     if (host.fetches.script_parser == null) if (parse_steps.get()) |steps| if (agentOf(realm)) |agent| {
         host.fetches.script_parser = .{ .context = agent, .steps = steps };
     };
+    // Every end of a document or a realm of the Browser moves this (activity_epoch), a worker's among
+    // them: the agent asks its fetches for their clients then, and not in every turn.
+    if (host.fetches.owners == null) if (realm.browser_scope) |scope| {
+        host.fetches.owners = &scope.activity_epoch;
+    };
     return &host.fetches;
 }
 

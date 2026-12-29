@@ -169,10 +169,7 @@ pub fn pageRecord(allocator: Allocator, document: *runtime.Instance) ![]u8 {
 fn writePage(arena: Allocator, w: *std.Io.Writer, document: *runtime.Instance) !void {
     var record: PageRecord = .{
         .url = try ownString(arena, document, try interfaces.Document.get_URL(document)),
-        .status = status: {
-            const entry = dom.performance_timeline.navigationEntryOf(document.ctx) orelse break :status 0;
-            break :status interfaces.PerformanceResourceTiming.get_responseStatus(entry) catch 0;
-        },
+        .status = dom.performance_timeline.navigationStatusOf(document.ctx),
         .robots = &.{},
         .x_robots_tag = dom.document_rare_data.robotsTagOf(document),
     };

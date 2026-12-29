@@ -96,7 +96,7 @@ pub const Realm = struct {
     /// A realm with no engine realm behind it (retired, or never made) runs
     /// nothing.
     pub fn ofContext(ctx: runtime.Context) Error!Realm {
-        if (ctx.engine_ctx == null) return error.NoContext;
+        if (!ctx.hasEngine()) return error.NoContext;
         return .{ .ctx = ctx };
     }
 
@@ -315,7 +315,7 @@ pub const Realm = struct {
                 on_dropped(@ptrCast(@alignCast(data.?)));
             }
         };
-        (if (object) |kept| engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, ctx, kept) else engine.reactToPromise(self.ctx, promise.value, &Steps.steps, ctx)) catch |err| return fromEngineError(err);
+        (if (object) |kept| engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, ctx, runtime.lifetime.rootOf(kept)) else engine.reactToPromise(self.ctx, promise.value, &Steps.steps, ctx)) catch |err| return fromEngineError(err);
     }
 
     /// `react` with steps on `object` - a controller, a stream - that the
@@ -325,7 +325,8 @@ pub const Realm = struct {
     /// reach the stream, and the step must still find it. The promise keeps it,
     /// and nothing roots it (engine.reactToPromiseFor): a stream script dropped
     /// goes with a promise that nobody can settle any more. A step is skipped
-    /// for an object its own realm's end freed meanwhile.
+    /// for an object its own realm's end freed meanwhile. (A part's root is what
+    /// is kept: a controller, a stream live as long as that.)
     pub fn reactKeeping(
         self: Realm,
         promise: Value,
@@ -344,7 +345,7 @@ pub const Realm = struct {
 
             const steps: engine.PromiseReactionSteps = .{ .fulfilled = fulfilled, .rejected = rejected };
         };
-        engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, object, object) catch |err| return fromEngineError(err);
+        engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, object, runtime.lifetime.rootOf(object)) catch |err| return fromEngineError(err);
     }
 
     /// "Let startPromise be a promise resolved with startResult", and "upon
@@ -611,42 +612,47 @@ pub const ReactionHold = struct {
 /// (engine.TracedSlot.field): its interface's InternalState names them
 /// (`fieldsOf`).
 pub const slot = struct {
-    /// A stream's [[controller]]; a TransformStream's [[controller]]; a BYOB
-    /// request's [[controller]].
+    /// A stream's [[controller]] and a TransformStream's, once script has it
+    /// (`give`); a BYOB request's [[controller]].
     pub const controller: engine.TracedSlot = .{ .name = "streams:controller", .field = 0 };
     /// A ReadableStream's [[reader]].
     pub const reader: engine.TracedSlot = .{ .name = "streams:reader", .field = 1 };
     /// A WritableStream's [[writer]].
     pub const writer: engine.TracedSlot = .{ .name = "streams:writer", .field = 1 };
-    /// A controller's, a reader's or a writer's [[stream]].
+    /// A reader's or a writer's [[stream]], and that of a controller that script
+    /// has.
     pub const stream: engine.TracedSlot = .{ .name = "streams:stream", .field = 0 };
     /// A byte controller's [[byobRequest]].
-    pub const byob_request: engine.TracedSlot = .{ .name = "streams:byobRequest", .field = 2 };
-    /// The platform object a controller's algorithms close over: a
-    /// TransformStream (both its sides), a tee's source stream (both
-    /// branches), a Blob (its stream()).
-    pub const source: engine.TracedSlot = .{ .name = "streams:source", .field = 1 };
-    /// A pipe's reader and writer, each the other's (Blink's PipeToEngine
-    /// traces both): with their streams' edges, whatever can still move one end
-    /// of the pipe keeps the other.
-    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader", .field = 1 };
-    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter", .field = 1 };
-    /// The Request or Response whose body the reader of a read of all of it is
+    pub const byob_request: engine.TracedSlot = .{ .name = "streams:byobRequest", .field = 1 };
+    /// The platform object a stream's algorithms close over (`keepFrom`): a
+    /// TransformStream, or the coder it is a part of (both its sides, once
+    /// script has them), a tee's source stream (both branches), a Blob (its
+    /// stream()).
+    pub const source: engine.TracedSlot = .{ .name = "streams:source", .field = 2 };
+    /// The two streams of a pipe, each the other's (Blink's PipeToEngine traces
+    /// both ends): whatever can still move one end of the pipe keeps the other.
+    /// In the field of a reader or writer that script has: the pipe's own are
+    /// parts of the streams, which it locks.
+    pub const pipe_destination: engine.TracedSlot = .{ .name = "streams:pipeDestination", .field = 1 };
+    pub const pipe_source: engine.TracedSlot = .{ .name = "streams:pipeSource", .field = 1 };
+    /// The Request or Response whose body a read of all of a stream is
     /// for (webidl/impls/fetch_body.zig `FullRead`): what the read's last steps
     /// ask, kept by what can still give the stream a chunk.
     pub const body_owner: engine.TracedSlot = .{ .name = "streams:bodyOwner" };
-    /// The TransformStream of a TextDecoderStream, TextEncoderStream,
-    /// CompressionStream or DecompressionStream (their [[transform]]).
-    pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream", .field = 0 };
-    /// A TransformStream's [[readable]] and [[writable]].
+    /// A TransformStream's [[readable]] and [[writable]], once script has them
+    /// (`give`).
     pub const readable: engine.TracedSlot = .{ .name = "streams:readable", .field = 1 };
     pub const writable: engine.TracedSlot = .{ .name = "streams:writable", .field = 2 };
+    /// The same of a TextDecoderStream, TextEncoderStream, CompressionStream or
+    /// DecompressionStream, whose [[transform]] is a part of it.
+    pub const coder_readable: engine.TracedSlot = .{ .name = "streams:coderReadable", .field = 0 };
+    pub const coder_writable: engine.TracedSlot = .{ .name = "streams:coderWritable", .field = 1 };
     /// A tee's branches, kept by its source stream (Blink's TeeEngine traces
     /// both; an unread branch lives as long as its source, as in Chrome).
     pub const tee_branch1: engine.TracedSlot = .{ .name = "streams:teeBranch1" };
     pub const tee_branch2: engine.TracedSlot = .{ .name = "streams:teeBranch2" };
     /// A writable controller's [[abortController]].
-    pub const abort_controller: engine.TracedSlot = .{ .name = "streams:abortController", .field = 2 };
+    pub const abort_controller: engine.TracedSlot = .{ .name = "streams:abortController", .field = 1 };
     /// A cross-realm transform's (Streams 8.2): its controller keeps the
     /// MessagePort its algorithms post to, and the port keeps the controller
     /// its message handler runs - Blink's CrossRealmTransformReadable and
@@ -679,6 +685,69 @@ pub fn fieldsOf(comptime slots: []const engine.TracedSlot) u8 {
 /// fails each allocation of a setup in turn).
 pub fn traceBoth(owner: *runtime.Instance, to_member: engine.TracedSlot, member: *runtime.Instance, to_owner: engine.TracedSlot) error{OutOfMemory}!void {
     engine.traceEachOther(owner, to_member, member, to_owner) catch return error.OutOfMemory;
+}
+
+/// A PART of a streams object (runtime.lifetime.rootOf; GitHub #2051): what the
+/// specification makes for itself - a stream's controller, the reader a pipe
+/// takes - is an object with no wrapper, which its owner has in a slot, traces with its own
+/// (`traceHeldNodes`) and frees with itself (`endPart`). Most are never seen by
+/// anyone.
+///
+/// GIVEN to script, the object `part` in `owner`'s slot has a wrapper, which is
+/// its end from then on (the owner notes that it was given): made here, with an
+/// edge between it and the owner's in each direction, so that script finds the
+/// same object whenever it is given it again, with what it put on it, and keeps
+/// the whole with either.
+pub fn give(owner: *runtime.Instance, to_part: engine.TracedSlot, part: *runtime.Instance, to_owner: engine.TracedSlot) error{OutOfMemory}!void {
+    return traceBoth(owner, to_part, part, to_owner);
+}
+
+/// The owner's end: `part`, which was never given, goes whole.
+pub fn endPart(part: *runtime.Instance) void {
+    if (comptime @import("builtin").mode == .debug) expectNoWrapper(part);
+    runtime.gc.releaseOwned(part);
+}
+
+/// `endPart` of one that holds nothing (runtime.VTable.ends_plainly): its storage goes.
+pub fn letPartGo(part: *runtime.Instance) void {
+    if (comptime @import("builtin").mode == .debug) expectNoWrapper(part);
+    runtime.gc.releaseStorage(part);
+}
+
+/// What the parts of an object hold, a member of its state: the engine is told of it with what the object holds itself (engines/v8
+/// interface_bindings.zig `outsideCounter`), as it is told of each object with a wrapper, and collects as soon as it would if they had one.
+pub const PartBytes = struct {
+    bytes: u32 = 0,
+
+    pub fn add(self: *PartBytes, part: *const runtime.Instance) void {
+        self.bytes += @intCast(runtime.SlabAllocator.heldBytes(part.vtable));
+    }
+
+    pub fn outsideBytes(self: *const PartBytes) usize {
+        return self.bytes;
+    }
+};
+
+/// Debug builds: script was given `part` by nobody. A wrapper that was made some other way has no edge to the owner's: it would be collected, and
+/// free the part under its owner, or outlive it.
+fn expectNoWrapper(part: *runtime.Instance) void {
+    invariant.assert(runtime.SlabAllocator.generationOf(part) != runtime.SlabAllocator.dead_generation, @src());
+    if (engine.capabilities.wrap_tracking == .unsupported) return;
+    invariant.assert(runtime.instance_lifecycle.provablyUnwrapped(true, part), @src());
+}
+
+/// The algorithms of `controller`'s stream run on `object`, and keep it: an edge
+/// between their roots, or nothing where they are parts of one.
+pub fn keepFrom(controller: *runtime.Instance, object: *runtime.Instance, at: engine.TracedSlot) error{OutOfMemory}!void {
+    const from = runtime.lifetime.rootOf(controller);
+    const to = runtime.lifetime.rootOf(object);
+    if (from == to) return;
+    engine.traceChildChecked(from, to, at) catch return error.OutOfMemory;
+}
+
+/// They are done with it.
+pub fn letGoFrom(controller: *runtime.Instance, at: engine.TracedSlot) void {
+    engine.forgetTracedChild(runtime.lifetime.rootOf(controller), at);
 }
 
 /// End both edges `traceBoth` drew (a reader released, a BYOB request
@@ -718,8 +787,8 @@ pub const TracedValue = struct {
     realm: runtime.Context,
 
     /// `value` (BORROWED) kept for `owner` (engine.keepValueTraced).
-    /// `owner` - a controller - has its wrapper already: its setup's edges
-    /// (traceBoth with its stream) make it before any chunk can be enqueued,
+    /// `owner` - a controller - or its root has its wrapper already: the setup
+    /// of its stream (`Maker.hold`) makes it before any chunk can be enqueued,
     /// so no unwrapped-owner registration is asked for - keepValueTracedFor's
     /// wrapper cache lookup per chunk was a cost of its own (lane leak2's cost
     /// pair, streams.enqueue-read). Out of memory, nothing is kept.
@@ -956,10 +1025,21 @@ pub const Maker = enum {
     constructor,
     /// Nobody yet: the setup has to.
     algorithm,
+    /// Who has the object that the stream is a part of (`give`).
+    whole,
 
-    /// Taken by the setup of `controller`, whose edge keeps its stream.
-    pub fn hold(self: Maker, controller: *runtime.Instance) Error!?Hold {
-        return if (self == .algorithm) try Hold.take(controller) else null;
+    /// The wrapper of `stream`, a new root, held for its setup: made here where
+    /// no constructor's call has it, because what a part keeps is traced from
+    /// its root's. Release it at the setup's end.
+    pub fn hold(self: Maker, stream: *runtime.Instance) Error!?engine.Owned {
+        if (self != .algorithm) return null;
+        const held = engine.retainValue(stream.ctx, .{ .instance = stream }) catch |err| return fromEngineError(err);
+        // A realm that is being torn down makes none: nobody would own the stream.
+        if (!engine.hasWrapper(stream)) {
+            held.release();
+            return error.OutOfMemory;
+        }
+        return held;
     }
 };
 
@@ -1432,7 +1512,7 @@ pub const LazyPromise = struct {
                 const promise = engine.retainValue(realm.ctx, capability.promiseValue().?) catch |err| return fromEngineError(err);
                 // Out of memory it stays a root while its realm is attached, as
                 // `Deferred.keepCapabilityTraced`.
-                engine.keepPromiseCapabilityTraced(owner, &capability) catch {};
+                engine.keepPromiseCapabilityTraced(runtime.lifetime.rootOf(owner), &capability) catch {};
                 self.made = .{ .pending = capability };
                 return adopt(realm.ctx, promise);
             },
@@ -1651,7 +1731,7 @@ pub const Deferred = struct {
     /// before. Every copy of the Deferred shares the capability's state.
     pub fn keepCapabilityTraced(self: *Deferred, owner: *runtime.Instance) void {
         if (self.settled.settled) return;
-        engine.keepPromiseCapabilityTraced(owner, &self.capability) catch {};
+        engine.keepPromiseCapabilityTraced(runtime.lifetime.rootOf(owner), &self.capability) catch {};
     }
 
     /// The owner's `traceHeldNodes` step for this Deferred, in the

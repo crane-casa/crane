@@ -56,6 +56,9 @@ pub const Page = struct {
     /// it with its MCP listener on, and records every other engine's
     /// workloads as unsupported without launching it (runner.zig `McpLink`).
     mcp: bool = false,
+    /// chain: the pages are served as most sites serve theirs, so that a tab keeps those that it has left for going back (`kept=1` on the
+    /// page's URL). Every other page says `no-store`, and no browser's back/forward cache keeps one (GitHub #2147).
+    kept: bool = false,
 };
 
 pub const Suite = struct {
@@ -78,6 +81,8 @@ pub const Error = error{
     /// `mcp` on a page that is not timed: only a timed workload's runs make
     /// `mcp` marks.
     McpNotTimed,
+    /// `kept` on a page that no tab leaves.
+    KeptNotChain,
 };
 
 pub fn parse(arena: Allocator, bytes: []const u8) !Suite {
@@ -98,6 +103,7 @@ pub fn validate(s: Suite) Error!void {
             for (s.pages[0..i]) |q| for (q.workloads) |v| if (std.mem.eql(u8, v, w)) return error.DuplicateWorkload;
         }
         if (p.mcp and p.kind != .timed) return error.McpNotTimed;
+        if (p.kept and p.kind != .chain) return error.KeptNotChain;
         switch (p.kind) {
             .timed => {},
             .chain => {
@@ -241,6 +247,12 @@ test "a suite's rules" {
     try testing.expectError(error.McpNotTimed, parse(a,
         \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"chain","steps":2,"mcp":true,"workloads":["x.a"]}]}
     ));
+    try testing.expectError(error.KeptNotChain, parse(a,
+        \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"timed","kept":true,"workloads":["x.a"]}]}
+    ));
+    try testing.expect((try parse(a,
+        \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"chain","steps":2,"kept":true,"workloads":["x.a"]}]}
+    )).pages[0].kept);
     try testing.expectError(error.UnknownField, parse(a,
         \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"timed","workloads":["x.a"],"step":3}]}
     ));

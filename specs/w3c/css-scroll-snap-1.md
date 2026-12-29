@@ -202,7 +202,8 @@ positions](#scroll-snap-position); this is left up to the user agent.
 
 [Snap positions](#scroll-snap-position) only affect the nearest ancestor [scroll
 container](https://drafts.csswg.org/css-overflow-3/#scroll-container) on the element's [containing block
-chain](https://drafts.csswg.org/css-display-4/#containing-block-chain).
+chain](https://drafts.csswg.org/css-display-4/#containing-block-chain) which is scrollable in the relevant
+[axis](https://drafts.csswg.org/css-overflow-3/#scrollable-axis).
 
 ## 4. Capturing Scroll Snap Areas: Properties on the scroll container
 
@@ -377,8 +378,8 @@ In each axis, a [snap
 position](#scroll-snap-position) is \"captured\" by its nearest ancestor [scroll
 container](https://drafts.csswg.org/css-overflow-3/#scroll-container) on its associated element's [containing block
 chain](https://drafts.csswg.org/css-display-4/#containing-block-chain) that is
-[scrollable](https://drafts.csswg.org/css-overflow-3/#scrollable-axis) in that axis---​its [scroll snap
-container] for that axis---​and only affects
+[scrollable](https://drafts.csswg.org/css-overflow-3/#scrollable-axis) in that axis --- its [scroll snap
+container] for that axis --- and only affects
 the scroll position of that [scroll
 container] in that axis. (This is true even
 if that [scroll snap
@@ -530,7 +531,7 @@ Values have the following meanings:
  when a non-zero value is more appropriate.
 
  :::
- (#example-71c18b16) For example, a UA could detect
+ (#example-e2f8bc2d) For example, a UA could detect
  when a [position:fixed] element is being used as an opaque
  unscrollable "header" that obscures the content below it, and
  resolve the top offset to the height of that element so that a "page
@@ -553,7 +554,7 @@ a continuous stream of content.
 
 For a [scroll snap
 container](#scroll-snap-container) this region also defines the [scroll
-snapport]---​the area of the scrollport that is used as the
+snapport] --- the area of the scrollport that is used as the
 [alignment
 container](https://drafts.csswg.org/css-align-3/#alignment-container) for the [scroll snap
 areas](#scroll-snap-area)
@@ -712,9 +713,8 @@ container](https://drafts.csswg.org/css-align-3/#alignment-container)) for each 
 alignment in the [block
 axis](https://drafts.csswg.org/css-writing-modes-4/#block-axis) and [inline
 axis](https://drafts.csswg.org/css-writing-modes-4/#inline-axis), respectively, as determined by the [writing
-mode](https://drafts.csswg.org/css-writing-modes-4/#writing-mode) of the box's nearest ancestor [scroll
-container](https://drafts.csswg.org/css-overflow-3/#scroll-container) on its [containing block
-chain](https://drafts.csswg.org/css-display-4/#containing-block-chain). If only one value is specified, the second value
+mode](https://drafts.csswg.org/css-writing-modes-4/#writing-mode) of the box's [nearest scroll
+container](https://drafts.csswg.org/css-overflow-3/#nearest-scroll-container). If only one value is specified, the second value
 defaults to the same value.
 
 Values are defined as follows:
@@ -1028,7 +1028,7 @@ intent, which affects how scroll snapping and other features should
  there\".
 
  :::
- (#example-34847a38) Common examples of [absolute
+ (#example-41765268) Common examples of [absolute
  scrolls](#absolute-scroll) include:
  - manipulating the scrollbar "thumb" explicitly
 
@@ -1058,7 +1058,7 @@ intent, which affects how scroll snapping and other features should
  but they always have an intended *direction*.
 
  :::
- (#example-0c549e43) Common examples of [relative
+ (#example-87149cdd) Common examples of [relative
  scrolls](#relative-scroll) with both an intended direction and end position
  include:
  - a "fling" gesture, interpreted with momentum
@@ -1100,7 +1100,7 @@ intent, which affects how scroll snapping and other features should
  something stationary (usually, an element you're focusing on).
 
  :::
- (#example-c4a7b7b7) Common examples of [stationary
+ (#example-c51c171f) Common examples of [stationary
  scrolls](#stationary-scroll) include:
  - scroll anchoring with
  [overflow-anchor](https://drafts.csswg.org/css-scroll-anchoring-1/#propdef-overflow-anchor), when off-screen content
@@ -1811,7 +1811,7 @@ include:
 
 - [(#change-2017-clarify-mandatory-visibility) Adjusted
  wording in [§ 5.2.1 Scoping Valid Snap Positions to Visible
- Boxes](#snap-scope) to be clearer---​compared to [old
+ Boxes](#snap-scope) to be clearer --- compared to [old
  version](https://www.w3.org/TR/2017/CR-css-scroll-snap-1-20171214/#snap-scope).
  ([Issue
  2526](https://github.com/w3c/csswg-drafts/issues/2526))]

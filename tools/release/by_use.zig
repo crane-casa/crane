@@ -500,13 +500,6 @@ fn markConstants(arena: Allocator, wanted: *Wanted, object: Object, todo: *std.A
     }
 }
 
-/// Where an object says what its sections are, which is all of it that `mark`
-/// changes: the first byte and how many.
-pub fn sectionTable(object: []const u8) Error!struct { u64, usize } {
-    const sections = std.mem.sliceAsBytes(try sectionsOf(@constCast(object)));
-    return .{ if (sections.len == 0) 0 else @intFromPtr(sections.ptr) - @intFromPtr(object.ptr), sections.len };
-}
-
 fn sectionsOf(object: []u8) Error![]align(1) elf.Elf64_Shdr {
     const head = std.mem.bytesToValue(elf.Elf64_Ehdr, object[0..@sizeOf(elf.Elf64_Ehdr)]);
     if (head.e_shoff == 0) return &.{};
@@ -713,7 +706,8 @@ test "the listed functions are marked, and their neighbours are not" {
     try testing.expectEqual(0, marked.of(.quarter, .one));
     try testing.expectEqual(3, marked.sections);
     // Not a byte beside the sections' table has changed.
-    const at, const len = try sectionTable(object);
+    const sections = std.mem.sliceAsBytes(try sectionsOf(object));
+    const at, const len = .{ @intFromPtr(sections.ptr) - @intFromPtr(object.ptr), sections.len };
     try testing.expectEqualSlices(u8, before[0..@intCast(at)], object[0..@intCast(at)]);
     try testing.expectEqual(object.len, at + len);
 }

@@ -11,6 +11,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const hook = @import("hook.zig");
 const infra = @import("infra");
 const runtime = @import("runtime");
@@ -2182,9 +2183,10 @@ const Unheard = struct {
 /// has one.
 noinline fn rangesLeaveChildren(parent: *NodeBase) void {
     const container = parent.registeredInstance() orelse return;
-    var pass = RangePass.of(nodeDocument(parent) orelse return) orelse return;
+    const document = nodeDocument(parent) orelse return;
+    var pass = RangePass.of(document, &.{}, parent) orelse return;
     defer pass.end();
-    while (pass.walk.nextEntry()) |range| {
+    while (pass.next()) |range| {
         const points = pass.live.points(range) orelse continue;
         if (points.start_container == container) {
             if (points.start_offset != 0) {
@@ -2412,6 +2414,8 @@ fn assertUnseenFragment(fragment: *NodeBase) void {
     const document = nodeDocument(fragment) orelse return;
     const hold = holdTeardownsFor(document);
     defer hold.release();
+    const aside: work_counts.Aside = .begin();
+    defer aside.end();
     if (document_internals.liveRanges(document)) |ranges| {
         if (range_boundaries.liveRange()) |live| {
             var walk: document_internals.LiveObjects.Walk = undefined;
@@ -3779,15 +3783,19 @@ const RangesOf = enum {
     /// `pointed` says, in `leaving` or under it.
     inline fn of(document: *NodeBase, parent: *const NodeBase, leaving: ?*const NodeBase, pointed: bool, counted: ?*CountedRange) RangesOf {
         if (pointed or parent.child_facts.range_point) return ofEvery(document, parent, leaving, counted);
-        if (node_steps.auditingNow()) invariant.assert(ofEvery(document, parent, leaving, null) == .elsewhere, @src());
+        if (node_steps.auditingNow()) {
+            const aside: work_counts.Aside = .begin();
+            defer aside.end();
+            invariant.assert(ofEvery(document, parent, leaving, null) == .elsewhere, @src());
+        }
         return .elsewhere;
     }
 
     noinline fn ofEvery(document: *NodeBase, parent: *const NodeBase, leaving: ?*const NodeBase, counted: ?*CountedRange) RangesOf {
-        var pass = RangePass.of(document.registeredInstance() orelse return .told) orelse return .elsewhere;
+        var pass = RangePass.of(document.registeredInstance() orelse return .told, &.{@constCast(parent)}, @constCast(leaving)) orelse return .elsewhere;
         const container = parent.registeredInstance();
         var answer: RangesOf = .elsewhere;
-        while (pass.walk.nextEntry()) |range| {
+        while (pass.next()) |range| {
             work_counts.add(.ranges);
             const points = pass.live.points(range) orelse continue;
             for ([_]?*runtime.Instance{ points.start_container, points.end_container }) |boundary| {
@@ -3811,15 +3819,19 @@ const RangesOf = enum {
     /// in `fragment` or under it.
     inline fn ofPassage(document: *NodeBase, fragment: *const NodeBase, parent: ?*const NodeBase, pointed: bool) RangesOf {
         if (pointed or if (parent) |node| node.child_facts.range_point else false) return ofEveryInPassage(document, fragment, parent);
-        if (node_steps.auditingNow()) invariant.assert(ofEveryInPassage(document, fragment, parent) == .elsewhere, @src());
+        if (node_steps.auditingNow()) {
+            const aside: work_counts.Aside = .begin();
+            defer aside.end();
+            invariant.assert(ofEveryInPassage(document, fragment, parent) == .elsewhere, @src());
+        }
         return .elsewhere;
     }
 
     noinline fn ofEveryInPassage(document: *NodeBase, fragment: *const NodeBase, parent: ?*const NodeBase) RangesOf {
-        var pass = RangePass.of(document.registeredInstance() orelse return .told) orelse return .elsewhere;
+        var pass = RangePass.of(document.registeredInstance() orelse return .told, &.{@constCast(parent)}, @constCast(fragment)) orelse return .elsewhere;
         const container = if (parent) |node| node.registeredInstance() else null;
         var answer: RangesOf = .elsewhere;
-        while (pass.walk.nextEntry()) |range| {
+        while (pass.next()) |range| {
             work_counts.add(.ranges);
             const points = pass.live.points(range) orelse continue;
             for ([_]?*runtime.Instance{ points.start_container, points.end_container }) |boundary| {
@@ -4355,14 +4367,21 @@ const RangePass = struct {
     ranges: *document_internals.LiveObjects,
     live: *const range_boundaries.LiveRange,
     walk: document_internals.LiveObjects.Walk,
+    places: range_boundaries.Places,
     hold: ?engine.TeardownHold = null,
 
-    /// Null for a document with no live range.
-    inline fn of(document: *runtime.Instance) ?RangePass {
+    /// Over the ranges with an end in one of `at`, or in `under`, if there is one, or in a node under it. Null where there can be none.
+    inline fn of(document: *runtime.Instance, at: []const ?*NodeBase, under: ?*NodeBase) ?RangePass {
         if (!documentBitsOf(document).live_ranges_seen) return null;
         const ranges = document_internals.liveRanges(document) orelse return null;
         if (ranges.isEmpty()) return null;
-        return .{ .document = document, .ranges = ranges, .live = range_boundaries.liveRange() orelse return null, .walk = ranges.unlistedWalk() };
+        const live = range_boundaries.liveRange() orelse return null;
+        const places = placesIn(ranges, live, at, under) orelse return null;
+        return .{ .document = document, .ranges = ranges, .live = live, .walk = ranges.unlistedWalk(), .places = places };
+    }
+
+    fn next(self: *RangePass) callconv(hot) ?*runtime.Instance {
+        return self.places.next(self.live, &self.walk);
     }
 
     /// Before each boundary point that goes to another node.
@@ -4387,6 +4406,28 @@ const RangePass = struct {
         hold.release();
     }
 };
+
+/// Where a change can move an end of one of `ranges`: in one of `at`, or in `under`, if there is one, or in a node under it. Null: in none of them was one ever.
+/// (`ranges` has one at least.) The tests' audit asks every range all the same whether the pass would go by one with an end there.
+noinline fn placesIn(ranges: *document_internals.LiveObjects, live: *const range_boundaries.LiveRange, at: []const ?*NodeBase, under: ?*NodeBase) ?range_boundaries.Places {
+    const places: range_boundaries.Places = .of(ranges, at, under);
+    if (node_steps.auditingNow() and !places.every) {
+        const aside: work_counts.Aside = .begin();
+        defer aside.end();
+        var walk = ranges.unlistedWalk();
+        while (walk.nextEntry()) |range| {
+            const points = live.points(range) orelse continue;
+            for ([_]?*runtime.Instance{ points.start_container, points.end_container }) |boundary| {
+                const node = instance_bridge.getNodeBase(boundary orelse continue) orelse continue;
+                const is_there = for (at) |one| {
+                    if (node == one) break true;
+                } else if (under) |tree| tree_helpers.isInclusiveDescendant(tree, node) else false;
+                if (is_there) invariant.assert(std.mem.indexOfScalar(*runtime.Instance, places.nodes[0..places.len], boundary.?) != null, @src());
+            }
+        }
+    }
+    return if (places.isNone()) null else places;
+}
 
 /// The index of a child, looked for when a step first needs it: a pass over
 /// ranges whose boundaries are all in other nodes needs none (Blink's
@@ -4422,13 +4463,14 @@ fn runLiveRangePreRemoveSteps(node: *NodeBase) void {
     // Steps 1 and 2: "Let parent be node's parent."
     const parent = node.parent_node orelse return;
     const container = parent.registeredInstance() orelse return;
-    var pass = RangePass.of(nodeDocument(node) orelse return) orelse return;
+    const document = nodeDocument(node) orelse return;
+    var pass = RangePass.of(document, &.{parent}, node) orelse return;
     defer pass.end();
     // Step 3: "Let index be node's index."
     var index: AskedIndex = .{ .parent = parent, .child = node };
     const itself = node.registeredInstance();
     const leaf = node.firstChild() == null;
-    while (pass.walk.nextEntry()) |range| {
+    while (pass.next()) |range| {
         const points = pass.live.points(range) orelse continue;
 
         // Step 4: "For each live range whose start node is an inclusive descendant of node, set its start to (parent, index)."
@@ -4472,10 +4514,11 @@ inline fn boundaryInside(node: *const NodeBase, itself: ?*runtime.Instance, leaf
 /// Spec: https://dom.spec.whatwg.org/#concept-node-insert
 fn runLiveRangeInsertSteps(parent: *NodeBase, child: *NodeBase, count: usize) void {
     const container = parent.registeredInstance() orelse return;
-    var pass = RangePass.of(nodeDocument(parent) orelse return) orelse return;
+    const document = nodeDocument(parent) orelse return;
+    var pass = RangePass.of(document, &.{parent}, null) orelse return;
     defer pass.end();
     var index: AskedIndex = .{ .parent = parent, .child = child };
-    while (pass.walk.nextEntry()) |range| {
+    while (pass.next()) |range| {
         const points = pass.live.points(range) orelse continue;
         if (points.start_container == container and points.start_offset > index.get()) {
             pass.counting(&points);
@@ -4516,10 +4559,11 @@ pub fn runLiveRangeSplitSteps(
     // node does not move node, so this is the same index the spec means.
     const node_base_ptr = instance_bridge.getNodeBase(node) orelse return;
     const parent_base_ptr = instance_bridge.getNodeBase(parent) orelse return;
+    const live = range_boundaries.liveRange() orelse return;
+    const places = placesIn(ranges, live, &.{ node_base_ptr, parent_base_ptr }, null) orelse return;
     const node_index_usize = tree_helpers.getChildIndex(parent_base_ptr, node_base_ptr) orelse return;
     const node_index: u32 = @intCast(node_index_usize);
 
-    const live = range_boundaries.liveRange() orelse return;
     // Through a cursor: 7.2 and 7.3 redraw a range's edges, which can tear
     // collected ranges down mid-walk (runLiveRangePreRemoveSteps).
     const hold = holdTeardownsFor(doc);
@@ -4527,7 +4571,7 @@ pub fn runLiveRangeSplitSteps(
     var walk: document_internals.LiveObjects.Walk = undefined;
     ranges.beginWalk(&walk);
     defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
+    while (places.next(live, &walk)) |range| {
         // Read once, and kept current as 7.2 and 7.3 move the points.
         var points = live.points(range) orelse continue;
 
@@ -4598,6 +4642,8 @@ pub fn runLiveRangeReplaceDataSteps(node: *runtime.Instance, offset: u32, count:
     const doc = (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
     const ranges = document_internals.liveRanges(doc) orelse return;
     if (ranges.isEmpty()) return;
+    const live = range_boundaries.liveRange() orelse return;
+    const places = placesIn(ranges, live, &.{instance_bridge.getNodeBase(node) orelse return}, null) orelse return;
     // Through a cursor: a setter's engine calls can tear collected ranges
     // down mid-walk (runLiveRangePreRemoveSteps).
     const hold = holdTeardownsFor(doc);
@@ -4605,7 +4651,7 @@ pub fn runLiveRangeReplaceDataSteps(node: *runtime.Instance, offset: u32, count:
     var walk: document_internals.LiveObjects.Walk = undefined;
     ranges.beginWalk(&walk);
     defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
+    while (places.next(live, &walk)) |range| {
         const bp = range_boundaries.of(range) orelse continue;
         if (bp.start_container == node) {
             const moved = replaceDataBoundaryOffset(bp.start_offset, offset, count, data_length);
@@ -4632,6 +4678,9 @@ pub fn runLiveRangeNormalizeSteps(node: *runtime.Instance, current: *runtime.Ins
     const doc = (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
     const ranges = document_internals.liveRanges(doc) orelse return;
     if (ranges.isEmpty()) return;
+    const live = range_boundaries.liveRange() orelse return;
+    const base = instance_bridge.getNodeBase(current) orelse return;
+    const places = placesIn(ranges, live, &.{ base, base.parent_node }, null) orelse return;
 
     // currentNode's parent and index, for steps 6.3 and 6.4.
     const parent = interfaces.Node.get_parentNode(current) catch null;
@@ -4649,7 +4698,7 @@ pub fn runLiveRangeNormalizeSteps(node: *runtime.Instance, current: *runtime.Ins
     var walk: document_internals.LiveObjects.Walk = undefined;
     ranges.beginWalk(&walk);
     defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
+    while (places.next(live, &walk)) |range| {
         const bp = range_boundaries.of(range) orelse continue;
         // Step 6.1: "For each live range whose start node is currentNode: add
         // length to its start offset and set its start node to node."
