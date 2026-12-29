@@ -160,27 +160,72 @@ test "a page's process has the browser's surroundings, and on macOS one pool of 
     try testing.expectEqualStrings(if (builtin.os.tag.isDarwin()) "1" else "none", said.next().?);
 }
 
-test "a browser that was updated while it runs starts its pages from the program that it is" {
-    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
-    defer testing.allocator.free(folder);
-    // As the installer has it: a link to the version that is current.
-    const program = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, fixture, testing.allocator);
-    defer testing.allocator.free(program);
-    try tmp.dir.symLink(testing.io, program, "crane", .{});
-    const link = try std.fs.path.join(testing.allocator, &.{ folder, "crane" });
-    defer testing.allocator.free(link);
-    const process = try platform.startPageProcess(&.{ .program = .from(link), .arguments = .from(&.{platform.Str.from("again")}) });
+/// `process` is told to start one of its own program, and says whether it did ("again").
+fn expectAgain(process: platform.PageProcess) !void {
     defer platform.pageChannelClose(process.channel);
     defer _ = platform.waitPageProcess(process.id);
-    var buffer: [32]u8 = undefined;
-    try testing.expectEqual(2, try platform.pageChannelRead(process.channel, buffer[0..2]));
-    try tmp.dir.deleteFile(testing.io, "crane");
-    try tmp.dir.symLink(testing.io, "/usr/bin/false", "crane", .{});
     try say(process.channel, "go");
+    var buffer: [32]u8 = undefined;
     try testing.expectEqualStrings("same", try readAll(process.channel, &buffer));
+}
+
+test "a browser that was updated while it runs starts its pages from the program that it is" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const cwd = std.Io.Dir.cwd();
+    const program = try cwd.realPathFileAlloc(testing.io, fixture, testing.allocator);
+    defer testing.allocator.free(program);
+    // The installer has a link to the version that is current, and deletes those before the last one. Others put
+    // the new program in the place of the old one.
+    for ([_]enum { another_is_current, replaced, deleted, deleted_with_its_folder }{ .another_is_current, .replaced, .deleted, .deleted_with_its_folder }) |what| {
+        errdefer std.debug.print("its program was: {t}\n", .{what});
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        defer testing.allocator.free(folder);
+        const own = try std.fs.path.join(testing.allocator, &.{ folder, "bin", "crane" });
+        defer testing.allocator.free(own);
+        if (what == .another_is_current) {
+            try tmp.dir.createDir(testing.io, "bin", .default_dir);
+            try tmp.dir.symLink(testing.io, program, "bin/crane", .{});
+        } else try cwd.copyFile(fixture, tmp.dir, "bin/crane", testing.io, .{ .make_path = true });
+
+        const process = try platform.startPageProcess(&.{ .program = .from(own), .arguments = .from(&.{platform.Str.from("again")}) });
+        var up: [2]u8 = undefined;
+        try testing.expectEqual(2, try platform.pageChannelRead(process.channel, &up));
+        switch (what) {
+            .another_is_current => {
+                try tmp.dir.deleteFile(testing.io, "bin/crane");
+                try tmp.dir.symLink(testing.io, "/usr/bin/false", "bin/crane", .{});
+            },
+            .replaced => {
+                try cwd.copyFile("/usr/bin/false", tmp.dir, "bin/new", testing.io, .{});
+                try tmp.dir.rename("bin/new", tmp.dir, "bin/crane", testing.io);
+            },
+            .deleted => try tmp.dir.deleteFile(testing.io, "bin/crane"),
+            .deleted_with_its_folder => try tmp.dir.deleteTree(testing.io, "bin"),
+        }
+        try expectAgain(process);
+    }
+}
+
+test "a browser that the system's loader was told to start starts its pages in the same way" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    // (The checker of threads starts the program a second time by itself, and finds the loader.)
+    if (builtin.os.tag != .linux or builtin.sanitize_thread) return error.SkipZigTest;
+    const standard = builtin.target.standardDynamicLinkerPath();
+    const loader = standard.get() orelse return error.SkipZigTest;
+    // Some bring a C library of their own along, and name it there.
+    const Words = []const []const u8;
+    for ([_]Words{ &.{fixture}, &.{ "--library-path", "/nowhere/at/all", fixture }, &.{ "--inhibit-cache", "--argv0", "crane", fixture } }) |words| {
+        errdefer std.debug.print("{s} words before its own\n", .{words[0]});
+        var arguments: [8]platform.Str = undefined;
+        for (words, 0..) |word, i| arguments[i] = .from(word);
+        arguments[words.len] = .from("again");
+        const process = try platform.startPageProcess(&.{ .program = .from(loader), .arguments = .from(arguments[0 .. words.len + 1]) });
+        var up: [2]u8 = undefined;
+        try testing.expectEqual(2, try platform.pageChannelRead(process.channel, &up));
+        try expectAgain(process);
+    }
 }
 
 test "a program that is not there is an error, and starts nothing" {
@@ -214,8 +259,10 @@ test "a process that is copied gives one as it is by then, with a channel of its
     for (&copies, 0..) |*copy, before| {
         copy.* = try .of(process.copier);
         var buffer: [16]u8 = undefined;
-        try testing.expectEqual(1, try platform.pageChannelRead(copy.channel, buffer[0..1]));
+        try testing.expectEqual(2, try platform.pageChannelRead(copy.channel, buffer[0..2]));
         try testing.expectEqual(@as(u8, @intCast('0' + before)), buffer[0]);
+        // Its first thread has a number of its own, and the others send their signals to that.
+        try testing.expectEqual('y', buffer[1]);
         for (copies[0..before]) |other| try testing.expect(other.id != copy.id);
     }
     // One is killed. The others go on, and end when nobody speaks to them any more: exit statuses of their own.

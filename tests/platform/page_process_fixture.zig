@@ -16,6 +16,24 @@ fn pauseForGood() void {
     while (true) _ = pause();
 }
 
+extern "c" fn pthread_kill(thread: c.pthread_t, signal: c_int) c_int;
+
+/// Whether another thread of this process finds the calling one, as whoever sends it a signal has to: 0, or the
+/// system's error. (Signal 0 is none.)
+fn isFound() !c_int {
+    const Asking = struct {
+        thread: c.pthread_t,
+        answer: c_int = undefined,
+
+        fn run(self: *@This()) void {
+            self.answer = pthread_kill(self.thread, 0);
+        }
+    };
+    var asking: Asking = .{ .thread = c.pthread_self() };
+    (try std.Thread.spawn(.{}, Asking.run, .{&asking})).join();
+    return asking.answer;
+}
+
 /// What comes goes back, until the other end closes.
 fn echo(channel: platform.PageChannel) u8 {
     var buffer: [64 * 1024]u8 = undefined;
@@ -35,13 +53,13 @@ pub fn main(init: std.process.Init) !u8 {
     const what: []const u8 = if (args.len > 1) args[1] else "";
     if (std.mem.eql(u8, what, "echo")) return echo(channel);
     if (comptime platform.capabilities.page_process_copies != .unsupported) if (std.mem.eql(u8, what, "copied") or std.mem.eql(u8, what, "busy")) {
-        // Each copy says how many there were before it, and then what is said to it. A busy one has a thread that
-        // it does not speak of.
+        // Each copy says how many there were before it, whether its threads find the first of them, and then what is
+        // said to it. A busy one has a thread that it does not speak of.
         if (std.mem.eql(u8, what, "busy")) (try std.Thread.spawn(.{}, pauseForGood, .{})).detach();
         var before: u8 = '0';
         while (platform.waitForPageCopy(inherited.copier)) |its| : (before += 1) {
             if (platform.copyThisProcess(inherited.copier, its, 1) catch |err| return if (err == error.Busy) 6 else 9) {
-                try say(channel, &.{before});
+                try say(channel, &.{ before, if (try isFound() == 0) 'y' else 'n' });
                 return echo(channel);
             }
             platform.pageChannelClose(its);
