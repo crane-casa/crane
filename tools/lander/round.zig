@@ -244,7 +244,7 @@ const Judging = struct {
         const all = try std.mem.join(arena, ",", names.items);
         const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, blame_.suiteOf(group[0].step), names.items) },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
@@ -287,8 +287,9 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
     return .{ .kind = group[0].kind, .step = group[0].step, .names = names.items, .lines = lines.items };
 }
 
-/// Three runs of some tests of one suite, each in a process of its own.
-fn aloneCommand(arena: Allocator, suite: []const u8, names: []const []const u8) ![]const u8 {
+/// Three runs of some tests of one suite, each in a process of its own, with the seed that
+/// they failed with: a random test that fails for its seed fails again.
+fn aloneCommand(arena: Allocator, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
     const dash = std.mem.findScalar(u8, suite, '-');
     const directory = if (dash) |i| suite[i + 1 ..] else "";
     var out: std.ArrayList(u8) = .empty;
@@ -306,7 +307,7 @@ fn aloneCommand(arena: Allocator, suite: []const u8, names: []const []const u8) 
         };
         try out.print(arena, " -Dtest-filter='{s}'", .{pattern});
     }
-    try out.appendSlice(arena, " -Dlaunch-batch=1 -Dlaunch-seed=random -j4 --summary line || end=1; done; exit $end");
+    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -j4 --summary line || end=1; done; exit $end", .{seed});
     return out.items;
 }
 
@@ -372,6 +373,10 @@ pub fn judgeBy(d: *const Desk, round: *const Round, checks: []const *const Check
     var seen: std.array_hash_map.String(void) = .empty;
     for (ended.items) |e| {
         const c, const done = e;
+        // What failed by chance has been asked again already.
+        for (try results.chances(arena, done.log)) |f| {
+            if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try j.note(.chance, c, f, done.path);
+        }
         var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
         for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
             // One test may fail in two checks.
@@ -542,7 +547,7 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     const chance = (try t.verdict(arena, &.{fails})).green;
     try testing.expectEqual(.chance, chance[0].kind);
     try testing.expectEqualStrings("tests@words repeated@words alone@words", try t.started(arena));
-    try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=random -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
+    try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=0x1 -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
 
     const area = (try t.verdict(arena, &.{ fails, alone_fails })).red;
     try testing.expectEqual(1, area.out[0].member);
