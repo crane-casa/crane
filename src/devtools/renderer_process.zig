@@ -481,6 +481,7 @@ const RendererProcess = struct {
                     .parent = relay.parent,
                     .url = relay.script_url,
                     .target_id = relay.target_id.?.text,
+                    .service_worker = relay.service_worker,
                 } });
             },
             .started => |e| {

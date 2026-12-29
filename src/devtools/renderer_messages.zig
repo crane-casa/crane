@@ -298,7 +298,8 @@ pub const ToBrowser = union(enum) {
     log: struct { tab: TabId, text: []const u8 },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
-    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8 },
+    /// `service_worker`: the number that the browser's process has given a service worker; 0 of the others.
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8, service_worker: u64 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
     worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
     worker_destroyed: u64,

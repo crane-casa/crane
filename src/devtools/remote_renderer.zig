@@ -1160,13 +1160,18 @@ pub const RemoteRenderer = struct {
             try self.workers.ensureUnusedCapacity(self.allocator, 1);
             if (self.workers.contains(w.worker)) return error.Malformed;
         }
-        const relay: *WorkerRelay = try .createRemote(door, self, w.worker, w.kind, w.tab, w.frame, w.elsewhere, w.parent, w.url, target_id);
+        const relay: *WorkerRelay = try .createRemote(door, self, w.worker, w.kind, w.tab, w.frame, w.elsewhere, w.parent, w.url, target_id, w.service_worker);
         {
             lock(&self.lines_lock);
             defer unlock(&self.lines_lock);
             self.workers.putAssumeCapacity(w.worker, relay);
         }
         self.postOfWorker(relay, .{ .created = relay.retain() });
+    }
+
+    /// The devtools thread: a client ends `worker`, a service worker by its process's word.
+    pub fn serviceWorkerCloses(self: *RemoteRenderer, worker: u64) void {
+        self.relays.service_workers.closes(worker);
     }
 
     fn postOfWorker(_: *RemoteRenderer, relay: *WorkerRelay, event: worker_relay.WorkerEvent) void {
