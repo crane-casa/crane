@@ -253,7 +253,8 @@ const World = struct {
 
 const Form = enum { one_process, page_process, page_process_goes };
 
-fn run(form: Form, seed: u64) !void {
+fn run(comptime form: Form, seed: u64) !void {
+    if (comptime form != .one_process and !@import("ipc").built_in) return error.SkipZigTest;
     var prng: std.Random.DefaultPrng = .init(seed);
     try network.globalInit();
     defer network.globalCleanup();
