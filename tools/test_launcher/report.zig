@@ -80,6 +80,10 @@ pub const Time = struct {
     test_index: u32,
     ns: u64,
     limit_ns: u64,
+
+    fn isNearer(_: void, a: Time, b: Time) bool {
+        return @as(u128, a.ns) * b.limit_ns > @as(u128, b.ns) * a.limit_ns;
+    }
 };
 
 /// Names every test that took more than a third of its limit, the nearest to it first. With more
@@ -87,8 +91,10 @@ pub const Time = struct {
 /// (GitHub #2202): it does less in one run, or is declared slow with the reason
 /// (`SuiteConfig.slow`), before it does.
 pub fn writeNearLimits(arena: std.mem.Allocator, w: *std.Io.Writer, names: []const []const u8, times: []const Time) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
-    // Not written yet: nothing is named.
-    _ = .{ arena, w, names, times };
+    var near: std.ArrayList(Time) = .empty;
+    for (times) |t| if (t.ns > t.limit_ns / 3) try near.append(arena, t);
+    std.mem.sort(Time, near.items, {}, Time.isNearer);
+    for (near.items) |t| try w.print("  near its limit: {d:.1} s of {d}: {s}\n", .{ @as(f64, @floatFromInt(t.ns)) / std.time.ns_per_s, t.limit_ns / std.time.ns_per_s, names[t.test_index] });
 }
 
 test "every test that took more than a third of its limit is named with it, the nearest first" {

@@ -1085,6 +1085,9 @@ pub fn main(init: std.process.Init) !void {
     var slowest: report.Slowest = .{};
     for (run.records, 0..) |*rec, t| slowest.add(@intCast(t), rec.ns);
     try slowest.write(out, md.names);
+    const times = try arena.alloc(report.Time, run.records.len);
+    for (times, run.records, 0..) |*time, *rec, t| time.* = .{ .test_index = @intCast(t), .ns = rec.ns, .limit_ns = executor.timeoutFor(@intCast(t)) };
+    try report.writeNearLimits(arena, out, md.names, times);
 
     // What the launcher could not run fails the run; say what, once.
     try report.writeLauncherErrors(out, gpa, name, md.names, run.records);

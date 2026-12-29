@@ -31,6 +31,8 @@ at once, with a per-test timeout (300 s; a test listed as slow in build.zig's
 `suite_configs` gets 4x), names when it ends the ten slowest of the tests that
 took more than ten seconds (test-verify runs a changed test fifteen times:
 [lesson](../docs/lessons/testing-a-deep-test-needs-little-stack-for-a-level-not-many-levels.md)),
+and every test that took more than a third of its limit ("near its limit":
+make it do less, or declare it slow, before a busy machine fails it),
 and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and
