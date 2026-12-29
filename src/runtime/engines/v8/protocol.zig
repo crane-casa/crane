@@ -544,6 +544,10 @@ pub fn inspectorContextCreated(context: *const engine.InspectorContext) Error!i6
     return protocol_inspector.inspectorContextCreated(context);
 }
 
+pub fn inspectorReserveContext(agent: *Agent) Error!engine.InspectorContextName {
+    return protocol_inspector.inspectorReserveContext(agent);
+}
+
 pub fn inspectorContextDestroyed(realm: Context) void {
     protocol_inspector.inspectorContextDestroyed(realm);
 }

@@ -45,6 +45,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 
 const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
@@ -90,6 +91,14 @@ pub const Inspector = struct {
     /// (`v8Group`); never `repl_group`.
     groups: std.AutoHashMapUnmanaged(engine.InspectorGroup, c_int) = .empty,
     next_group: c_int = 1,
+    /// The last context id that V8 gave out. It counts from 1.
+    last_id: c_int = 0,
+    /// The last one that is taken: V8's, or one that a host keeps for a context
+    /// that is to come (`reserve`).
+    last_taken: c_int = 0,
+    /// Whether V8 is told of a context that the host has told the sessions of
+    /// already: they do not hear V8's executionContextCreated of it (`onSend`).
+    is_known: bool = false,
     /// `end` ran: nothing is registered or connected any more.
     ended: bool = false,
     /// How many stacks `inspectorCaptureStack` asked V8 to capture (tests
@@ -188,6 +197,14 @@ pub const Inspector = struct {
         return null;
     }
 
+    /// The id and the unique id of a context that is to come (engine.inspectorReserveContext).
+    fn reserve(self: *Inspector) engine.InspectorContextName {
+        self.last_taken += 1;
+        var name: engine.InspectorContextName = .{ .id = self.last_taken, .unique = undefined };
+        ffi.v8_Inspector_DrawUnique(self.native, &name.unique);
+        return name;
+    }
+
     /// Make `realm` known in `group` (`InspectorContext`); its context id. A
     /// realm known in another group is forgotten there first.
     pub fn register(self: *Inspector, info: RegisterInfo) Error!c_int {
@@ -205,8 +222,16 @@ pub const Inspector = struct {
         const registered = try self.allocator.create(Registered);
         errdefer self.allocator.destroy(registered);
         try self.realms.ensureUnusedCapacity(self.allocator, 1);
-        const id = ffi.v8_Inspector_ContextCreated(self.native, context, info.group, info.name.ptr, info.name.len, info.origin.ptr, info.origin.len, info.aux_data.ptr, info.aux_data.len);
+        // V8's next one, but for those that hosts have kept.
+        const its: c_int = if (info.known_as) |name| @intCast(name.id) else self.last_taken + 1;
+        if (its <= self.last_id) return error.OperationFailed;
+        self.is_known = info.known_as != null;
+        defer self.is_known = false;
+        const id = ffi.v8_Inspector_ContextCreated(self.native, context, info.group, info.name.ptr, info.name.len, info.origin.ptr, info.origin.len, info.aux_data.ptr, info.aux_data.len, its - self.last_id - 1, if (info.known_as) |*name| &name.unique else null);
         if (id == 0) return error.OperationFailed;
+        invariant.assert(id == its, @src());
+        self.last_id = id;
+        self.last_taken = @max(self.last_taken, id);
         registered.* = .{ .inspector = self, .realm = realm, .id = id, .group = info.group, .is_default = info.is_default };
         if (list) |l| {
             l.add(&registered.node) catch {
@@ -262,6 +287,7 @@ pub const RegisterInfo = struct {
     origin: []const u8 = "",
     aux_data: []const u8 = "",
     is_default: bool = false,
+    known_as: ?engine.InspectorContextName = null,
 };
 
 /// The realm adapter state a realm's finalizer list belongs to
@@ -385,6 +411,7 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
         return;
     };
     if (is_ended and std.mem.indexOf(u8, json.items, cut_off) != null) return;
+    if (session.inspector.is_known and std.mem.startsWith(u8, json.items, "{\"method\":\"Runtime.executionContextCreated\"")) return;
     const own = ffi.v8_KeptAnswers_ScriptId(session.inspector.isolate);
     if (own != 0) inspector_own_script.hide(&json, own);
     // Before the host hears the answer: the session's state, which it may ask for then, has the change.
@@ -638,8 +665,16 @@ pub fn inspectorContextCreated(context: *const engine.InspectorContext) Error!i6
         .origin = context.origin,
         .aux_data = context.aux_data,
         .is_default = context.is_default,
+        .known_as = context.known_as,
     });
     return id;
+}
+
+/// engine.inspectorReserveContext.
+pub fn inspectorReserveContext(agent: *engine.Agent) Error!engine.InspectorContextName {
+    const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return error.OperationFailed;
+    if (inspector.ended) return error.OperationFailed;
+    return inspector.reserve();
 }
 
 /// engine.inspectorContextDestroyed.
