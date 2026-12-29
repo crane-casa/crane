@@ -56,10 +56,11 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   release (kit_build.zig `linkTimeOptimization` lists them). For macOS too it is the toolchain's ELF
   linker that optimizes, although it links no Mach-O file: the machine code that it makes on the way is
   Mach-O's, and Zig's own linker takes that (kit_build.zig `optimizeAtLink`). On arm64
-  the link leaves the loops as the compile vectorized them, because LLVM's loop vectorizer stops there
+  no loop is vectorized, because LLVM's loop vectorizer stops there
   on an assertion of its own ("VPlan cost model and legacy cost model disagreed", kit_build.zig
-  `vectorizesAtLink`). That optimization is a build step of its own, which begins when the compile has
-  ended and given its memory back (GitHub #970, build.zig `addProgram`) and makes the machine code in
+  `vectorizesAtLink`). That optimization is a build step of its own, which begins when those before it have
+  ended and given their memory back (GitHub #970, build.zig `addProgram`; the compile is two of them,
+  [docs/building.md](building.md#a-release-in-four-steps)) and makes the machine code in
   eight parts at once (GitHub #805, kit_build.zig `optimizeAtLink`): 886 s for the release build alone on
   linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
   cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says

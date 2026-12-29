@@ -140,6 +140,25 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 - **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
+### A release in four steps
+
+LLVM works twice on a release, and each of the two has a process of its own, so that none holds more than one of them:
+
+1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM.
+2. **LLVM's first optimization** of that file (`tools/llvm_parts`, `optimized`). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
+3. **The second one, of the program as a whole,** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile").
+4. **The link,** which puts what runs together side by side.
+
+The library (`crane-lib-release`) and a counting console have no third step: LLVM makes their machine code in the second.
+
+The first two together, on December 27, 2026, in billion instructions and GB:
+
+| | Linux x86_64 | Linux arm64 | macOS arm64 |
+| :--- | :--- | :--- | :--- |
+| in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
+| the analysis | 1,866, 3.8 GB | 1,634, 3.5 GB | 1,513, 3.7 GB |
+| LLVM's first optimization | 3,496, 15.1 GB | 2,670, 13.6 GB | 2,787, 9.4 GB |
+
 ## Getting V8
 
 Crane links V8 16.0.141.32 (commit `01ea1430edb0`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.

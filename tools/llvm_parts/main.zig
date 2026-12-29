@@ -34,7 +34,7 @@
 //! program too, and puts a change into the program that it made before; and a file of the build at the
 //! place where such programs read it (patched.zig).
 //!
-//!   llvm_parts object --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>...
+//!   llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...
 //!
 //! One part through LLVM. The object is kept in the directory under a name that is made
 //! of the part's sum, the arguments and the compiler, and taken from there the next
@@ -42,6 +42,14 @@
 //! each analysis writes its parts in a place of their own. So a change of the source
 //! that changes nothing in the program - a comment, a test, a function that this program
 //! does not have - costs its analysis alone.
+//!
+//!   llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...
+//!
+//! The first of LLVM's two optimizations of a release (kit_build.zig `optimizeAtLink` has the
+//! second), in a process of its own: a file of LLVM's again. The arguments are clang's, but
+//! for the two files. `--copied` is LLVM's list of the functions that it copies into each of
+//! their callers (copied.zig). The analysis writes it, of those that the source declares
+//! `callconv(hot)`, where it is given the same argument.
 //!
 //!   llvm_parts linked --program=<file> --part=<object>...
 //!
@@ -66,6 +74,7 @@ const split = @import("split.zig");
 const check = @import("check.zig");
 const linked = @import("linked.zig");
 const reports = @import("reports.zig");
+const copied = @import("copied.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
 const patched = @import("patched.zig");
@@ -95,6 +104,8 @@ pub fn main(init: std.process.Init) !void {
     var args = try init.minimal.args.iterateAllocator(arena);
     _ = args.next();
     var object = false;
+    var optimized = false;
+    var copied_path: ?[]const u8 = null;
     var keeps = false;
     var says = false;
     var question: ?enum { linked, reports, stays } = null;
@@ -117,6 +128,8 @@ pub fn main(init: std.process.Init) !void {
             stay_at = args.next() orelse fail("stay where?", .{});
         } else if (std.mem.startsWith(u8, a, "--stay=")) {
             stay_in = a["--stay=".len..];
+        } else if (std.mem.eql(u8, a, "optimized")) {
+            optimized = true;
         } else if (std.mem.eql(u8, a, "linked")) {
             question = .linked;
         } else if (std.mem.eql(u8, a, "reports")) {
@@ -131,6 +144,8 @@ pub fn main(init: std.process.Init) !void {
             least = @max(1, std.fmt.parseInt(usize, a["--least=".len..], 10) catch fail("{s} is no number", .{a}));
         } else if (std.mem.startsWith(u8, a, "--kept=")) {
             kept = a["--kept=".len..];
+        } else if (std.mem.startsWith(u8, a, "--copied=")) {
+            copied_path = a["--copied=".len..];
         } else if (std.mem.startsWith(u8, a, "--out=")) {
             object_path = a["--out=".len..];
         } else if (std.mem.startsWith(u8, a, "--part=")) {
@@ -172,9 +187,13 @@ pub fn main(init: std.process.Init) !void {
     if (parts.items.len == 0 or sums.items.len != parts.items.len or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
-        if (parts.items.len != 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>...", .{});
+        if (parts.items.len != 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
         const sum = try Io.Dir.cwd().readFileAlloc(io, sums.items[0], arena, .limited(1024));
-        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), object_path.?, kept.?, argv.items);
+        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), copied_path, object_path.?, kept.?, argv.items);
+    }
+    if (optimized) {
+        if (parts.items.len != 1 or directory == null or copied_path == null or object_path == null) fail("usage: llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...", .{});
+        return optimize(arena, io, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), copied_path.?, object_path.?, argv.items);
     }
     try addModules(arena, io, &argv, &shared, &own);
     const out = std.fs.path.dirname(parts.items[0]) orelse ".";
@@ -203,6 +222,13 @@ pub fn main(init: std.process.Init) !void {
         break :again readPadded(arena, io, whole) catch |err| fail("the compiler wrote no {s}: {t}", .{ whole, err });
     };
     const text = padded[0 .. padded.len - bitstream.padding];
+    if (copied_path) |path| {
+        var functions: std.ArrayList(copied.Declared) = .empty;
+        for (inputs) |input| if (std.mem.endsWith(u8, input, ".zig"))
+            try copied.declared(arena, input, try Io.Dir.cwd().readFileAllocOptions(io, input, arena, .limited(64 << 20), .of(u8), 0), &functions);
+        const list = copied.listOf(std.heap.smp_allocator, arena, functions.items, text) catch |err| fail("the functions of the compiler's file cannot be listed: {t}", .{err});
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = list });
+    }
     const worth: u32 = @intCast(@min(parts.items.len, @max(1, text.len / least)));
     if (worth > 1) {
         var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
@@ -354,7 +380,7 @@ const refused = "the compiler's file cannot be split: {t}";
 const no_part = "part {d} is not a part of the compiler's file: {s} ({d})";
 
 /// The file at `path` and `bitstream.padding` zeros after it.
-fn readPadded(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
+fn readPadded(arena: Allocator, io: Io, path: []const u8) ![]u8 {
     const file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     const size: usize = @intCast((try file.stat(io)).size);
@@ -368,21 +394,43 @@ fn readPadded(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
 const default_least = 1 << 20;
 
 /// Gives `part` to LLVM as `argv` says, or takes what it made of the same bytes before. `sum`:
-/// of the part's bytes.
-fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
-    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, sum, argv) });
+/// of the part's bytes. `list`: the file of the functions that LLVM copies into their callers.
+fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list: ?[]const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
+    // Its place is another one each time, and says nothing of what is in it.
+    const of = if (list) |path| &sumOf(try std.mem.concat(arena, u8, &.{ sum, try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) })) else sum;
+    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, of, argv) });
     try Io.Dir.cwd().createDirPath(io, kept);
     // The build gives a step the same place for the same inputs, so it may be here from
     // another time. It is a kept one's second name then: it goes, and is not written to.
     Io.Dir.cwd().deleteFile(io, out) catch |err| if (err != error.FileNotFound) return err;
     if (Io.Dir.cwd().hardLink(known, .cwd(), out, io, .{})) |_| return else |err| if (err != error.FileNotFound) return err;
-    const command = try std.mem.concat(arena, []const u8, &.{ argv, &.{ part, try std.fmt.allocPrint(arena, "-femit-bin={s}", .{out}) } });
+    const told: []const []const u8 = if (list) |path| &.{ "-mllvm", try std.mem.concat(arena, u8, &.{ copied.option, path }) } else &.{};
+    const command = try std.mem.concat(arena, []const u8, &.{ argv, told, &.{ "--", part, try std.fmt.allocPrint(arena, "-femit-bin={s}", .{out}) } });
     var child = try std.process.spawn(io, .{ .argv = command });
     const term = try child.wait(io);
     if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ part, term });
     // One file under two names. Another build may have made it meanwhile.
     Io.Dir.cwd().hardLink(out, .cwd(), known, io, .{}) catch |err| if (err != error.PathAlreadyExists) return err;
     try dropUnused(io, kept, .now(io, .real));
+}
+
+/// Has LLVM optimize `code` as `argv` says, clang's arguments. `list`: the file of the functions
+/// that it copies into their callers.
+fn optimize(arena: Allocator, io: Io, code: []const u8, list: []const u8, out: []const u8, argv: []const []const u8) !void {
+    const command = try std.mem.concat(arena, []const u8, &.{ argv, &.{ "-mllvm", try std.mem.concat(arena, u8, &.{ copied.option, list }), "-x", "ir", code, "-o", out } });
+    var child = try std.process.spawn(io, .{ .argv = command });
+    const term = try child.wait(io);
+    if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ code, term });
+}
+
+/// `argument` as a file of arguments has it, for the compiler and for clang.
+fn writeQuoted(w: *std.Io.Writer, argument: []const u8) !void {
+    try w.writeByte('"');
+    for (argument) |c| {
+        if (c == '"' or c == '\\') try w.writeByte('\\');
+        try w.writeByte(c);
+    }
+    try w.writeByte('"');
 }
 
 /// How long an object is kept that no build takes: a change makes others in its place,
@@ -499,12 +547,8 @@ pub fn once(arena: Allocator, io: Io, given: []const []const u8, listed: []const
 pub fn argumentsFor(arena: Allocator, given: []const []const u8, asked: []const []const u8, more: []const []const u8) ![]const u8 {
     var text: std.Io.Writer.Allocating = .init(arena);
     for ([_][]const []const u8{ given[2..], asked, more }) |arguments| for (arguments) |a| {
-        try text.writer.writeByte('"');
-        for (a) |c| {
-            if (c == '"' or c == '\\') try text.writer.writeByte('\\');
-            try text.writer.writeByte(c);
-        }
-        try text.writer.writeAll("\" ");
+        try writeQuoted(&text.writer, a);
+        try text.writer.writeByte(' ');
     };
     return text.written();
 }
@@ -568,7 +612,7 @@ pub fn hear(arena: Allocator, reader: *Io.Reader, given: []const []const u8) !Sa
 }
 
 /// `base`: where this program keeps what it knows of that compiler's file.
-const Stayed = struct { inputs: []const []const u8, text: []const u8, base: []const u8 };
+const Stayed = struct { inputs: []const []const u8, text: []u8, base: []const u8 };
 
 /// The same from the compiler that stays in `directory` for just these arguments; null when there
 /// is none and none can be had, or when it ended on the way.
@@ -668,6 +712,7 @@ test {
     _ = @import("aliases.zig");
     _ = @import("sums.zig");
     _ = @import("known.zig");
+    _ = copied;
 }
 
 const testing = std.testing;
