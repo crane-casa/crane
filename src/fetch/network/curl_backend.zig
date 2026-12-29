@@ -326,9 +326,9 @@ pub const LibcurlBackend = struct {
         /// network thread knows from it that the destination multiplexes
         /// before any response has come (Transfer.connectionSpeaksHttp2).
         connection_http2: bool = false,
-        /// `NetworkRequest.tells_certificate`, and what it asks for, read as the request goes
-        /// out: curl has let go of the connection when the transfer has ended. OWNED.
-        tells_certificate: bool = false,
+        /// `NetworkRequest.tells_details`, and the certificate that it asks for, read as the request
+        /// goes out: curl has let go of the connection when the transfer has ended. OWNED.
+        tells_details: bool = false,
         certificate: ?backend.Certificate = null,
         /// How many times curl has sent the request on this transfer: its
         /// pre-request callback runs before each (`beforeEachRequest`). More
@@ -498,6 +498,15 @@ pub const LibcurlBackend = struct {
             const block = finalBlock(self.raw_headers.items);
             self.final_block_start = self.raw_headers.items.len - block.len;
             return block;
+        }
+
+        /// `NetworkResponse.head_text` of the response with the head `block`.
+        fn headText(self: *const CallbackContext, allocator: std.mem.Allocator, version: HttpVersion, block: []const u8) error{OutOfMemory}![]const u8 {
+            if (!self.tells_details) return "";
+            return switch (version) {
+                .http_1_0, .http_1_1 => try allocator.dupe(u8, block),
+                .http_2, .http_3 => "",
+            };
         }
 
         fn dropDecoder(self: *CallbackContext) void {
@@ -762,7 +771,7 @@ pub const LibcurlBackend = struct {
         // CURLE_ABORTED_BY_CALLBACK: a network error, with nothing sent.
         // Every other request keeps falling back to HTTP/1.1.
         ctx.require_http2 = request.require_http2;
-        ctx.tells_certificate = request.tells_certificate;
+        ctx.tells_details = request.tells_details;
         ctx.reach = request.reach;
         if (route.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
@@ -1251,17 +1260,20 @@ pub const Transfer = struct {
 
         const status_message = try ownedReason(allocator, block);
         errdefer if (status_message.len > 0) allocator.free(status_message);
+        const http_version: HttpVersion = switch (http_version_raw) {
+            curl.CURL_HTTP_VERSION_1_0 => .http_1_0,
+            curl.CURL_HTTP_VERSION_2_0 => .http_2,
+            curl.CURL_HTTP_VERSION_3 => .http_3,
+            else => .http_1_1,
+        };
+        const head_text = try self.ctx.headText(allocator, http_version, block);
+        errdefer if (head_text.len > 0) allocator.free(head_text);
         const owned_headers = headers.toOwnedSlice(allocator) catch return NetworkError.OutOfMemory;
         return NetworkResponse{
             .allocator = allocator,
             .status = @intCast(status_code),
             .status_message = status_message,
-            .http_version = switch (http_version_raw) {
-                curl.CURL_HTTP_VERSION_1_0 => .http_1_0,
-                curl.CURL_HTTP_VERSION_2_0 => .http_2,
-                curl.CURL_HTTP_VERSION_3 => .http_3,
-                else => .http_1_1,
-            },
+            .http_version = http_version,
             .headers = owned_headers,
             .body = null,
             .final_url = if (effective_url != null and !std.mem.eql(u8, std.mem.span(effective_url.?), self.url))
@@ -1282,6 +1294,7 @@ pub const Transfer = struct {
             .connection_reused = connection.connection_reused,
             .connection_id = self.ctx.sentOn(),
             .head_size = @intCast(block.len),
+            .head_text = head_text,
             .certificate = self.ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
         };
@@ -1506,6 +1519,8 @@ pub const Transfer = struct {
 
         // The final response's status line.
         const status_message = try ownedReason(allocator, ctx.finalHeaderBlock());
+        errdefer if (status_message.len > 0) allocator.free(status_message);
+        const head_text = try ctx.headText(allocator, http_version, ctx.finalHeaderBlock());
 
         // Copy strings that need to outlive curl handle
         const final_url = if (effective_url != null and
@@ -1544,6 +1559,7 @@ pub const Transfer = struct {
             .connection_reused = connection.connection_reused,
             .connection_id = ctx.sentOn(),
             .head_size = @intCast(ctx.finalHeaderBlock().len),
+            .head_text = head_text,
             .certificate = ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
         };
@@ -1974,7 +1990,7 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
     if (goes and !ctx.early) {
         ctx.requests_sent +|= 1;
         ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
-        if (ctx.tells_certificate) {
+        if (ctx.tells_details) {
             if (ctx.certificate) |*before| before.deinit(ctx.allocator);
             ctx.certificate = kit_curl.tls_session.peerOf(@ptrCast(ctx.easy.?), ctx.allocator) catch null;
         }
