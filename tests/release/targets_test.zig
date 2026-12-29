@@ -318,21 +318,20 @@ test "a release build is told the full commit, which CDP's Browser.getVersion re
     try testing.expect(found);
 }
 
-test "what is kept free for a build is a twentieth more than the most that one of its kind has held" {
-    // The largest process of each, in MB, on the hosts that make nightlies: the
-    // most of the nightlies and dry runs of 2026-12-24 to 12-26, with V8 15.7
-    // and with 16.0, and the programs with a count of how often each block runs
-    // (GitHub #790), which the optimizer has beside the whole program at its
-    // link. The arm64 one held its most in a build on an arm64 host, whose
-    // threads made all eight parts at once. A Mac's program is made in one part since GitHub #1394. The same
-    // build holds a little more on one day than on the other, so a figure that
-    // only just covers the last one would warn at the next.
+test "what is kept free for a build is a twentieth more than the most that the processes of one of its kind have held together" {
+    // All processes of each build together, in MB, from nothing with `-j2`, with
+    // the counted profile and names for its symbols, on 2026-12-28: the most of
+    // two or three builds of the tree with GitHub #2038 and #2039, whose
+    // releases for Linux are made by a process for each of LLVM's steps. The
+    // arm64 one was made on an x86-64 host, as a nightly's is. The same build
+    // holds a little more on one day than on the other, so a figure that only
+    // just covers the last one would warn at the next.
     const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
-        .{ .target = "linux-x86_64", .program_mb = 38_774, .library_mb = 21_902 },
-        .{ .target = "linux-arm64", .program_mb = 53_115, .library_mb = 33_554 },
-        .{ .target = "macos-arm64", .program_mb = 25_864, .library_mb = 25_456 },
-        .{ .target = "macos-x86_64", .program_mb = 14_819, .library_mb = 16_904 },
+        .{ .target = "linux-x86_64", .program_mb = 15_135, .library_mb = 20_634 },
+        .{ .target = "linux-arm64", .program_mb = 15_901, .library_mb = 32_654 },
+        .{ .target = "macos-arm64", .program_mb = 27_019, .library_mb = 22_058 },
+        .{ .target = "macos-x86_64", .program_mb = 15_833, .library_mb = 13_605 },
     }) |held| {
         const t = targets.byName(held.target).?;
         errdefer std.debug.print("{s}: {d} GB for its program, {d} GB for its library\n", .{ t.name, t.program_memory_gb, t.library_memory_gb });

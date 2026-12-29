@@ -1,6 +1,6 @@
 //! What a Profile's heap has freed goes back to the system (GitHub #2012, whose decoder showed it): the network of a Profile's Browsers has its bodies and its decoders there, and no
-//! event loop is the heap's own. A Browser's loop gives back what waits there once it is idle, as it does for its own heap, and the Profile's thread at a
-//! critical notice. Before, up to 4 MB stayed for as long as the program ran.
+//! event loop is the heap's own. The Profile's thread gives back what has rested there, and all that is free at a critical notice. Before, up to 4 MB stayed for as long as
+//! the program ran. (Until GitHub #2197 the idle loops of the Profile's Browsers did it, which do not hear of what is freed while they sleep.)
 
 const std = @import("std");
 const testing = std.testing;
@@ -42,29 +42,46 @@ const Waiting = struct {
     }
 };
 
-test "an idle Browser has its Profile's heap give back what the network left there, and not what was freed a moment ago" {
+test "what the network leaves in a Profile's heap goes back once it has rested, whether a Browser is there or not" {
+    const profile = try Profile.create(testing.allocator, .{});
+    defer profile.release();
+    const heap = heapOf(profile) orelse return error.SkipZigTest;
+    for (0..4) |round| {
+        const since: give_up.Elapsed = .start();
+        try leaveBodies(profile);
+        const rests: give_up.Deadline = .default();
+        while (Waiting.of(heap) != 0) {
+            try rests.check("the Profile's thread, which gives back what has rested");
+            std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        // Not at once: the next body can have the same pages, for 200 ms. (The first round may meet the look that the thread takes a moment after it starts.)
+        if (round != 0) try since.expectAtLeast(100, "what was freed in the Profile's heap");
+    }
+}
+
+// GitHub #2197: the test with the takers below, whose threads give back what they hold as they end, waited a minute for a Browser's loop that had found nothing to give back a
+// moment before.
+test "what the network leaves in a Profile's heap goes back, however long its Browser has been idle" {
     const profile = try Profile.create(testing.allocator, .{});
     defer profile.release();
     const heap = heapOf(profile) orelse return error.SkipZigTest;
     const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "", .profile = profile });
     defer browser.deinit();
     const loop = browser.event_loop orelse return error.NoEventLoop;
-    _ = try browser.runEventLoopBlocking(20);
-    try leaveBodies(profile);
-    const left = Waiting.of(heap);
-    try testing.expect(left >= 64);
-    // The loop works, so the next body can have the same pages.
-    const Work = struct {
-        fn run(_: ?*anyopaque) void {}
-    };
-    loop.eventLoop().queueTask(.{ .callback = Work.run, .context = null, .source = .internal });
-    _ = loop.runOnceBlocking(0);
-    try testing.expectEqual(left, Waiting.of(heap));
+    // Until the loop has given back all that there was, and looks no more.
     const idled: give_up.Deadline = .default();
+    while (!loop.heap_decommit_idle_done or Waiting.of(heap) != 0) {
+        _ = loop.runOnceBlocking(40);
+        try idled.check("a loop with nothing left to do");
+    }
+    // The network's thread tells no loop of what it frees.
+    try leaveBodies(profile);
+    try testing.expect(Waiting.of(heap) >= 64);
+    const gone: give_up.Deadline = .default();
     while (Waiting.of(heap) != 0) {
         _ = loop.runOnceBlocking(40);
-        idled.check("the idle loop's decommit in the Profile's heap") catch |err| {
-            std.debug.print("{d} spans wait still, of {d}\n", .{ Waiting.of(heap), left });
+        gone.check("what was freed behind the idle loop's back") catch |err| {
+            std.debug.print("{d} spans wait still\n", .{Waiting.of(heap)});
             return err;
         };
     }
