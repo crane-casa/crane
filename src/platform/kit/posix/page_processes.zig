@@ -503,21 +503,44 @@ fn threadCount() Error!u32 {
 /// ForkWithFlags).
 fn copyForTheBrowser() Error!c.pid_t {
     const linux = std.os.linux;
-    var place: usize = 0;
-    // (Refused by a kernel without CONFIG_CHECKPOINT_RESTORE: the copy's thread then has its old number there,
-    // which is no other's as long as this process lives.)
-    if (linux.errno(linux.prctl(@backingInt(linux.PR.GET_TID_ADDRESS), @intFromPtr(&place), 0, 0, 0)) != .SUCCESS) place = 0;
+    // What the kernel clears as the thread ends, for one that joins it. (Nobody joins a process's first thread: a
+    // kernel without CONFIG_CHECKPOINT_RESTORE, which does not say where that is, is as good.)
+    var cleared: usize = 0;
+    if (linux.errno(linux.prctl(@backingInt(linux.PR.GET_TID_ADDRESS), @intFromPtr(&cleared), 0, 0, 0)) != .SUCCESS) cleared = 0;
+    const number = placeOfNumber(cleared);
     var flags: usize = linux.CLONE.PARENT;
-    if (place != 0) flags |= linux.CLONE.CHILD_SETTID | linux.CLONE.CHILD_CLEARTID;
+    if (cleared != 0) flags |= linux.CLONE.CHILD_CLEARTID;
     const made = switch (builtin.cpu.arch) {
         // clone(2): the last two stand the other way round on x86-64.
-        .x86_64 => linux.syscall5(.clone, flags, 0, 0, place, 0),
-        else => linux.syscall5(.clone, flags, 0, 0, 0, place),
+        .x86_64 => linux.syscall5(.clone, flags, 0, 0, cleared, 0),
+        else => linux.syscall5(.clone, flags, 0, 0, 0, cleared),
     };
-    return switch (linux.errno(made)) {
-        .SUCCESS => @intCast(made),
-        else => |err| mapError(err),
+    switch (linux.errno(made)) {
+        .SUCCESS => {},
+        else => |err| return mapError(err),
+    }
+    if (made == 0) if (number) |its| {
+        its.* = linux.gettid();
     };
+    return @intCast(made);
+}
+
+/// Where the C library has the calling thread's number, by which others send it signals: the engine's profiler looks at
+/// the thread that runs the page in that way. A copy's is another one, and `fork` alone would see to it. glibc
+/// tells debuggers the place, under a name of its own: how many bits, how many of them, and how far behind
+/// `pthread_self`. Before 2.34 that name is in another library, and the place is the one that the kernel clears;
+/// from 2.43 on it is not. Null: neither says where. The copy's thread has its old number there then, which is no
+/// other's as long as the process lives that was copied.
+fn placeOfNumber(cleared: usize) ?*c.pid_t {
+    const own = std.os.linux.gettid();
+    if (c.dlsym(null, "_thread_db_pthread_tid")) |name| {
+        const field: *const [3]u32 = @ptrCast(@alignCast(name));
+        const at: *c.pid_t = @ptrFromInt(@intFromPtr(c.pthread_self()) + field[2]);
+        if (field[0] == @bitSizeOf(c.pid_t) and at.* == own) return at;
+    }
+    if (cleared == 0) return null;
+    const at: *c.pid_t = @ptrFromInt(cleared);
+    return if (at.* == own) at else null;
 }
 
 /// Linux: where this program's file is, for whoever reads a list of processes. (What starts it is
