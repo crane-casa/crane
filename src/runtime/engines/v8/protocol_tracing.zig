@@ -52,6 +52,7 @@ const mainRecordOf = @import("wrapper_cache.zig").mainRecordOf;
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
 const young_objects = @import("young_objects.zig");
+const waiting_realm = @import("waiting_realm.zig");
 
 const Instance = engine.Instance;
 const Context = engine.Context;
@@ -297,8 +298,9 @@ pub fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) e
     // A slot name too long for a key is a caller's bug, never memory: no
     // edge rather than one two slots could share.
     const key = keyOf(&buffer, slot) orelse return error.OperationFailed;
+    if (try waiting_realm.trace(owner, child, slot)) return;
     // An owner whose realm ended has no wrapper left to hang an edge from.
-    if (owner.ctx.engine_ctx == null) return;
+    if (owner.ctx.engineContext() == null) return;
     // The owner's realm, entered: SetPrivate needs a context, and the edge is
     // the owner's.
     const entered = support.enter(owner.ctx) catch |err| return onlyMemory(err);
@@ -425,7 +427,7 @@ pub fn traceValueChecked(owner: *Instance, value: engine.JSValue, slot: TracedSl
     invariant.assert(slot.field == null, @src());
     var buffer: [128]u8 = undefined;
     const key = keyOf(&buffer, slot) orelse return error.OperationFailed;
-    if (owner.ctx.engine_ctx == null) return;
+    if (owner.ctx.engineContext() == null) return;
     const entered = support.enter(owner.ctx) catch |err| return onlyMemory(err);
     defer entered.leave();
     const holder = try holderForEdge(entered.isolate, owner);
@@ -745,7 +747,7 @@ pub fn wrapForWalk(instance: *Instance) engine.Error!void {
 /// collected); the wrapper cache removed the owner's entry before freeing it,
 /// so the owner reads as unwrapped then, and nothing past the first step runs.
 pub fn forgetTracedChild(owner: *Instance, slot: TracedSlot) void {
-    const storage = owner.ctx.getV8WrapperCacheStorage() orelse return;
+    const storage = owner.ctx.getV8WrapperCacheStorage() orelse return waiting_realm.forget(owner, slot);
     const cache: *WrapperCache = @ptrCast(@alignCast(storage));
     if (cache.is_tearing_down) return;
     const found = cache.get(owner);

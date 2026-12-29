@@ -19,13 +19,18 @@ fn counter(name: []const u8) !i64 {
     return error.CounterMissing;
 }
 
+/// A tab's window is made for the engine where something asks for it (start2_waiting_realm_test.zig).
+fn askForItsWindow(browser: *Browser, tab: Browser.TabId) !void {
+    try testing.expect(browser.tabRealm(tab).?.engineContext() != null);
+}
+
 test "a new tab builds no construct that nothing asked for" {
     const browser = try Browser.init(testing.allocator, .{});
     defer browser.deinit();
     // The agent's first realm makes templates that every later one finds.
     for (0..3) |_| {
         const before = try counter("constructs_made");
-        _ = try browser.createTab(.{});
+        try askForItsWindow(browser, try browser.createTab(.{}));
         try testing.expectEqual(1, try counter("constructs_made") - before);
     }
 }
@@ -37,7 +42,7 @@ test "a new tab's window has its members from the startup data" {
     const most = 12;
     for (0..3) |_| {
         const before = try counter("members_defined");
-        _ = try browser.createTab(.{});
+        try askForItsWindow(browser, try browser.createTab(.{}));
         try testing.expectEqual(0, @max(0, try counter("members_defined") - before - most));
     }
     // A secure page has some two hundred constructs more.

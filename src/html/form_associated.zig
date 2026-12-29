@@ -977,7 +977,7 @@ fn ControlEventTask(comptime event_type: []const u8) type {
             defer self.finish();
             if (runtime.SlabAllocator.generationOf(self.element) != self.generation) return;
             // A realm retired by a navigation runs none of its tasks.
-            if (self.element.ctx.engine_ctx == null) return;
+            if (!self.element.ctx.hasEngine()) return;
             // A task runs from the event loop, in no realm: it runs in the
             // element's.
             engine.runTaskInRealm(self.element.ctx, steps, self) catch |err| {
