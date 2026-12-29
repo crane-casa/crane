@@ -1632,11 +1632,15 @@ fn zoomOf(resolved: Resolved, style_values: *const ComputedStyle) f64 {
     return @import("zoom.zig").ofStyle(resolved.node, style_values, resolved.pseudo != .none);
 }
 
-/// The `zoom` of `root` is another one, and so are the lengths of all that is in it, whose styles are as they were.
+/// The `zoom` of `root` is another one, and so are the lengths of all that is in it in the flat tree, whose styles are as they were.
 pub fn zoomMoved(document_base: *NodeBase, root: *NodeBase) void {
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        // What a slot shows is of a host around the slot's tree: of one around `root`, where the two are in the same tree, and else of one that is walked over with its children.
+        if (@import("slot_helpers.zig").slotState(node)) |slot| if (slot.assigned_nodes.items.len != 0 and node.getRoot() == root.getRoot()) {
+            for (slot.assigned_nodes.items) |shown| if (shown.get()) |its| zoomMoved(document_base, its);
+        };
         const state = element_style.existingOfNode(node) orelse continue;
         state.layout.own = true;
         for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
