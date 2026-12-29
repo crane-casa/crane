@@ -695,7 +695,10 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     }
     // The checkouts that it made are gone, and the jobs' trees on the other machines.
     const dropped = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/dropped", .{std.fs.path.dirname(lane.settings.events).?}), arena, .unlimited);
-    try testing.expectEqual(4, std.mem.count(u8, dropped, "-p"));
+    // Counted as words: the directory of a test has a name by lot, and `-p` may be in it.
+    var trees = std.mem.tokenizeAny(u8, dropped, " \n");
+    for (1..5) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
+    try testing.expectEqual(null, trees.next());
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
 }
 
