@@ -880,7 +880,7 @@ fn turnWheel(ctx: DispatchContext, action: *const Action, before: f64, over: f64
     }
     // "Perform a scroll" step 5: "If delta x is not equal to 0 or delta y is
     // not equal to 0".
-    const turn: html.pointer_point.Point = .{ .x = turnOf(action.delta_x, before, over), .y = turnOf(action.delta_y, before, over) };
+    const turn: user_input.WheelDelta = .{ .x = turnOf(action.delta_x, before, over), .y = turnOf(action.delta_y, before, over) };
     if (turn.x == 0 and turn.y == 0) return null;
     var turned: user_input.Pointer = .{ .buttons = ctx.state.mouse.buttons };
     turned.place(target.at);

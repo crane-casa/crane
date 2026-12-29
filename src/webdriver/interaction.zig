@@ -707,7 +707,7 @@ fn takesAsWritten(element: *Instance, text: []const u8) bool {
 /// (lane codegen1: dropped unreleased, its handle kept that realm for the life of the process).
 fn scrollIntoView(element: *Instance) void {
     if (isInView(element)) return;
-    const options: dictionaries.ScrollIntoViewOptions = .{ .base = .{ .behavior = .instant }, .block = .end, .@"inline" = .nearest };
+    const options: dictionaries.ScrollIntoViewOptions = .{ .base = .{ .behavior = ._instant_ }, .block = ._end_, .@"inline" = ._nearest_ };
     if (interfaces.Element.call_scrollIntoView(element, .passed(.{ .scroll_into_view_options = options }))) |result| {
         (engine.Owned{ .value = result }).release();
     } else |_| {}
