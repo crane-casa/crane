@@ -473,7 +473,7 @@ pub const WorkerRelay = struct {
     /// The page's process that the worker is in (GitHub #691), which knows it by `id`: this
     /// is the browser's record of it, with no link and nothing in its channel, and what
     /// is posted to a worker is said there. A reference. Set by who makes the record.
-    remote: ?*RemoteRenderer = null,
+    remote: ?@import("ipc").Only(*RemoteRenderer) = null,
     /// Set by the door as it opens the relay.
     id: u64 = 0,
     kind: inspection.Kind,

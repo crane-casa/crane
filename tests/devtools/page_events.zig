@@ -402,7 +402,7 @@ pub const Fixture = struct {
         if (self.inProcesses()) {
             self.looker = try .start(allocator);
             self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };
-            options.page_processes = .{ .arguments = &self.page_arguments };
+            options.page_processes = page_ways.program(true, .{ .arguments = &self.page_arguments });
         }
         errdefer if (self.inProcesses()) self.looker.stop();
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {

@@ -54,6 +54,7 @@ fn nothingUnderWay(relay: *network.NetworkRelay) bool {
 }
 
 test "a page hears its response's head before the body, and the body as it arrives" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -97,6 +98,7 @@ test "a page hears its response's head before the body, and the body as it arriv
 }
 
 test "a connection that a page asks for ahead is the browser's to make, once for its site, and carries its first request" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     if (!@import("kit_curl_share").trust.enabled) return error.SkipZigTest;
     const server = try KeepAliveServer.start(testing.allocator, 1);
     defer server.stop();
@@ -132,6 +134,7 @@ test "a connection that a page asks for ahead is the browser's to make, once for
 }
 
 test "a whole answer, and one that a thread waits for" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const server = try TestServer.start(testing.allocator);
     defer server.stop();
     var rig: Rig = undefined;
@@ -242,6 +245,7 @@ const Taker = struct {
 };
 
 test "a long body of a request reaches the server whole, in however many pieces it crossed" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: Taker = .{ .listener = undefined };
     try server.start();
     defer server.stop();
@@ -274,6 +278,7 @@ test "a long body of a request reaches the server whole, in however many pieces 
 }
 
 test "cookies are added and kept in the browser's process, and the page's never sees one that script may not" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: Taker = .{ .listener = undefined, .says = "Set-Cookie: secret=2; HttpOnly; Path=/\r\nX-Between: yes\r\nset-cookie: plain=3; Path=/\r\n" };
     try server.start();
     defer server.stop();
@@ -353,6 +358,7 @@ const Watching = struct {
 };
 
 test "whoever watches a page's request hears the headers that the page's process does not have" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: Taker = .{ .listener = undefined, .says = "Set-Cookie: secret=1; HttpOnly; Path=/\r\n" };
     try server.start();
     defer server.stop();
@@ -378,6 +384,7 @@ test "whoever watches a page's request hears the headers that the page's process
 }
 
 test "a body that the page does not read stops at the bound, in both processes together, and goes on when it is read" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const server = try TestServer.start(testing.allocator);
     defer server.stop();
     var rig: Rig = undefined;
@@ -426,6 +433,7 @@ test "a body that the page does not read stops at the bound, in both processes t
 }
 
 test "a transfer that the page cancels is over in the browser's process, whenever it is cancelled" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -463,6 +471,7 @@ test "a transfer that the page cancels is over in the browser's process, wheneve
 }
 
 test "a page's process that goes in the middle of its transfers leaves nothing behind but what it kept alive" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -504,6 +513,7 @@ test "a page's process that goes in the middle of its transfers leaves nothing b
 }
 
 test "with no browser there every transfer fails, those that begin after it too" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var rig: Rig = undefined;
     try rig.init(.{});
     defer rig.deinit();
@@ -525,6 +535,7 @@ test "with no browser there every transfer fails, those that begin after it too"
 }
 
 test "a thread that waits for an answer goes on once its wait is over" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -571,6 +582,7 @@ fn ipcIsOver(channel: *ipc.Channel) bool {
 }
 
 test "a page's process that says what no such process says is cut off" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const request: messages.Request = .of(&get("http://127.0.0.1:1/"));
     var post = request;
     post.body = "ab";
@@ -587,6 +599,7 @@ test "a page's process that says what no such process says is cut off" {
 }
 
 test "more taken than was sent is no word of a page's process" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -603,6 +616,7 @@ test "more taken than was sent is no word of a page's process" {
 }
 
 test "a request that may not go out fails for its page, and reaches nobody" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -623,6 +637,7 @@ test "a request that may not go out fails for its page, and reaches nobody" {
 }
 
 test "the browser's process takes the next proxy of its list, and the page's hears one answer" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var server: HoldServer = undefined;
     try server.start();
     defer server.stop();
@@ -652,6 +667,7 @@ test "the browser's process takes the next proxy of its list, and the page's hea
 }
 
 test "many transfers at once, some of them cancelled at random, and each that ends has its own bytes" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const server = try TestServer.start(testing.allocator);
     defer server.stop();
     var rig: Rig = undefined;
@@ -697,6 +713,7 @@ test "many transfers at once, some of them cancelled at random, and each that en
 }
 
 test "the threads of a page's process, its window's and its workers', ask at once, and each is answered" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var rig: Rig = undefined;
     try rig.init(.{});
     defer rig.deinit();

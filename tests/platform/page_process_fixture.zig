@@ -27,6 +27,8 @@ fn echo(channel: platform.PageChannel) u8 {
 }
 
 pub fn main(init: std.process.Init) !u8 {
+    // (Nobody starts it then.)
+    if (comptime platform.capabilities.page_processes == .unsupported) return 1;
     const inherited = try platform.inheritedPageChannel();
     const channel = inherited.channel;
     const args = try init.minimal.args.toSlice(init.arena.allocator());

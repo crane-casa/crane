@@ -96,7 +96,7 @@ pub const TargetEvent = union(enum) {
     page_hears: struct { page: worker_inspection.PageElsewhere, method: []const u8, params: []u8 },
     /// A page's process has gone, however it went, and the thread that heard it ends:
     /// it is to be joined (Server.joinRenderer). A reference, the event's.
-    process_gone: *RemoteRenderer,
+    process_gone: @import("ipc").Only(*RemoteRenderer),
     /// A page session's Runtime.runIfWaitingForDebugger: one of the tab's
     /// waiting sessions is done waiting (the hold is released when all are).
     run_if_waiting: struct { tab: host_bridge.TabId, session_id: [32]u8 },
@@ -295,7 +295,7 @@ pub const BrowserSide = struct {
     /// The page's process this renderer is, in place of a Browser of `host`'s (GitHub
     /// #691): the tasks below are said to it. A reference. Set by the server before
     /// anything is posted.
-    remote: ?*RemoteRenderer = null,
+    remote: ?@import("ipc").Only(*RemoteRenderer) = null,
     /// This Browser's half of every frame id (ids.zig), which one that takes its place has too: a tab
     /// keeps its id (Server.reviveRenderer).
     token: u64,

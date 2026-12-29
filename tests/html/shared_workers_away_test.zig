@@ -140,6 +140,7 @@ fn asks(number: u64, port: u64) away.FromProcess {
 }
 
 test "a site has one home, however many pages ask; each answer reaches the page that asked; it ends when nothing runs there or is on its way" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var maker: Maker = .{};
     defer maker.said.deinit(allocator);
     var processes: WorkerProcesses = .init(allocator);
@@ -194,6 +195,7 @@ test "a site has one home, however many pages ask; each answer reaches the page 
 }
 
 test "a home that goes by itself leaves nobody waiting, and a page that asks for no site is none" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var maker: Maker = .{};
     defer maker.said.deinit(allocator);
     var processes: WorkerProcesses = .init(allocator);

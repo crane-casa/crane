@@ -743,7 +743,7 @@ pub const NetworkScheduler = struct {
 /// the browser's process, which has the network of a page's (GitHub #691).
 pub const FarEnd = union(enum) {
     thread: *NetworkThread,
-    channel: *NetworkChannel,
+    channel: @import("ipc").Only(*NetworkChannel),
 
     /// The agent wants nothing more of `ex`, which says so.
     fn cancelled(self: FarEnd, ex: *Exchange) void {

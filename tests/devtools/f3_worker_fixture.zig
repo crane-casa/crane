@@ -83,7 +83,7 @@ pub const Fixture = struct {
         const profile = try browser_mod.Profile.create(allocator, .{ .watches_memory = false });
         errdefer profile.release();
         var url_buffer: [96]u8 = undefined;
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{}, .default_profile = profile, .first_window = .{ .url = try site.url(&url_buffer, "/page.html") }, .context_config = .{ .js_memory_limit = options.js_memory_limit } });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = page_ways.program(true, .{}), .default_profile = profile, .first_window = .{ .url = try site.url(&url_buffer, "/page.html") }, .context_config = .{ .js_memory_limit = options.js_memory_limit } });
         errdefer server.stop();
         return withClient(.{ .allocator = allocator, .site = site, .own_host = null, .tab = 0, .profile = profile, .server = server, .client = null, .page_session = &.{} }, options);
     }

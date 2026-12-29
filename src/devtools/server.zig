@@ -59,6 +59,7 @@ const worker_session = @import("worker_session.zig");
 const BrowserSide = browser_side.BrowserSide;
 const remote_renderer = @import("remote_renderer.zig");
 const RemoteRenderer = remote_renderer.RemoteRenderer;
+const ipc = @import("ipc");
 const WorkerProcesses = @import("html").worker_processes.WorkerProcesses;
 const messages = @import("renderer_messages.zig");
 
@@ -139,7 +140,7 @@ pub const Options = struct {
     /// Every renderer is a process of its own (GitHub #691), started as this says:
     /// what ends one ends its tabs alone. The browser's process then runs no page. With it
     /// `default_profile` is needed: what the pages of a context share is its Profile's.
-    page_processes: ?remote_renderer.Program = null,
+    page_processes: ?ipc.Only(remote_renderer.Program) = null,
     /// With `page_processes`: the first tab, which stands before a client can come, unless
     /// `context_config` wants none (Chrome's --no-startup-window). Without them the
     /// embedder's Browser has it.
@@ -339,7 +340,7 @@ pub const Server = struct {
     unix_epoch: ?i64 = null,
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
-    ready: ?remote_renderer.Started = null,
+    ready: ?ipc.Only(remote_renderer.Started) = null,
     /// The thread that starts it.
     starter: ?platform.Thread = null,
     /// How many that were to be copied gave no copy, one after another. After `most_barren` of them none is
@@ -353,7 +354,7 @@ pub const Server = struct {
     /// caller until `stop`.
     pub fn start(allocator: Allocator, options: Options) !*Server {
         // One that the program has started ends with whatever fails before it has its place.
-        var started = if (options.page_processes) |program| program.started else null;
+        var started: ?ipc.Only(platform.PageProcess) = if (options.page_processes) |program| program.started else null;
         errdefer if (started) |process| remote_renderer.Program.endProcess(process);
         var random_bytes: [16]u8 = undefined;
         platform.fillRandom(&random_bytes);
@@ -1034,7 +1035,7 @@ pub const Server = struct {
     fn endPage(target: *targets.Target, for_: targets.Target.EndedFor) void {
         // The first of them says how the tab goes on: it is closing, or it goes somewhere.
         if (target.ended_for == null or for_ == .closing) target.ended_for = for_;
-        target.context.side.remote.?.kill();
+        if (target.context.side.remote) |remote| remote.kill();
     }
 
     /// `context` goes: its navigations' waits and its aborts' renewals go
@@ -1101,7 +1102,7 @@ pub const Server = struct {
     /// A context, or a later renderer of `first`'s, that is a process of its own. `config`
     /// names the Profile of its browser context.
     pub fn addRemoteContext(self: *Server, first: ?*targets.Context, config: host_bridge.BrowserConfig) !*targets.Context {
-        const program = self.options.page_processes.?;
+        const program = self.options.page_processes orelse return error.NotSupported;
         // Its host is one whose Browser has ended: what is posted to it goes nowhere.
         const gone = try host_bridge.BrowserHost.withNoBrowser(self.allocator);
         const context = self.addContextWith(gone, true, .none, first) catch |err| {
@@ -1243,10 +1244,10 @@ pub const Server = struct {
     fn joinRenderers(self: *Server) void {
         self.joinStarter();
         self.endReadyProcess();
-        for (self.renderers.items) |remote| {
+        if (comptime ipc.built_in) for (self.renderers.items) |remote| {
             remote.end();
             remote.join();
-        }
+        };
         self.renderers.clearAndFree(self.allocator);
     }
 
@@ -2351,7 +2352,7 @@ pub const Server = struct {
 
     /// The process that holds the request which `command`, one of Fetch's, is about, for a session of the
     /// browser target.
-    fn remoteHolding(self: *Server, session: *const targets.Session, command: *const json_rpc.Command) ?*RemoteRenderer {
+    fn remoteHolding(self: *Server, session: *const targets.Session, command: *const json_rpc.Command) ?ipc.Only(*RemoteRenderer) {
         if (command.params != .object) return null;
         const given = command.params.object.get("requestId") orelse return null;
         const id = if (given == .string) fetch_interception.parseId(given.string) orelse return null else return null;
@@ -3026,7 +3027,8 @@ pub const Server = struct {
     fn sayToPage(session: *targets.Session, command: *const json_rpc.Command, order: messages.ToPage.Order, raw: []const u8) void {
         const page = session.page orelse return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.server_error), "Target is closing", null);
         _ = page.link.expect(command.id);
-        session.target.?.context.side.remote.?.message(page, order, raw) catch pageIsGone(session, command.id);
+        const remote = session.target.?.context.side.remote orelse return pageIsGone(session, command.id);
+        remote.message(page, order, raw) catch pageIsGone(session, command.id);
     }
 
     /// The Browser of `session`'s page took no command `id`.
@@ -4309,7 +4311,7 @@ const Ending = struct {
     /// Once all its renderers were ended.
     fn endProfile(self: *const Ending) void {
         var processes = self.processes;
-        for (processes.items) |remote| remote.join();
+        if (comptime ipc.built_in) for (processes.items) |remote| remote.join();
         processes.deinit(self.server.allocator);
         if (self.profile) |profile| self.server.releaseProfile(profile);
     }

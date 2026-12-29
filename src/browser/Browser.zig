@@ -145,7 +145,7 @@ pub const BrowserConfig = struct {
     /// In a page's process (GitHub #691): where the Browser asks for what the pages of a
     /// browser context share, and the browser's process has. With it there is no
     /// Profile here. BORROWED for the Browser's life.
-    away: ?@import("shared_state.zig").Away = null,
+    away: ?@import("ipc").Only(@import("shared_state.zig").Away) = null,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with

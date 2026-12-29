@@ -1558,7 +1558,7 @@ const Call = struct {
         self.outcome = answer.value;
         // open()'s hold is this process's own from here on.
         if (self.outcome == .cache) self.storage.retainOpened(self.outcome.cache) catch |err| {
-            self.storage.away.?.letGo(self.outcome.cache, 1);
+            if (self.storage.away) |away| away.letGo(self.outcome.cache, 1);
             self.outcome = .{ .failure = err };
         };
     }

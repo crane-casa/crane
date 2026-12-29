@@ -16,7 +16,9 @@ const Relays = browser.shared_state.Relays;
 const WorkerProcesses = browser.shared_state.WorkerProcesses;
 const SharedWorkerManager = @import("html_full").worker_host.SharedWorkerManager;
 
+/// Whether this runner is built with a second process for its pages, and the type of what only such a one has.
 pub const supported = platform.capabilities.page_processes != .unsupported;
+pub const Only = ipc.Only;
 
 pub const BrowserSideEnd = struct {
     allocator: Allocator,

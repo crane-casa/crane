@@ -52,6 +52,7 @@ fn expectHeader(jar: *CookieJar, options: cookiestore.RetrieveOptions, expected:
 }
 
 test "a cookie of a response is a page's process's to store where a client made the response, and no other" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -70,6 +71,7 @@ test "a cookie of a response is a page's process's to store where a client made 
 }
 
 test "a page's process sets and reads its cookies in the browser's jar" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -119,6 +121,7 @@ test "a page's process sets and reads its cookies in the browser's jar" {
 }
 
 test "what no jar takes is not said to the browser's process, however long a script has made it" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -151,6 +154,7 @@ const Told = struct {
 };
 
 test "whoever hears a page's jar is told of what anybody changed that script may see, before the change is answered" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -178,6 +182,7 @@ test "whoever hears a page's jar is told of what anybody changed that script may
 }
 
 test "what document.cookie said is said again without a question until something has changed" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -224,6 +229,7 @@ test "what document.cookie said is said again without a question until something
 }
 
 test "a jar whose browser has gone says so, and stands still for nobody" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -233,6 +239,7 @@ test "a jar whose browser has gone says so, and stands still for nobody" {
 }
 
 test "whoever reads and changes the browser's jar himself finds what a page has set, and the page knows of his change, once it has caught up" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
