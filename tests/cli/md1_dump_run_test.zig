@@ -283,7 +283,7 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
         try testing.expectEqualStrings("", run.err.written());
     }
     for (both_ways) |processes| {
-        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--timeout=1", "--html-markdown-images=none", page });
         defer run.deinit();
         // Giving up is not a failure: the page is dumped as it is.
         try testing.expectEqual(@as(u8, 0), run.code);
@@ -291,7 +291,7 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
         defer freeLines(lines);
         try testing.expect(field(lines[0].value, "timed_out").bool);
         try testing.expectEqualStrings("# Waiting\n\ninteractive\n", field(lines[0].value, "markdown").string);
-        const want = try std.fmt.allocPrint(testing.allocator, "crane: {s}: not ready after 400 ms; dumping what is there\n", .{page});
+        const want = try std.fmt.allocPrint(testing.allocator, "crane: {s}: not ready after 1 ms; dumping what is there\n", .{page});
         defer testing.allocator.free(want);
         try testing.expectEqualStrings(want, run.err.written());
     }
@@ -321,11 +321,11 @@ test "runDump --wait-selector waits past load until an element matches; one that
         try testing.expectEqualStrings("", run.err.written());
     }
     for (both_ways) |processes| {
-        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=900", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=1", page });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
-        const want = try std.fmt.allocPrint(testing.allocator, "crane: {s}: not ready after 900 ms; dumping what is there\n", .{page});
+        const want = try std.fmt.allocPrint(testing.allocator, "crane: {s}: not ready after 1 ms; dumping what is there\n", .{page});
         defer testing.allocator.free(want);
         try testing.expectEqualStrings(want, run.err.written());
     }
