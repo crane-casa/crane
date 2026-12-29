@@ -394,6 +394,8 @@ pub const Fixture = struct {
     /// How many threads, or processes, the pages may have. A page that stands in a dialog has every other of its thread stand too.
     renderer_limit: u32 = 2,
     pipe: ?ServerOptions.Pipe = null,
+    /// The server's own, over `gpa`'s, for a test that has it wait where it takes memory.
+    server_allocator: ?std.mem.Allocator = null,
     gpa: replay.LeakChecked = .init,
     arena_state: std.heap.ArenaAllocator = undefined,
     site: *Site = undefined,
@@ -447,7 +449,7 @@ pub const Fixture = struct {
             // What its handlers send has as long to leave.
             if (@hasField(browser_mod.BrowserConfig, "send_wait_ms")) @field(options.context_config, "send_wait_ms") = @intCast(wait);
         }
-        self.server = try devtools.Server.start(allocator, options);
+        self.server = try devtools.Server.start(self.server_allocator orelse allocator, options);
         errdefer self.server.stop();
         const arena = self.arena_state.allocator();
         self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.allocPrint(arena, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);
