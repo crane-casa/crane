@@ -1494,6 +1494,7 @@ pub const Runner = struct {
                     .names = l.names,
                     .started_after = launched_abs,
                     .counters = if (p.counted.instructions != null) p.counted.source() else null,
+                    .shares = self.config.collected,
                 };
                 self.live.selector_count += 1;
             }
@@ -1683,7 +1684,8 @@ pub fn pageSelected(page: suite_mod.Page, only: ?[]const u8) bool {
 /// suite's `settle_ms`, the idle time before each reading) and it adds the
 /// number of objects to make, `count`, so every engine makes the same
 /// number; a timed page's adds its warm-up's floor in time, `warmup_ms`;
-/// every other page's URL is what it always was.
+/// a chain whose pages a tab may keep says so to the server, `kept`, and
+/// from page to page; every other page's URL is what it always was.
 pub fn pageUrlFor(arena: Allocator, port: u16, page: suite_mod.Page, token: []const u8, iterations: u32, warmup: u32, warmup_ms: u32, settle_ms: u32) ![]const u8 {
     // A timed page's warm-up has a floor in time too (`Config.warmup_ms`).
     if (page.kind == .timed) return std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/{s}?perf={s}&iterations={d}&warmup={d}&warmup_ms={d}&steps={d}&settle={d}", .{
@@ -1692,8 +1694,8 @@ pub fn pageUrlFor(arena: Allocator, port: u16, page: suite_mod.Page, token: []co
     if (page.kind == .retained) return std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/{s}?perf={s}&iterations={d}&warmup={d}&steps={d}&settle={d}&count={d}", .{
         port, page.page, token, iterations, warmup, page.steps, page.settle_ms, page.count,
     });
-    return std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/{s}?perf={s}&iterations={d}&warmup={d}&steps={d}&settle={d}", .{
-        port, page.page, token, iterations, warmup, page.steps, settle_ms,
+    return std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/{s}?perf={s}&iterations={d}&warmup={d}&steps={d}&settle={d}{s}", .{
+        port, page.page, token, iterations, warmup, page.steps, settle_ms, if (page.kept) "&kept=1" else "",
     });
 }
 
@@ -2314,6 +2316,8 @@ test "a page's URL: a timed page's warm-up floor in time; a retained page's coun
     try testing.expectEqualStrings("http://127.0.0.1:8123/load/news.html?perf=t.0&iterations=10&warmup=3&steps=10&settle=500", try pageUrlFor(a, 8123, chain, "t.0", 10, 3, 200, 500));
     const idle: suite_mod.Page = .{ .page = "memory/idle.html", .kind = .idle, .settle_ms = 3000, .workloads = &.{"memory.idle-page"} };
     try testing.expectEqualStrings("http://127.0.0.1:8123/memory/idle.html?perf=t.0&iterations=10&warmup=3&steps=0&settle=500", try pageUrlFor(a, 8123, idle, "t.0", 10, 3, 200, 500));
+    const kept: suite_mod.Page = .{ .page = "load/kept.html", .kind = .chain, .steps = 30, .kept = true, .workloads = &.{"load.kept"} };
+    try testing.expectEqualStrings("http://127.0.0.1:8123/load/kept.html?perf=t.0&iterations=10&warmup=3&steps=30&settle=500&kept=1", try pageUrlFor(a, 8123, kept, "t.0", 10, 3, 200, 500));
     // A retained page: its own settle time and its count.
     const retained: suite_mod.Page = .{ .page = "memory/elements-detached-div.html", .kind = .retained, .count = 100000, .settle_ms = 3000, .workloads = &.{"elements.detached-div"} };
     try testing.expectEqualStrings("http://127.0.0.1:8123/memory/elements-detached-div.html?perf=crane.17.0.0&iterations=10&warmup=3&steps=0&settle=3000&count=100000", try pageUrlFor(a, 8123, retained, "crane.17.0.0", 10, 3, 200, 500));

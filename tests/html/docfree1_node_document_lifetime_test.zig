@@ -316,8 +316,8 @@ const WaitingPair = struct {
         dom.refcount.holderDeref(document);
         dom.refcount.holderDeref(element);
         const queue = queueOf(page);
-        if (queue.count != 2) {
-            std.debug.print("queued {d} items, expected the document and its tree\n", .{queue.count});
+        if (queue.len() != 2) {
+            std.debug.print("queued {d} items, expected the document and its tree\n", .{queue.len()});
             return error.UnexpectedQueue;
         }
         try testing.expect(document.rc_flags.garbage);
@@ -336,7 +336,7 @@ const WaitingPair = struct {
         const counts = try countsOf(self.document);
         try testing.expect(counts.awaiting_trees);
         try testing.expectEqual(@as(u32, 1), counts.foreign_roots);
-        try testing.expectEqual(@as(usize, 1), queue.count);
+        try testing.expectEqual(@as(usize, 1), queue.len());
     }
 };
 
@@ -360,9 +360,9 @@ fn aWaitingDocumentIsQueuedAgainByItsLastTreesFree() !void {
         try testing.expect(!counts.awaiting_trees);
         try testing.expectEqual(@as(u32, 0), counts.foreign_roots);
     }
-    try testing.expectEqual(@as(usize, 1), queue.count);
-    // The next slice frees it.
-    _ = queue.runSlice(1);
+    try testing.expectEqual(@as(usize, 1), queue.len());
+    // The next slice frees it, with its nodes.
+    _ = queue.runSlice(runtime.gc.DeferredTeardown.slice_budget);
     try testing.expect(!pair.document_seen.alive());
     try testing.expect(queue.isEmpty());
     try testing.expectEqual(@as(usize, 0), memoryOf(page).dying);

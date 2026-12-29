@@ -2,7 +2,7 @@
 //! realm, src/urlpattern/direct.zig) against V8's RegExp over the upstream
 //! URLPattern vectors (tests/wpt/urlpattern/resources/
 //! urlpatterntestdata.json). For every vector whose pattern a realm
-//! constructs, has no regexp group and no ignoreCase, the null realm
+//! constructs and has no regexp group, the null realm
 //! constructs it too, with the same component patterns, and test() gives
 //! the engine's answer for the vector's input. This is the guard that the
 //! direct matcher and the generated regular expressions agree.
@@ -84,7 +84,7 @@ fn agree(realm: up.Realm, entry: Value, index: usize, compared: *usize) !bool {
     const args = get(entry, "pattern").?.array.items;
     var engine_pattern = construct(realm, args) catch return true;
     defer engine_pattern.deinit(A);
-    if (engine_pattern.hasRegexpGroups() or engine_pattern.ignore_case) return true;
+    if (engine_pattern.hasRegexpGroups()) return true;
     var direct = construct(null, args) catch |err| {
         std.debug.print("DIRECT\t{d}\tconstructor\t{s}\n", .{ index, @errorName(err) });
         return false;

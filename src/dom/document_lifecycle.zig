@@ -34,6 +34,8 @@ pub const Implementation = struct {
     /// holds lets go of the references its own state keeps on its nodes (see
     /// `releaseOwnReferences`).
     release_own_references: *const fn (document: *runtime.Instance) void,
+    /// Document's own part of `document`'s teardown, before its tree's (`endBeforeItsTree`).
+    end_before_its_tree: *const fn (document: *runtime.Instance) void,
     parser_finished: *const fn (document: *runtime.Instance, parser: *anyopaque) void,
     finish_without_parser: *const fn (document: *runtime.Instance) void,
     parsing_stopped: *const fn (document: *runtime.Instance) void,
@@ -160,6 +162,14 @@ pub fn dropUnobservedLifecycleTasks(document: *runtime.Instance) void {
 pub fn releaseOwnReferences(document: *runtime.Instance) void {
     const impl = implementation.get() orelse return;
     impl.release_own_references(document);
+}
+
+/// `document`, garbage, whose tree the agent's queue frees a slice at a time (dom.refcount_teardown): what a Document's teardown
+/// does before Node's part frees its tree is done now, ahead of the first slice - its maps of the nodes, its style engine, its
+/// scripts - as it is where the whole goes at once. Nothing the second time, nor when the teardown itself comes to it.
+pub fn endBeforeItsTree(document: *runtime.Instance) void {
+    const impl = implementation.get() orelse return;
+    impl.end_before_its_tree(document);
 }
 
 /// Actual EOF, once, with a pump reference held. Document detaches before

@@ -159,6 +159,7 @@ test "V8 runs with the runtime's flags, whichever test started it" {
 /// many of their lines call initializeEngine or deinitializeEngine and why.
 /// Exact: a call added or removed fails the check until this list says so.
 const engine_start_subjects = [_]struct { file: []const u8, lines: usize, reason: []const u8 }{
+    .{ .file = "procs691_held_threads_test.zig", .lines = 1, .reason = "an engine that is started where the system gives no thread, as a page's process starts it" },
     .{ .file = "platform_start_once_test.zig", .lines = 6, .reason = "V8's platform starts once with the runtime's flags, whichever of two racing threads calls initializeEngine first, and survives deinitializeEngine" },
     .{ .file = "page_realm_operations_test.zig", .lines = 5, .reason = "\"protocol: initializeEngine starts V8 once, and refuses a snapshot this build did not make\": initializeEngine's own refusals" },
 };

@@ -964,7 +964,7 @@ pub const UserAgentStorage = struct {
     /// In a page's process: the browser's has the areas (away.zig; GitHub #691), and
     /// this storage none, nor a lock that anybody takes for one. Set before any
     /// realm asks for one, with `shared`. BORROWED: the process's.
-    away: ?*@import("away.zig").LocalStorageChannel = null,
+    away: ?@import("ipc").Only(*@import("away.zig").LocalStorageChannel) = null,
 
     pub fn init(allocator: std.mem.Allocator) UserAgentStorage {
         return .{

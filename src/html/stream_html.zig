@@ -168,7 +168,7 @@ fn streamHTML(
     // reference to the parser from here, failure included.
     const realm = try js.Realm.ofContext(realm_ctx);
     self.retain();
-    const stream = try sw.createWritableStream(realm, realm_ctx, .{ .ctx = self, .vtable = &sink_vtable }, 1, .one);
+    const stream = try sw.createWritableStream(realm, realm_ctx, .{ .ctx = self, .vtable = &sink_vtable }, 1, .one, null);
     self.stream = stream;
     self.stream_generation = runtime.SlabAllocator.generationOf(stream);
     // 11. "If referenceChild is non-null, then set parser's invalid reference

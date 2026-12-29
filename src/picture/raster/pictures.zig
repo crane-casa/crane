@@ -224,9 +224,10 @@ fn total(comptime as_it_is: bool, all: []const [4]u8) Exact {
     return @as(Exact, @floatFromInt(whole)) + @as(Exact, @floatFromInt(products)) * @as(Exact, @splat(1.0 / 255.0));
 }
 
-/// The pixel that `place` is in; right between two of them the one before, as Chrome and Firefox have it.
+/// The pixel that `place` is in; right between two of them the one before, as Chrome and Firefox have it. (A place that a matrix makes is right there but for its last digits, and these are others where the
+/// picture is elsewhere.)
 fn nearestTo(place: f64) f64 {
-    return @ceil(place) - 1;
+    return @ceil(place - 1e-6) - 1;
 }
 
 /// Of each pixel along one side: from which one of the picture on it has some in it, and how much of each. Together they are 1.

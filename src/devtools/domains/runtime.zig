@@ -71,6 +71,12 @@ pub const State = struct {
     /// Behind the last of them, and before what the page has said to its console, it
     /// hears of those that wait (`tellRest`).
     telling: bool = false,
+    /// The tab leaves a breakpoint for another document, and its script stops at none (`leaveBreakpoint`).
+    passes_breakpoints: bool = false,
+    /// Its client's own Debugger.setSkipAllPauses.
+    skips_pauses: bool = false,
+    /// The inspector has a command of the browser's own now (`tellInspector`).
+    answers_browser: bool = false,
 
     const HeldContext = struct {
         frame: u64,
@@ -89,6 +95,36 @@ pub const State = struct {
         ended: bool = false,
     };
 };
+
+/// The tab stands at a breakpoint and is on its way to another document, which a client has asked for: its script goes on, and stops at none
+/// that it comes to before the tab is there (`arrived`; GitHub #1266). In Chrome 160 the page's DevTools agent goes with it, and the
+/// script goes on without one.
+pub fn leaveBreakpoint(side: *@import("../browser_side.zig").BrowserSide, tab: u64) void {
+    for (side.sessions.items) |session| if (session.tab == tab and !session.states.Runtime.passes_breakpoints) {
+        session.states.Runtime.passes_breakpoints = true;
+        tellInspector(session, "{\"id\":1,\"method\":\"Debugger.setSkipAllPauses\",\"params\":{\"skip\":true}}");
+    };
+    // One that has the domain enabled takes it; the others are refused.
+    for (side.sessions.items) |session| if (session.tab == tab) tellInspector(session, "{\"id\":1,\"method\":\"Debugger.resume\"}");
+}
+
+/// The tab has come to the document that it was on its way to, or never will: breakpoints stop its page again.
+pub fn arrived(side: *@import("../browser_side.zig").BrowserSide, tab: u64) void {
+    for (side.sessions.items) |session| if (session.tab == tab and session.states.Runtime.passes_breakpoints) {
+        session.states.Runtime.passes_breakpoints = false;
+        if (!session.states.Runtime.skips_pauses) tellInspector(session, "{\"id\":1,\"method\":\"Debugger.setSkipAllPauses\",\"params\":{\"skip\":false}}");
+    };
+}
+
+/// `raw`, a command of the browser's own: the client hears no answer.
+fn tellInspector(session: *PageSession, raw: []const u8) void {
+    if (comptime !have_sessions) return;
+    const s = &session.states.Runtime;
+    const inspector = s.inspector orelse return;
+    s.answers_browser = true;
+    defer s.answers_browser = false;
+    engine.inspectorDispatch(inspector, raw);
+}
 
 pub fn sessionStarted(session: *PageSession) void {
     if (comptime have_sessions) return sessionStartedLive(session);
@@ -222,6 +258,7 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
     const s = &session.states.Runtime;
     if (s.telling and !tellsOfContexts(message)) tellRest(session);
     if (SessionLink.responseId(message)) |id| {
+        if (s.answers_browser) return;
         if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
             _ = s.waiting.swapRemove(i);
             if (s.leaving) return refuseWaiting(session, id);
@@ -330,6 +367,9 @@ pub fn passToInspector(session: *PageSession, command: *const json_rpc.Command) 
 fn passToInspectorLive(session: *PageSession, command: *const json_rpc.Command) bool {
     const s = &session.states.Runtime;
     const inspector = s.inspector orelse return false;
+    if (std.mem.eql(u8, command.method, "Debugger.setSkipAllPauses")) {
+        s.skips_pauses = if (command.params == .object) if (command.params.object.get("skip")) |skip| skip == .bool and skip.bool else false else false;
+    }
     if (@hasDecl(engine, "inspectorCanDispatch") and !engine.inspectorCanDispatch(command.method)) return false;
     var its: State.Dispatching = .{ .outer = s.dispatching, .changes = session.keeper != null and !onlyAsks(command.method) };
     s.dispatching = &its;

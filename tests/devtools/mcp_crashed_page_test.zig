@@ -67,7 +67,7 @@ test "a page whose process ended for another reason says which, and comes back t
         .{ .SEGV, "its process had a fault (signal 11)." },
     }) |way| {
         try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => 1 + 1\"", .{}, "Script ran on page and returned:\n```json\n2\n```", false);
-        for (h.server.target_list.items) |target| if (target.type == .page) try std.posix.kill(@intCast(target.context.side.remote.?.process), way[0]);
+        for (h.server.target_list.items) |target| if (target.type == .page) try std.posix.kill(@intCast(target.context.side.remote.?.processId()), way[0]);
         const text = try std.fmt.allocPrint(h.arena.allocator(), "Error: The page crashed: {s} Reload it with navigate_page (type \"reload\"), or open another page.", .{way[1]});
         try call(&h, "evaluate_script", "," ++ limit ++ ",\"waitForStableDom\":false,\"function\":\"() => new Promise(() => {{}})\"", .{}, text, true);
         try call(&h, "navigate_page", "," ++ limit ++ ",\"type\":\"reload\"", .{}, "Successfully reloaded the page.", false);

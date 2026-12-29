@@ -672,6 +672,7 @@ const beside_a_dialog = setOf(&.{
     "Fetch.getResponseBody",
     "Memory.simulatePressureNotification",
     "Page.addScriptToEvaluateOnNewDocument",
+    "Page.close",
     "Page.handleJavaScriptDialog",
     "Page.navigate",
     "Page.navigateToHistoryEntry",
@@ -852,7 +853,7 @@ test "what a browser handler takes and lets through has its params decoded in th
 }
 
 test "what goes beside a page's dialog does not wait for it" {
-    for ([_][]const u8{ "Network.getCookies", "Page.bringToFront", "Page.getNavigationHistory", "Page.removeScriptToEvaluateOnNewDocument", "Page.stopLoading", "Page.navigate", "WebAuthn.enable", "Browser.getWindowForTarget", "Target.getTargets" }) |method| {
+    for ([_][]const u8{ "Network.getCookies", "Page.bringToFront", "Page.getNavigationHistory", "Page.removeScriptToEvaluateOnNewDocument", "Page.stopLoading", "Page.navigate", "Page.close", "WebAuthn.enable", "Browser.getWindowForTarget", "Target.getTargets" }) |method| {
         try testing.expect(!waitsForDialog(method));
     }
     for ([_][]const u8{ "Runtime.evaluate", "DOM.getDocument", "Fetch.disable", "Input.dispatchMouseEvent", "Browser.setWindowBounds" }) |method| try testing.expect(waitsForDialog(method));

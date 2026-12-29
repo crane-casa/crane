@@ -751,6 +751,20 @@ pub const EngineOptions = struct {
     /// The snapshot blob agents are created from (`AgentOptions.from_snapshot`).
     /// BORROWED until `deinitializeEngine`.
     snapshot: ?[]const u8 = null,
+    /// The process has the pages of one browsing context group alone, or the
+    /// workers of one site (a page's own process, or one of its site's
+    /// workers), which end with it. So an agent that goes on past its memory
+    /// limit, for it does not hear that it is over, takes the process along as
+    /// soon as it has had the room for one more piece
+    /// (`HostHooks.scriptExceededMemoryLimit`): else for as long as the engine
+    /// has any, for the sake of the pages beside it.
+    agents_end_together: bool = false,
+    /// The process is one of many, and may be in a container that allows all of
+    /// them so many threads and no more: how many the engine may have at the
+    /// most for its own work, the agents' not counted. Where the system gives
+    /// it none it goes on without, and asks again. Null: as many as it takes by
+    /// itself.
+    most_threads: ?u32 = null,
 };
 
 /// How hard the host wants memory back (notifyMemoryPressure).
@@ -1121,8 +1135,9 @@ pub const HostHooks = struct {
     /// script, enter or leave a realm, call any operation of the protocol,
     /// allocate on the engine's heap, or wait for anything another thread
     /// may hold. Setting a flag, waking a loop and posting a task are all it
-    /// may do. Not installed: the agent is killed all the same, and its host
-    /// finds out only from its script ending abruptly.
+    /// may do, but for one: where the process is the agent's alone, it may end
+    /// that, all at once. Not installed: the agent is killed all the same, and
+    /// its host finds out only from its script ending abruptly.
     scriptExceededMemoryLimit: ?*const fn (host: ?*anyopaque, agent: *Agent) void = null,
 };
 
@@ -1732,6 +1747,24 @@ fn gate(comptime capability: Capability, comptime operation: []const u8) void {
 /// content main (gin::GetThreadIsolationData().InitializeBeforeThreadCreation()).
 pub inline fn initializeBeforeThreadCreation() void {
     impl.initializeBeforeThreadCreation();
+}
+
+/// Whether the engine's own threads stand still: none is made and none takes work, and
+/// what the engine has for them waits (GitHub #691). For a process that is to be copied as
+/// it stands: a copy has the one thread that made it, so the engine has none before, and in the
+/// copy its threads begin with what waits (`agentCopied`). Before `initializeEngine`, and after
+/// `initializeBeforeThreadCreation`.
+pub inline fn holdThreads() void {
+    impl.holdThreads();
+}
+
+/// This process is the copy of one that called `holdThreads`, and `agent`'s thread its only
+/// one: the engine's threads may be made from here on, and what the agent draws at random, a
+/// page's Math.random() with it, has a seed of this copy's own. False: it has not. The agent had
+/// drawn before it was copied, and every other copy goes along the same row of numbers: this one
+/// may run no page. On the agent's thread, before its next script.
+pub inline fn agentCopied(agent: *Agent) bool {
+    return impl.agentCopied(agent);
 }
 
 /// The engine's own version string, as the engine reports it (V8:

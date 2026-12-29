@@ -48,7 +48,7 @@ pub fn setTimeZone(scope: *runtime.BrowserScope, agent: *engine.Agent, traversab
     const zone = RegionName.of(name) orelse return error.InvalidTimeZone;
     try engine.setSystemTimeZone(agent, top.tabScope() orelse return error.OutOfMemory, name);
     overrides.setTimeZone(owner, zone);
-    tellWorkers(scope, top);
+    giveWorkers(scope, top.id, .{ .region = top.host_overrides.region });
 }
 
 /// The machine's time zone is the tab's again, if `owner` had set another.
@@ -60,7 +60,7 @@ pub fn clearTimeZone(scope: *runtime.BrowserScope, agent: *engine.Agent, travers
         // No name is asked for, and nothing is made to go back.
         error.InvalidTimeZone, error.OutOfMemory => {},
     };
-    tellWorkers(scope, top);
+    giveWorkers(scope, top.id, .{ .region = top.host_overrides.region });
 }
 
 /// `setTimeZone`, of the locale. While another owner's is in force, whatever is asked
@@ -74,7 +74,7 @@ pub fn setLocale(scope: *runtime.BrowserScope, agent: *engine.Agent, traversable
     const locale = RegionName.of(name) orelse return error.InvalidLocale;
     try engine.setDefaultLocale(agent, top.tabScope() orelse return error.OutOfMemory, name);
     overrides.setLocale(owner, locale);
-    tellWorkers(scope, top);
+    giveWorkers(scope, top.id, .{ .region = top.host_overrides.region });
 }
 
 /// The machine's locale is the tab's again, if `owner` had set another.
@@ -86,20 +86,16 @@ pub fn clearLocale(scope: *runtime.BrowserScope, agent: *engine.Agent, traversab
         // As in clearTimeZone.
         error.InvalidLocale, error.OutOfMemory => {},
     };
-    tellWorkers(scope, top);
+    giveWorkers(scope, top.id, .{ .region = top.host_overrides.region });
 }
 
-fn tellWorkers(scope: *runtime.BrowserScope, top: *BrowsingContext) void {
-    for (registriesOf(scope)) |registry| if (registry) |r| r.setRegionOfTab(top.id, top.host_overrides.region);
-}
-
-/// Where the workers of a tab of `scope`'s Browser are: among the Browser's own, and
-/// among the shared ones that its Profile runs (SharedWorkerManager.Home) with those that
-/// they started.
-pub fn registriesOf(scope: *runtime.BrowserScope) [2]?*WorkerRegistry {
+/// `given` is for the workers of the tab `tab`, wherever they are: among the Browser's own,
+/// among the shared ones that its Profile runs (SharedWorkerManager.Home) with those that they
+/// started, and in other processes (SharedWorkerManager.Away).
+pub fn giveWorkers(scope: *runtime.BrowserScope, tab: u64, given: WorkerRegistry.Given) void {
     const own = scope.existing(WorkerRegistry);
-    const manager = scope.existing(SharedWorkerManager) orelse return .{ own, null };
-    const home = manager.home orelse return .{ own, null };
-    const profiles = home.scope.existing(WorkerRegistry);
-    return .{ own, if (profiles == own) null else profiles };
+    if (own) |registry| registry.give(tab, null, given);
+    const manager = scope.existing(SharedWorkerManager) orelse return;
+    if (manager.home) |home| if (home.scope.existing(WorkerRegistry)) |registry| if (registry != own) registry.give(tab, null, given);
+    if (manager.away) |away| away.give(away.context, tab, given);
 }

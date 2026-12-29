@@ -174,7 +174,6 @@ src/webidl/impls/ServiceWorker.zig workerOf 1
 src/webidl/impls/ServiceWorkerGlobalScope.zig get_cookieStore 1
 src/webidl/impls/SharedWorker.zig get_port 1
 src/webidl/impls/Storage.zig broadcast 1
-src/webidl/impls/TextDecoderStream.zig call_constructor 1
 src/webidl/impls/TextEncoderStream.zig call_constructor 1
 src/webidl/impls/TextTrack.zig elementDestroyed 1
 src/webidl/impls/TextTrack.zig internal 1

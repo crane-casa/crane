@@ -292,7 +292,7 @@ fn browserClockOf(fx: *Fixture) !platform.BrowserClock {
         }
     };
     var read: Read = .{};
-    try fx.host.call(&read, Read.run);
+    try (try fx.browserHost()).call(&read, Read.run);
     if (read.clock.isReal()) return error.NoVirtualClock;
     return read.clock;
 }

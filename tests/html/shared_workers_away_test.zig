@@ -78,6 +78,10 @@ const Process = struct {
         try switch (said) {
             .connect => |its| self.text.print(allocator, "{d} asks as {d} for {s}, ", .{ its.client, its.number, its.what.url }),
             .owner => |its| self.text.print(allocator, "owner {d} of {d} is {t}, ", .{ its.owner, its.client, its.state }),
+            .given => |its| self.text.print(allocator, "tab {d} of {?d} has {s}, ", .{ its.what.tab, its.frame_token, switch (its.what.what) {
+                .region => |region| region.time_zone orelse "the machine's time zone",
+                .off_line => |off_line| if (off_line) "no network" else "the network",
+            } }),
             .client_gone => |client| self.text.print(allocator, "{d} has gone, ", .{client}),
             .outcome => |its| self.text.print(allocator, "{d} {t}, ", .{ its.number, its.outcome }),
             .violation, .evict => self.text.appendSlice(allocator, "something else, "),
@@ -136,6 +140,7 @@ fn asks(number: u64, port: u64) away.FromProcess {
 }
 
 test "a site has one home, however many pages ask; each answer reaches the page that asked; it ends when nothing runs there or is on its way" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var maker: Maker = .{};
     defer maker.said.deinit(allocator);
     var processes: WorkerProcesses = .init(allocator);
@@ -147,6 +152,9 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try other.init(&processes);
     var home: Process = undefined;
     try home.init(&processes);
+    // (Their frames' names have a half for each process, which the browser says and no page's process.)
+    one.relay.frame_token = 11;
+    other.relay.frame_token = 22;
     // (They have the numbers 1, 2 and 3, and the home 4.) Both ask before its process is there.
     try one.say(asks(7, 2));
     try other.say(asks(8, 2));
@@ -158,6 +166,9 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try other.expect("8 started, ");
     try other.say(.{ .owner = .{ .owner = 1, .state = .stored } });
     try home.expect("owner 1 of 2 is stored, ");
+    try other.say(.{ .given = .{ .tab = 5, .what = .{ .region = .{ .time_zone = "Asia/Tokyo", .locale = null } } } });
+    try other.say(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
+    try home.expect("tab 5 of 22 has Asia/Tokyo, tab 5 of 22 has no network, ");
     // One of the two is still on its way as far as the home knows: it goes on.
     try home.say(.{ .idle = 1 });
     try maker.expect("+4 ");
@@ -172,8 +183,11 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try maker.expect("+4 -4 +5 ");
     processes.failed(5);
     try other.expect("9 start_failed, ");
-    // Nor is there one where nobody starts any.
-    processes.setMaker(null);
+    // Nor is there one where nobody starts any: who did so has gone. (Another one's end is not his.)
+    var stranger: Maker = .{};
+    processes.forgetMaker(&stranger);
+    try testing.expect(processes.maker != null);
+    processes.forgetMaker(&maker);
     try other.say(asks(10, 6));
     try other.expect("10 start_failed, ");
     home.end();
@@ -181,6 +195,7 @@ test "a site has one home, however many pages ask; each answer reaches the page 
 }
 
 test "a home that goes by itself leaves nobody waiting, and a page that asks for no site is none" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var maker: Maker = .{};
     defer maker.said.deinit(allocator);
     var processes: WorkerProcesses = .init(allocator);

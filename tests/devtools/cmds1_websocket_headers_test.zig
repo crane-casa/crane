@@ -135,119 +135,135 @@ const headers = "Network.setExtraHTTPHeaders";
 const user_agent = "Emulation.setUserAgentOverride";
 
 test "a WebSocket of a page, of its frame and of its workers opens with the headers, the user agent and the languages that a client gave the page" {
-    var scene: Scene = .{};
-    try scene.start();
-    defer scene.stop();
-    const own = events.header(try scene.heard(.page), "User-Agent").?;
-    _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes", .Authorization = "Bearer t0ken" } });
-    _ = try scene.page.ok(user_agent, .{ .userAgent = "Agent/1", .acceptLanguage = "pt-BR,pt" });
-    for ([_]Opener{ .page, .frame, .worker, .nested }) |opener| try scene.expect(opener, &.{
-        .{ "X-Test", "yes" },
-        .{ "Authorization", "Bearer t0ken" },
-        .{ "User-Agent", "Agent/1" },
-        .{ "Accept-Language", "pt-BR,pt;q=0.9" },
-        .{ "Upgrade", "websocket" },
-    });
-    // It belongs to no page.
-    try scene.expect(.shared, &.{ .{ "X-Test", null }, .{ "Authorization", null }, .{ "User-Agent", own }, .{ "Accept-Language", "en-US,en;q=0.9" } });
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var scene: Scene = .{};
+        scene.fx.own_processes = in_own_process;
+        try scene.start();
+        defer scene.stop();
+        const own = events.header(try scene.heard(.page), "User-Agent").?;
+        _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes", .Authorization = "Bearer t0ken" } });
+        _ = try scene.page.ok(user_agent, .{ .userAgent = "Agent/1", .acceptLanguage = "pt-BR,pt" });
+        for ([_]Opener{ .page, .frame, .worker, .nested }) |opener| try scene.expect(opener, &.{
+            .{ "X-Test", "yes" },
+            .{ "Authorization", "Bearer t0ken" },
+            .{ "User-Agent", "Agent/1" },
+            .{ "Accept-Language", "pt-BR,pt;q=0.9" },
+            .{ "Upgrade", "websocket" },
+        });
+        // It belongs to no page.
+        try scene.expect(.shared, &.{ .{ "X-Test", null }, .{ "Authorization", null }, .{ "User-Agent", own }, .{ "Accept-Language", "en-US,en;q=0.9" } });
 
-    // What is taken back is gone from the next socket.
-    _ = try scene.page.ok(headers, .{ .headers = struct {}{} });
-    _ = try scene.page.ok(user_agent, .{ .userAgent = "" });
-    try scene.expect(.page, &.{ .{ "X-Test", null }, .{ "Authorization", null }, .{ "User-Agent", own }, .{ "Accept-Language", "en-US,en;q=0.9" } });
+        // What is taken back is gone from the next socket.
+        _ = try scene.page.ok(headers, .{ .headers = struct {}{} });
+        _ = try scene.page.ok(user_agent, .{ .userAgent = "" });
+        try scene.expect(.page, &.{ .{ "X-Test", null }, .{ "Authorization", null }, .{ "User-Agent", own }, .{ "Accept-Language", "en-US,en;q=0.9" } });
+    }
 }
 
 test "a client's headers are in a WebSocket's handshake as they are in a fetch() of the page's, the server's address, the origin and the cookies too" {
-    var scene: Scene = .{};
-    try scene.start();
-    defer scene.stop();
-    _ = try scene.page.says("document.cookie = 'jar=1'");
-    try scene.expect(.page, &.{ .{ "Cookie", "jar=1" }, .{ "Origin", scene.fx.origin }, .{ "Referer", null } });
-    _ = try scene.page.ok(headers, .{
-        .headers = .{
-            .@"User-Agent" = "Extra/1",
-            .@"accept-language" = "xx",
-            .@"Cache-Control" = "max-age=0",
-            .Accept = "text/x",
-            .Host = "other.test",
-            .Origin = "http://other.test",
-            .Cookie = "mine=2",
-            .Referer = "http://other.test/page",
-            .@"Sec-Test" = "a",
-            .@"Proxy-Test" = "b",
-            .@"Sec-Fetch-Mode" = "navigate",
-            .@"Sec-Fetch-Dest" = "document",
-            .@"Proxy-Authorization" = "Basic x",
-        },
-    });
-    const given = [_]Row{
-        .{ "User-Agent", "Extra/1" },
-        .{ "Accept-Language", "xx" },
-        .{ "Cache-Control", "max-age=0" },
-        .{ "Accept", "text/x" },
-        .{ "Host", "other.test" },
-        .{ "Origin", "http://other.test" },
-        // In the place of the jar's, not beside them.
-        .{ "Cookie", "mine=2" },
-        .{ "Referer", "http://other.test/page" },
-        .{ "Sec-Test", "a" },
-        .{ "Proxy-Test", "b" },
-        // What the browser says of each request, and what is for a proxy alone (RFC 9110 11.7.2).
-        .{ "Sec-Fetch-Dest", "empty" },
-        .{ "Proxy-Authorization", null },
-    };
-    try expectIn("a fetch()", try scene.page.says("fetch('/said').then(answer => answer.text())"), &(given ++ [_]Row{.{ "Sec-Fetch-Mode", "cors" }}));
-    for ([_]Opener{ .page, .worker }) |opener| try scene.expect(opener, &(given ++ [_]Row{.{ "Sec-Fetch-Mode", "websocket" }}));
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var scene: Scene = .{};
+        scene.fx.own_processes = in_own_process;
+        try scene.start();
+        defer scene.stop();
+        _ = try scene.page.says("document.cookie = 'jar=1'");
+        try scene.expect(.page, &.{ .{ "Cookie", "jar=1" }, .{ "Origin", scene.fx.origin }, .{ "Referer", null } });
+        _ = try scene.page.ok(headers, .{
+            .headers = .{
+                .@"User-Agent" = "Extra/1",
+                .@"accept-language" = "xx",
+                .@"Cache-Control" = "max-age=0",
+                .Accept = "text/x",
+                .Host = "other.test",
+                .Origin = "http://other.test",
+                .Cookie = "mine=2",
+                .Referer = "http://other.test/page",
+                .@"Sec-Test" = "a",
+                .@"Proxy-Test" = "b",
+                .@"Sec-Fetch-Mode" = "navigate",
+                .@"Sec-Fetch-Dest" = "document",
+                .@"Proxy-Authorization" = "Basic x",
+            },
+        });
+        const given = [_]Row{
+            .{ "User-Agent", "Extra/1" },
+            .{ "Accept-Language", "xx" },
+            .{ "Cache-Control", "max-age=0" },
+            .{ "Accept", "text/x" },
+            .{ "Host", "other.test" },
+            .{ "Origin", "http://other.test" },
+            // In the place of the jar's, not beside them.
+            .{ "Cookie", "mine=2" },
+            .{ "Referer", "http://other.test/page" },
+            .{ "Sec-Test", "a" },
+            .{ "Proxy-Test", "b" },
+            // What the browser says of each request, and what is for a proxy alone (RFC 9110 11.7.2).
+            .{ "Sec-Fetch-Dest", "empty" },
+            .{ "Proxy-Authorization", null },
+        };
+        try expectIn("a fetch()", try scene.page.says("fetch('/said').then(answer => answer.text())"), &(given ++ [_]Row{.{ "Sec-Fetch-Mode", "cors" }}));
+        for ([_]Opener{ .page, .worker }) |opener| try scene.expect(opener, &(given ++ [_]Row{.{ "Sec-Fetch-Mode", "websocket" }}));
+    }
 }
 
 test "what a WebSocket's handshake is made of is not a client's to say, and the page's console names what was left out" {
-    var scene: Scene = .{};
-    try scene.start();
-    defer scene.stop();
-    _ = try scene.page.ok("Log.enable", .{});
-    _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes" } });
-    const before = scene.fx.rec.log.items.len;
-    try scene.expect(.page, &.{.{ "X-Test", "yes" }});
-    _ = try scene.page.ok(headers, .{
-        .headers = .{
-            .@"X-Test" = "yes",
-            .connection = "close",
-            .Upgrade = "h2c",
-            .@"Content-Length" = "3",
-            .@"Transfer-Encoding" = "chunked",
-            // The server answers with the key that it has heard, and the browser asks for its own.
-            .@"Sec-WebSocket-Key" = "AAAAAAAAAAAAAAAAAAAAAA==",
-            .@"Sec-WebSocket-Version" = "8",
-            .@"Sec-WebSocket-Protocol" = "chat",
-        },
-    });
-    for (0..2) |_| try scene.expect(.page, &.{
-        .{ "X-Test", "yes" },
-        .{ "Connection", "Upgrade" },
-        .{ "Upgrade", "websocket" },
-        .{ "Content-Length", null },
-        .{ "Transfer-Encoding", null },
-        .{ "Sec-WebSocket-Version", "13" },
-        .{ "Sec-WebSocket-Protocol", null },
-    });
-    // Once for each socket that lost some, and not a word of the first one, which lost none.
-    var from = before;
-    for (0..2) |_| {
-        from = try scene.page.hears("Log.entryAdded", from, &.{}) + 1;
-        const entry = cdp.at(scene.fx.rec.at(from - 1), "params.entry").?;
-        try testing.expectEqualStrings("warning", cdp.stringAt(entry, "level").?);
-        try testing.expectEqualStrings(try scene.page.format("WebSocket connection to 'ws://127.0.0.1:{d}/': a handshake has its own connection, Upgrade, Content-Length, Transfer-Encoding, Sec-WebSocket-Key, Sec-WebSocket-Version, Sec-WebSocket-Protocol. The client's were left out.", .{scene.peer.listener.port()}), cdp.stringAt(entry, "text").?);
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var scene: Scene = .{};
+        scene.fx.own_processes = in_own_process;
+        try scene.start();
+        defer scene.stop();
+        _ = try scene.page.ok("Log.enable", .{});
+        _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes" } });
+        const before = scene.fx.rec.log.items.len;
+        try scene.expect(.page, &.{.{ "X-Test", "yes" }});
+        _ = try scene.page.ok(headers, .{
+            .headers = .{
+                .@"X-Test" = "yes",
+                .connection = "close",
+                .Upgrade = "h2c",
+                .@"Content-Length" = "3",
+                .@"Transfer-Encoding" = "chunked",
+                // The server answers with the key that it has heard, and the browser asks for its own.
+                .@"Sec-WebSocket-Key" = "AAAAAAAAAAAAAAAAAAAAAA==",
+                .@"Sec-WebSocket-Version" = "8",
+                .@"Sec-WebSocket-Protocol" = "chat",
+            },
+        });
+        for (0..2) |_| try scene.expect(.page, &.{
+            .{ "X-Test", "yes" },
+            .{ "Connection", "Upgrade" },
+            .{ "Upgrade", "websocket" },
+            .{ "Content-Length", null },
+            .{ "Transfer-Encoding", null },
+            .{ "Sec-WebSocket-Version", "13" },
+            .{ "Sec-WebSocket-Protocol", null },
+        });
+        // Once for each socket that lost some, and not a word of the first one, which lost none.
+        var from = before;
+        for (0..2) |_| {
+            from = try scene.page.hears("Log.entryAdded", from, &.{}) + 1;
+            const entry = cdp.at(scene.fx.rec.at(from - 1), "params.entry").?;
+            try testing.expectEqualStrings("warning", cdp.stringAt(entry, "level").?);
+            try testing.expectEqualStrings(try scene.page.format("WebSocket connection to 'ws://127.0.0.1:{d}/': a handshake has its own connection, Upgrade, Content-Length, Transfer-Encoding, Sec-WebSocket-Key, Sec-WebSocket-Version, Sec-WebSocket-Protocol. The client's were left out.", .{scene.peer.listener.port()}), cdp.stringAt(entry, "text").?);
+        }
+        try testing.expectEqual(2, scene.fx.rec.countEvents("Log.entryAdded", scene.page.session, before, &.{}));
     }
-    try testing.expectEqual(2, scene.fx.rec.countEvents("Log.entryAdded", scene.page.session, before, &.{}));
 }
 
 test "a client is told of its own headers in the handshake as they were sent" {
-    var scene: Scene = .{};
-    try scene.start();
-    defer scene.stop();
-    _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes" } });
-    const from = scene.fx.rec.log.items.len;
-    _ = try scene.heard(.page);
-    const told = scene.fx.rec.at(try scene.page.hears("Network.webSocketWillSendHandshakeRequest", from, &.{}));
-    try testing.expectEqualStrings("yes", cdp.at(told, "params.request.headers.X-Test").?.string);
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var scene: Scene = .{};
+        scene.fx.own_processes = in_own_process;
+        try scene.start();
+        defer scene.stop();
+        _ = try scene.page.ok(headers, .{ .headers = .{ .@"X-Test" = "yes" } });
+        const from = scene.fx.rec.log.items.len;
+        _ = try scene.heard(.page);
+        const told = scene.fx.rec.at(try scene.page.hears("Network.webSocketWillSendHandshakeRequest", from, &.{}));
+        try testing.expectEqualStrings("yes", cdp.at(told, "params.request.headers.X-Test").?.string);
+    }
 }

@@ -84,10 +84,10 @@ pub const Weak = struct {
         return .{ .node = node, .generation = runtime.SlabAllocator.generationOf(node) };
     }
 
-    /// The node, while the address still means it.
+    /// The node, while the address still means it, and not once nothing holds its tree any more: a part of that may have been freed
+    /// (dom.refcount.weakLinkLive).
     pub fn get(self: Weak) ?*Instance {
-        if (runtime.SlabAllocator.generationOf(self.node) != self.generation) return null;
-        return self.node;
+        return if (dom.refcount.weakLinkLive(self.node, self.generation)) self.node else null;
     }
 };
 

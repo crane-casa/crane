@@ -69,7 +69,7 @@ pub const Line = struct {
         return null;
     }
 
-    fn counts(l: *const Line) bool {
+    pub fn counts(l: *const Line) bool {
         return l.status == .ok and l.score != null;
     }
 };
@@ -100,33 +100,40 @@ fn parseLine(arena: Allocator, text: []const u8) !Line {
     return l;
 }
 
-/// What one machine's files show: its newest Crane, the Crane of the round
-/// before, and the other browsers' figures as they stand.
-pub const Shown = struct {
-    now: *const Line,
-    before: ?*const Line = null,
-    /// In the order they were asked for.
-    others: []const *const Line = &.{},
+pub const Shown = ShownOf(Line);
 
-    /// Null where no round of Crane counts.
-    pub fn of(arena: Allocator, lines: []const Line, others: []const journal.EngineName) !?Shown {
-        const now = newest(lines, .crane, null, std.math.maxInt(u32)) orelse return null;
-        var theirs: std.ArrayList(*const Line) = .empty;
-        for (others) |e| if (newest(lines, e, now, now.round)) |l| try theirs.append(arena, l);
-        return .{ .now = now, .before = if (now.round > 0) newest(lines, .crane, now, now.round - 1) else null, .others = theirs.items };
-    }
+/// What one machine's files of a benchmark show: its newest Crane, the Crane of the round
+/// before, and the other browsers' figures as they stand. `L` is a file's line, of this
+/// benchmark or of those of suites.zig.
+pub fn ShownOf(comptime L: type) type {
+    return struct {
+        const Self = @This();
 
-    /// `engine`'s newest line that counts, of a round up to `last`, on the machine and with the benchmark of `beside`.
-    fn newest(lines: []const Line, engine: journal.EngineName, beside: ?*const Line, last: u32) ?*const Line {
-        var best: ?*const Line = null;
-        for (lines) |*l| {
-            if (l.engine.name != engine or !l.counts() or l.round > last) continue;
-            if (beside) |b| if (!standing.sameMachine(&l.host, &b.host) or !std.mem.eql(u8, l.benchmark.commit, b.benchmark.commit)) continue;
-            if (best == null or l.round > best.?.round) best = l;
+        now: *const L,
+        before: ?*const L = null,
+        /// In the order they were asked for.
+        others: []const *const L = &.{},
+
+        /// Null where no round of Crane counts.
+        pub fn of(arena: Allocator, lines: []const L, others: []const journal.EngineName) !?Self {
+            const now = newest(lines, .crane, null, std.math.maxInt(u32)) orelse return null;
+            var theirs: std.ArrayList(*const L) = .empty;
+            for (others) |e| if (newest(lines, e, now, now.round)) |l| try theirs.append(arena, l);
+            return .{ .now = now, .before = if (now.round > 0) newest(lines, .crane, now, now.round - 1) else null, .others = theirs.items };
         }
-        return best;
-    }
-};
+
+        /// `engine`'s newest line that counts, of a round up to `last`, on the machine and with the benchmark of `beside`.
+        fn newest(lines: []const L, engine: journal.EngineName, beside: ?*const L, last: u32) ?*const L {
+            var best: ?*const L = null;
+            for (lines) |*l| {
+                if (l.engine.name != engine or !l.counts() or l.round > last) continue;
+                if (beside) |b| if (!standing.sameMachine(&l.host, &b.host) or !std.mem.eql(u8, l.benchmark.commit, b.benchmark.commit)) continue;
+                if (best == null or l.round > best.?.round) best = l;
+            }
+            return best;
+        }
+    };
+}
 
 // ---------------------------------------------------------------------------
 
