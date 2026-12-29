@@ -35,6 +35,7 @@ pub fn writeLine(w: *std.Io.Writer, name: []const u8, index: u32, rec: *const sc
     }
     try w.writeAll("],\"replay\":");
     if (rec.replay) |s| try w.print("\"{t}\"", .{s}) else try w.writeAll("null");
+    if (rec.chance_runs != 0) try w.print(",\"chance\":[{d},{d}]", .{ rec.chance_ok, rec.chance_runs });
     if (rec.cause.len != 0) {
         try w.writeAll(",\"cause\":");
         try writeJsonString(w, std.mem.trimEnd(u8, rec.cause, "\n"));
@@ -124,6 +125,7 @@ pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.
     });
     for (rec.aloneRuns()) |s| try w.print(" {t}", .{s});
     if (rec.replay) |s| try w.print("; after the tests before it in its process (from position {d}): {t}", .{ rec.process_start, s });
+    if (rec.chance_runs != 0) try w.print("; alone again: {d} of {d}", .{ rec.chance_ok, rec.chance_runs });
     try w.writeAll(")\n");
     if (rec.cause.len != 0) try w.print("{s}\n", .{std.mem.trimEnd(u8, rec.cause, "\n")});
     try writeOutputExcerpt(w, rec.output, results);
@@ -441,6 +443,19 @@ test "a failure whose classification the launcher could not finish: its runs, th
             "launcher: could not start the test process: no slot\nexpected 1, found 2\n",
         aw.written(),
     );
+}
+
+test "a verdict of chance says how often it passed alone" {
+    var rec: sched.TestRecord = .{ .batch = 3, .position = 4, .first = .timeout, .ran = true, .alone_len = 2, .replay = .pass, .chance_runs = 20, .chance_ok = 20, .verdict = .chance };
+    rec.alone[0] = .pass;
+    rec.alone[1] = .pass;
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x1f, null);
+    try testing.expect(std.mem.startsWith(u8, aw.written(), "CHANCE x.test.it (first run: timeout, batch 3 position 4, seed 0x1f; alone: pass pass; after the tests before it in its process (from position 0): pass; alone again: 20 of 20)\n"));
+    aw.clearRetainingCapacity();
+    try writeLine(&aw.writer, "x.test.it", 7, &rec, 0x1f);
+    try testing.expect(std.mem.find(u8, aw.written(), "\"status\":\"CHANCE\",\"first\":\"timeout\",\"alone\":[\"pass\",\"pass\"],\"replay\":\"pass\",\"chance\":[20,20],\"batch\":3") != null);
 }
 
 test "the launcher errors of a run, once, grouped by cause, with the tests they hit" {

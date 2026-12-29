@@ -22,6 +22,54 @@ pub fn beganAt(log: []const u8) ?[]const u8 {
     return log[from..end];
 }
 
+/// Whether the machine that the job says it had is one of `system`. One that names none is not asked.
+pub fn ranOn(log: []const u8, system: []const u8) bool {
+    const head = "crane-remote: host ";
+    var lines = std.mem.tokenizeScalar(u8, log, '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.find(u8, line, " os ") orelse continue;
+        if (!std.mem.startsWith(u8, line, head) or at < head.len) continue;
+        const says = line[at + " os ".len ..];
+        // Both kinds of Linux say the same.
+        return std.mem.startsWith(u8, system, says[0 .. std.mem.findScalar(u8, says, ' ') orelse says.len]);
+    }
+    return true;
+}
+
+/// Where a job was and how its time went, as its log tells it.
+pub const Course = struct {
+    host: []const u8,
+    /// How long it waited for a place there, in seconds.
+    waited: u32,
+    began: i64,
+    /// Null where the log has no end.
+    ended: ?i64,
+    /// How many compilers the machine let it have at once.
+    at_once: ?u32,
+};
+
+pub fn courseOf(log: []const u8) ?Course {
+    // "linux-2 os linux mirror x job 1 at 12:10 AM ET 2026-12-29"
+    const line = change_times.lineAfter(log, "crane-remote: host ") orelse return null;
+    const at = std.mem.findLast(u8, line, " at ") orelse return null;
+    var waited: u32 = 0;
+    var placed: usize = 0;
+    // Whoever is sent elsewhere waits once more.
+    while (std.mem.findPos(u8, log, placed, "; waited ")) |i| {
+        placed = i + "; waited ".len;
+        waited += std.fmt.parseInt(u32, log[placed .. std.mem.findScalarPos(u8, log, placed, 's') orelse log.len], 10) catch 0;
+    }
+    const memory = change_times.lineAfter(log, "crane-remote: memory: ") orelse "";
+    const at_once = if (std.mem.find(u8, memory, " from the zig shim")) |end| if (std.mem.findLast(u8, memory[0..end], "-j")) |i| std.fmt.parseInt(u32, memory[i + 2 .. end], 10) catch null else null else null;
+    return .{
+        .host = line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len],
+        .waited = waited,
+        .began = change_times.timeOf(line[at + " at ".len ..]) orelse return null,
+        .ended = if (parseJob(log)) |job| job.ended else |_| null,
+        .at_once = at_once,
+    };
+}
+
 pub const Kind = enum {
     /// The compiler refused a file.
     compile,
@@ -62,6 +110,44 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
         one.* = .{ .kind = .@"test", .step = failure.step, .names = name[0..1], .lines = failure.lines[from..to] };
     }
     return out;
+}
+
+/// The tests of a log that the launcher asked again and again after they had failed once
+/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
+pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
+    var out: std.ArrayList(Failure) = .empty;
+    var step: []const u8 = "";
+    var said: std.ArrayList([]const u8) = .empty;
+    var name: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const next = chanceTest(line);
+        const ends = next != null or std.mem.startsWith(u8, line, "test_launcher: ") or std.mem.startsWith(u8, line, "+- ") or std.mem.startsWith(u8, line, "failed command:");
+        if (ends) {
+            if (name) |n| try out.append(arena, .{ .kind = .@"test", .step = step, .names = try arena.dupe([]const u8, &.{n}), .lines = try said.toOwnedSlice(arena) });
+            name = next;
+        }
+        if (std.mem.startsWith(u8, line, "+- ")) step = line["+- ".len..];
+        // What a test prints is not its verdict: no more than somebody reads.
+        if (name != null and said.items.len < 30) try said.append(arena, line);
+    }
+    return out.items;
+}
+
+/// "CHANCE x_test.test.name (first run: fail, ..." -> "x_test.test.name".
+fn chanceTest(line: []const u8) ?[]const u8 {
+    const rest = std.mem.cutPrefix(u8, line, "CHANCE ") orelse return null;
+    return rest[0 .. std.mem.findLast(u8, rest, " (first run: ") orelse return null];
+}
+
+/// The seed with which a test failed, where its launcher says it.
+pub fn seedOf(failure: Failure) ?[]const u8 {
+    for (failure.lines) |line| {
+        const at = (std.mem.find(u8, line, ", seed 0x") orelse continue) + ", seed ".len;
+        return line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len];
+    }
+    return null;
 }
 
 /// Whether a test ended its process or left memory behind. Such a fault is never one of
@@ -487,6 +573,31 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try testing.expectEqual(null, beganAt("crane-pool: x's home is CLOSED for a timed window\n"));
     try testing.expectEqualStrings("9da9", beganAt("placed\ncrane-remote: tree 9da9 clean\nx\n").?);
     try testing.expectEqualStrings("9da9", beganAt("crane-remote: tree 9da9").?);
+    const host = "crane-remote: host y os linux mirror land-tests job 1 at 1:41 AM ET\n";
+    for ([_][]const u8{ "linux", "linuxarm" }) |system| try testing.expect(ranOn(host, system));
+    try testing.expect(!ranOn(host, "macos"));
+    try testing.expect(!ranOn("x\ncrane-remote: host y os macos mirror z\n", "linux"));
+    try testing.expect(ranOn("crane-remote: tree 9da9 clean\n", "macos"));
+    const slow =
+        \\crane-remote: land-tests-2 placed on linux-2 (build slot 12; waited 64s; est 35 min from steps history)
+        \\crane-remote: tree 2a3ec28d4e544a6da45e5bbaf4d7e7fbb2777bad clean
+        \\crane-remote: host linux-2 os linux mirror land-tests-2 job 20261229T050947 at 12:10 AM ET 2026-12-29
+        \\crane-remote: memory: peak 6569 MB resident in the job's processes, the largest 4370 MB, -j1 from the zig shim's memory ledger
+        \\crane-remote: exit 124 at 1:40 AM ET 2026-12-29
+    ;
+    const c = courseOf(slow).?;
+    try testing.expectEqualStrings("linux-2", c.host);
+    try testing.expectEqual(64, c.waited);
+    try testing.expectEqual(90 * 60, c.ended.? - c.began);
+    try testing.expectEqual(1, c.at_once.?);
+    try testing.expectEqual(null, courseOf("crane-pool: x's home is CLOSED for a timed window\n"));
+    const by_chance = try chances(arena, "+- test tests-dom stderr\nCHANCE a_test.test.one (first run: timeout, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\nx\ny\nCHANCE b_test.test.two (first run: fail, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)\ntest_launcher: tests-dom: seed 0xab, batch 10: PASS 3 CHANCE 2; wall 1 s\nBuild Summary: 9/9\n");
+    try testing.expectEqual(2, by_chance.len);
+    try testing.expectEqualStrings("test tests-dom stderr", by_chance[1].step);
+    try expectNames(&.{"a_test.test.one"}, by_chance[0].names);
+    try testing.expectEqual(3, by_chance[0].lines.len);
+    try testing.expectEqualStrings("0xab", seedOf(by_chance[0]).?);
+    try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
 }
