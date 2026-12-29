@@ -115,16 +115,10 @@ pub const Lander = struct {
         const d = try self.desk(arena);
         switch (try round_.judge(&d, &state.round)) {
             .wait => return .wait,
-            .stuck => |why| {
-                if (state.stuck == null or !std.mem.eql(u8, state.stuck.?, why)) {
-                    var s = state;
-                    s.stuck = why;
-                    try self.write(arena, "round.json", s);
-                    try self.tell(arena, .{ .at = self.now, .what = .stuck, .round = state.number, .text = why });
-                }
-                return .idle;
-            },
+            .stuck => |why| return self.waitFor(arena, state, why),
             .green => |notes| {
+                try chance.record(self, arena, state.round.head(), notes);
+                if (try chance.held(self, arena, state.round.head(), notes)) |why| return self.waitFor(arena, state, why);
                 // What does not move now is tried again, and told only once it has.
                 if (self.moves_main) try self.moveMain(arena, state.round.main, state.round.head()) else if ((try self.git.run(arena, &.{ "update-ref", own_line, state.round.head() })) == null) return error.LineNotMoved;
                 try self.noteDown(arena, state.round.head(), state.number, notes);
@@ -132,6 +126,7 @@ pub const Lander = struct {
                 return self.finish(arena, state);
             },
             .red => |red| {
+                try chance.record(self, arena, state.round.head(), red.notes);
                 try self.noteDown(arena, state.round.head(), state.number, red.notes);
                 var left: std.ArrayList(join.Candidate) = .empty;
                 for (state.candidates) |c| {
@@ -163,6 +158,17 @@ pub const Lander = struct {
                 return self.joinAgain(arena, state, left.items, base);
             },
         }
+    }
+
+    /// The integrator has to look, and is told so once.
+    fn waitFor(self: *Lander, arena: Allocator, state: State, why: []const u8) !Step {
+        if (state.stuck == null or !std.mem.eql(u8, state.stuck.?, why)) {
+            var s = state;
+            s.stuck = why;
+            try self.write(arena, "round.json", s);
+            try self.tell(arena, .{ .at = self.now, .what = .stuck, .round = state.number, .text = why });
+        }
+        return .idle;
     }
 
     /// Where the time of a round went, for each check in front: "; tests: 116 (waited 2, 90 on
@@ -208,7 +214,7 @@ pub const Lander = struct {
     }
 
     /// What the next round stands on: main, or what main would be.
-    fn standsOn(self: *Lander, arena: Allocator) ![]const u8 {
+    pub fn standsOn(self: *Lander, arena: Allocator) ![]const u8 {
         const main = (try self.git.commit(arena, self.settings.main)) orelse return error.NoMain;
         if (self.moves_main) return main;
         const line = (try self.git.commit(arena, own_line)) orelse return main;
@@ -349,13 +355,18 @@ pub const Lander = struct {
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
-        // It waits for that, or lands behind the change that brings it.
+        // It waits for that, or lands behind the changes that bring it: a commit that only
+        // joined them is nothing that main lacks.
         var kept: std.ArrayList(join.Candidate) = .empty;
         for (out.items, bases.items) |c, base| {
-            const brought = base == null or for (out.items) |other| {
-                if (!std.mem.eql(u8, other.commit, c.commit) and try self.git.isAncestor(arena, base.?, other.commit)) break true;
-            } else false;
-            if (brought) try kept.append(arena, c);
+            if (base) |b| {
+                var argv: std.ArrayList([]const u8) = .empty;
+                try argv.appendSlice(arena, &.{ "rev-list", "--no-merges", "-n", "1", b, try std.fmt.allocPrint(arena, "^{s}", .{main}) });
+                for (out.items) |other| if (!std.mem.eql(u8, other.commit, c.commit)) try argv.append(arena, try std.fmt.allocPrint(arena, "^{s}", .{other.commit}));
+                const lacking = (try self.git.run(arena, argv.items)) orelse continue;
+                if (lacking.len > 0) continue;
+            }
+            try kept.append(arena, c);
         }
         return kept.items;
     }
@@ -437,8 +448,9 @@ pub const Lander = struct {
     }
 
     pub fn noteDown(self: *Lander, arena: Allocator, commit: []const u8, number: u32, notes: []const round_.Note) !void {
-        for (notes) |n| try self.tell(arena, .{ .at = self.now, .what = .note, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s}: {s}: {s}: {s}", .{ n.check, if (n.failure.names.len > 0) n.failure.names[0] else n.failure.step, switch (n.kind) {
-            .chance => "it passed three times alone: an issue for a test that fails by chance",
+        // A chance is told with its issue (chance.zig).
+        for (notes) |n| if (n.kind != .chance) try self.tell(arena, .{ .at = self.now, .what = .note, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s}: {s}: {s}: {s}", .{ n.check, if (n.failure.names.len > 0) n.failure.names[0] else n.failure.step, switch (n.kind) {
+            .chance => unreachable,
             .there_before => "it failed before this round too",
             .known => "it has an issue",
         }, n.log }) });

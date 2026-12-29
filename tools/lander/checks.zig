@@ -97,8 +97,8 @@ const table_path = "tools/lander/checks.zon";
 /// The table that `commit` has: its commands name what the build of that commit knows, and
 /// this program may be older or newer. Null, and why, when it cannot be read.
 pub fn at(arena: Allocator, git: change_times.Git, commit: []const u8, why: *[]const u8) !?[]const Check {
-    _ = .{ arena, git, commit, why };
-    return table;
+    const text = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:" ++ table_path, .{commit}) })) orelse return table;
+    return settings.zonOf([]const Check, arena, try arena.dupeSentinel(u8, text, 0), table_path, why);
 }
 
 const testing = std.testing;

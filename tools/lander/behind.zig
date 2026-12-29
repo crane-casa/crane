@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const change_times = @import("change_times");
+const chance = @import("chance.zig");
 const checks_ = @import("checks.zig");
 const jobs_ = @import("jobs.zig");
 const join = @import("join.zig");
@@ -134,12 +135,14 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = at, .text = try std.fmt.allocPrint(arena, "{s} behind main: {s}", .{ c.name, why }) });
         },
         .green => |notes| {
+            try chance.record(l, arena, at, notes);
             try l.noteDown(arena, at, 0, notes);
             try l.tell(arena, .{ .at = l.now, .what = .passed, .commit = at, .text = try std.fmt.allocPrint(arena, "{s}, {d} landings, {d} minutes", .{ c.name, range.members.len, @divFloor(l.now - p.since, 60) }) });
             try pass(arena, p, at);
             return false;
         },
         .red => |red| {
+            try chance.record(l, arena, at, red.notes);
             try l.noteDown(arena, at, 0, red.notes);
             var names: std.ArrayList([]const u8) = .empty;
             var all_out = true;

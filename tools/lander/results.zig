@@ -115,13 +115,38 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
 /// The tests of a log that the launcher asked again and again after they had failed once
 /// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
 pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
-    _ = .{ arena, log };
-    return &.{};
+    var out: std.ArrayList(Failure) = .empty;
+    var step: []const u8 = "";
+    var said: std.ArrayList([]const u8) = .empty;
+    var name: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const next = chanceTest(line);
+        const ends = next != null or std.mem.startsWith(u8, line, "test_launcher: ") or std.mem.startsWith(u8, line, "+- ") or std.mem.startsWith(u8, line, "failed command:");
+        if (ends) {
+            if (name) |n| try out.append(arena, .{ .kind = .@"test", .step = step, .names = try arena.dupe([]const u8, &.{n}), .lines = try said.toOwnedSlice(arena) });
+            name = next;
+        }
+        if (std.mem.startsWith(u8, line, "+- ")) step = line["+- ".len..];
+        // What a test prints is not its verdict: no more than somebody reads.
+        if (name != null and said.items.len < 30) try said.append(arena, line);
+    }
+    return out.items;
+}
+
+/// "CHANCE x_test.test.name (first run: fail, ..." -> "x_test.test.name".
+fn chanceTest(line: []const u8) ?[]const u8 {
+    const rest = std.mem.cutPrefix(u8, line, "CHANCE ") orelse return null;
+    return rest[0 .. std.mem.findLast(u8, rest, " (first run: ") orelse return null];
 }
 
 /// The seed with which a test failed, where its launcher says it.
 pub fn seedOf(failure: Failure) ?[]const u8 {
-    _ = failure;
+    for (failure.lines) |line| {
+        const at = (std.mem.find(u8, line, ", seed 0x") orelse continue) + ", seed ".len;
+        return line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len];
+    }
     return null;
 }
 

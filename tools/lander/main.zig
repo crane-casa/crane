@@ -7,12 +7,14 @@
 //!   lander run ...            the program that lands (land.zig)
 //!   lander status             what it does, what waits and what went back
 //!   lander good               the newest commit of main that has passed every check, before and behind it
+//!   lander explain '<test>' '<why>'  why a test failed by chance twice in a week, for the landing that waits for it (chance.zig)
 //!   lander single ...         what ten landings of the week cost by themselves, on Sundays (single.zig)
 //!
 //!   --settings=<file>  the integrator's settings (settings.zig; default: tmp/lander/settings.zon in the main checkout)
 
 const std = @import("std");
 const behind = @import("behind.zig");
+const chance = @import("chance.zig");
 const change_times = @import("change_times");
 const checks = @import("checks.zig");
 const jobs = @import("jobs.zig");
@@ -33,6 +35,7 @@ const usage =
     \\       lander run [--land [--take-out]] [--once] [--only=<change>]
     \\       lander status
     \\       lander good
+    \\       lander explain '<test>' '<why>'
     \\       lander single [--days=<n>] [--count=<n>] [--once]
     \\       each with [--settings=<file>]
     \\
@@ -176,7 +179,12 @@ pub fn main(init: std.process.Init) !u8 {
         .behind = o.take_out or !o.land,
         .only = if (o.only) |only| change_times.changeName(only) else null,
     };
-    if (std.mem.eql(u8, command, "run") and words.len == 1) return run(&lander, init.gpa, w, o.take_out, o.once);
+    if (std.mem.eql(u8, command, "run") and words.len == 1) return run(&lander, init.gpa, w, settings.checks == null, o.take_out, o.once);
+    if (std.mem.eql(u8, command, "explain") and words.len == 3) {
+        if (try chance.explain(&lander, arena, words[1], words[2])) return 0;
+        try w.print("lander: {s} is not known to have failed by chance\n", .{words[1]});
+        return 1;
+    }
     if (std.mem.eql(u8, command, "single") and words.len == 1) return measureSingle(&lander, init.gpa, w, o.single, o.once);
     if (std.mem.eql(u8, command, "good") and words.len == 1) {
         const commit = (try behind.good(&lander, arena)) orelse return 1;
@@ -193,7 +201,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 /// Works until it is ended. One at a time: the second one finds the first one's lock.
-fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, take_out: bool, once: bool) !u8 {
+fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, checks_of_main: bool, take_out: bool, once: bool) !u8 {
     const io = lander.io;
     try Io.Dir.cwd().createDirPath(io, lander.settings.state);
     const lock_path = try std.fs.path.join(gpa, &.{ lander.settings.state, "lock" });
@@ -212,6 +220,14 @@ fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, take_out: bool, once
         const arena = arena_state.allocator();
         lander.now = Io.Clock.real.now(io).toSeconds();
         const told = (try lander.journal(arena)).len;
+        // What main says is checked, with the names that main's build knows.
+        if (checks_of_main) {
+            var why: []const u8 = "";
+            lander.checks = (try checks.at(arena, lander.git, try lander.standsOn(arena), &why)) orelse {
+                try w.print("lander: main's table of checks is not one that this lander can read, install a newer one: {s}\n", .{why});
+                return 1;
+            };
+        }
         if (take_out) if (behind.step(lander, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
         const next = lander.step(arena) catch |err| blk: {
             // What git or the network did not do now it may do later. It is said, and tried again.
@@ -290,7 +306,7 @@ test {
     _ = @import("reaches.zig");
     _ = @import("round.zig");
     _ = single;
-    _ = @import("chance.zig");
+    _ = chance;
 }
 
 test "the command line: what is unknown is refused, and a red and its absence do not go together" {

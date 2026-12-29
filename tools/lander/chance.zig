@@ -14,6 +14,7 @@
 //! A repair is a commit since then that fixes its issue.
 
 const std = @import("std");
+const change_times = @import("change_times");
 const land = @import("land.zig");
 const results = @import("results.zig");
 const round_ = @import("round.zig");
@@ -34,18 +35,115 @@ pub const Seen = struct {
     said: ?[]const u8 = null,
 };
 
+/// Writes down which tests of a tree failed by chance, once for each tree, and the text for
+/// the issue of each.
 pub fn record(l: *Lander, arena: Allocator, commit: []const u8, notes: []const round_.Note) !void {
-    _ = .{ l, arena, commit, notes };
+    for (notes) |n| if (n.kind == .chance and n.failure.names.len > 0) {
+        const name = n.failure.names[0];
+        const all = (try l.read(arena, []const Seen, file)) orelse &[_]Seen{};
+        if (for (all) |s| {
+            if (std.mem.eql(u8, s.name, name) and std.mem.eql(u8, s.commit, commit)) break true;
+        } else false) continue;
+        var more: std.ArrayList(Seen) = .empty;
+        try more.appendSlice(arena, all);
+        try more.append(arena, .{ .name = name, .at = l.now, .commit = commit, .log = n.log });
+        try l.write(arena, file, more.items);
+        const issue = try issueOf(l, arena, name);
+        const sum = @as(u32, @truncate(std.hash.Wyhash.hash(0, name)));
+        const path = try std.fmt.allocPrint(arena, "{s}/issues/{s}-{x:0>8}.md", .{ l.settings.state, stem(name), sum });
+        try Io.Dir.cwd().createDirPath(l.io, std.fs.path.dirname(path).?);
+        try Io.Dir.cwd().writeFile(l.io, .{ .sub_path = path, .data = if (issue == null) try issueText(l, arena, commit, n) else try again(l, arena, commit, n) });
+        try l.tell(arena, .{ .at = l.now, .what = .chance, .commit = commit, .text = if (issue) |number| try std.fmt.allocPrint(arena, "{s}: a line for {s}: {s}", .{ name, number, path }) else try std.fmt.allocPrint(arena, "{s}: its issue: {s}", .{ name, path }) });
+    };
 }
 
+/// Why a landing has to wait: one of its tests failed by chance in another tree already,
+/// not long ago, nothing has repaired it, and nobody has said why. Null: it need not.
 pub fn held(l: *Lander, arena: Allocator, commit: []const u8, notes: []const round_.Note) !?[]const u8 {
-    _ = .{ l, arena, commit, notes };
+    const all = (try l.read(arena, []const Seen, file)) orelse return null;
+    for (notes) |n| if (n.kind == .chance and n.failure.names.len > 0) {
+        const name = n.failure.names[0];
+        var last: ?Seen = null;
+        const said = for (all) |s| {
+            if (!std.mem.eql(u8, s.name, name)) continue;
+            if (!std.mem.eql(u8, s.commit, commit)) last = s else if (s.said != null) break true;
+        } else false;
+        const before = last orelse continue;
+        if (said or before.at < l.now - within or try repaired(l, arena, before, commit)) continue;
+        var buf: [32]u8 = undefined;
+        return try std.fmt.allocPrint(arena, "{s} failed by chance again: {s} at {s} ({s}), and now ({s}). Nothing repaired it since; when its owner has said why, the landing goes on: lander explain '{s}' '<why>'", .{ name, change_times.common.easternTime(&buf, before.at, true), before.commit[0..9], before.log, n.log, name });
+    };
     return null;
 }
 
+/// Takes a word for why a test failed. False when it is not known to have failed by chance.
 pub fn explain(l: *Lander, arena: Allocator, name: []const u8, why: []const u8) !bool {
-    _ = .{ l, arena, name, why };
+    const all = (try l.read(arena, []const Seen, file)) orelse return false;
+    const out = try arena.dupe(Seen, all);
+    var found = false;
+    for (out) |*s| if (std.mem.eql(u8, s.name, name)) {
+        found = true;
+        if (s.said == null) s.said = why;
+    };
+    if (found) try l.write(arena, file, out);
+    return found;
+}
+
+/// The issue that `known.txt` has for a test, "#7".
+fn issueOf(l: *Lander, arena: Allocator, name: []const u8) !?[]const u8 {
+    var lines = std.mem.tokenizeAny(u8, (try l.fileText(arena, "known.txt")) orelse return null, "\r\n");
+    while (lines.next()) |line| if (std.mem.cutScalar(u8, line, '\t')) |cut| {
+        if (std.mem.eql(u8, cut[0], name) and std.mem.startsWith(u8, cut[1], "#")) return cut[1];
+    };
+    return null;
+}
+
+/// Whether a commit since then fixed the test's issue.
+fn repaired(l: *Lander, arena: Allocator, before: Seen, commit: []const u8) !bool {
+    const issue = (try issueOf(l, arena, before.name)) orelse return false;
+    const range = if (try l.git.isAncestor(arena, before.commit, commit)) try std.fmt.allocPrint(arena, "{s}..{s}", .{ before.commit, commit }) else commit;
+    const messages = (try l.git.run(arena, &.{ "log", "-n", "2000", "--format=%B", try std.fmt.allocPrint(arena, "--since=@{d}", .{before.at - std.time.s_per_day}), range, "--" })) orelse return false;
+    var numbers: std.ArrayList([]const u8) = .empty;
+    try land.fixed(arena, &numbers, messages);
+    for (numbers.items) |n| if (std.mem.eql(u8, n, issue[1..])) return true;
     return false;
+}
+
+/// "a.wait_test.test.a slot waits" -> "wait_test".
+fn stem(name: []const u8) []const u8 {
+    const path = name[0 .. std.mem.find(u8, name, ".test.") orelse name.len];
+    return path[if (std.mem.findScalarLast(u8, path, '.')) |i| i + 1 else 0..];
+}
+
+/// The text of an issue: the title in its first line. It is public, so it names a system
+/// and no machine, and what the test printed about a machine's files is left out.
+fn issueText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) ![]const u8 {
+    const name = n.failure.names[0];
+    const title = if (std.mem.find(u8, name, ".test.")) |i| name[i + ".test.".len ..] else name;
+    var out: Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    try w.print("A test of {s} fails now and then\n\n", .{stem(name)[0..@min(40, stem(name).len)]});
+    try w.print("The test `{s}` of `{s}` failed once in a run of everything, and passed every time that it was asked again alone.\n\n```\n", .{ title, stem(name) });
+    for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
+    try w.print("```\n\nSeen {s}. The same order and seed: `zig build test-launch -Dtest-filter='{s}*' -Dlaunch-seed={s} -j2`.\n\n", .{ try seenAt(l, arena, commit, n), stem(name), results.seedOf(n.failure) orelse "random" });
+    try w.writeAll("**Why:** not known yet. In front of a landing it did not count as a failure (`-Dlaunch-chance-runs`).\n\n**Done when**\n- the cause is known, and is repaired where it is: in the test, or in what it tests\n- `zig build test-verify` passes for its file on each system, on a busy machine too\n");
+    return out.written();
+}
+
+fn again(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) ![]const u8 {
+    return std.fmt.allocPrint(arena, "It failed so once more, {s}: {s}\n", .{ try seenAt(l, arena, commit, n), if (n.failure.lines.len > 0) n.failure.lines[0] else "" });
+}
+
+fn seenAt(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) ![]const u8 {
+    const system = for (l.checks) |c| {
+        if (std.mem.eql(u8, c.name, n.check)) break switch (c.system) {
+            .linux => "x86-64 Linux",
+            .linuxarm => "arm64 Linux",
+            .macos => "macOS",
+        };
+    } else "x86-64 Linux";
+    var buf: [32]u8 = undefined;
+    return std.fmt.allocPrint(arena, "on {s} at {s}, {s}", .{ system, commit[0..12], change_times.common.easternTime(&buf, l.now, true) });
 }
 
 const testing = std.testing;
