@@ -125,7 +125,7 @@ fn placeOf(arena: Allocator, directory: []const u8, name: []const u8) ![]const u
 
 /// Null when none stays and none can be had, or when it ended on the way.
 fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const []const u8, text: []const u8) !?main.Said {
-    const stream = try stay.ask(io, place, try std.process.executablePathAlloc(io, arena), given, text) orelse return null;
+    const stream = try stay.ask(arena, io, place, try std.process.executablePathAlloc(io, arena), given, text) orelse return null;
     // Until then nobody else has the program changed.
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
