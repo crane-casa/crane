@@ -144,12 +144,12 @@ pub const Copier = struct {
     given: std.atomic.Value(u32) = .init(0),
     is_over: std.atomic.Value(bool) = .init(false),
 
-    fn retain(self: *Copier) *Copier {
+    pub fn retain(self: *Copier) *Copier {
         _ = self.refs.fetchAdd(1, .monotonic);
         return self;
     }
 
-    fn release(self: *Copier) void {
+    pub fn release(self: *Copier) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         platform.pageChannelClose(self.end);
         self.allocator.destroy(self);
