@@ -1263,6 +1263,33 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+test "the profiler sees what a page does whose process is a copy of the one that waited" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const client = fixture.client;
+    _ = try fixture.waitsReady();
+    try testing.expect(fixture.server.ready.?.copier != null);
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    for ([_][2][]const u8{
+        .{ "Profiler.enable", "{}" },
+        .{ "Profiler.setSamplingInterval", "{\"interval\":200}" },
+        .{ "Profiler.start", "{}" },
+        .{ "Runtime.evaluate", "{\"expression\":\"(function busyWork() { let x = 0; for (let i = 0; i < 5e7; i++) x += Math.sqrt(i ^ x); return x })()\"}" },
+    }) |command| (try send(client, command[0], command[1], tab.session)).deinit();
+    const stopped = try send(client, "Profiler.stop", "{}", tab.session);
+    defer stopped.deinit();
+    var its: i64 = 0;
+    for (cdp.at(stopped.value, "result.profile.nodes").?.array.items) |node| {
+        if (std.mem.eql(u8, cdp.stringAt(node, "callFrame.functionName").?, "busyWork")) its += cdp.at(node, "hitCount").?.integer;
+    }
+    // (One look at its start and one at its end are the engine's own, whoever sends signals.)
+    errdefer std.debug.print("{d} looks at busyWork\n", .{its});
+    try testing.expect(its > 5);
+}
+
 /// The next page's process is given the number that `target`'s has, as it comes again: as if as many processes had been made between the two as there are
 /// numbers for them.
 const SameNumber = struct {

@@ -986,6 +986,14 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return error.NotSupported;
 }
 
+pub fn holdOwnProgram() platform.OwnProgram {
+    return .{};
+}
+
+pub fn letOwnProgramGo(own: platform.OwnProgram) void {
+    _ = own;
+}
+
 pub fn pageProcessRoom() platform.PageProcessRoom {
     return .{ .memory = 0, .processes = 0 };
 }
