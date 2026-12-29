@@ -371,6 +371,7 @@ const RendererProcess = struct {
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
+            .clear_sessions => |k| try @import("domains/site_storage.zig").clearSessions(side, .initBorrowed(k.origin, k.top_level_site, k.has_cross_site_ancestor)),
             .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
     }

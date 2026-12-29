@@ -529,6 +529,17 @@ pub const CookieJar = struct {
         return gone;
     }
 
+    /// Remove the host-only cookies of `host`, as an origin has it, that are in no partition or in `partition`: the change hook hears each
+    /// as `deleted`.
+    pub fn removeHost(self: *Self, host: []const u8, partition: PartitionKey) void {
+        var i: usize = 0;
+        while (i < self.cookies.items.len) {
+            const cookie = &self.cookies.items[i];
+            const among = if (cookie.partition_key) |its| its.eql(partition) else true;
+            if (among and cookie.host_only and std.ascii.eqlIgnoreCase(cookie.domain orelse "", host)) self.collectAt(i) else i += 1;
+        }
+    }
+
     /// Remove all expired cookies (layered cookies "Remove Expired Cookies").
     pub fn removeExpired(self: *Self) void {
         var i: usize = 0;
