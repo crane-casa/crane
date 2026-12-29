@@ -1253,7 +1253,7 @@ test "a request that a client holds at the browser's own session goes on in its 
 }
 
 /// Stands before the process that is copied, and keeps the number of its first copy to himself: as where that process ends in the moment in which it has
-/// made one.
+/// made one. He keeps it until the copy has begun to work, and has said something of its tab.
 const NumberLost = struct {
     /// The process's own end of what it is asked over, and the one that the browser has in its place.
     copier: ?platform.PageChannel = null,
@@ -1278,7 +1278,16 @@ const NumberLost = struct {
         defer platform.pageChannelClose(self.asked);
         const channel = platform.waitForPageCopy(self.asked) catch return;
         defer platform.pageChannelClose(channel);
-        self.copy.store(platform.copyPageProcess(self.copier.?, channel) catch 0, .release);
+        const copy = platform.copyPageProcess(self.copier.?, channel) catch 0;
+        self.copy.store(copy, .release);
+        const waiting: give_up.Deadline = .default();
+        while (copy != 0 and unheard(channel) == 0 and waiting.on("the first word of a copy")) std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    /// How many bytes were said at this end that nobody has read (unix(7), SIOCOUTQ).
+    fn unheard(channel: platform.PageChannel) c_int {
+        var bytes: c_int = 0;
+        return if (std.c.ioctl(@intCast(channel.handle), std.os.linux.T.IOCOUTQ, &bytes) == 0) bytes else -1;
     }
 
     fn end(self: *NumberLost) void {
@@ -1298,9 +1307,20 @@ test "a copy whose number nobody heard ends by itself, and the tab that it was m
     defer first.deinit();
     try first.expect(client, "String(6 * 7)", "42");
     _ = try fixture.waitsReady();
+    (try send(client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
     const tab = try Tab.open(client, testing.allocator);
     defer tab.deinit();
-    try tab.expect(client, "String(6 * 7)", "42");
+    // (A tab that has crashed answers nothing until somebody loads it again.)
+    var buffer: [256]u8 = undefined;
+    try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"String(6 * 7)\"}"));
+    while (true) {
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer testing.allocator.free(text);
+        if (std.mem.indexOf(u8, text, "\"method\":\"Target.targetCrashed\"") != null) return error.TheTabHasCrashed;
+        if (std.mem.indexOf(u8, text, "\"id\":9001") == null) continue;
+        try testing.expect(std.mem.indexOf(u8, text, "\"value\":\"42\"") != null);
+        break;
+    }
     const copy = lost.copy.load(.acquire);
     try testing.expect(copy != 0);
     const waiting: give_up.Deadline = .default();

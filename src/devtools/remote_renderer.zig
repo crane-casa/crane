@@ -405,10 +405,7 @@ pub const RemoteRenderer = struct {
         const relays: browser.shared_state.Relays = try .create(allocator, profile, channel);
         errdefer relays.destroy();
         // It never ran: whoever listens on it hears that it is over.
-        errdefer {
-            channel.close();
-            channel.run();
-        }
+        errdefer channel.runUnheard();
         profile.retain();
         errdefer profile.release();
         self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = if (started.process == .runs) started.process.runs else 0, .to_be = if (started.process == .to_be) started.process.to_be else null, .first_id = started.first_id, .channel = channel, .profile = profile, .relays = relays };
@@ -439,9 +436,9 @@ pub const RemoteRenderer = struct {
 
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *RemoteRenderer = @ptrCast(@alignCast(context.?));
-        if (self.to_be) |to_be| self.beMade(to_be);
+        const is_there = if (self.to_be) |to_be| self.beMade(to_be) else true;
         self.made.set();
-        self.channel.run();
+        if (is_there) self.channel.run() else self.channel.runUnheard();
         {
             lock(&self.lines_lock);
             defer unlock(&self.lines_lock);
@@ -475,13 +472,14 @@ pub const RemoteRenderer = struct {
         side.release();
     }
 
-    /// The process itself, on the channel's thread. Where none comes of it the channel is over at once: a process
+    /// The process itself, on the channel's thread. False: there is none, and the channel is over at once, as of a process
     /// that went before it had begun.
     ///
     /// A copy may be there all the same, whose number nobody has said: the process that is copied ended in the moment
     /// in which it had made it, or took too long. It has the other end of the channel, and works. The browser could not
-    /// end it, and waited for it at its own end, for good. So nothing is said on that channel: the copy hears that it is over, and ends.
-    fn beMade(self: *RemoteRenderer, to_be: Started.ToBe) void {
+    /// end it, and waited for it at its own end, for good. So it hears that the channel is over, and ends. And what it has said by
+    /// then nobody hears: the tab is another process's to make.
+    fn beMade(self: *RemoteRenderer, to_be: Started.ToBe) bool {
         self.to_be = null;
         const id = to_be.make() catch |err| none: {
             log.warn("devtools: no process for a page: {t}", .{err});
@@ -493,6 +491,7 @@ pub const RemoteRenderer = struct {
         defer unlock(&self.lines_lock);
         self.process = id;
         if (self.is_to_go and id != 0) platform.killPageProcess(id);
+        return id != 0;
     }
 
     /// The channel's thread, its last word heard: what the browser holds of the page, OWNED, for
