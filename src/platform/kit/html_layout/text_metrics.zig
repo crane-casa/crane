@@ -95,6 +95,11 @@ pub const Face = struct {
     base: ?*const Face = null,
     how: How = .as_it_is,
 
+    /// A font as far as the lines go that it is on, by what it says in em.
+    pub fn ofLines(ascent: f64, descent: f64, line_gap: f64) Face {
+        return .{ .ascent = ascent * units_per_em, .descent = descent * units_per_em, .line_gap = line_gap * units_per_em, .x_height = 0, .cap_height = 0, .average = 0, .widest = null, .advances = @splat(0) };
+    }
+
     pub const How = enum {
         as_it_is,
         /// Upright on a line that goes down (`text-orientation: upright`): each takes an em of it, as the "0" does that `ch` is of there (CSS Values 4 6.1.2, "1em tall"; Firefox 162. Chrome 160
