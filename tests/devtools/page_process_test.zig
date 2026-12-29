@@ -925,6 +925,36 @@ test "a transaction that was committed and waits for another is on the disk when
     }
 }
 
+test "what a page put off until its end is sent when its browser context is disposed of, and when the browser ends" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/page", "<!doctype html><title>page</title>", "" }, .{ "/disposed", "", "" }, .{ "/ended", "", "" } });
+    defer site.stop();
+    {
+        const fixture = try Fixture.start(allocator);
+        defer fixture.stop();
+        const client = fixture.client;
+        const made = try send(client, "Target.createBrowserContext", "{}", "");
+        defer made.deinit();
+        const context = cdp.stringAt(made.value, "result.browserContextId").?;
+        for ([_]?[]const u8{ context, null }, [_][]const u8{ "/disposed", "/ended" }) |its, later| {
+            const params = if (its) |id| try std.fmt.allocPrint(allocator, "{{\"url\":\"about:blank\",\"browserContextId\":\"{s}\"}}", .{id}) else try allocator.dupe(u8, "{\"url\":\"about:blank\"}");
+            defer allocator.free(params);
+            const tab = try Tab.openIn(client, allocator, params);
+            defer tab.deinit();
+            try tab.navigateIn(client, site, "/page");
+            const source = try std.fmt.allocPrint(allocator, "String(fetchLater('{s}').activated)", .{later});
+            defer allocator.free(source);
+            try tab.expect(client, source, "false");
+        }
+        const params = try std.fmt.allocPrint(allocator, "{{\"browserContextId\":\"{s}\"}}", .{context});
+        defer allocator.free(params);
+        (try send(client, "Target.disposeBrowserContext", params, "")).deinit();
+        try testing.expect(site.awaitAsked("/disposed"));
+    }
+    try testing.expect(site.awaitAsked("/ended"));
+}
+
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.start(testing.allocator);
