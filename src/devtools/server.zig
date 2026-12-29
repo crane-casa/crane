@@ -1944,10 +1944,10 @@ pub const Server = struct {
             .type = .tab,
             .context = context,
             .tab = tab,
-            // Chrome's new tab target has no URL until its page commits
-            // (vue-e2e protocol log l.103: url ""); its page target's is
-            // about:blank from the start.
-            .url = self.allocator.alloc(u8, 0) catch return,
+            // Its page's from the start, as in Chrome 160 (157 had none until the
+            // page committed): a client that is told of another one later takes
+            // it for a tab that has gone somewhere (GitHub #1552).
+            .url = self.allocator.dupe(u8, url) catch return,
             .title = &.{},
             .opener = opener,
             .opener_frame = opener_frame,
@@ -1963,7 +1963,7 @@ pub const Server = struct {
         for (self.sessions.items) |s| {
             const filter = s.discover orelse continue;
             for ([_]*targets.Target{ tab_target, page }) |t| {
-                if (filter.matches(t.type)) s.emit(protocol.Target.targetCreated, .{ .targetInfo = targets.targetInfo(t) });
+                if (filter.matches(t.type)) s.emit(protocol.Target.targetCreated, .{ .targetInfo = targets.targetNews(t) });
             }
         }
         // Auto-attach: browser sessions to whichever of the two their filter
@@ -2257,7 +2257,7 @@ pub const Server = struct {
     fn targetChanged(self: *Server, target: *targets.Target) void {
         for (self.sessions.items) |s| {
             const filter = s.discover orelse continue;
-            if (filter.matches(target.type)) s.emit(protocol.Target.targetInfoChanged, .{ .targetInfo = targets.targetInfo(target) });
+            if (filter.matches(target.type)) s.emit(protocol.Target.targetInfoChanged, .{ .targetInfo = targets.targetNews(target) });
         }
     }
 
@@ -2314,7 +2314,7 @@ pub const Server = struct {
         // The event that creates the session goes before anything on it.
         parent.emit(protocol.Target.attachedToTarget, .{
             .sessionId = id.slice(),
-            .targetInfo = targets.targetInfo(target),
+            .targetInfo = targets.targetNews(target),
             .waitingForDebugger = wait_now,
         });
         return session;
@@ -3428,12 +3428,16 @@ pub const Server = struct {
                 for ([_]?*targets.Target{ page, page.partner }) |maybe| {
                     const t = maybe orelse continue;
                     targets.setUrl(self.allocator, t, e.url) catch continue;
+                    const begins = !t.committed;
                     t.committed = true;
                     if (e.cross_document and t.title.len > 0) {
                         self.allocator.free(t.title);
                         t.title = &.{};
                     }
-                    self.targetChanged(t);
+                    // That a new tab's page has come to its first address is the page's news. Told of
+                    // the tab, Puppeteer took it for one that had gone somewhere ("targetchanged";
+                    // GitHub #1552). Chrome 160 tells no change of a tab's target for any page.
+                    if (!begins or t.type != .tab) self.targetChanged(t);
                 }
                 if (e.cross_document) {
                     self.rematchWorkers(page);

@@ -462,6 +462,20 @@ pub fn targetInfo(target: *const Target) protocol.Target.TargetInfo {
     };
 }
 
+/// `targetInfo` as an event says it. Of a tab target it names nobody that opened it: its page target
+/// does, which is made behind it. Puppeteer's `waitForTarget(t => t.opener() === page.target())` takes
+/// the first of the two that does, and a tab has no page to give (GitHub #1552). Chrome 160 the same
+/// as a tab is made; it lists both with their opener, as `targetInfo` has them.
+pub fn targetNews(target: *const Target) protocol.Target.TargetInfo {
+    var info = targetInfo(target);
+    if (target.type == .tab) {
+        info.openerId = null;
+        info.openerFrameId = null;
+        info.canAccessOpener = false;
+    }
+    return info;
+}
+
 /// The title a target shows: its document's, else - once it has
 /// committed - its URL as Chrome displays it, else "".
 pub fn shownTitle(target: *const Target) []const u8 {
