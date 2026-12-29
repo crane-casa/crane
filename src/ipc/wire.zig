@@ -134,6 +134,8 @@ pub const Reader = struct {
     /// The message is the reader's own, to be written to: a `[]u8` stands in it too
     /// (`decodeIn`).
     lends: bool = false,
+    /// Every text is copied (`decodeOwned`).
+    copies: bool = false,
 
     pub fn init(bytes: []const u8, arena: Allocator) Reader {
         return .{ .bytes = bytes, .arena = arena };
@@ -217,7 +219,8 @@ pub const Reader = struct {
                                 out.* = copy;
                             } else {
                                 // (Written through only where `decodeIn` was given bytes that may be.)
-                                out.* = if (pointer.attrs.@"const") bytes else if (self.lends) @constCast(bytes) else try self.arena.dupe(u8, bytes);
+                                const stands = (pointer.attrs.@"const" or self.lends) and !self.copies;
+                                out.* = if (stands) @constCast(bytes) else try self.arena.dupe(u8, bytes);
                             }
                             return;
                         }
@@ -307,6 +310,79 @@ pub fn decodeIn(bytes: []u8, arena: Allocator, comptime T: type) Error!T {
     const value = try reader.take(T);
     try reader.finish();
     return value;
+}
+
+/// `decode` for whoever frees a `T` field by field, as one that this process made: each text and
+/// each list of it is an allocation of its own. Where this fails it leaves none.
+pub fn decodeOwned(bytes: []const u8, allocator: Allocator, comptime T: type) Error!T {
+    var made: Made = .{ .child = allocator };
+    defer made.list.deinit(allocator);
+    errdefer for (made.list.items) |its| allocator.rawFree(its.memory, its.alignment, @returnAddress());
+    var reader: Reader = .init(bytes, made.interface());
+    reader.copies = true;
+    const value = try reader.take(T);
+    try reader.finish();
+    return value;
+}
+
+/// The allocations of one `decodeOwned`.
+const Made = struct {
+    child: Allocator,
+    list: std.ArrayList(struct { memory: []u8, alignment: std.mem.Alignment }) = .empty,
+
+    fn interface(self: *Made) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = Allocator.noFree } };
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        const self: *Made = @ptrCast(@alignCast(context));
+        self.list.ensureUnusedCapacity(self.child, 1) catch return null;
+        const memory = self.child.rawAlloc(len, alignment, return_address) orelse return null;
+        self.list.appendAssumeCapacity(.{ .memory = memory[0..len], .alignment = alignment });
+        return memory;
+    }
+};
+
+/// Which field of the union `T` a message has: the first two bytes of it.
+pub fn tagOf(comptime T: type, bytes: []const u8) error{Malformed}!std.meta.Tag(T) {
+    if (bytes.len < 2) return error.Malformed;
+    const place = std.mem.readInt(u16, bytes[0..2], .little);
+    inline for (@typeInfo(T).@"union".field_names, 0..) |name, i| if (place == i) return @field(std.meta.Tag(T), name);
+    return error.Malformed;
+}
+
+/// The tagged union `Union` without the fields `left_out`, which mean something in one process alone:
+/// `partOf` and `wholeOf` go from the one to the other.
+pub fn Part(comptime Union: type, comptime left_out: []const []const u8) type {
+    const info = @typeInfo(Union).@"union";
+    var names: [info.field_names.len][]const u8 = undefined;
+    var types: [info.field_names.len]type = undefined;
+    var kept = 0;
+    for (info.field_names, info.field_types) |name, Field| {
+        for (left_out) |out| {
+            if (std.mem.eql(u8, name, out)) break;
+        } else {
+            names[kept] = name;
+            types[kept] = Field;
+            kept += 1;
+        }
+    }
+    if (kept != names.len - left_out.len) @compileError(@typeName(Union) ++ " has not all of the fields that are left out of it");
+    const Tag = @Enum(u16, .exhaustive, names[0..kept], &std.simd.iota(u16, kept));
+    return @Union(.auto, Tag, names[0..kept], types[0..kept], &@splat(.{}));
+}
+
+/// `whole` as a `P` (`Part`), its payload as it is; null: it is one that was left out.
+pub fn partOf(comptime P: type, whole: anytype) ?P {
+    return switch (whole) {
+        inline else => |its, tag| if (comptime @hasField(P, @tagName(tag))) @unionInit(P, @tagName(tag), its) else null,
+    };
+}
+
+pub fn wholeOf(comptime Union: type, part: anytype) Union {
+    return switch (part) {
+        inline else => |its, tag| @unionInit(Union, @tagName(tag), its),
+    };
 }
 
 fn hasCheck(comptime T: type) bool {
@@ -626,4 +702,51 @@ test "a value may stand in its message whole" {
         try testing.expect(@intFromPtr(text.ptr) >= @intFromPtr(bytes.ptr) and @intFromPtr(text.ptr) + text.len <= @intFromPtr(bytes.ptr) + bytes.len);
         text[0] = 'x';
     }
+}
+
+test "what is decoded to be owned is freed text by text, and nothing is left where it fails" {
+    const Its = struct {
+        name: []const u8,
+        origins: [][]u8,
+        empty: []u8,
+        maybe: ?struct { text: []u8 },
+
+        fn deinit(self: @This(), allocator: Allocator) void {
+            allocator.free(self.name);
+            for (self.origins) |origin| allocator.free(origin);
+            allocator.free(self.origins);
+            allocator.free(self.empty);
+            if (self.maybe) |its| allocator.free(its.text);
+        }
+    };
+    var one = "https://a.test".*;
+    var other = "https://b.test".*;
+    var origins = [_][]u8{ &one, &other };
+    const bytes = try encode(testing.allocator, Its, .{ .name = "n", .origins = &origins, .empty = &.{}, .maybe = .{ .text = &one } });
+    defer testing.allocator.free(bytes);
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(allocator: Allocator, said: []const u8) !void {
+            const its = try decodeOwned(said, allocator, Its);
+            defer its.deinit(allocator);
+            try testing.expectEqualStrings("n", its.name);
+            try testing.expectEqualStrings("https://b.test", its.origins[1]);
+            try testing.expectEqualStrings("https://a.test", its.maybe.?.text);
+        }
+    }.run, .{bytes});
+    // Every shorter message is none.
+    for (0..bytes.len) |end| try testing.expectError(error.Malformed, decodeOwned(bytes[0..end], testing.allocator, Its));
+}
+
+test "a part of a union is the union but for what was left out" {
+    const All = union(enum) { nothing, number: u32, here: *anyopaque, text: []const u8 };
+    const Said = Part(All, &.{"here"});
+    var place: u8 = 0;
+    try testing.expect(partOf(Said, All{ .here = &place }) == null);
+    const said = partOf(Said, All{ .text = "x" }).?;
+    try testing.expectEqualStrings("x", wholeOf(All, said).text);
+    const bytes = try encode(testing.allocator, Said, partOf(Said, All{ .number = 7 }).?);
+    defer testing.allocator.free(bytes);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(7, (try decode(bytes, arena.allocator(), Said)).number);
 }

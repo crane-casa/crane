@@ -115,7 +115,8 @@ pub const HistoryEntries = struct {
     /// Goes up with every change of an entry that the navigation API's list
     /// of its navigable's entries is made of.
     changes: u64 = 0,
-    /// Goes up with every change of anything that `JointHistory.describe` tells of.
+    /// Goes up with every change of anything that `JointHistory.describe` tells of. A change of what it tells of one entry is that entry's
+    /// (`changed`), so that whoever knows the history as it was is told of no other.
     version: u64 = 0,
     walks: u32 = 0,
     /// How many entries have been looked at one after another, in a list or a
@@ -151,6 +152,12 @@ pub const HistoryEntries = struct {
         self.nested.deinit(allocator);
         self.unlisted.deinit(allocator);
         self.bare.deinit(allocator);
+    }
+
+    /// What `JointHistory.describe` tells of `entry` is changing.
+    pub fn changed(self: *HistoryEntries, entry: *Entry) void {
+        self.version += 1;
+        entry.version = self.version;
     }
 
     fn visit(self: *const HistoryEntries, entries: usize) void {
@@ -307,7 +314,6 @@ pub const HistoryEntries = struct {
     /// from now on; out of memory it is the caller's still, and nothing has
     /// changed.
     pub fn add(self: *HistoryEntries, entry: Entry) !*Entry {
-        self.version += 1;
         const allocator = self.allocator;
         const all_count = self.by_id.count() + 1;
         try self.by_id.ensureTotalCapacity(allocator, all_count);
@@ -333,6 +339,7 @@ pub const HistoryEntries = struct {
         made.* = entry;
         made.links = .{};
         made.until = null;
+        self.changed(made);
         self.order.append(&made.links.list);
         self.by_id.putAssumeCapacityNoClobber(made.id, made);
         self.joinState(made);
@@ -378,7 +385,7 @@ pub const HistoryEntries = struct {
     /// `entry` has the id `id` from now on: it is another entry to the
     /// navigation API.
     pub fn setId(self: *HistoryEntries, entry: *Entry, id: u64) void {
-        self.version += 1;
+        self.changed(entry);
         _ = self.by_id.swapRemove(entry.id);
         entry.id = id;
         self.by_id.putAssumeCapacityNoClobber(id, entry);
@@ -387,7 +394,7 @@ pub const HistoryEntries = struct {
 
     /// The listed `entry` has the step `step` from now on.
     pub fn setStep(self: *HistoryEntries, entry: *Entry, step: u32) void {
-        self.version += 1;
+        self.changed(entry);
         self.leaveStep(entry);
         entry.step = step;
         self.joinStep(entry);
@@ -401,7 +408,7 @@ pub const HistoryEntries = struct {
     /// `entry` is the document state `state`'s from now on, whose document is
     /// `document`. Room for it was made (`roomToRenew`).
     pub fn renew(self: *HistoryEntries, entry: *Entry, state: u64, document: ?*anyopaque) void {
-        self.version += 1;
+        self.changed(entry);
         if (entry.document_state != state) {
             self.leaveState(entry);
             entry.document_state = state;
@@ -427,7 +434,10 @@ pub const HistoryEntries = struct {
         if (entryOf(.state, first).document) |old| _ = self.documents.swapRemove(old);
         if (document) |given| self.documents.putAssumeCapacityNoClobber(given, state);
         var entries = self.ofState(state);
-        while (entries.next()) |entry| entry.document = document;
+        while (entries.next()) |entry| {
+            self.changed(entry);
+            entry.document = document;
+        }
     }
 
     /// Room for one more entry that is one step's alone (`bound`).
@@ -439,7 +449,8 @@ pub const HistoryEntries = struct {
     /// or with null until the navigable's next one. Room was made for a last
     /// step (`roomToBound`).
     pub fn bound(self: *HistoryEntries, entry: *Entry, last: ?u32) void {
-        self.version += 1;
+        if (std.meta.eql(entry.until, last)) return;
+        self.changed(entry);
         if (entry.until == null) {
             if (last != null) self.bounded.appendAssumeCapacity(entry);
         } else if (last == null) {
@@ -450,7 +461,7 @@ pub const HistoryEntries = struct {
 
     /// The pending `entry` is listed: at `step`.
     pub fn listAt(self: *HistoryEntries, entry: *Entry, step: u32) void {
-        self.version += 1;
+        self.changed(entry);
         self.leavePending(entry);
         entry.pending = false;
         entry.pending_push = false;
@@ -461,7 +472,7 @@ pub const HistoryEntries = struct {
     /// The pending `entry` is listed in the place of `replaced`, which is
     /// freed: at its step, for as long, and where it was in the list.
     pub fn listInPlaceOf(self: *HistoryEntries, entry: *Entry, replaced: *Entry) void {
-        self.version += 1;
+        self.changed(entry);
         const step = replaced.step;
         const until = replaced.until;
         self.leavePending(entry);
@@ -490,7 +501,10 @@ pub const HistoryEntries = struct {
         var given = self.navigables.fetchSwapRemove(from).?.value;
         const own = self.navigables.getPtr(to).?;
         invariant.assert(given.pending.items.len == 0 and own.listed.items.len == 0, @src());
-        for (given.listed.items) |entry| entry.navigable = to;
+        for (given.listed.items) |entry| {
+            self.changed(entry);
+            entry.navigable = to;
+        }
         self.visit(given.listed.items.len);
         std.mem.swap(std.ArrayListUnmanaged(*Entry), &own.listed, &given.listed);
         given.deinit(self.allocator);

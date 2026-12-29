@@ -45,6 +45,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const platform = @import("platform");
 
 const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
@@ -96,11 +97,17 @@ pub const Inspector = struct {
     /// read it: tests/v8/inspector_bridge_test.zig).
     capture_asks: u64 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, isolate: *ffi.Isolate) Error!*Inspector {
+    pub fn create(allocator: std.mem.Allocator, isolate: *ffi.Isolate, client: ?*const engine.InspectorClient) Error!*Inspector {
         const self = try allocator.create(Inspector);
         errdefer allocator.destroy(self);
-        const native = ffi.v8_Inspector_New(isolate) orelse return error.OperationFailed;
-        self.* = .{ .allocator = allocator, .isolate = isolate, .native = native };
+        // What it calls itself, its contexts and every object that a client has a name for is no other agent's: a
+        // client has sessions on pages of several processes, and may still have the names of a page that crashed,
+        // which the next one is not to answer to. (V8 would draw them from the isolate's generator, as Chrome's
+        // do, and a seeded agent's Math.random comes from that one.)
+        var names: [6]u8 = undefined;
+        platform.fillRandom(&names);
+        const native = ffi.v8_Inspector_New(isolate, std.mem.readInt(u48, &names, .little)) orelse return error.OperationFailed;
+        self.* = .{ .allocator = allocator, .isolate = isolate, .native = native, .client = client };
         self.hooks = .{
             .host = self,
             .run_if_waiting = runIfWaiting,
@@ -193,13 +200,14 @@ pub const Inspector = struct {
     pub fn register(self: *Inspector, info: RegisterInfo) Error!c_int {
         if (self.ended) return error.OperationFailed;
         const realm = info.realm;
+        // First: who hears that a realm has its context now may make it known (WindowRealmOptions.engine_made).
+        const engine_ctx = realm.engineContext() orelse return error.OperationFailed;
         if (self.registeredOf(realm)) |known| {
             if (known.group == info.group) return known.id;
             self.forget(known);
         }
         const list = realm_finalizers.listOf(realm);
         if (list) |l| if (l.ended) return error.OperationFailed;
-        const engine_ctx = realm.engine_ctx orelse return error.OperationFailed;
         const context: *ffi.Context = @ptrCast(@alignCast(engine_ctx));
         const registered = try self.allocator.create(Registered);
         errdefer self.allocator.destroy(registered);
@@ -288,6 +296,7 @@ fn unlinkRegistered(registered: *Registered) void {
 /// realm with no wrapper cache (a context a test made by hand, one already
 /// retired), which has no count.
 pub fn mayBeRegistered(realm: Context) bool {
+    if (realm.waitsForEngine()) return false;
     const list = realm_finalizers.listOf(realm) orelse return true;
     const cache = cacheOfList(list);
     if (cache.inspector_registrations == 0) return false;
@@ -504,8 +513,7 @@ fn existingOfRealm(realm: Context) ?*Inspector {
 
 /// engine.installInspectorClient.
 pub fn installInspectorClient(agent: *engine.Agent, client: ?*const engine.InspectorClient) void {
-    const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return;
-    inspector.client = client;
+    protocol_agents.setInspectorClient(isolateOfAgent(agent), client);
 }
 
 /// A session of `agent`'s inspector for `group`, made from what

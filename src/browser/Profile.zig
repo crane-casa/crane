@@ -221,8 +221,25 @@ pub const Profile = struct {
         }
         const network = try self.scope.of(fetch.network.NetworkContext);
         try network.configureShared(@import("Browser.zig").Browser.networkOptions(config, null));
+        network.givesBackBy(.{ .context = self.scope, .release = releaseHeap });
         // And the host's folder for what they download.
         if (config.downloads) |own| try (try self.scope.of(html.downloads.Store)).setOwn(own, null);
+    }
+
+    /// What is free in the Profile's heap goes back to the system, as a Browser's loop has it do when it is idle
+    /// (event_loop.zig `decommitWhenIdle`): where the pages are elsewhere, what they load passes through here all the same,
+    /// and no loop does. On the network's thread (`NetworkContext.givesBackBy`), a millisecond long. False: there is more.
+    fn releaseHeap(context: ?*anyopaque) bool {
+        const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context.?));
+        const heap = scope.existingHeapEngine() orelse return true;
+        const began = platform.monotonicNow().ns;
+        const now_ms: u32 = @truncate(began / std.time.ns_per_ms);
+        heap.setNow(now_ms);
+        while (true) {
+            const result = heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
+            if (!result.more) return result.next_due_ms == null;
+            if (platform.monotonicNow().ns - began >= std.time.ns_per_ms) return false;
+        }
     }
 
     /// Whether `dir` names this Profile's own profile directory: a Browser

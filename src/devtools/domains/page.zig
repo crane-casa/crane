@@ -1550,16 +1550,20 @@ fn answerPending(session: *PageSession, navigation_id: u64, outcome: @import("ht
 /// realm is `main`, each in its world, and once in each Window (`Started`).
 fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, main: runtime.Context) void {
     const s = state(session);
+    // The realm of a tab's first document that nobody has asked for goes on
+    // waiting when the session has no script for it.
+    const waits = main.waitsForEngine() and s.scripts.items.len == 0;
     // A frame that stays at its initial about:blank: its context is made
     // known before a script runs in it, as Blink's is.
-    if (bc.inspector_pending) {
+    if (bc.inspector_pending and !waits) {
         bc.inspector_pending = false;
         // (Or its first page, when no script came to the about:blank before.)
-        if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document, .initialFrameNavigation);
+        if (bc.parent != null) if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document, .initialFrameNavigation);
         contexts.registerNavigable(session, bc);
     }
     const had = startedThrough(session, bc);
     noteStarted(session, bc, s.next_script - 1);
+    if (waits) return;
     // A script may stand at a breakpoint, and what comes meanwhile takes others
     // out, adds one, or ends the session: the next one is looked for after each,
     // and so is the frame.

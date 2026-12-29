@@ -289,7 +289,7 @@ pub fn requestCloseFromHost(document: *Instance) bool {
             // Null only after a teardown freed it; the loop drops a task
             // whose document can never be fully active again.
             const target = self.document.get() orelse return;
-            if (target.ctx.engine_ctx == null) return;
+            if (!target.ctx.hasEngine()) return;
             // Step 1, then steps 3-5 with no event: nothing fired, nothing
             // canceled.
             if (closeRequestEndsInFullscreen(target)) return;

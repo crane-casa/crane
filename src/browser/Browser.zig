@@ -113,10 +113,12 @@ const window_agent_hooks: engine.HostHooks = blk: {
 /// oom418-1]). Record only, from inside the engine's collection on the
 /// Browser's thread: the AgentHost's flag. The Browser's loop reads it as the
 /// killed script unwinds into it - after the task and before any wait - and
-/// ends; its host then ends the Browser (`crashed`).
+/// ends; its host then ends the Browser (`crashed`). In a process of its own
+/// it ends with that, here and now (BrowserConfig.exit_when_crashed).
 fn windowAgentExceededMemoryLimit(hook_host: ?*anyopaque, _: *engine.Agent) void {
     const agent_host: *@import("html").agent_host.AgentHost = @ptrCast(@alignCast(hook_host orelse return));
     agent_host.noteMemoryLimitExceeded();
+    if (agent_host.exit_when_crashed) |status| platform.endProcess(status);
 }
 
 /// Browser configuration options
@@ -143,7 +145,7 @@ pub const BrowserConfig = struct {
     /// In a page's process (GitHub #691): where the Browser asks for what the pages of a
     /// browser context share, and the browser's process has. With it there is no
     /// Profile here. BORROWED for the Browser's life.
-    away: ?@import("shared_state.zig").Away = null,
+    away: ?@import("ipc").Only(@import("shared_state.zig").Away) = null,
     /// The Browser's profile directory (docs/instances.md): its stores
     /// persist under it, and it is the Browser's alone while it lives - a
     /// second live Browser given the same directory fails to start with
@@ -262,6 +264,15 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// The Browser has the process to itself (a page's own, GitHub #691): where
+    /// its window agent's script reaches its memory limit the process ends at
+    /// once, with this status.
+    exit_when_crashed: ?u8 = null,
+    /// HR-Time's estimated monotonic time of the Unix epoch, which every
+    /// `performance.timeOrigin` is measured from, in nanoseconds: a page's process
+    /// is given its browser's, one for all the pages and workers that can speak to
+    /// each other (GitHub #691). Null, the default: this process's own.
+    unix_epoch: ?i64 = null,
     /// Whether the Browser's realms expose the testing APIs - the TestUtils
     /// Standard's TestUtils namespace, TestUtils.gc() (GitHub #601). Off by
     /// default: the Standard's section 3 lets them be enabled only "in
@@ -653,6 +664,7 @@ pub const Browser = struct {
             error.Busy => error.ProfileInUse,
             else => err,
         };
+        scope.existing(@import("html").platform_state.PlatformState).?.unix_epoch = config.unix_epoch;
         // One that a newer Crane used may be in a form that this one does not know:
         // error.ProfileTooNew, before a store of it is opened (GitHub #1699).
         if (config.profile == null) if (config.profile_dir) |dir| try @import("profile_stores.zig").claim(allocator, dir);
@@ -713,6 +725,7 @@ pub const Browser = struct {
 
         const agent_host = try memory.create(@import("html").agent_host.AgentHost);
         agent_host.* = @import("html").agent_host.AgentHost.init(memory);
+        agent_host.exit_when_crashed = config.exit_when_crashed;
         errdefer {
             agent_host.deinit();
             memory.destroy(agent_host);
@@ -877,6 +890,7 @@ pub const Browser = struct {
             away.web_locks.serve(try scope.of(@import("html").web_locks.Registry));
             away.blob_urls.serve(try scope.of(@import("dom").browser_state.BlobURLStore));
             away.shared_workers.serve(try scope.of(@import("html").worker_host.SharedWorkerManager), scope, event_loop.taskSink(), event_loop.timerInterface());
+            try away.service_workers.serve(try scope.of(@import("service_worker").Manager), scope);
         }
         // The Browser's network: its connections, its TLS options, its
         // WebSocket gate - every request of its realms carries it. A
@@ -1847,8 +1861,7 @@ pub const Browser = struct {
     /// document) has no entry, and one fetched from no network a status of 0.
     pub fn traversableStatus(self: *Browser, id: u64) u16 {
         const window = self.traversableWindow(id) orelse return 0;
-        const entry = @import("dom").performance_timeline.navigationEntryOf(window.ctx) orelse return 0;
-        return interfaces.PerformanceResourceTiming.get_responseStatus(entry) catch 0;
+        return @import("dom").performance_timeline.navigationStatusOf(window.ctx);
     }
 
     /// HTML "navigate" traversable `id` to `url` as the browser's UI does -

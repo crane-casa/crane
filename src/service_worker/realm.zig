@@ -261,6 +261,15 @@ pub const RealmEnvironment = struct {
         return null;
     }
 
+    /// The promise `id`, just made, is rejected before its method returns it.
+    fn refuse(self: *RealmEnvironment, id: u64, why: registry_mod.Refusal) !void {
+        var capability = self.takePromise(id) orelse return;
+        defer engine.releasePromiseCapability(&capability);
+        const exception = try exceptionOf(self.realm, why.kind(), why.text());
+        defer exception.release();
+        try engine.rejectPromise(&capability, exception.borrow());
+    }
+
     // ------------------------------------------------------------------
     // Deliveries
     // ------------------------------------------------------------------
@@ -545,14 +554,7 @@ pub const RealmEnvironment = struct {
             .reject => |m| {
                 var capability = self.takePromise(m.promise) orelse return;
                 defer engine.releasePromiseCapability(&capability);
-                const exception = switch (m.kind) {
-                    .type_error => try engine.createSimpleException(self.realm, .TypeError, m.message),
-                    .security_error => try engine.createDOMException(self.realm, "SecurityError", m.message),
-                    .invalid_state_error => try engine.createDOMException(self.realm, "InvalidStateError", m.message),
-                    .invalid_access_error => try engine.createDOMException(self.realm, "InvalidAccessError", m.message),
-                    .not_supported_error => try engine.createDOMException(self.realm, "NotSupportedError", m.message),
-                    .abort_error => try engine.createDOMException(self.realm, "AbortError", m.message),
-                };
+                const exception = try exceptionOf(self.realm, m.why.kind(), m.why.text());
                 defer exception.release();
                 try engine.rejectPromise(&capability, exception.borrow());
             },
@@ -652,7 +654,7 @@ pub const RealmEnvironment = struct {
             // throws, reject; 7.3 navigates the browsing context as its
             // document's Location would.
             .navigate => |m| {
-                self.manager.navigateBegins(m.id);
+                self.manager.navigateBegins(m.id, 0);
                 const navigated = blk: {
                     const global = globalOf(self.realm) orelse break :blk false;
                     if (!dom.document_activity.fullyActive(global, runtime.SlabAllocator.generationOf(global))) break :blk false;
@@ -660,7 +662,7 @@ pub const RealmEnvironment = struct {
                     interfaces.Location.call_assign(location, m.url) catch break :blk false;
                     break :blk true;
                 };
-                if (!navigated) self.manager.navigateEnded(m.id);
+                if (!navigated) self.manager.navigateEnded(m.id, 0);
             },
             // NavigationPreloadManager.getState() step 2.5: a new
             // NavigationPreloadState - enabled, then headerValue (WebIDL's
@@ -896,7 +898,7 @@ pub const RealmEnvironment = struct {
         self.workers.deinit(self.allocator);
         self.registrations.deinit(self.allocator);
         self.promises.deinit(self.allocator);
-        self.endpoint.sink.release();
+        self.endpoint.sink.?.release();
         self.allocator.free(self.origin);
         self.allocator.free(self.storage_key);
         self.allocator.free(self.creation_url);
@@ -1013,7 +1015,6 @@ fn newRealmEnvironment(manager: *Manager, realm: runtime.Context, values: Enviro
             .window_data = endpointWindowData,
             .window_data_now = endpointWindowDataNow,
             .realm = realm,
-            .router = &router_steps,
         },
         .allocator = allocator,
         .manager = manager,
@@ -1246,16 +1247,37 @@ pub fn reserveClient(creator: runtime.Context, kind: ClientKind, url: []const u8
     // The creator is a client itself (its navigation request's client).
     const creator_environment = environmentOf(creator, true);
     const creator_id: u64 = if (creator_environment) |e| e.id else 0;
-    var inherited: u64 = 0;
-    if (kind != .window and std.mem.startsWith(u8, url, "blob:")) {
-        if (creator_environment) |owner| {
-            const origin = scope_mod.originOf(manager.allocator, url["blob:".len..]) catch null;
-            defer if (origin) |o| manager.allocator.free(o);
-            if (origin) |o| inherited = manager.controllerOfSameOrigin(owner.id, o);
-        }
-    }
-    const handle = manager.reserveClient(environmentKindOf(kind), creator_id, inherited, .{ .nested = reserved_keys.nested, .top_level = reserved_keys.top_level }) orelse return null;
+    const handle = manager.reserveClient(environmentKindOf(kind), creator_id, inheritedFrom(manager, creator_id, kind, url), .{ .nested = reserved_keys.nested, .top_level = reserved_keys.top_level }) orelse return null;
     return handle;
+}
+
+/// The service worker that a client of `kind` whose document or script is at
+/// `url` inherits from its creator, the environment `creator`: a worker whose
+/// script is a blob: URL of its owner's origin. 0: none.
+fn inheritedFrom(manager: *Manager, creator: u64, kind: ClientKind, url: []const u8) u64 {
+    if (creator == 0 or kind == .window or !std.mem.startsWith(u8, url, "blob:")) return 0;
+    const origin = scope_mod.originOf(manager.allocator, url["blob:".len..]) catch return 0;
+    defer manager.allocator.free(origin);
+    return manager.controllerOfSameOrigin(creator, origin);
+}
+
+/// dom.service_worker_clients' `owner_facts`: what `reserveClient` finds on the
+/// owner's thread, for the process that its shared worker runs in.
+pub fn ownerFacts(creator: runtime.Context, kind: ClientKind, url: []const u8, allocator: Allocator) ?[]u8 {
+    const manager = Manager.of(creator) orelse return null;
+    const keys: ReservedKeys = reservedStorageKeys(manager.allocator, creator, kind, url) catch .{};
+    defer {
+        if (keys.nested) |key| manager.allocator.free(key);
+        if (keys.top_level) |key| manager.allocator.free(key);
+    }
+    const environment = environmentOf(creator, true) orelse return null;
+    return manager.ownerFacts(allocator, environment.id, inheritedFrom(manager, environment.id, kind, url), keys.nested);
+}
+
+/// dom.service_worker_clients' `reserve_for`.
+pub fn reserveFor(scope: *runtime.BrowserScope, kind: ClientKind, facts: []const u8) ?*anyopaque {
+    const manager = scope.existing(Manager) orelse return null;
+    return manager.reserveFor(environmentKindOf(kind), facts);
 }
 
 /// dom.service_worker_clients' `route_of_reserved`.
@@ -1480,42 +1502,6 @@ fn windowDataOf(allocator: std.mem.Allocator, realm: runtime.Context) !?WindowDa
 
 /// The endpoint's window data, on the realm's thread: entered in its realm
 /// (a task from the sink runs in none).
-/// Handle Fetch's router on this realm's thread (manager.RouterSteps).
-const router_steps: manager_mod.RouterSteps = .{
-    .match_url_pattern = endpointMatchUrlPattern,
-    .cache_match = endpointCacheMatch,
-};
-
-fn endpointMatchUrlPattern(endpoint: *manager_mod.Endpoint, pattern: *anyopaque, url: []const u8) bool {
-    const self = RealmEnvironment.ofEndpoint(endpoint);
-    if (self.realm.engine_ctx == null) return false;
-    return @import("add_routes.zig").patternMatches(self.realm, pattern, url);
-}
-
-/// The cache source's answer, shaped as a service worker's response is when
-/// it crosses to fetch (fetch_event.potentialResponse): an opaque one as
-/// its internal response's fields, marked opaque; the body's bytes apart.
-fn endpointCacheMatch(endpoint: *manager_mod.Endpoint, allocator: std.mem.Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const @import("fetch").internal.InternalRequest) ?manager_mod.CacheHit {
-    const self = RealmEnvironment.ofEndpoint(endpoint);
-    if (self.realm.engine_ctx == null) return null;
-    const filtered = @import("cache/root.zig").api.routerMatch(self.realm, allocator, storage_key, cache_name, request) orelse return null;
-    defer filtered.deinit();
-    const fetch_event = @import("fetch_event.zig");
-    const copy = fetch_event.potentialResponse(allocator, filtered) catch return null;
-    const opaque_kind = filtered.response_type == .@"opaque" or filtered.response_type == .opaqueredirect;
-    const holder = if (opaque_kind) filtered.internal orelse filtered else filtered;
-    const body: ?[]u8 = if (holder.body) |b| allocator.dupe(u8, b.getBytes()) catch {
-        copy.deinit();
-        return null;
-    } else null;
-    // Its sizes are known now (a constructed body's are, at handover).
-    if (body) |bytes| {
-        copy.body_info.encoded_size = bytes.len;
-        copy.body_info.decoded_size = bytes.len;
-    }
-    return .{ .response = copy, .body = body };
-}
-
 fn endpointWindowData(endpoint: *manager_mod.Endpoint, allocator: std.mem.Allocator) ?WindowData {
     const self = RealmEnvironment.ofEndpoint(endpoint);
     if (self.ended or self.kind != .window) return null;
@@ -1671,15 +1657,23 @@ fn noEnvironment(realm: runtime.Context) !runtime.JSValue {
     return rejected(realm, .invalid_state_error, "The document is in an invalid state");
 }
 
-fn rejected(realm: runtime.Context, kind: registry_mod.ErrorKind, message: []const u8) !runtime.JSValue {
-    const exception = switch (kind) {
-        .type_error => try engine.createSimpleException(realm, .TypeError, message),
-        .security_error => try engine.createDOMException(realm, "SecurityError", message),
-        .invalid_state_error => try engine.createDOMException(realm, "InvalidStateError", message),
-        .invalid_access_error => try engine.createDOMException(realm, "InvalidAccessError", message),
-        .not_supported_error => try engine.createDOMException(realm, "NotSupportedError", message),
-        .abort_error => try engine.createDOMException(realm, "AbortError", message),
+fn exceptionOf(realm: runtime.Context, kind: registry_mod.ErrorKind, message: []const u8) !engine.Owned {
+    return switch (kind) {
+        .type_error => engine.createSimpleException(realm, .TypeError, message),
+        .security_error => engine.createDOMException(realm, "SecurityError", message),
+        .invalid_state_error => engine.createDOMException(realm, "InvalidStateError", message),
+        .invalid_access_error => engine.createDOMException(realm, "InvalidAccessError", message),
+        .not_supported_error => engine.createDOMException(realm, "NotSupportedError", message),
+        .abort_error => engine.createDOMException(realm, "AbortError", message),
     };
+}
+
+fn refused(realm: runtime.Context, why: registry_mod.Refusal) !runtime.JSValue {
+    return rejected(realm, why.kind(), why.text());
+}
+
+fn rejected(realm: runtime.Context, kind: registry_mod.ErrorKind, message: []const u8) !runtime.JSValue {
+    const exception = try exceptionOf(realm, kind, message);
     defer exception.release();
     return (try engine.createRejectedPromise(realm, exception.borrow())).take();
 }
@@ -1815,9 +1809,8 @@ pub fn getRegistration(container: *runtime.Instance, client_url: []const u8) !ru
     if (!std.mem.eql(u8, origin, environment.origin)) return rejected(realm, .security_error, "The client URL is not same-origin with the document");
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    // 8.1. Match Service Worker Registration; 8.2, a task resolves.
-    const info = try environment.manager.match(allocator, environment.storage_key, url);
-    environment.manager.deliverLater(environment.id, .{ .resolve_optional_registration = .{ .promise = made.id, .registration = info } });
+    // 8.
+    try environment.manager.getRegistration(environment.id, url, made.id);
     return made.promise.take();
 }
 
@@ -1827,10 +1820,8 @@ pub fn getRegistrations(container: *runtime.Instance) !runtime.JSValue {
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    // 4.1-4.2. Every registration of the client's storage key; 4.3, a task
-    // resolves with their objects.
-    const infos = try environment.manager.registrationsOf(environment.allocator, environment.storage_key);
-    environment.manager.deliverLater(environment.id, .{ .resolve_registrations = .{ .promise = made.id, .registrations = infos } });
+    // 4.
+    try environment.manager.getRegistrations(environment.id, made.id);
     return made.promise.take();
 }
 
@@ -1854,11 +1845,7 @@ pub fn ready(container: *runtime.Instance) !runtime.JSValue {
     const kept = &environment.ready.?;
     // 3. While it is pending: the registration matching the client's
     // creation URL, if its active worker is not null, resolves it in a task.
-    if (!kept.settled) {
-        if (try environment.manager.readyRegistration(environment.allocator, environment.storage_key, environment.creation_url)) |info| {
-            environment.manager.deliverLater(environment.id, .{ .ready = info });
-        }
-    }
+    if (!kept.settled) try environment.manager.getReady(environment.id);
     // 4.
     return (try engine.retainValue(realm, kept.promise.value)).take();
 }
@@ -1882,39 +1869,12 @@ pub fn controller(container: *runtime.Instance) !?*runtime.Instance {
 pub fn update(registration: *runtime.Instance, data: *const objects.RegistrationObject) !runtime.JSValue {
     const realm = registration.ctx;
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
-    const allocator = environment.allocator;
-    // 2-3. newestWorker; null: InvalidStateError.
-    var target = (try environment.manager.updateTarget(allocator, data.registration_id)) orelse
-        return rejected(realm, .invalid_state_error, "The registration has no service worker to update");
-    defer target.deinit(allocator);
-    // 4. In a service worker global whose worker is installing:
-    // InvalidStateError.
-    if (environment.kind == .service_worker) {
-        if (try environment.manager.workerInfo(allocator, environment.service_worker_id)) |info| {
-            var own = info;
-            defer own.deinit(allocator);
-            if (own.state == .installing) return rejected(realm, .invalid_state_error, "The service worker is installing");
-        }
-    }
+    const manager = environment.manager;
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    // 6-8. An update job for the newest worker's script url, its type the
-    // newest worker's. Its update via cache mode is the registration's: the
-    // browsers keep a registration's mode across update() (Chromium's
-    // ServiceWorkerRegisterJob keeps the registration's
-    // update_via_cache for an update job), where the spec leaves an update
-    // job's mode unset and Install step 3 would copy it over.
-    try environment.manager.schedule(.{
-        .job_type = .update,
-        .storage_key = target.storage_key,
-        .scope_url = target.scope_url,
-        .script_url = target.script_url,
-        .worker_type = target.worker_type,
-        .update_via_cache = target.update_via_cache,
-        .client = .{ .environment = environment.id, .promise = made.id, .fetch_client = try fetchClientOf(realm, environment.manager) },
-        .referrer = referrerOf(realm, environment.creation_url),
-        .origin = environment.origin,
-    });
+    // 2-8.
+    const why = try manager.update(environment.id, data.registration_id, made.id, try fetchClientOf(realm, manager), referrerOf(realm, environment.creation_url));
+    if (why) |its| try environment.refuse(made.id, its);
     return made.promise.take();
 }
 
@@ -2049,11 +2009,11 @@ pub fn cookieSubscriptions(manager_object: *runtime.Instance, registration_id: u
         // 4.2.5. Failure, or not under the scope url: reject p with a
         // TypeError and abort - what came before stays applied.
         const checked = url orelse {
-            call.failure = "The subscription url could not be parsed";
+            call.failure = .subscription_url_unparsed;
             break;
         };
         if (!std.mem.startsWith(u8, checked, scope_url)) {
-            call.failure = "The subscription url is not within the registration's scope";
+            call.failure = .subscription_url_out_of_scope;
             break;
         }
         try call.append(name, checked);
@@ -2131,7 +2091,7 @@ pub fn claim(clients: *runtime.Instance) !runtime.JSValue {
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     // 1. Not an active worker: InvalidStateError.
     if (!environment.manager.isActiveWorker(environment.service_worker_id)) {
-        return rejected(realm, .invalid_state_error, "The service worker is not the active worker");
+        return refused(realm, .not_active);
     }
     const made = try environment.newPromise();
     // 3. In parallel (the job thread); 3.2's resolution comes back.
@@ -2179,21 +2139,10 @@ pub fn postMessageToWorker(service_worker: *runtime.Instance, data: *const objec
         port_message.destroy();
         return err;
     };
-    const outbound = manager.allocator.create(manager_mod.WorkerMessage) catch |err| {
+    const outbound = manager_mod.WorkerMessage.create(manager.allocator, port_message, environment.origin, source) catch |err| {
         source.deinit(manager.allocator);
         port_message.destroy();
         return err;
-    };
-    outbound.* = .{
-        .allocator = manager.allocator,
-        .message = port_message,
-        .origin = manager.allocator.dupe(u8, environment.origin) catch |err| {
-            source.deinit(manager.allocator);
-            port_message.destroy();
-            manager.allocator.destroy(outbound);
-            return err;
-        },
-        .source = source,
     };
     // 5. Should Skip Event never skips. 6. In parallel: Run Service Worker,
     // then the worker's task.
@@ -2225,18 +2174,9 @@ pub fn postMessageToClient(client: *runtime.Instance, data: *const objects.Clien
     const manager = environment.manager;
     // 3. StructuredSerializeWithTransfer; rethrow any exceptions.
     const port_message = try html.worker_host.serializePortMessage(realm, message, transfer, manager.allocator);
-    const outbound = manager.allocator.create(ClientMessage) catch |err| {
+    const outbound = ClientMessage.create(manager.allocator, port_message, environment.origin) catch |err| {
         port_message.destroy();
         return err;
-    };
-    outbound.* = .{
-        .allocator = manager.allocator,
-        .message = port_message,
-        .origin = manager.allocator.dupe(u8, environment.origin) catch |err| {
-            port_message.destroy();
-            manager.allocator.destroy(outbound);
-            return err;
-        },
     };
     // 4. In parallel: the target client, if it is still there, gets a task
     // of its container's client message queue.
@@ -2330,14 +2270,10 @@ pub fn navigateClient(window_client: *runtime.Instance, client_id: []const u8, u
     defer allocator.free(parsed);
     // 3. about:blank.
     if (std.mem.eql(u8, parsed, "about:blank")) return rejected(realm, .type_error, "A client cannot be navigated to about:blank");
-    // 4. The client's active service worker must be this global's.
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
-    if (!environment.manager.clientControlledBy(client_id, environment.service_worker_id)) {
-        return rejected(realm, .type_error, "The client is not controlled by this service worker");
-    }
-    // 5-8. In parallel - the manager's, its answer a task here.
+    // 4-8. In parallel but the check - the manager's, its answer a task here.
     const made = try environment.newPromise();
     errdefer made.promise.release();
-    try environment.manager.navigateClient(client_id, parsed, environment.id, environment.origin, made.id);
+    if (try environment.manager.navigateClient(client_id, parsed, environment.id, made.id)) |why| try environment.refuse(made.id, why);
     return made.promise.take();
 }

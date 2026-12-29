@@ -142,6 +142,7 @@ const Fixture = struct {
 };
 
 test "what one page has written, the page of another process reads, and hears" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -175,6 +176,7 @@ test "what one page has written, the page of another process reads, and hears" {
 }
 
 test "two pages that write one name at the same time end with one value, the browser's last" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -227,6 +229,7 @@ test "two pages that write one name at the same time end with one value, the bro
 }
 
 test "a page hears the area that it asked to hear, and no other site's" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -249,6 +252,7 @@ test "a page hears the area that it asked to hear, and no other site's" {
 }
 
 test "what passes the quota of all pages together is not kept, and its page reads the area again" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();
@@ -272,6 +276,7 @@ test "what passes the quota of all pages together is not kept, and its page read
 }
 
 test "a page's process that says what no such process says is cut off" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var its: Fixture = undefined;
     try its.init();
     defer its.deinit();

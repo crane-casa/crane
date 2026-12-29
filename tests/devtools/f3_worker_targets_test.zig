@@ -309,6 +309,7 @@ test "F3a 10a: Server.stop on the console's own Browser with a worker running: t
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false });
     defer fx.close();
+    _ = try fx.browserHost();
 
     gpa.allocator().free(try fx.evaluate("window.log = []; window.w = new Worker('/dw.js'); w.onmessage = (e) => log.push(e.data); 0"));
     const attached = try fx.awaitEvent("Target.attachedToTarget", fx.page_session, "worker");
@@ -329,6 +330,7 @@ test "F3a 10b: Server.stop on the console's own Browser with a worker held for t
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = true });
     defer fx.close();
+    _ = try fx.browserHost();
 
     gpa.allocator().free(try fx.evaluate("window.log = []; window.w = new Worker('/dw.js'); w.onmessage = (e) => log.push(e.data); 0"));
     const attached = try fx.awaitEvent("Target.attachedToTarget", fx.page_session, "worker");

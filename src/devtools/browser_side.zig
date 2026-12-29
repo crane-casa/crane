@@ -57,14 +57,16 @@ const worker_relay = @import("worker_relay.zig");
 const frames = @import("frames.zig");
 const worker_inspection = @import("html").worker_inspection;
 const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
+const held_tab = @import("held_tab.zig");
 
 const log = std.log.scoped(.devtools);
 
 /// What the devtools thread hears about a Browser's tabs.
 pub const TargetEvent = union(enum) {
     /// `has_opener`: it can reach who opened it, as `window.opener`. `held`: it waits
-    /// until the remote end releases it.
-    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool = false },
+    /// until the remote end releases it. `behind`: OWNED with a reference each, the links of the page halves whose thread has opened it, which
+    /// wait for this to be heard as `navigated.held` do.
+    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool = false, behind: []*SessionLink = &.{} },
     tab_destroyed: struct { tab: host_bridge.TabId },
     /// A navigable's URL changed (a commit, or a same-document navigation):
     /// the devtools thread updates the target whose tab it is
@@ -90,9 +92,12 @@ pub const TargetEvent = union(enum) {
     /// What a page of a process of its own logs (renderer_messages.zig). `text` is OWNED by the
     /// event.
     log: struct { tab: host_bridge.TabId, text: []u8 },
+    /// The network's news for the sessions of a page of another renderer: of the script of a
+    /// shared worker that it made in this one, a process of its own. `params` is OWNED by the event.
+    page_hears: struct { page: worker_inspection.PageElsewhere, method: []const u8, params: []u8 },
     /// A page's process has gone, however it went, and the thread that heard it ends:
     /// it is to be joined (Server.joinRenderer). A reference, the event's.
-    process_gone: *RemoteRenderer,
+    process_gone: @import("ipc").Only(*RemoteRenderer),
     /// A page session's Runtime.runIfWaitingForDebugger: one of the tab's
     /// waiting sessions is done waiting (the hold is released when all are).
     run_if_waiting: struct { tab: host_bridge.TabId, session_id: [32]u8 },
@@ -123,10 +128,12 @@ pub const TargetEvent = union(enum) {
             },
             .title_changed => |e| allocator.free(e.title),
             .log => |l| allocator.free(l.text),
+            .page_hears => |e| allocator.free(e.params),
             .download => |change| change.destroy(),
             .process_gone => |remote| remote.release(),
             .crashed => |keep| if (keep) |k| k.destroy(),
-            .tab_created, .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed, .tab_closes => {},
+            .tab_created => |e| BrowserSide.letGo(allocator, e.behind),
+            .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed, .tab_closes => {},
         }
     }
 };
@@ -176,31 +183,17 @@ pub const CrashKeep = struct {
         const listed: ?[]host_bridge.TabInfo = host_bridge.listTabs(browser, allocator) catch null;
         defer if (listed) |tabs| host_bridge.freeTabs(allocator, tabs);
         for (listed orelse &.{}) |t| {
-            var arena_state = std.heap.ArenaAllocator.init(allocator);
-            defer arena_state.deinit();
             // Saved first: the frames have gone with their documents, and the
             // steps of those that script made with them, so what is listed
-            // here is what the revived tab lists.
-            var saved: ?host_bridge.Browser.SavedHistory = browser.saveSessionHistory(t.id, allocator) catch null;
-            defer if (saved) |*h| h.deinit(allocator);
-            const history = browser.navigationHistory(t.id, arena_state.allocator()) catch continue;
-            const entries = allocator.alloc(host_bridge.Browser.NavigationHistoryEntry, history.entries.len) catch continue;
-            var made: usize = 0;
-            for (history.entries, entries) |e, *out| {
-                out.* = copyEntry(allocator, e) catch break;
-                made += 1;
-            }
-            if (made < entries.len) {
-                for (entries[0..made]) |e| freeEntry(allocator, e);
-                allocator.free(entries);
-                continue;
-            }
-            self.tabs.append(allocator, .{ .tab = t.id, .entries = entries, .current = history.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved }) catch {
-                for (entries) |e| freeEntry(allocator, e);
-                allocator.free(entries);
+            // here is what the revived tab lists. (One that is not kept is
+            // loaded by its address.)
+            var saved = browser.saveSessionHistory(t.id, allocator) catch continue;
+            const kept = held_tab.listed(allocator, &saved) catch {
+                saved.deinit(allocator);
                 continue;
             };
-            saved = null;
+            const one: Tab = .{ .tab = t.id, .entries = kept.entries, .current = kept.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved };
+            self.tabs.append(allocator, one) catch freeTab(allocator, one);
         }
         // A Profile's jar outlives the Browser; a Browser's own is copied.
         if (browser.scope.profile != null) {
@@ -210,14 +203,6 @@ pub const CrashKeep = struct {
             self.jar_owned = self.jar != null;
         }
         return self;
-    }
-
-    fn copyEntry(allocator: Allocator, e: host_bridge.Browser.NavigationHistoryEntry) Allocator.Error!host_bridge.Browser.NavigationHistoryEntry {
-        const url = try allocator.dupe(u8, e.url);
-        errdefer allocator.free(url);
-        const title = try allocator.dupe(u8, e.title);
-        errdefer allocator.free(title);
-        return .{ .id = e.id, .url = url, .title = title, .transition = e.transition, .user_typed_url = try allocator.dupe(u8, e.user_typed_url) };
     }
 
     fn freeEntry(allocator: Allocator, e: host_bridge.Browser.NavigationHistoryEntry) void {
@@ -314,7 +299,7 @@ pub const BrowserSide = struct {
     /// The page's process this renderer is, in place of a Browser of `host`'s (GitHub
     /// #691): the tasks below are said to it. A reference. Set by the server before
     /// anything is posted.
-    remote: ?*RemoteRenderer = null,
+    remote: ?@import("ipc").Only(*RemoteRenderer) = null,
     /// This Browser's half of every frame id (ids.zig), which one that takes its place has too: a tab
     /// keeps its id (Server.reviveRenderer).
     token: u64,
@@ -527,6 +512,7 @@ pub const BrowserSide = struct {
                 .opened_by = created.opened_by,
                 .has_opener = created.opener != null,
                 .held = created.held,
+                .behind = if (created.opened_by != null) self.holdForOpened() else &.{},
             } }),
             .tab_destroyed => |destroyed| {
                 log_domain.tabGone(self, destroyed.tab);
@@ -697,7 +683,27 @@ pub const BrowserSide = struct {
         return all;
     }
 
-    /// `held` (`holdForWorkers`, `holdForTarget`), taken.
+    /// A page has opened a tab: the links of this thread's page halves, held. What a page says next reaches a client behind the news of the
+    /// tab, which the devtools thread tells (GitHub #2137). None in a page's process, for which the browser's does it (remote_renderer.zig).
+    /// OWNED (`letGo`).
+    fn holdForOpened(self: *BrowserSide) []*SessionLink {
+        var links: std.ArrayListUnmanaged(*SessionLink) = .empty;
+        for (self.sessions.items) |session| {
+            if (session.link.away != null) continue;
+            links.append(self.allocator, session.link) catch break;
+            session.link.retain().hold();
+        }
+        return links.toOwnedSlice(self.allocator) catch {
+            for (links.items) |link| {
+                link.letGo();
+                link.release();
+            }
+            links.deinit(self.allocator);
+            return &.{};
+        };
+    }
+
+    /// `held` (`holdForWorkers`, `holdForTarget`, `holdForOpened`), taken.
     pub fn letGo(allocator: Allocator, held: []*SessionLink) void {
         for (held) |link| {
             link.letGo();

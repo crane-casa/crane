@@ -259,6 +259,17 @@ pub const Source = struct {
         return sizes.elements.contains(id.id);
     }
 
+    /// Whether the element of number `id`, whose style is `values`, snaps what is scrolled in it, or is what a scroll container around it snaps to, or was
+    /// until now (`noteSnapped`): the document has it by its number.
+    fn isSnapped(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
+        const computed: Read = .{ .style = values };
+        if (computed.hasOwn(.scroll_snap_type) and !computed.get(.scroll_snap_type).isKeyword(.none) or
+            computed.hasOwn(.scroll_snap_align) and !computed.get(.scroll_snap_align).isKeyword(.none)) return true;
+        const pass = self.openPass() orelse return true;
+        const snaps = pass.snaps orelse return false;
+        return snaps.has(id.id);
+    }
+
     /// The innermost open pass; null outside any, and in one past those kept
     /// (`passes`).
     fn openPass(self: *Source) ?*Pass {
@@ -522,6 +533,8 @@ const Pass = struct {
     containers: bool = false,
     /// The elements of the document that remember how large they were, once something in it asked for that (`rememberedSize`).
     remembered: ?*const @import("style/remembered_sizes.zig").RememberedSizes = null,
+    /// What in the document snaps when it is scrolled, once something in it says so (`noteSnapped`).
+    snaps: ?*const @import("style/scroll_snaps.zig").ScrollSnaps = null,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -593,6 +606,7 @@ fn openPassOf(self: *Source, document: LayoutNode) void {
     pass.document_key = base.keyAsDocument();
     pass.containers = style_engine.asksForContainers(resolved.node);
     pass.remembered = style_engine.rememberedSizes(resolved.node);
+    pass.snaps = style_engine.scrollSnaps(resolved.node);
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -1429,6 +1443,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
+    if (source.isSnapped(id, held.style)) noteSnapped(id, resolved, held.style, out);
     if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
     if (resolved.pseudo != .none) return true;
     switch (ownDisplay(resolved.node)) {
@@ -1488,6 +1503,21 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
     if (height) if (said[1]) |size| {
         out.contain_intrinsic_height = size;
     };
+}
+
+/// CSS Scroll Snap 1 3, of the element or pseudo-element that `resolved` names, whose box `out` describes: the document has it from now on among what
+/// snaps and what is snapped to, or has it there no more (dom.style.scroll_snaps; html.scroll_snap, which reads the values).
+fn noteSnapped(id: LayoutNode, resolved: Resolved, values: *const ComputedStyle, out: *const LayoutStyle) void {
+    const computed: Read = .{ .style = values };
+    const boxed = out.display.box != .none and out.display.box != .contents;
+    const base = resolved.nodeBase() orelse return;
+    const document = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
+    const snaps = style_engine.keepScrollSnaps(document) orelse return;
+    // (Out of memory: it does not snap.)
+    snaps.read(id.id, .{
+        .container = boxed and !computed.get(.scroll_snap_type).isKeyword(.none),
+        .area = boxed and !computed.get(.scroll_snap_align).isKeyword(.none),
+    }) catch {};
 }
 
 /// Whether a box of `display` is an inline box, or that of a replaced element on a line.
@@ -1771,8 +1801,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
-    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
-    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
+    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
@@ -2372,7 +2402,13 @@ pub const layout_longhands = [_]Longhand{
     .column_count,         .column_width,        .column_fill,             .column_span,
     .break_before,         .break_after,         .break_inside,            .orphans,
     .widows,               .font_size_adjust,    .text_box_trim,           .text_box_edge,
-} ++ longhands_of_own_fonts;
+} ++ longhands_of_own_fonts ++ snapping_longhands;
+
+/// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
+const snapping_longhands = [_]Longhand{
+    .scroll_snap_type,   .scroll_snap_align,  .scroll_snap_stop,     .scroll_margin_top,     .scroll_margin_right, .scroll_margin_bottom,
+    .scroll_margin_left, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left,
+};
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
 const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings };

@@ -297,10 +297,6 @@ pub const IFrameIntegration = struct {
     // V8-specific context creation is handled by the module with V8 access
     // (e.g., HTMLIFrameElement impl) using the setRealmContext method.
 
-    /// Opaque pointer to the engine-specific context (e.g., V8 Context*)
-    /// Set by modules with engine access (e.g., impls/HTMLIFrameElement.zig)
-    engine_context: ?*anyopaque,
-
     /// Opaque pointer to the realm (e.g., runtime.Realm*)
     /// Contains intrinsics, global object, etc.
     realm: ?*anyopaque,
@@ -608,7 +604,6 @@ pub const IFrameIntegration = struct {
             .name = "",
             .container_origin = Origin.createOpaque(),
             // Cross-realm fields (engine-agnostic)
-            .engine_context = null,
             .realm = null,
             .context_cleanup_data = null,
             .runtime_context = null,
@@ -679,20 +674,17 @@ pub const IFrameIntegration = struct {
     // Engine-agnostic interface for realm/context management.
     // Actual V8-specific implementation is in HTMLIFrameElement impl.
 
-    /// Set the realm context data (called from engine-specific code)
-    ///
-    /// This is called by modules with V8 access (e.g., HTMLIFrameElement impl)
-    /// to associate engine-specific context data with this integration.
+    /// Set the realm context data (called by HTMLIFrameElement's impl). The
+    /// engine's own context is the realm's to answer
+    /// (runtime.ContextData.engineContext).
     ///
     /// Parameters:
-    /// - context: Opaque pointer to engine context (e.g., V8 Context*)
     /// - realm_ptr: Opaque pointer to realm (e.e., runtime.Realm*)
     /// - cleanup_data: Opaque pointer to cleanup data (e.g., ContextEntry*)
     /// - runtime_ctx: Opaque pointer to runtime context (e.g., runtime.Context*)
     /// - cleanup_fn: Callback to clean up context when iframe is removed
     pub fn setRealmContext(
         self: *IFrameIntegration,
-        context: ?*anyopaque,
         realm_ptr: ?*anyopaque,
         cleanup_data: ?*anyopaque,
         runtime_ctx: ?*anyopaque,
@@ -700,7 +692,6 @@ pub const IFrameIntegration = struct {
         cleanup_fn: ?*const fn (*IFrameIntegration) void,
         parse_html_fn: ?*const fn (?*anyopaque, *BrowsingContext, []const u8, ?ByteStream, DocumentSetup) ?*anyopaque,
     ) void {
-        self.engine_context = context;
         self.realm = realm_ptr;
         self.context_cleanup_data = cleanup_data;
         self.runtime_context = runtime_ctx;
@@ -725,7 +716,6 @@ pub const IFrameIntegration = struct {
         if (self.cleanup_callback) |callback| {
             callback(self);
         }
-        self.engine_context = null;
         self.realm = null;
         self.context_cleanup_data = null;
         self.runtime_context = null;
@@ -744,14 +734,6 @@ pub const IFrameIntegration = struct {
         return self.realm;
     }
 
-    /// Get the engine context (as opaque pointer)
-    ///
-    /// Returns the engine-specific context (e.g., V8 Context).
-    /// The caller is responsible for casting to the correct type.
-    pub fn getEngineContext(self: *IFrameIntegration) ?*anyopaque {
-        return self.engine_context;
-    }
-
     /// Check if this iframe has a realm context
     pub fn hasRealmContext(self: *const IFrameIntegration) bool {
         return self.realm != null;
@@ -767,7 +749,6 @@ pub const IFrameIntegration = struct {
             const destroy = self.retired_realm_destroy orelse return IFrameError.ContextCreationFailed;
             self.retired_realms.append(self.allocator, .{ .data = data, .destroy = destroy }) catch return IFrameError.OutOfMemory;
         }
-        self.engine_context = null;
         self.realm = null;
         self.context_cleanup_data = null;
         self.runtime_context = null;
@@ -929,7 +910,6 @@ pub const IFrameIntegration = struct {
     /// integration went, every replaced realm lived as long as its iframe.
     pub fn releaseCurrentRealm(self: *IFrameIntegration) ?*anyopaque {
         const data = self.context_cleanup_data orelse return null;
-        self.engine_context = null;
         self.realm = null;
         self.context_cleanup_data = null;
         self.runtime_context = null;
@@ -939,7 +919,6 @@ pub const IFrameIntegration = struct {
     /// The realm `releaseCurrentRealm` takes off the integration, whole, for
     /// `restoreCurrentRealm`.
     pub const CurrentRealm = struct {
-        engine_context: ?*anyopaque,
         realm: ?*anyopaque,
         context_cleanup_data: ?*anyopaque,
         runtime_context: ?*anyopaque,
@@ -960,7 +939,6 @@ pub const IFrameIntegration = struct {
     /// The integration's current realm, as `restoreCurrentRealm` puts it back.
     pub fn currentRealm(self: *const IFrameIntegration) CurrentRealm {
         return .{
-            .engine_context = self.engine_context,
             .realm = self.realm,
             .context_cleanup_data = self.context_cleanup_data,
             .runtime_context = self.runtime_context,
@@ -971,7 +949,6 @@ pub const IFrameIntegration = struct {
     /// made leaves the navigable on the realm it had (HTMLIFrameElement
     /// replaceRealm), which nothing ended.
     pub fn restoreCurrentRealm(self: *IFrameIntegration, kept: CurrentRealm) void {
-        self.engine_context = kept.engine_context;
         self.realm = kept.realm;
         self.context_cleanup_data = kept.context_cleanup_data;
         self.runtime_context = kept.runtime_context;

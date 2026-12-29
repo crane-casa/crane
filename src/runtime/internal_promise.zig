@@ -51,6 +51,7 @@ const Instance = @import("instance.zig").Instance;
 const JSValue = @import("js_value.zig").JSValue;
 const ObjectHold = @import("object_hold.zig").ObjectHold;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
+const lifetime = @import("lifetime.zig");
 const invariant = @import("invariant");
 
 pub const InternalPromise = struct {
@@ -345,7 +346,7 @@ pub const InternalPromise = struct {
             if (SlabAllocator.generationOf(self.object) != self.generation) return self.steps.dropped(self);
             self.next = null;
             self.rejected = false;
-            engine.reactToPromiseFor(self.realm, promise, &following, self, self.object) catch return self.end();
+            engine.reactToPromiseFor(self.realm, promise, &following, self, lifetime.rootOf(self.object)) catch return self.end();
         }
 
         const following: engine.PromiseReactionSteps = .{ .fulfilled = runFulfilled, .rejected = runRejected, .dropped = droppedByRealm };

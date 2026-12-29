@@ -166,7 +166,7 @@ pub const CookieJar = struct {
     /// The jar of a page's process (GitHub #691): it holds no cookie, and the entry points
     /// in http_integration.zig and algorithms.zig ask the browser's process here
     /// (away.zig). Null: the cookies are here. Set before anything reads or writes the jar.
-    away: ?*CookieChannel = null,
+    away: ?@import("ipc").Only(*CookieChannel) = null,
 
     const PendingChange = struct {
         change_type: ChangeType,

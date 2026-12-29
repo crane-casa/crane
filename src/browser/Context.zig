@@ -1952,7 +1952,12 @@ pub const Context = struct {
         // The realm of the initial about:blank document (HTML "create a new
         // browsing context and document" step 10): its creation URL is
         // about:blank, whatever URL the page will navigate to.
-        const realm = engine.createWindowRealm(&self.windowRealmOptions(.new_window_proxy, null, "about:blank")) catch |err| {
+        // Most of these documents are gone before anything of theirs is asked for:
+        // a tab is opened to go somewhere.
+        var options = self.windowRealmOptions(.new_window_proxy, null, "about:blank");
+        options.waits = true;
+        options.engine_made = &firstRealmMade;
+        const realm = engine.createWindowRealm(&options) catch |err| {
             log.debug("the page's realm was not made: {}", .{err});
             return error.ContextCreateFailed;
         };
@@ -1963,6 +1968,14 @@ pub const Context = struct {
         try self.registerBrowserGlobals(realm);
 
         self.initialized = true;
+    }
+
+    /// Something has asked for the engine's half of the realm of the page's first
+    /// document: as when a script reaches a frame's, whose about:blank waits for that
+    /// too, the page's client hears of its context now.
+    fn firstRealmMade(realm: runtime.Context, host: ?*anyopaque) void {
+        const self: *Context = @ptrCast(@alignCast(host orelse return));
+        if (self.realm == realm) if (self.browsing_context) |bc| bc.touchedByScript();
     }
 
     /// HTML "create a new realm" for a Window of the page whose global this

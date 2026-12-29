@@ -6,6 +6,7 @@ const interfaces = @import("interfaces");
 const engine = @import("engine");
 const v8 = @import("v8");
 const st = @import("dom").streams_transform;
+const js = @import("dom").streams_js;
 const ffi = v8.ffi;
 const testing = std.testing;
 const Realm = @typeInfo(@TypeOf(st.setUp)).@"fn".param_types[0].?;
@@ -78,12 +79,15 @@ const Trial = struct {
             defer ffi.v8_Context_Exit(context);
             const ctx = try v8.context_manager.getOrCreate(context, failing.allocator());
             const realm = try Realm.ofContext(ctx);
+            // The object whose transform it is, which has no wrapper yet.
+            const coder = try interfaces.TextDecoderStream.init(ctx.allocator, ctx);
+            const coder_generation = runtime.SlabAllocator.generationOf(coder);
+            defer coder.releaseIfUnwrapped(coder_generation);
             const initial = failing.alloc_index;
             if (self.fail_after) |after| failing.fail_index = initial + after;
-            const stream: ?*runtime.Instance = st.setUp(realm, ctx, .{ .ctx = &counter, .vtable = &Counter.vtable }) catch |err| blk: {
+            const stream: ?*runtime.Instance = setUpAndGive(realm, coder, &counter) catch |err| blk: {
                 failing.fail_index = std.math.maxInt(usize);
-                // Failed setup must release the native algorithm immediately,
-                // even if the wrapper cache retains its partial stream graph.
+                // Failed setup must release the native algorithm immediately.
                 try testing.expectEqual(@as(usize, 1), counter.deinits);
                 if (self.fail_after == null) return err;
                 try testing.expect(failing.has_induced_failure);
@@ -96,12 +100,26 @@ const Trial = struct {
                 try testing.expect(st.streamOf(value).?.controller != null);
                 try testing.expect((try interfaces.TransformStream.get_readable(value)) == st.streamOf(value).?.readable.?);
                 try testing.expect((try interfaces.TransformStream.get_writable(value)) == st.streamOf(value).?.writable.?);
-                try testing.expect(engine.hasWrapper(value));
+                // A part of the coder: script reaches that and the two sides, and nobody the transform and its controller.
+                try testing.expect(engine.hasWrapper(coder));
+                try testing.expect(engine.hasWrapper(st.streamOf(value).?.readable.?));
+                try testing.expect(!engine.hasWrapper(value));
+                try testing.expect(!engine.hasWrapper(st.streamOf(value).?.controller.?));
+                js.endPart(value);
             }
         }
         try testing.expectEqual(@as(usize, 1), counter.deinits);
     }
 };
+
+/// The transform, and its sides given to script. On an error the transform is gone.
+fn setUpAndGive(realm: Realm, coder: *runtime.Instance, counter: *Counter) !*runtime.Instance {
+    const stream = try st.setUp(realm, coder, .{ .ctx = counter, .vtable = &Counter.vtable });
+    errdefer js.endPart(stream);
+    _ = try st.giveReadable(stream);
+    _ = try st.giveWritable(stream);
+    return stream;
+}
 
 test "native TransformStream setUp deinitializes its transformer once at every failed allocation" {
     var success: Trial = .{ .fail_after = null };

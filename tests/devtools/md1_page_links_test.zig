@@ -67,7 +67,7 @@ test "list_page_links: every link with its region, the page's signals, the CLI's
         }
     };
     var dumped: Dumped = .{ .allocator = h.arena.allocator() };
-    try h.host.call(&dumped, Dumped.run);
+    try (try h.browserHost()).call(&dumped, Dumped.run);
     try testing.expectEqualStrings(dumped.text.?, text);
 
     const structured = result.get("structuredContent").?.object;
