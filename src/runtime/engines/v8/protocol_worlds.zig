@@ -492,7 +492,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // Kept after the realm ends (runtime.ContextData.world).
     realm.world = world;
 
-    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
+    if (!restored) protocol_realms.installFreshConstructs(isolate, context, main.secure_context);
     interface_bindings.installNamespaces(isolate, context);
     shared_array_buffer_exposure.apply(isolate, context, facts.cross_origin_isolated);
 

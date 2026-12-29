@@ -461,25 +461,20 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     realm.secure_context = options.secure_context;
     realm.emulates = options.emulates;
 
-    // WebIDL 3.7: the global's exposed constructs. Those every Window
-    // realm has are lazy data properties of Window's instance template, which
-    // this context was made from - restored from the snapshot, whose context
-    // the generator made from it, or afresh (windowTemplate): nothing to do
-    // per realm, and an interface object is built when script first reads it
-    // or a wrap first needs it (Blink: IDLMemberInstaller::
-    // InstallExposedConstructs on the instance template, V8PerContextData::
-    // ConstructorForType). Every Window realm, a page's as a frame's, takes
-    // this one path: until lane tmpl1 a restored realm deserialized every
+    // WebIDL 3.7: the global's exposed constructs, as lazy data properties of
+    // the global. A context from the snapshot has them: the generator made one
+    // for a secure context and one for a page that is none. One that is made
+    // afresh has those of every Window from its template, and the [SecureContext]
+    // ones are put on it here. An interface object is built when script first
+    // reads it or a wrap first needs it (Blink: IDLMemberInstaller::
+    // InstallExposedConstructs, V8PerContextData::ConstructorForType), in a
+    // page's realm as in a frame's: until lane tmpl1 a restored realm deserialized every
     // interface object of the snapshot and replaced them all - eagerly for a
     // page - keeping both (tmp/plans/tmpl1-measure.md). Intl and the
     // built-ins' toLocaleString are V8's own, from ICU, in every context
     // (lane icu1): a fresh context needs nothing the snapshot's has beside
-    // the template's.
-    // The constructs only some Window realms expose: the [SecureContext]
-    // ones, in a realm that is a secure context (recorded above) - decided
-    // here, as the realm is made; never installed and then hidden. A context
-    // from the snapshot is the one of such a realm, or of one that is not.
-    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
+    // the template's and these.
+    if (!restored) installFreshConstructs(isolate, context, realm.secure_context);
     // The Console Standard's console over V8's own, and the testing APIs.
     interface_bindings.installNamespaces(isolate, context);
     // Step 5: no SharedArrayBuffer global where the agent cluster is not
@@ -669,13 +664,22 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
         context_manager.windowIndexedPropertyDefiner,
         null,
     );
-    // Every Window realm's exposed constructs and members, once per isolate, as
-    // the snapshot generator puts them on the snapshot's Window template, and in
-    // its order. It shows in `Object.getOwnPropertyNames(window)` alone: no
-    // standard says one, and no two browsers have the same (GitHub #1979).
-    interface_bindings.installExposedConstructs(.Window, instance_template);
+    // Every Window realm's members and exposed constructs, once per isolate, in
+    // the order that a global of the snapshot has them in. It shows in
+    // `Object.getOwnPropertyNames(window)` alone: no standard says one, and no
+    // two browsers have the same (GitHub #1979).
     interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
+    interface_bindings.installExposedConstructs(.Window, instance_template);
     return template;
+}
+
+/// The exposed constructs that a new Window context does not have from its
+/// template: the [SecureContext] ones on a secure page, and all of them where the
+/// template is the snapshot's (its context could not be restored), which has none
+/// (interface_bindings.installWindowConstructs says why).
+pub fn installFreshConstructs(isolate: *ffi.Isolate, context: *ffi.Context, secure: bool) void {
+    if (ffi.v8_Isolate_IsFromSnapshot(isolate)) return interface_bindings.installWindowConstructs(context, secure);
+    interface_bindings.installConditionalConstructs(.Window, context);
 }
 
 /// The Window contexts of the snapshot, by their index (snapshot_maker.zig):
