@@ -630,4 +630,8 @@ test "a job that its machine ended is given again, and three such ends are the i
     try testing.expectEqualStrings("tests@words repeated@words tests-2@words tests-3@words", try t.started(arena));
     const stuck = try t.verdict(arena, &.{ killed, never, .{ .name = "tests-3", .exit = 124, .log = "crane-remote: tree {commit} clean\nWALL LIMIT\n" } });
     try testing.expect(std.mem.startsWith(u8, stuck.stuck, "tests did not run to its end three times"));
+    // What another system says is no answer.
+    const elsewhere: jobs_.Fake.End = .{ .name = "tests", .log = "crane-remote: host y os macos mirror land-tests job 1\n" ++ jobs_.Fake.passed };
+    try testing.expectEqual(0, (try t.verdict(arena, &.{elsewhere})).green.len);
+    try testing.expectEqualStrings("tests@words repeated@words tests-2@words", try t.started(arena));
 }

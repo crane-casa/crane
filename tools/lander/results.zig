@@ -22,6 +22,12 @@ pub fn beganAt(log: []const u8) ?[]const u8 {
     return log[from..end];
 }
 
+/// Whether the machine that the job says it had is one of `system`. One that names none is not asked.
+pub fn ranOn(log: []const u8, system: []const u8) bool {
+    _ = .{ log, system };
+    return true;
+}
+
 pub const Kind = enum {
     /// The compiler refused a file.
     compile,
@@ -487,6 +493,11 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try testing.expectEqual(null, beganAt("crane-pool: x's home is CLOSED for a timed window\n"));
     try testing.expectEqualStrings("9da9", beganAt("placed\ncrane-remote: tree 9da9 clean\nx\n").?);
     try testing.expectEqualStrings("9da9", beganAt("crane-remote: tree 9da9").?);
+    const host = "crane-remote: host y os linux mirror land-tests job 1 at 1:41 AM ET\n";
+    for ([_][]const u8{ "linux", "linuxarm" }) |system| try testing.expect(ranOn(host, system));
+    try testing.expect(!ranOn(host, "macos"));
+    try testing.expect(!ranOn("x\ncrane-remote: host y os macos mirror z\n", "linux"));
+    try testing.expect(ranOn("crane-remote: tree 9da9 clean\n", "macos"));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
 }

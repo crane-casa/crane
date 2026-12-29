@@ -28,6 +28,8 @@ pub const Ask = struct {
     /// The command runs on this machine: a program of the integrator's, which finds its
     /// machines itself.
     here: bool = false,
+    /// It has to run on `system`, and waits for room there. Else it may go to another one.
+    held: bool = true,
 };
 
 pub const State = union(enum) {
@@ -246,7 +248,7 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
         // It waits for a file that the test makes, and ends when a test that failed takes the directory away.
         .command = "pwd; while [ ! -e go ]; do [ -e ../checkout ] || exit 9; sleep 0.01; done; echo ended; exit 3",
     };
-    const program = [_][]const u8{ "/bin/sh", "-c", "echo $1 $2 $3; eval \"$4\"", "remote", "{system}", "{minutes}", "{place}", "{command}" };
+    const program = [_][]const u8{ "/bin/sh", "-c", "echo $1 $2 $3 $4; eval \"$5\"", "remote", "{system}", "{minutes}", "{place}", "own={held}", "{command}" };
     {
         var first: Local = .{ .io = testing.io, .runs = try std.fs.path.join(arena, &.{ here, "runs" }), .program = &program };
         try testing.expectEqual(State.absent, try first.jobs().state(arena, ask));
@@ -260,7 +262,7 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" });
     try testing.expectEqual(3, try waitFor(arena, jobs, ask));
     try testing.expect(!try jobs.busy(arena, ask.commit));
-    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "macos 7 x-1\n{s}/checkout\nended\n", .{here}), try jobs.log(arena, ask));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "macos 7 x-1 own=1\n{s}/checkout\nended\n", .{here}), try jobs.log(arena, ask));
 
     // The machine stopped: no end was written, and its number is another process's.
     const path = try second.logPath(arena, ask);
@@ -275,6 +277,15 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try testing.expectEqual(State.running, try jobs.state(arena, ask));
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" });
     try testing.expectEqual(3, try waitFor(arena, jobs, ask));
+
+    // One that may go elsewhere says so.
+    var elsewhere = ask;
+    elsewhere.name = "elsewhere";
+    elsewhere.held = false;
+    elsewhere.command = "true";
+    try jobs.start(arena, elsewhere);
+    try testing.expectEqual(0, try waitFor(arena, jobs, elsewhere));
+    try testing.expectEqualStrings("macos 7 x-1 own=0\n", try jobs.log(arena, elsewhere));
 
     // A program of this machine says the same of itself as a job elsewhere.
     var here_ask = ask;
