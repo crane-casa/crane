@@ -1463,13 +1463,20 @@ fn dropNavigable(instance: *runtime.Instance) void {
 
 /// CSSOM View "set up browsing context features", as a Window of the
 /// browsing context reports it: the requested position (screenX/screenY)
-/// and viewport size (innerWidth/innerHeight), each that was given.
+/// and viewport size (innerWidth/innerHeight), each that was given - and
+/// with it the window's (outerWidth/outerHeight), which has no frame.
 fn applyRequestedWindow(internal: *InternalState) void {
     const requested = internal.browsing_context.requested_window;
     if (requested.x) |x| internal.screen_x = x;
     if (requested.y) |y| internal.screen_y = y;
-    if (requested.width) |width| internal.inner_width = width;
-    if (requested.height) |height| internal.inner_height = height;
+    if (requested.width) |width| {
+        internal.inner_width = width;
+        internal.outer_width = width;
+    }
+    if (requested.height) |height| {
+        internal.inner_height = height;
+        internal.outer_height = height;
+    }
     // innerWidth and innerHeight are an input of its documents' layouts
     // (GitHub #585).
     if (requested.width != null or requested.height != null) internal.browsing_context.layoutInputsMoved();
@@ -4681,8 +4688,10 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         // html/browsers/the-window-object/noopener-noreferrer-sizing.window.js).
         if (!is_popup and window_features.geometry.width == null and window_features.geometry.height == null) {
             if (getInternal(this)) |opener_internal| {
-                if (opener_internal.browsing_context.getTop().viewport) |size| {
+                const opener_top = opener_internal.browsing_context.getTop();
+                if (opener_top.viewport) |size| {
                     created_internal.browsing_context.viewport = size;
+                    created_internal.browsing_context.window_rect = opener_top.window_rect;
                     created_internal.browsing_context.layoutInputsMoved();
                 }
             }

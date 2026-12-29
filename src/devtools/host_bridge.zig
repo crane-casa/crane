@@ -174,12 +174,16 @@ pub const CreateTabOptions = struct {
     /// (Browser.CreateTabOptions.transition): auto_toplevel for
     /// Target.createTarget.
     transition: ?Browser.PageTransition = null,
+    /// Its window's bounds (Browser.CreateTabOptions.window).
+    window: ?viewport.WindowChange = null,
 };
+
+const viewport = @import("browser").viewport;
 
 /// Browser thread. A host-opened tab in a new browsing context group.
 pub fn createTab(b: *Browser, options: CreateTabOptions) !TabId {
     if (comptime @hasDecl(Browser, "createTab")) {
-        return b.createTab(.{ .url = options.url, .background = options.background, .hold_first_navigation = options.hold_first_navigation, .reserved_id = options.reserved_id, .restore = options.restore, .restore_current = options.restore_current, .transition = options.transition });
+        return b.createTab(.{ .url = options.url, .background = options.background, .hold_first_navigation = options.hold_first_navigation, .reserved_id = options.reserved_id, .restore = options.restore, .restore_current = options.restore_current, .transition = options.transition, .window = options.window });
     }
     return error.HostApiMissing;
 }

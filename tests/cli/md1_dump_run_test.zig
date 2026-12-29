@@ -179,6 +179,17 @@ test "runDump --json: several URLs, each in its own tab, one object per URL in o
     for ([_][]const u8{ "/a", "/b", "/gone" }) |path| try testing.expectEqual(@as(u32, both_ways.len), site.count(path));
 }
 
+test "runDump: each of several pages is laid out in a window of --viewport's size (GitHub #1539)" {
+    const page = "data:text/html,<body><script>document.body.textContent = 'it is ' + [innerWidth, innerHeight, outerWidth, outerHeight].join('x')</script>";
+    for (both_ways) |processes| {
+        errdefer std.debug.print("{t}\n", .{processes});
+        var run = try runDump(processes, &.{ "--viewport=800x600", "--html-dump=markdown", page, page ++ "2", page ++ "3" });
+        defer run.deinit();
+        try testing.expectEqual(0, run.code);
+        try testing.expectEqual(3, std.mem.count(u8, run.out.written(), "it is 800x600x800x600"));
+    }
+}
+
 test "runDump: without --json each URL's dumps print under a line naming the format and the URL; --fail-on-http-error fails a 404 and still prints it" {
     const site = try Site.start(testing.allocator, &.{
         .{ .path = "/a", .body = page_a },

@@ -143,7 +143,7 @@ pub const Options = struct {
     page_processes: ?ipc.Only(remote_renderer.Program) = null,
     /// With `page_processes`: the first tab, which stands before a client can come, unless
     /// `context_config` wants none (Chrome's --no-startup-window). Without them the
-    /// embedder's Browser has it.
+    /// embedder's Browser has it. Its size is each tab's that a client makes, in both forms.
     first_window: Window = .{},
     /// With `page_processes`: who writes what the default context's pages log. Without them the
     /// embedder hears its own Browser.
@@ -188,7 +188,7 @@ pub const Options = struct {
 
     pub const Window = struct {
         url: []const u8 = "about:blank",
-        size: ?struct { width: i32, height: i32 } = null,
+        size: ?@import("browser").viewport.ViewportSize = null,
     };
 };
 
@@ -491,8 +491,7 @@ pub const Server = struct {
     /// stand from now on, whenever the process gets to it.
     fn openFirstTab(self: *Server, context: *targets.Context, window: Options.Window) !void {
         const tab = host_bridge.reserveTabId();
-        try browser_target.makeTab(self, context, window.url, false, false, tab);
-        if (window.size) |size| try context.side.remote.?.tell(.{ .resize = .{ .tab = tab, .change = .{ .width = size.width, .height = size.height } } });
+        try browser_target.makeTab(self, context, window.url, false, false, tab, browser_target.newWindow(self, context));
         self.addTab(context, tab, null, false, true, false);
     }
 
@@ -3968,7 +3967,9 @@ pub const Server = struct {
         target.pending = pending;
         // The history the browser kept goes to the new tab (B3).
         var history: ?host_bridge.Browser.SavedHistory = null;
+        var window = browser_target.newWindow(self, context);
         if (target.crash_tab) |*kept| {
+            if (kept.window) |its| window = .{ .x = its.rect.x, .y = its.rect.y, .width = its.rect.width, .height = its.rect.height, .state = its.state };
             history = kept.history;
             kept.history = null;
             browser_side.CrashKeep.freeTab(self.allocator, kept.*);
@@ -4015,9 +4016,9 @@ pub const Server = struct {
         // tab. With no history kept, a reload loads the crashed tab's URL
         // anew, held before its fetch until the revive lets it go.
         const made = if (history) |h|
-            browser_target.reviveTab(self, context, h, if (reload) .afresh else .kept, target.tab)
+            browser_target.reviveTab(self, context, h, if (reload) .afresh else .kept, target.tab, window)
         else
-            browser_target.makeTab(self, context, if (reload) target.url else null, false, reload, target.tab);
+            browser_target.makeTab(self, context, if (reload) target.url else null, false, reload, target.tab, window);
         made catch {
             // Its renderer went again: the tab is crashed once more, and
             // what was queued waits for the next reload.

@@ -175,8 +175,8 @@ pub const Restored = struct { history: joint_history.Description, current: joint
 /// What the browser says about a page's tabs and sessions.
 pub const ToPage = union(enum) {
     /// Make tab `tab` - the browser has named it already - and go to `url`. `restores`: it stands
-    /// in for one whose process ended, with the history that the browser held of it.
-    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool, restores: ?Restored = null },
+    /// in for one whose process ended, with the history that the browser held of it. `window`: its bounds.
+    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange = null, restores: ?Restored = null },
     close_tab: struct { tab: TabId, prompt_unload: bool, at: enum(u8) { in_order, task_boundary, session_message } },
     /// The tab closes once its script has ended: what that may stand in ends
     /// (browser_side.TabClosesTask).
@@ -242,8 +242,6 @@ pub const ToPage = union(enum) {
     answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
 
     window: struct { answer: Answer, tab: TabId, window_id: i64, what: Window },
-    /// The same change with nobody who waits for its answer: the first window's size.
-    resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
     /// The person asks that their data be not sold or shared, or no more: for the page that is next
     /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
