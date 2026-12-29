@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const calculation = @import("calculation");
+const Turn = @import("turn.zig").Turn;
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 
@@ -81,6 +82,12 @@ pub fn paddings(style: *const LayoutStyle, cb_width: f64) [4]f64 {
     return out;
 }
 
+/// Whether a margin or a padding of `style` is one in percent.
+pub fn hasPercentSides(style: *const LayoutStyle) bool {
+    for (style.margin, style.padding) |margin, padding| if (margin.has_percent or padding.has_percent) return true;
+    return false;
+}
+
 /// The used margins, with `auto` as null (the formatting context decides).
 pub fn margins(style: *const LayoutStyle, cb_width: f64) [4]?f64 {
     var out: [4]?f64 = undefined;
@@ -143,12 +150,12 @@ pub fn scrolls(overflow: LayoutStyle.Overflow) bool {
 /// (CSS Contain 3 3.1, 3.2): `inline_size` is of the axis that its lines run
 /// along.
 pub fn holdsWidth(style: *const LayoutStyle) bool {
-    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode == .horizontal_tb;
+    return style.size_containment == .size or style.size_containment == .inline_size and !Turn.of(style.writing_mode).crosses;
 }
 
 /// The same of its height.
 pub fn holdsHeight(style: *const LayoutStyle) bool {
-    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode != .horizontal_tb;
+    return style.size_containment == .size or style.size_containment == .inline_size and Turn.of(style.writing_mode).crosses;
 }
 
 /// Whether two computed styles hold the same values, byte for byte over
@@ -248,7 +255,7 @@ pub fn freeGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) void {
 pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
         std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
-        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts;
+        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts and a.letters == b.letters;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.

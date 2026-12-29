@@ -1684,8 +1684,10 @@ fn asListBox(out: *LayoutStyle) void {
     const on_a_line = display.box == .internal or display.outer == .inline_;
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
     if (out.overflow_x == .visible and out.overflow_y == .visible) {
-        out.overflow_x = .hidden;
-        out.overflow_y = .scroll;
+        // (Along its rows, as html.css has it.)
+        const goes_down = out.writing_mode != .horizontal_tb;
+        out.overflow_x = if (goes_down) .scroll else .hidden;
+        out.overflow_y = if (goes_down) .hidden else .scroll;
     }
     out.column_count = 0;
     out.column_width = std.math.nan(f64);
@@ -2363,36 +2365,37 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,              .position,            .float,                   .clear,
-    .box_sizing,           .width,               .height,                  .min_width,
-    .min_height,           .max_width,           .max_height,              .margin_top,
-    .margin_right,         .margin_bottom,       .margin_left,             .padding_top,
-    .padding_right,        .padding_bottom,      .padding_left,            .top,
-    .right,                .bottom,              .left,                    .border_top_width,
-    .border_right_width,   .border_bottom_width, .border_left_width,       .border_top_style,
-    .border_right_style,   .border_bottom_style, .border_left_style,       .overflow_x,
-    .overflow_y,           .visibility,          .pointer_events,          .z_index,
-    .font_size,            .line_height,         .font_family,             .font_weight,
-    .font_style,           .letter_spacing,      .word_spacing,            .text_indent,
-    .text_align,           .text_transform,      .white_space_collapse,    .text_wrap_mode,
-    .word_break,           .overflow_wrap,       .direction,               .writing_mode,
-    .baseline_shift,       .alignment_baseline,  .list_style_position,     .aspect_ratio,
-    .content_visibility,   .contain,             .contain_intrinsic_width, .contain_intrinsic_height,
-    .margin_trim,          .appearance,          .content,                 .container_type,
-    .overflow_clip_margin, .overlay,             .baseline_source,         .table_layout,
-    .flex_direction,       .flex_wrap,           .column_gap,              .list_style_type,
-    .list_style_image,     .counter_reset,       .counter_increment,       .counter_set,
-    .quotes,               .line_break,          .hyphens,                 .max_lines,
-    .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
-    .align_items,          .align_self,          .flex_grow,               .flex_shrink,
-    .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
-    ._webkit_box_pack,     .justify_self,        .justify_items,           .border_collapse,
-    .border_spacing,       .caption_side,        .grid_template_columns,   .grid_template_rows,
-    .grid_auto_columns,    .grid_auto_rows,      .grid_template_areas,     .grid_auto_flow,
-    .grid_row_start,       .grid_row_end,        .grid_column_start,       .grid_column_end,
-    .column_count,         .column_width,        .column_fill,             .column_span,
-    .break_before,         .break_after,         .break_inside,            .orphans,
-    .widows,               .font_size_adjust,    .text_box_trim,           .text_box_edge,
+    .display,                 .position,                 .float,                .clear,
+    .box_sizing,              .width,                    .height,               .min_width,
+    .min_height,              .max_width,                .max_height,           .margin_top,
+    .margin_right,            .margin_bottom,            .margin_left,          .padding_top,
+    .padding_right,           .padding_bottom,           .padding_left,         .top,
+    .right,                   .bottom,                   .left,                 .border_top_width,
+    .border_right_width,      .border_bottom_width,      .border_left_width,    .border_top_style,
+    .border_right_style,      .border_bottom_style,      .border_left_style,    .overflow_x,
+    .overflow_y,              .visibility,               .pointer_events,       .z_index,
+    .font_size,               .line_height,              .font_family,          .font_weight,
+    .font_style,              .letter_spacing,           .word_spacing,         .text_indent,
+    .text_align,              .text_transform,           .white_space_collapse, .text_wrap_mode,
+    .word_break,              .overflow_wrap,            .direction,            .writing_mode,
+    .text_orientation,        .text_combine_upright,     .baseline_shift,       .alignment_baseline,
+    .list_style_position,     .aspect_ratio,             .content_visibility,   .contain,
+    .contain_intrinsic_width, .contain_intrinsic_height, .margin_trim,          .appearance,
+    .content,                 .container_type,           .overflow_clip_margin, .overlay,
+    .baseline_source,         .table_layout,             .flex_direction,       .flex_wrap,
+    .column_gap,              .list_style_type,          .list_style_image,     .counter_reset,
+    .counter_increment,       .counter_set,              .quotes,               .line_break,
+    .hyphens,                 .max_lines,                .unicode_bidi,         .row_gap,
+    .justify_content,         .align_content,            .align_items,          .align_self,
+    .flex_grow,               .flex_shrink,              .flex_basis,           .order,
+    ._webkit_box_orient,      ._webkit_box_align,        ._webkit_box_pack,     .justify_self,
+    .justify_items,           .border_collapse,          .border_spacing,       .caption_side,
+    .grid_template_columns,   .grid_template_rows,       .grid_auto_columns,    .grid_auto_rows,
+    .grid_template_areas,     .grid_auto_flow,           .grid_row_start,       .grid_row_end,
+    .grid_column_start,       .grid_column_end,          .column_count,         .column_width,
+    .column_fill,             .column_span,              .break_before,         .break_after,
+    .break_inside,            .orphans,                  .widows,               .font_size_adjust,
+    .text_box_trim,           .text_box_edge,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -2880,6 +2883,13 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .sideways_lr => .sideways_lr,
         else => .horizontal_tb,
     };
+    // (Of the other modes `text-orientation` says nothing: CSS Writing Modes 4 5.1.)
+    out.letters = if (out.writing_mode != .vertical_rl and out.writing_mode != .vertical_lr) .along_lines else switch (computed.keyword(.text_orientation)) {
+        .sideways => .along_lines,
+        .upright => .upright,
+        else => .mixed,
+    };
+    out.combines = (out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr) and computed.keyword(.text_combine_upright) == .all;
     // vertical-align is a shorthand (CSS Inline 3 4.2): alignment-baseline
     // names the baseline, baseline-shift raises or lowers it (sub, super,
     // top, center, bottom, or a length).

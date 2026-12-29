@@ -16,6 +16,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const turn = @import("turn.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 const block = @import("block.zig");
@@ -32,6 +33,7 @@ const Box = box_tree.Box;
 pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64) struct { f64, f64 } {
     const style = box.style;
     const natural = naturalOf(box, own);
+    const usual_w: f64, const usual_h: f64 = usualSize(@bitCast(style.space));
     // (One with size containment has none of its own: `containedSize`.)
     const has_ratio = keepsRatio(box.replaced) and style.size_containment == .none;
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (has_ratio and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
@@ -60,24 +62,24 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     const specified_h = style_mod.contentSize(style, style.height, cb_height, extra_v);
     if (specified_w) |sw| {
         const w = held(sw, least[0], most[0]);
-        const h = specified_h orelse if (ratio) |r| (w + edge_h) / r - edge_v else if (natural.has_height) natural.height else 150;
+        const h = specified_h orelse if (ratio) |r| (w + edge_h) / r - edge_v else if (natural.has_height) natural.height else usual_h;
         return .{ w, held(h, least[1], most[1]) };
     }
     if (specified_h) |sh| {
         const h = held(sh, least[1], most[1]);
-        const w = if (ratio) |r| (h + edge_v) * r - edge_h else if (natural.has_width) natural.width else 300;
+        const w = if (ratio) |r| (h + edge_v) * r - edge_h else if (natural.has_width) natural.width else usual_w;
         return .{ held(w, least[0], most[0]), h };
     }
     const r = ratio orelse return .{
-        held(if (natural.has_width) natural.width else 300, least[0], most[0]),
-        held(if (natural.has_height) natural.height else 150, least[1], most[1]),
+        held(if (natural.has_width) natural.width else usual_w, least[0], most[0]),
+        held(if (natural.has_height) natural.height else usual_h, least[1], most[1]),
     };
     const w: f64, const h: f64 = if (natural.has_width) .{ natural.width + edge_h, (natural.width + edge_h) / r } else if (natural.has_height) .{ (natural.height + edge_v) * r, natural.height + edge_v } else around: {
         // CSS 2 10.3.2's suggestion: as wide as a block that is not replaced, if
         // that does not depend on it. Where it does it asks for nothing, but a
         // percentage of it for the default width (Chrome 160 and Firefox 162:
         // GitHub #1277).
-        const all: f64 = room orelse if (style.width.has_percent) 300 else 0;
+        const all: f64 = room orelse if (style.width.has_percent) usual_w else 0;
         break :around .{ all + edge_h, (all + edge_h) / r };
     };
     const size = withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, .{ least[0] + edge_h, least[1] + edge_v }, .{ most[0] + edge_h, most[1] + edge_v });
@@ -85,10 +87,15 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
 }
 
 /// How high a picture is that nothing says a size of, where its place is as wide as what is in it (`contentSize`).
-pub fn ownHeight(natural: *const platform.NaturalSize) f64 {
+pub fn ownHeight(natural: *const platform.NaturalSize, space: turn.Turn) f64 {
     if (natural.has_height) return natural.height;
     if (natural.ratio > 0) return if (natural.has_width) natural.width / natural.ratio else 0;
-    return 150;
+    return usualSize(space)[1];
+}
+
+/// The "default object size of 300px×150px does not re-orient" (CSS Writing Modes 4 3.2): it is of the page, here as `space` has it.
+fn usualSize(space: turn.Turn) [2]f64 {
+    return if (space.crosses) .{ 150, 300 } else .{ 300, 150 };
 }
 
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
@@ -218,12 +225,14 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 /// Safari 27.3 have all of these, but for a pixel or two of a box to tick in the last
 /// two. A text area: its first line's, which is not where it stands on a line
 /// (block.zig `endsOnEdge`).
+/// One whose lines do not run as those around it has none here.
 pub fn baseline(box: *const Box, content_height: f64) ?f64 {
+    if (!turn.liesAlike(box.style)) return null;
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
     return switch (box.replaced) {
-        .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
+        .text_input => start + inTheMiddle(content_height, textLine(box.style, &box.style.height, content_height, font), font),
         .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
         // (A block with that line in it, which `align-content` moves: Chrome and Firefox.)
         .file => blk: {
@@ -256,9 +265,11 @@ fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
 /// but for the font's line gap. Blink's TextControlInnerEditorElement::
 /// CreateInnerEditorStyle, which asks the declared height, whatever it is a
 /// percentage of; Gecko and WebKit have the letters in the middle of both.
-pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
+///
+/// `said` is what the page says of that height: its `height`, or its `width` where its line goes down.
+pub fn textLine(style: *const platform.LayoutStyle, said: *const platform.LayoutLength, height: f64, font: text_metrics.Font) f64 {
     const line = fieldLine(style, font);
-    const is_higher = style.height.kind == .length and if (style.height.has_percent) height != line else style.height.px > line;
+    const is_higher = said.kind == .length and if (said.has_percent) height != line else said.px > line;
     return if (is_higher) font.normalLineHeight() else line;
 }
 
@@ -289,24 +300,27 @@ fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f
 /// decoded size, a canvas's bitmap) or HTML's and Chrome's defaults for the
 /// kind, and what size containment leaves of it.
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
-    const natural = uncontained(box, own);
+    var natural = uncontained(box, own);
+    if (box.style.space != 0 or box.style.writing_mode != .horizontal_tb) natural = turn.turnNatural(natural, box.style, box.replaced.isControl());
     return if (box.style.size_containment == .none) natural else containedSize(box, natural);
 }
 
 /// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
-/// width (and with `contain: size` a height) of 0 and no natural ratio, or what
+/// size along its lines (and with `contain: size` one across them) of 0 and no natural ratio, or what
 /// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form and the
 /// controls of a sound keep the size that they are drawn in: the browsers differ for
 /// each kind of those (Chrome 160 and Firefox 162).
 noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
     if (isControl(box.replaced) or box.replaced == .audio) return natural;
     const style = box.style;
-    const both = style.size_containment == .size;
+    // (`inline-size` holds its height where its lines go down.)
+    const across = style_mod.holdsWidth(style);
+    const down = style_mod.holdsHeight(style);
     return .{
-        .has_width = true,
-        .width = @max(0, style.contain_intrinsic_width),
-        .has_height = both or natural.has_height,
-        .height = if (both) @max(0, style.contain_intrinsic_height) else natural.height,
+        .has_width = across or natural.has_width,
+        .width = if (across) @max(0, style.contain_intrinsic_width) else natural.width,
+        .has_height = down or natural.has_height,
+        .height = if (down) @max(0, style.contain_intrinsic_height) else natural.height,
     };
 }
 

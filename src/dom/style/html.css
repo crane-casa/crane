@@ -442,7 +442,8 @@ input, button, textarea {
  color: FieldText;
 }
 input {
- padding: 1px 2px;
+ padding-block: 1px;
+ padding-inline: 2px;
  border: 2px inset light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
  background-color: Field;
  cursor: text;
@@ -464,7 +465,8 @@ textarea {
  overflow: auto;
 }
 button, input:is([type=reset i], [type=button i], [type=submit i]) {
- padding: 1px 6px;
+ padding-block: 1px;
+ padding-inline: 6px;
  border: 2px outset ButtonBorder;
  color: ButtonText;
  background-color: ButtonFace;
@@ -505,7 +507,8 @@ select:-internal-list-box {
  background-color: Field;
  vertical-align: text-bottom;
  white-space: -internal-auto-base(nowrap, revert-rule);
- overflow: -internal-auto-base(hidden scroll, revert-rule);
+ overflow-inline: -internal-auto-base(hidden, revert-rule);
+ overflow-block: -internal-auto-base(scroll, revert-rule);
 }
 /* The rows of a list box, whose look is the user agent's: Chrome's values, which
  * the box's width and height are of too (GitHub #1050, #1403). Firefox has a
@@ -513,7 +516,8 @@ select:-internal-list-box {
  * a row is as high as a line, and four spaces are before an option in a group. */
 select:-internal-list-box option {
  min-block-size: -internal-auto-base(1.2em, revert-rule);
- padding: -internal-auto-base(0 2px 1px, revert-rule);
+ padding-block: -internal-auto-base(0 1px, revert-rule);
+ padding-inline: -internal-auto-base(2px, revert-rule);
 }
 select:-internal-list-box optgroup option {
  padding-inline-start: -internal-auto-base(20px, revert-rule);

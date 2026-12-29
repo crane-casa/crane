@@ -134,6 +134,9 @@ pub const Font = struct {
     size: f64,
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
+    /// Its lines go by their middle (`LayoutStyle.letters`): that is as far from the one side of the letters as from the other, and `ascent` and `descent`
+    /// are from there.
+    central: bool = false,
 
     /// The face for `style`'s family list, weight and size (the family list
     /// is LayoutStyle.font_family: its names, lowercased, comma-separated):
@@ -151,6 +154,7 @@ pub const Font = struct {
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
+            .central = style.letters != .along_lines,
         };
     }
 
@@ -170,11 +174,18 @@ pub const Font = struct {
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
     /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
+        if (self.central) return self.half();
         return exact(self.face.ascent * self.size / units_per_em);
     }
 
     pub fn descent(self: Font) f64 {
+        if (self.central) return self.half();
         return exact(self.face.descent * self.size / units_per_em);
+    }
+
+    /// Half of the two together.
+    noinline fn half(self: Font) f64 {
+        return (exact(self.face.ascent * self.size / units_per_em) + exact(self.face.descent * self.size / units_per_em)) / 2;
     }
 
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is
@@ -189,18 +200,23 @@ pub const Font = struct {
     pub fn over(self: Font, edge: platform.TextEdge) f64 {
         return switch (edge) {
             .text, .ideographic => self.ascent(),
-            .cap => self.face.cap_height * self.size / units_per_em,
-            .ex => self.xHeight(),
-            .alphabetic => 0,
+            .cap => self.face.cap_height * self.size / units_per_em - self.raised(),
+            .ex => self.xHeight() - self.raised(),
+            .alphabetic => -self.raised(),
             .ideographic_ink => self.ascent() - (self.ascent() + self.descent()) / 10,
         };
+    }
+
+    /// How far the baseline that lines go by is over the alphabetic one: where that is their middle.
+    fn raised(self: Font) f64 {
+        return if (self.central) self.half() - exact(self.face.descent * self.size / units_per_em) else 0;
     }
 
     /// The same of how far below it.
     pub fn under(self: Font, edge: platform.TextEdge) f64 {
         return switch (edge) {
             .text, .ideographic, .cap, .ex => self.descent(),
-            .alphabetic => 0,
+            .alphabetic => self.raised(),
             .ideographic_ink => self.descent() - (self.ascent() + self.descent()) / 10,
         };
     }

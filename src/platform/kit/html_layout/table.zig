@@ -115,6 +115,9 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // (One that was given no place of its own is as large as nothing.)
     if (!std.math.isNan(before.given.height) and (box.width != before.given.width or box.height != before.given.height)) return false;
     const shift = tree.contentShift(index);
+    // (A turned box that was made since has no layout to go by.)
+    const own = if (box.part() == .cell) tree.turnedIn(index) else box_tree.none;
+    const inside: ?Contents = if (own != box_tree.none and tree.itemOf(own) != null) .of(tree, index) else null;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         ctx.known = .{ .box = index };
@@ -145,6 +148,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !std.meta.eql(now.margin, box.margin)) return false;
     if (tree.itemOf(index).?.contents.height != before.contents.height or !Item.same(now.baseline, box.baseline)) return false;
+    if (own != box_tree.none and (inside == null or !inside.?.isLike(&.of(tree, index)))) return false;
     try tree.setContentShift(ctx.allocator, index, shift);
     return true;
 }
@@ -168,6 +172,7 @@ pub fn gridOf(tree: *Tree, general: Allocator, scratch: Allocator, index: Index)
 /// Cell `index`, just laid out in `offer` with no height given, is so high.
 fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.Available, width: f64, restricted: bool) Allocator.Error!void {
     const box = ctx.tree.get(index);
+    const inside: Contents = .of(ctx.tree, index);
     return flex.remember(ctx, index, .{
         .available_width = offer.width,
         .given_width = width,
@@ -175,18 +180,57 @@ fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.Avai
         .restricted = restricted,
         .placed = isOnBaseline(box.style),
         .width = box.width,
-        .height = box.height,
-        .contents = ctx.tree.itemOf(index).?.contents.height,
-        .baseline = rowBaseline(box),
+        .height = box.height - (inside.laid_out - inside.height),
+        .contents = inside.height,
+        .baseline = inside.baseline,
     });
 }
 
-/// How far below its top the baseline of a cell is by which it is aligned with others of its row, as high as its contents are; not a number where nothing is
-/// in it. "If there is no such line box or table-row, the baseline is the bottom of content edge of the cell box" (3.10.2).
-fn rowBaseline(box: *const Box) f64 {
-    if (box.first_child == box_tree.none) return nan;
-    return box.baselineOrNull() orelse box.height - box.padding[bottom] - box.style.border[bottom];
-}
+/// What is in a cell as it was laid out last.
+const Contents = struct {
+    /// How high it is, and how high the content box was made for it: that is more where the lines of the cell run beside those of the table in another way, whose turned
+    /// box is as high as its style says (turned.zig).
+    height: f64,
+    laid_out: f64,
+    /// Where the turned box ends that begins below, from the top of the content box.
+    lower_edge: f64 = 0,
+    /// How far from the cell's edge at its start the baseline is that the cell is aligned by with others of its row; NaN where nothing is in it. "If there is no
+    /// such line box or table-row, the baseline is the bottom of content edge of the cell box" (3.10.2).
+    baseline: f64,
+    /// Whether that start is the lower edge: its next line is where the table has the one before (`vertical-rl` in `vertical-lr`). `vertical-align` goes by its own lines.
+    from_below: bool = false,
+
+    fn of(tree: *const Tree, index: Index) Contents {
+        const box = tree.get(index);
+        const height = tree.itemOf(index).?.contents.height;
+        const own = tree.turnedIn(index);
+        const is_beside = own != box_tree.none and !tree.turnOf(own).crosses;
+        const inside = if (own == box_tree.none) box else tree.get(own);
+        var out: Contents = .{ .height = if (is_beside) tree.itemOf(own).?.contents.height else height, .laid_out = height, .baseline = nan, .from_below = beginsBelow(tree, index) };
+        if (out.from_below) out.lower_edge = inside.y + inside.height;
+        const start: usize = if (out.from_below) bottom else top;
+        const frame = box.padding[start] + box.style.border[start];
+        if (holdsFlow(tree, inside)) out.baseline = if (is_beside) frame + (inside.baselineOrNull() orelse out.height) else box.baselineOrNull() orelse frame + height;
+        return out;
+    }
+
+    /// Whether something in `box` is of its flow. One that holds what is positioned alone is as empty as one that holds nothing, and what is in it stands at its start: Chrome 160 and
+    /// Firefox 162.
+    fn holdsFlow(tree: *const Tree, box: *const Box) bool {
+        var child = box.first_child;
+        while (child != box_tree.none) : (child = tree.get(child).next_sibling) if (!tree.get(child).out_of_flow.isPositioned()) return true;
+        return false;
+    }
+
+    fn beginsBelow(tree: *const Tree, index: Index) bool {
+        const own = tree.turnedIn(index);
+        return own != box_tree.none and !tree.turnOf(own).crosses and tree.turnOf(own).from_below;
+    }
+
+    fn isLike(self: *const Contents, other: *const Contents) bool {
+        return self.height == other.height and self.from_below == other.from_below and Item.same(self.baseline, other.baseline);
+    }
+};
 
 /// Where the contents of a cell stand that is higher than they are: "the behavior of
 /// align-content: normal depends on the computed value of vertical-align" (CSS Align 3 5.1.1).
@@ -502,8 +546,8 @@ const Table = struct {
         if (self.style.width.kind == .max_content) return false;
         const tree = self.ctx.tree;
         var up = tree.get(self.index).parent;
-        // (An item has one answer, for its container and for itself: it is kept, `box_tree.Item`.)
-        if (self.ctx.known.box == self.index and (up == box_tree.none or !tree.get(up).isItemContainer())) return true;
+        // (An item has one answer, for its container and for itself: it is kept, `box_tree.Item`. So has a turned box.)
+        if (self.ctx.known.box == self.index and (up == box_tree.none or !tree.get(up).isItemContainer()) and tree.get(self.index).html_role != .turned) return true;
         while (up != box_tree.none) : (up = tree.get(up).parent) {
             const around = tree.get(up);
             if (around.part() == .cell or around.isItemContainer()) return false;
@@ -746,15 +790,17 @@ const Table = struct {
     fn measureRow(self: *Table, row: *Row, index: u32, tall: *std.ArrayList(Tall)) Allocator.Error!void {
         const tree = self.ctx.tree;
         var height: f64 = 0;
-        var ascent: ?f64 = null;
-        var descent: f64 = 0;
+        // (Of those that begin above, and of those that begin below: they share none, "baseline-sharing group", CSS Align 3 9.3.)
+        var ascent: [2]?f64 = .{ null, null };
+        var descent: [2]?f64 = .{ null, null };
         for (self.cells[row.first..][0..row.count]) |*cell| {
             const style = tree.get(cell.box).style;
             const least = @max(cell.contents, cell.own);
             if (baselineOf(tree, cell)) |baseline| {
-                ascent = @max(ascent orelse baseline, baseline);
+                const at = @intFromBool(Contents.beginsBelow(tree, cell.box));
+                ascent[at] = @max(ascent[at] orelse baseline, baseline);
                 // (What is below its baseline may go on in the next row.)
-                if (cell.rows == 1) descent = @max(descent, cell.contents - baseline);
+                if (cell.rows == 1) descent[at] = @max(descent[at] orelse cell.contents - baseline, cell.contents - baseline);
             }
             if (cell.rows > 1) {
                 row.begins_tall = true;
@@ -778,10 +824,14 @@ const Table = struct {
                 height = @max(height, length);
             }
         }
-        row.height = if (ascent) |a| @max(height, a + descent) else height;
+        for (ascent, descent) |above, below| if (above) |a| {
+            // (Less than nothing where a line leaves its cell: the row need not reach down to that.)
+            height = @max(height, a + (below orelse 0));
+        };
+        row.height = height;
     }
 
-    /// `rowBaseline` of `cell`, if it is aligned by that.
+    /// The baseline of `cell` as it was measured, if it is aligned by that.
     fn baselineOf(tree: *const Tree, cell: *const Cell) ?f64 {
         if (!isOnBaseline(tree.get(cell.box).style)) return null;
         const baseline = tree.itemOf(cell.box).?.measured.baseline;
@@ -1115,38 +1165,36 @@ const Table = struct {
     fn alignCells(self: *Table, row: *Row) Allocator.Error!void {
         const tree = self.ctx.tree;
         const cells = self.cells[row.first..][0..row.count];
-        var ascent: ?f64 = null;
+        var ascent: [2]?f64 = .{ null, null };
         // Of the cells that are aligned by none: the least room below their contents' box.
         var below: ?f64 = null;
         for (cells) |*cell| {
             const box = tree.get(cell.box);
             const end = box.padding[bottom] + box.style.border[bottom];
-            if (ownBaseline(tree, cell)) |own| ascent = @max(ascent orelse own, own) else below = @min(below orelse end, end);
+            const inside: Contents = .of(tree, cell.box);
+            if (isOnBaseline(box.style) and !std.math.isNan(inside.baseline)) {
+                const group = &ascent[@intFromBool(inside.from_below)];
+                group.* = @max(group.* orelse inside.baseline, inside.baseline);
+            } else below = @min(below orelse end, end);
         }
-        row.baseline = ascent orelse if (below) |end| @max(0, row.height - end) else 0;
+        row.baseline = ascent[0] orelse if (below) |end| @max(0, row.height - end) else 0;
         for (cells) |*cell| {
             const box = tree.get(cell.box);
-            const contents = tree.itemOf(cell.box).?.contents.height;
-            const frame = box.padding[top] + box.padding[bottom] + box.style.border[top] + box.style.border[bottom];
-            const free = box.height - frame - contents;
+            const inside: Contents = .of(tree, cell.box);
+            const room = box.height - (box.padding[top] + box.padding[bottom] + box.style.border[top] + box.style.border[bottom]);
+            const free = room - inside.height;
             const shift: f64 = switch (placeOf(box.style)) {
                 .start => 0,
                 .middle => free / 2,
                 .end => free,
-                .baseline => if (ownBaseline(tree, cell)) |own| row.baseline - own else 0,
+                .baseline => if (std.math.isNan(inside.baseline)) 0 else ascent[@intFromBool(inside.from_below)].? - inside.baseline,
             };
-            const moved = if (isUnsafe(box.style)) shift else @max(0, shift);
+            const from_start = if (isUnsafe(box.style)) shift else @max(0, shift);
+            const moved = if (inside.from_below) room - from_start - inside.lower_edge else from_start;
             if (moved == tree.contentShift(cell.box)) continue;
             try tree.setContentShift(self.ctx.allocator, cell.box, moved);
             self.noteCell(cell.box);
         }
-    }
-
-    /// `baselineOf` once the cell is laid out as high as it is.
-    fn ownBaseline(tree: *const Tree, cell: *const Cell) ?f64 {
-        const box = tree.get(cell.box);
-        if (!isOnBaseline(box.style) or box.first_child == box_tree.none) return null;
-        return box.baselineOrNull() orelse box.style.border[top] + box.padding[top] + tree.itemOf(cell.box).?.contents.height;
     }
 
     /// 3.11 has it as CSS 2 17.5.3: the baseline of a table is that of its first row, or of its last one for who asks for that.

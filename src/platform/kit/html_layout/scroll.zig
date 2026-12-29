@@ -49,8 +49,9 @@ pub fn clamped(tree: *Tree, index: Index, point: platform.Point) platform.Point 
     const width, const height, const client = fragments.scrollingArea(tree, index);
     const max_x = @max(0, width - client.width);
     const max_y = @max(0, height - client.height);
-    const min_x = if (fragments.scrollsTo(.left, tree, index)) 0 - max_x else 0;
-    const min_y = if (fragments.scrollsTo(.up, tree, index)) 0 - max_y else 0;
+    const from_right, const from_below = if (tree.has_turned) fragments.beginsAtEnd(tree, index, .{}) else [2]bool{ fragments.scrollsTo(.left, tree, index), fragments.scrollsTo(.up, tree, index) };
+    const min_x = if (from_right) 0 - max_x else 0;
+    const min_y = if (from_below) 0 - max_y else 0;
     return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, min_y, min_y + max_y) };
 }
 

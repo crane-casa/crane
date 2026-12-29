@@ -154,6 +154,8 @@ pub const DocumentLayout = struct {
     /// as the source was told last (protocol 6.9 containerSized). A layout of the
     /// whole document keeps them.
     containers: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
+    /// The last pass was at the limit of its rounds, and a container is not as large as the source was told (`tooMany`).
+    unsettled: bool = false,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -743,6 +745,7 @@ pub const Layout = struct {
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
+        doc.unsettled = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -838,9 +841,10 @@ pub const Layout = struct {
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
-    /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`), but where a box beside a float is narrower for being higher, and that is asked for once (box_tree.Tree.too_high): no page is known that
-    /// comes here.
+    /// Nothing that a container holds changes the size that is asked for (`size_containment`), but what is around it may be another one for that, and have it be larger:
+    /// where a box beside a float is narrower for being higher, which is asked for once (box_tree.Tree.too_high); and where one is as large as the cell that it is in,
+    /// whose line goes by that of a text in the container that is a part of its size. Each round comes nearer to an end then, which may be far. (The specification says
+    /// nothing of it. An item of a grid that is 100 px high in Chrome 160, 390 px in Firefox 162 and 275 px in Safari 27.3 is 226.8 px here: so high its line fits.)
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
     }
@@ -867,7 +871,16 @@ pub const Layout = struct {
             }
             const size = contentSize(box);
             const known = try doc.containers.getOrPut(self.allocator, node.id);
-            if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
+            if (known.found_existing) {
+                const was = known.value_ptr;
+                // (No size is told finer than the browsers have one: Chrome 160 and Safari 27.3 count in 64ths of a px, Firefox 162 in 60ths.)
+                if (@abs(was.width - size.width) < 1.0 / 64.0 and @abs(was.height - size.height) < 1.0 / 64.0) continue;
+                // After the last round nothing is laid out by it any more: what is in there goes by the size that it has.
+                if (!tree.defers) {
+                    doc.unsettled = true;
+                    continue;
+                }
+            }
             known.value_ptr.* = size;
             tell(src.context, document, node, true, size.width, size.height);
         }
@@ -889,10 +902,11 @@ pub const Layout = struct {
     /// 0 here.
     fn contentSize(box: *const box_tree.Box) platform.Size {
         const border = box.border();
-        return .{
+        // (As wide as it is on the page, whichever way the lines there run.)
+        return @as(box_tree.Turn, @bitCast(box.style.space)).size(.{
             .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
             .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
-        };
+        });
     }
 
     /// A pass of `doc` succeeded: it is current, and every other document's
@@ -1089,7 +1103,7 @@ pub const Layout = struct {
             defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
             switch (at.kind) {
-                .point => return seenPlace(doc, frame, index, page.nearest(index, underPoint(doc, frame, index, at).point) catch null),
+                .point => return seenPlace(doc, frame, index, page.nearestTo(index, underPoint(doc, frame, index, at).point) catch null),
                 .offset => return seenPlace(doc, frame, index, if (doc.tree.get(index).node_kind == .text) page.placeIn(index, at) catch null else page.placeBesideAt(index, at.offset)),
                 else => {},
             }
@@ -1300,15 +1314,9 @@ pub const Layout = struct {
             const box = tree.get(at);
             if (box.parent == box_tree.none and !box.style.paint_containment) break;
             const shown = scroll.shows(tree, at, .{ .width = box.width, .height = box.height }) orelse continue;
-            const x, const y = tree.absolute(at);
             const frame = self.frameOf(document, doc);
-            const by = frame.scrolledBy(tree, at);
-            const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, .{
-                .left = x - by.x + shown.edges.left,
-                .top = y - by.y + shown.edges.top,
-                .right = x - by.x + shown.edges.right,
-                .bottom = y - by.y + shown.edges.bottom,
-            });
+            const corner = tree.cornerOf(at).scrolled(frame.scrolledBy(tree, at));
+            const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, corner.edges(shown.edges));
             return .{
                 .node = box.node,
                 .left = edges.left,
@@ -1455,8 +1463,10 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
     // A right-to-left page's run from 0 to the left (CSSOM View 1).
-    const min_x = if (fragments.scrollsTo(.left, &doc.tree, doc.tree.root)) 0 - max_x else 0;
-    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
+    const from_right, const from_below = if (doc.tree.has_turned) fragments.beginsAtEnd(&doc.tree, doc.tree.root, .{}) else [2]bool{ fragments.scrollsTo(.left, &doc.tree, doc.tree.root), false };
+    const min_x = if (from_right) 0 - max_x else 0;
+    const min_y = if (from_below) 0 - max_y else 0;
+    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, min_y, min_y + max_y) };
 }
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
@@ -1632,7 +1642,10 @@ test {
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
+    _ = @import("justify_test.zig");
+    _ = @import("turn.zig");
     _ = @import("alternative_test.zig");
+    _ = @import("turned_test.zig");
     _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("text_box_test.zig");

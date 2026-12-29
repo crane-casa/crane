@@ -92,7 +92,7 @@ pub const Asked = struct {
             if (from >= to and !is_empty) continue;
             const begin = edgeOn(line, box.style, text, from);
             const end = edgeOn(line, box.style, text, to);
-            try out.append(allocator, .{ .x = @min(begin, end), .y = line.top, .width = @abs(end - begin), .height = line.height });
+            try out.append(allocator, self.onPage(index, .{ .x = @min(begin, end), .y = line.top, .width = @abs(end - begin), .height = line.height }));
         }
         if (out.items.len == 0) if (try self.placeIn(index, .{ .kind = .offset, .offset = first })) |place| try out.append(allocator, place.caret);
         return out.toOwnedSlice(allocator);
@@ -131,8 +131,9 @@ pub const Asked = struct {
             var piece: platform.TextBox = .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = line.first, .last = line.first };
             const begun = out.items.len;
             // (From left to right first, whichever way the line runs.)
-            defer if (isTurned(line)) for (out.items[begun..]) |*box| {
-                box.rect.x = turned(line, box.rect.x + box.rect.width);
+            defer for (out.items[begun..]) |*box| {
+                if (isTurned(line)) box.rect.x = turned(line, box.rect.x + box.rect.width);
+                box.rect = self.onPage(index, box.rect);
             };
             while (true) {
                 const behind_space = letters.after_space;
@@ -162,7 +163,11 @@ pub const Asked = struct {
     /// The place that is nearest to `point` in what is in box `index`: in a Text node, or
     /// beside a box that holds none, an image's or a line break's, whose node the answer
     /// names then. Null: there is nothing in it that a caret could be beside.
-    pub fn nearest(self: Asked, index: Index, point: Point) Allocator.Error!?TextPlace {
+    pub fn nearestTo(self: Asked, index: Index, point: Point) Allocator.Error!?TextPlace {
+        return self.nearest(index, self.tree.spaceOf(index).back().point(point));
+    }
+
+    fn nearest(self: Asked, index: Index, point: Point) Allocator.Error!?TextPlace {
         if (self.tree.columns.count() == 0) return self.nearestIn(index, point);
         var at = index;
         while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.columns.contains(at)) return self.inColumnAt(at, point).nearestIn(index, point);
@@ -183,8 +188,9 @@ pub const Asked = struct {
         return if (self.column) |*column| column.has(left, right) else true;
     }
 
-    fn nearestIn(self: Asked, index: Index, point: Point) Allocator.Error!?TextPlace {
+    fn nearestIn(self: Asked, index: Index, asked: Point) Allocator.Error!?TextPlace {
         const box = self.tree.get(index);
+        const point = if (box.html_role == .turned) self.tree.turnOf(index).back().point(asked) else asked;
         if (box.isChildless()) return self.beside(index, point.x);
         // The boxes of a level are all block-level or all inline-level
         // (box_tree.Builder.fixupLevel).
@@ -410,6 +416,7 @@ pub const Asked = struct {
         const met: Side = if (at.kind == .below) .start else .end;
         var box = index;
         var own = try self.ownLine(index, at);
+        var point = self.tree.spaceOf(index).back().point(at.point);
         while (box != within) {
             const block = self.blockAround(box);
             if (block == box_tree.none) return null;
@@ -418,14 +425,15 @@ pub const Asked = struct {
             if (try self.onLine(box, own)) |line| {
                 if (line.beside(met)) |leaves| {
                     const part = if (is_part) self.partIn(within, leaves) else leaves;
-                    return if (part.len == 0) null else self.nearestOn(part, at.point, met);
+                    return if (part.len == 0) null else self.nearestOn(part, point, met);
                 }
             } else if (!is_part and self.tree.get(box).isBlockLevel()) {
                 // (Columns stand beside each other: what comes next is next in the order of the page.)
-                const place = if (self.isInPieces(block)) try self.onEdgeLine(self.besideIn(block, box, met) orelse box_tree.none, at.point.x, met) else try self.beyondRect(block, self.rectOf(box), at.point.x, met);
+                const place = if (self.isInPieces(block)) try self.onEdgeLine(self.besideIn(block, box, met) orelse box_tree.none, point.x, met) else try self.beyondRect(block, self.rectOf(box), point.x, met);
                 if (place != null) return place;
             }
             if (is_part) return null;
+            if (self.tree.get(block).html_role == .turned) point = self.tree.turnOf(block).point(point);
             box = block;
             own = 0;
         }
@@ -554,9 +562,8 @@ pub const Asked = struct {
         if (!isShown(box)) return null;
         if (box.kind == .line_break) {
             if (box.fragment_count == 0) return null;
-            const origin = self.originOf(index);
-            const rect = self.tree.fragmentsOf(box)[0];
-            return self.placeBeside(index, .start, .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .height = rect.height });
+            const rect = self.originOf(index).rect(self.tree.fragmentsOf(box)[0]);
+            return self.placeBeside(index, .start, .{ .x = rect.x, .y = rect.y, .height = rect.height });
         }
         if (!box.isChildless()) return null;
         const rect = self.rectOf(index);
@@ -578,13 +585,11 @@ pub const Asked = struct {
         if (self.tree.line_tops.count() == 0 and !in_columns) return;
         const block = if (self.tree.get(index).kind == .inline_box) self.blockAround(index) else index;
         const first = self.tree.get(block).first_child;
-        const x, const y = self.tree.contentOrigin(block);
-        const by = self.frame.scrolledBy(self.tree, first);
-        if (in_columns) if (self.tree.line_places.get(block)) |places| return self.onLinesInColumns(block, places, .{ .x = x - by.x, .y = y - by.y }, out.items);
+        const origin = self.tree.contentOrigin(block).scrolled(self.frame.scrolledBy(self.tree, first));
+        if (in_columns) if (self.tree.line_places.get(block)) |places| return self.onLinesInColumns(block, places, .{ .x = origin.x, .y = origin.y }, out.items);
         const tops = self.tree.line_tops.get(block) orelse return;
-        const origin = y - by.y;
         // The middle of what is on a line is on it, however high it stands there.
-        for (out.items) |*leaf| leaf.line = std.sort.partitionPoint(f64, tops, (leaf.top + leaf.bottom) / 2 - origin, beginsAbove) -| 1;
+        for (out.items) |*leaf| leaf.line = std.sort.partitionPoint(f64, tops, (leaf.top + leaf.bottom) / 2 - origin.y, beginsAbove) -| 1;
     }
 
     /// Which line each of `leaves` is on, which stand on lines of block `index` that begin at `places`, from
@@ -638,9 +643,8 @@ pub const Asked = struct {
                     out.items[out.items.len - 1].ends_line = hasBreakBeyond(&text, box.style, .end);
                 },
                 .line_break => {
-                    const origin = self.originOf(child);
-                    const rect = self.tree.fragmentsOf(box)[0];
-                    var leaf: Leaf = .of(child, .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .height = rect.height }, leadingOf(box.style), is_level);
+                    const rect = self.originOf(child).rect(self.tree.fragmentsOf(box)[0]);
+                    var leaf: Leaf = .of(child, .{ .x = rect.x, .y = rect.y, .height = rect.height }, leadingOf(box.style), is_level);
                     leaf.ends_line = true;
                     try out.append(scratch, leaf);
                 },
@@ -695,8 +699,8 @@ pub const Asked = struct {
         return .{
             .node = box.node,
             .offset = @backingInt(side),
-            .caret = caret,
-            .line = .{ .x = caret.x, .y = caret.y - style_mod.leadingAbove(leading), .height = caret.height + leading },
+            .caret = self.onPage(index, caret),
+            .line = self.onPage(index, .{ .x = caret.x, .y = caret.y - style_mod.leadingAbove(leading), .height = caret.height + leading }),
             .last = 1,
         };
     }
@@ -713,8 +717,8 @@ pub const Asked = struct {
             .offset = offset,
             .upstream = wraps and offset == line.last,
             .wraps = wraps,
-            .caret = .{ .x = edgeOn(line, box.style, text, offset), .y = line.top, .height = line.height },
-            .line = .{ .x = line.left, .y = line.top - style_mod.leadingAbove(leading), .width = line.right - line.left, .height = line.height + leading },
+            .caret = self.onPage(index, .{ .x = edgeOn(line, box.style, text, offset), .y = line.top, .height = line.height }),
+            .line = self.onPage(index, .{ .x = line.left, .y = line.top - style_mod.leadingAbove(leading), .width = line.right - line.left, .height = line.height + leading }),
             .first = line.first,
             .last = line.last,
         };
@@ -753,7 +757,7 @@ pub const Asked = struct {
             made.text = box_tree.shownOf(self.tree, self.reader, index);
         }
         if (runs) |own| {
-            for (rects, own, 0..) |rect, run, i| try made.fillRun(.{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height }, run, i == 0);
+            for (rects, own, 0..) |rect, run, i| try made.fillRun(origin.rect(rect), run, i == 0);
             try made.finish();
             return made.lines.items;
         }
@@ -761,7 +765,7 @@ pub const Asked = struct {
         var i: usize = 0;
         while (i < rects.len) : (i += 1) {
             const rect = rects[i];
-            const at: Rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height };
+            const at = origin.rect(rect);
             // The hyphen that a line ends with has one of its own beside that of the letters (inline.zig `collectFragments`).
             const is_first = i == 0;
             const ends_with_hyphen = i + 1 < rects.len and isHyphenOf(rects[i + 1], rect, hyphen);
@@ -781,11 +785,10 @@ pub const Asked = struct {
             .text => {
                 const text = box_tree.shownOf(self.tree, self.reader, before);
                 if (hasBreakBeyond(&text, box.style, .end)) return null;
-                const origin = self.originOf(before);
                 const rects = self.tree.fragmentsOf(box);
-                const last = rects[rects.len - 1];
+                const last = self.originOf(before).rect(rects[rects.len - 1]);
                 const ends_left = if (self.tree.runsOf(before)) |runs| runs[runs.len - 1].level & 1 == 1 else false;
-                return .{ .x = origin.x + last.x + if (ends_left) 0 else last.width, .y = origin.y + last.y, .height = last.height };
+                return .{ .x = last.x + if (ends_left) 0 else last.width, .y = last.y, .height = last.height };
             },
             .atomic_inline => {
                 const rect = self.rectOf(before);
@@ -865,18 +868,26 @@ pub const Asked = struct {
         }
     }
 
-    fn originOf(self: Asked, index: Index) Point {
-        const x, const y = self.tree.flowOrigin(index);
-        const by = self.frame.scrolledBy(self.tree, index);
-        return .{ .x = x - by.x, .y = y - by.y };
+    ///
+    /// All that is asked here is of lines and what is on them, so all places in it are as the space sees them that the boxes are in, where lines run from
+    /// left to right (box_tree.Origin): a point comes into a turned box as that sees it (`nearestIn`), and an answer goes out as it is on the page
+    /// (`onPage`).
+    fn originOf(self: Asked, index: Index) box_tree.Origin {
+        return self.tree.flowOrigin(index).scrolled(self.frame.scrolledBy(self.tree, index)).asSeen();
+    }
+
+    /// `rect`, of box `index` as its space sees it, on the page.
+    fn onPage(self: Asked, index: Index, rect: Rect) Rect {
+        const space = self.tree.spaceOf(index);
+        return if (space.isNone()) rect else space.rect(rect);
     }
 
     /// The border box of `index`, which is no inline box.
     fn rectOf(self: Asked, index: Index) Rect {
         const box = self.tree.get(index);
-        const x, const y = self.tree.absolute(index);
-        const by = self.frame.scrolledBy(self.tree, index);
-        return .{ .x = x - by.x, .y = y - by.y, .width = box.width, .height = box.height };
+        const own: platform.Size = .{ .width = box.width, .height = box.height };
+        const size = if (box.html_role == .turned) self.tree.turnOf(index).size(own) else own;
+        return self.originOf(index).rect(.{ .x = box.x, .y = box.y, .width = size.width, .height = size.height });
     }
 
     /// The border box of `index`, or each piece of one that is in several columns.

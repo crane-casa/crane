@@ -246,7 +246,8 @@ const Reader = struct {
         self.ofListBox(&style, created);
         try Style.read(self.page.grids.allocator(), &style, declared, &container);
         // (`min-block-size: 1.2em`, of the font size that the page says.)
-        if (std.mem.eql(u8, name, "option") and style.min_height.kind == .auto) style.min_height = LayoutLength.fixed(1.2 * style.font_size);
+        const least = if (style.writing_mode == .horizontal_tb) &style.min_height else &style.min_width;
+        if (std.mem.eql(u8, name, "option") and least.kind == .auto) least.* = LayoutLength.fixed(1.2 * style.font_size);
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)
         if (std.mem.indexOf(u8, declared, "border-radius:")) |at| {
@@ -286,7 +287,8 @@ const Reader = struct {
         const at_start = LayoutLength.fixed(if (std.mem.eql(u8, tree.at(tree.at(node).parent).name, "optgroup")) 20 else 2);
         const at_end = LayoutLength.fixed(2);
         const is_rtl = style.direction == .rtl;
-        style.padding = .{ .{}, if (is_rtl) at_start else at_end, LayoutLength.fixed(1), if (is_rtl) at_end else at_start };
+        // (By the sides that its lines have.)
+        style.padding = @import("turn.zig").Turn.of(style.writing_mode).sidesOut(LayoutLength, .{ .{}, if (is_rtl) at_start else at_end, LayoutLength.fixed(1), if (is_rtl) at_end else at_start });
     }
 
     /// What every browser's own sheet says of the elements of tables.
@@ -358,7 +360,9 @@ const Reader = struct {
         style.line_height = around.line_height;
         style.direction = around.direction;
         style.writing_mode = around.writing_mode;
+        style.letters = around.letters;
         style.text_align = around.text_align;
+        style.text_indent = around.text_indent;
         style.aligns_blocks = around.aligns_blocks;
         style.visibility = around.visibility;
         style.white_space_collapse = around.white_space_collapse;
@@ -428,11 +432,41 @@ pub const Style = struct {
         if (eql(u8, name, "margin")) return fourLengths(&out.margin, value);
         if (eql(u8, name, "padding")) return fourLengths(&out.padding, value);
         if (eql(u8, name, "inset")) return fourLengths(&out.inset, value);
+        if (eql(u8, name, "writing-mode")) {
+            out.writing_mode = try keyword(LayoutStyle.WritingMode, value);
+            const is_vertical = out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr;
+            if (!is_vertical) out.letters = .along_lines else if (out.letters == .along_lines) out.letters = .mixed;
+            return;
+        }
+        if (eql(u8, name, "text-orientation")) {
+            // (After `writing-mode`: in the other modes it says nothing.)
+            const is_vertical = out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr;
+            out.letters = if (!is_vertical or eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
+            return;
+        }
+        if (eql(u8, name, "text-combine-upright")) {
+            out.combines = eql(u8, value, "all");
+            return;
+        }
+        if (eql(u8, name, "text-indent")) {
+            out.text_indent = try length(value);
+            return;
+        }
+        // (`place-items: a b`: the one across the lines first.)
+        inline for (.{ "content", "items", "self" }) |what| if (eql(u8, name, "place-" ++ what)) {
+            const at = std.mem.indexOfScalar(u8, value, ' ') orelse value.len;
+            try declare(grids, out, "align-" ++ what, value[0..at]);
+            return declare(grids, out, "justify-" ++ what, if (at == value.len) value else value[at + 1 ..]);
+        };
+        if (eql(u8, name, "vertical-align") and std.mem.endsWith(u8, value, "px")) {
+            out.vertical_align = .{ .kind = .length, .length = try length(value) };
+            return;
+        }
         if (eql(u8, name, "border")) return @memset(&out.border, try pixels(firstWord(value)));
         if (eql(u8, name, "display")) out.display = try display(value) else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
             out.overflow_x = try keyword(LayoutStyle.Overflow, value);
             out.overflow_y = out.overflow_x;
-        } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "writing-mode")) out.writing_mode = try keyword(LayoutStyle.WritingMode, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) {
+        } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) {
             // (`-webkit-center` and its like, which `align` says, have the blocks in there too.)
             out.aligns_blocks = std.mem.startsWith(u8, value, "-webkit-");
             out.text_align = try keyword(LayoutStyle.TextAlign, if (out.aligns_blocks) value["-webkit-".len..] else value);
@@ -462,7 +496,9 @@ pub const Style = struct {
                 out.paint_containment = true;
                 return;
             }
-            out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
+            // (As layout_source.zig `Containment` has it: a table and its parts have none.)
+            const has_none = out.display.inner == .table or (out.display.box == .internal and out.display.internal != .table_caption);
+            out.size_containment = if (has_none) .none else if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
         } else if (eql(u8, name, "transform")) {
             // (One that moves nothing: what is positioned in the box is held by it.)
             if (!eql(u8, value, "translate(0,0)")) return error.UnknownValue;

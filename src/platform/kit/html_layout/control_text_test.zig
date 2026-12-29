@@ -234,6 +234,30 @@ test "the caret of a field is on its one line, which stands in its middle" {
     try testing.expectEqual(null, f.layout.textPlace(TestTree.document, .{ .id = div }, .{ .kind = .offset }));
 }
 
+test "a caret among lines that go down lies across them, beside its letter" {
+    const modes = [_]LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr };
+    // Of 24 pixels 7 are over a letter and 7 under it.
+    const wanted = [_][2]f64{ .{ 83, 10 }, .{ 31, 10 }, .{ 31, 70 } };
+    var f = try open();
+    defer f.deinit();
+    var ids: [modes.len]u64 = undefined;
+    for (modes, &ids) |mode, *id| {
+        var style = area(100, 80);
+        style.line_height.value = 24;
+        style.writing_mode = mode;
+        id.* = try control(&f, "textarea", style, "abc\ndef");
+    }
+    try f.start();
+    for (ids, wanted) |id, place| {
+        const from = try f.rect(id);
+        const first = (try ask(&f, id, .{ .kind = .offset, .offset = 1 })).caret;
+        const second = (try ask(&f, id, .{ .kind = .offset, .offset = 5 })).caret;
+        try testing.expectEqual([4]f64{ 10, 0, 10, 0 }, [4]f64{ first.width, first.height, second.width, second.height });
+        try testing.expectEqual(place, [2]f64{ @max(first.x, second.x) - from.x, second.y - from.y });
+        try testing.expectEqual(@as(f64, 24), @abs(second.x - first.x));
+    }
+}
+
 test "of a text of very many lines only how far it goes is kept" {
     var f = try open();
     defer f.deinit();

@@ -8,6 +8,8 @@
 const std = @import("std");
 const platform = @import("platform");
 const root = @import("root.zig");
+const turn_mod = @import("turn.zig");
+const Turn = turn_mod.Turn;
 const test_tree = @import("test_tree.zig");
 const test_grid = @import("test_grid.zig");
 const verify = @import("verify.zig");
@@ -27,10 +29,6 @@ pub const Fixture = struct {
     /// child list, or a text, that it said it reads again anyway, no more until
     /// it has (GitHub #1125). Off, of every change.
     marks: bool = false,
-    /// It is told what changes in a select that is in no document, which Crane tells
-    /// nobody yet: the select has its old label when it comes back (GitHub #512's
-    /// lane found it; TODO with that fixed: always).
-    tells_options: bool = false,
     /// How many changes it was told of none of, and of all that were made.
     held_back: usize = 0,
     changed: usize = 0,
@@ -114,7 +112,7 @@ pub const Fixture = struct {
     fn tell(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) void {
         if (self.elsewhere) return self.note("(in another document) ", .{});
         const n = self.tree.at(node);
-        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !(self.tells_options and self.inSelect(node))) return self.note("(new) ", .{});
+        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !self.inSelect(node)) return self.note("(new) ", .{});
         const of_node = switch (reason) {
             .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
             .text => n.kind == .text,
@@ -322,8 +320,9 @@ pub const Fixture = struct {
             const size = tree.sizeOf(index);
             const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, size.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
             const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, size.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
-            const told: platform.Size = self.tree.told.get(node) orelse .{ .width = -1, .height = -1 };
-            if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
+            const told = tree.spaceOf(index).back().size(self.tree.told.get(node) orelse .{ .width = -1, .height = -1 });
+            if (@abs(told.width - width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - height) < 1.0 / 64.0 + 1e-6) continue;
+            if (self.doc().unsettled) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
@@ -366,7 +365,7 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
 /// What else `style` says, but for initial values.
 fn dumpRest(style: *const LayoutStyle) void {
     const initial: LayoutStyle = .{};
-    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "justify_content", "align_items", "align_content", "row_gap", "column_gap", "align_self", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows" }) |name| {
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows" }) |name| {
         const value = @field(style, name);
         // (A width of columns that is `auto` is no number, which is equal to none.)
         if (!std.meta.eql(value, @field(initial, name)) and (@TypeOf(value) != f64 or value == value)) switch (@TypeOf(value)) {
@@ -383,9 +382,10 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     if (index == root.box_tree.none) return;
     const box = tree.get(index);
     for (0..depth) |_| std.debug.print("  ", .{});
-    const ax, const ay = tree.absolute(index);
-    std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, ax, ay, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
+    const at = tree.cornerOf(index);
+    std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
+    if (tree.itemOf(index)) |item| std.debug.print(" widths={d}..{d} line={d}->{d} room={d} held={}", .{ item.least, item.most, item.across.height, item.across.width, item.measured.available_height, item.widths_hold });
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
         std.debug.print(" f0={d},{d} {d}x{d}", .{ r.x, r.y, r.width, r.height });
@@ -2424,6 +2424,32 @@ test "no place of a box is kept once the root element has none (GitHub #2054)" {
     }
 }
 
+test "a page whose root element has no box is laid out once more where what is told of a container is still to be read, whichever way its lines go (GitHub #2054, #1431)" {
+    for ([_]LayoutStyle.WritingMode{ .horizontal_tb, .vertical_lr }) |mode| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(body).style.writing_mode = mode;
+        const container = try f.tree.element(body, "div", sizeContainer(300));
+        // (Told of the container, which has no box any more when it is read: nothing asks for the whole page then.)
+        const before = try f.tree.pseudo(container, .before, "X", test_tree.block());
+        f.tree.at(before).of_container = 50;
+        try f.start();
+        const shown = f.tree.at(html).style.display;
+        for (0..3) |_| {
+            try testing.expect(f.doc().tree.root != @import("box_tree.zig").none);
+            f.tree.at(html).style.display = .{ .box = .none };
+            f.restyled(html);
+            try f.expectWhole();
+            try testing.expectEqual(@import("box_tree.zig").none, f.doc().tree.root);
+            f.tree.at(html).style.display = shown;
+            f.restyled(html);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(mode, f.doc().tree.principal().lines);
+    }
+}
+
 test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -3287,6 +3313,52 @@ test "a size container that is too high for its room beside a float for what is 
     try testing.expectEqual(@as(u64, 3), f.tree.times_told);
 }
 
+test "a size container that is as wide as its cell, whose line goes by what is a part of that width, comes to an end (GitHub #1431)" {
+    // (The cell's lines go down, and so what is on one makes the cell wider: by a part of the container's width, which is that of the cell. Firefox 162 goes round so
+    // too, and Safari 27.3 in an item of a grid; Chrome 160 has it as large as it was with nothing said of the container: root.zig `tooMany`.)
+    var inline_block = test_tree.block();
+    inline_block.display = .{ .outer = .inline_, .inner = .flow_root };
+    for ([_]f64{ 60, 97 }) |percent| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = test_tree.block();
+        style.display.inner = .table;
+        const table = try f.tree.element(body, "div", style);
+        style = test_tree.block();
+        style.display = .{ .box = .internal, .internal = .table_cell };
+        style.writing_mode = .sideways_rl;
+        const cell = try f.tree.element(table, "div", style);
+        style = sizeContainer(null);
+        style.display = .{ .outer = .inline_, .inner = .flex };
+        style.size_containment = .size;
+        style.contained = false;
+        style.writing_mode = .sideways_rl;
+        style.flex_direction = .column;
+        style.align_items = .{ .position = .flex_end };
+        style.width = .{ .kind = .stretch };
+        style.height = LayoutLength.fixed(60);
+        const container = try f.tree.element(cell, "div", style);
+        _ = try ofContainer(&f, container, percent, inline_block);
+        // As much as 100 px of this one are on the other side of the line's baseline.
+        style = sized(test_tree.block(), 100, 10);
+        style.display = .{ .outer = .inline_, .inner = .flow_root };
+        style.writing_mode = .sideways_rl;
+        _ = try f.tree.text(try f.tree.element(cell, "span", style), "X");
+        try f.start();
+        try f.expectWhole();
+        // Each round adds so much of what the one before did. By 60 % that is less than the browsers tell apart after some; by 97 % the pass is at its limit first, and
+        // what is in the container goes by the size that was said last, in the whole layout too.
+        const now = try f.rect(container);
+        const settles = percent == 60;
+        try testing.expectEqual(!settles, f.doc().unsettled);
+        if (settles) try testing.expectApproxEqAbs(@as(f64, 230), now.width, 1.0 / 32.0) else try testing.expect(now.width > 1000 and now.width < 92.0 / 0.03);
+        try testing.expect(f.tree.times_told < 24);
+        f.inserted(cell, try f.tree.element(cell, "span", inline_block));
+        try f.expectWhole();
+    }
+}
+
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -3729,7 +3801,9 @@ const Fuzz = struct {
     /// hidden by the rest; 47: 45, with fieldsets, legends and pictures among them; 50: 46, and
     /// half of the elements are selects, most of which show their options in rows, options,
     /// groups of these and legends, with labels and numbers of rows that change; 51: 45, and the
-    /// first and the last line of many boxes end with their letters).
+    /// first and the last line of many boxes end with their letters; 53: 47, and 52: 46, in which
+    /// the lines of a quarter of the elements run in any of the five ways, and those of the page
+    /// now and then in another than before).
     version: u8 = 2,
     /// `Model.subgrids`.
     subgrids: bool = false,
@@ -3766,16 +3840,25 @@ const Fuzz = struct {
     }
 
     fn hasLegends(self: *const Fuzz) bool {
-        return self.version >= 34 and self.version < 44 or self.version == 47;
+        return self.version >= 34 and self.version < 44 or self.version == 47 or self.version == 53;
     }
 
     fn hasPictures(self: *const Fuzz) bool {
-        return self.version >= 37 and self.version < 44 or self.version == 47;
+        return self.version >= 37 and self.version < 44 or self.version == 47 or self.version == 53;
     }
 
     /// Whether most of the styles differ from the element's own in a few properties.
     fn isCalm(self: *const Fuzz) bool {
-        return self.version >= 46 and self.version != 47 and self.version != 51;
+        return self.version >= 46 and self.version != 47 and self.version != 51 and self.version != 53;
+    }
+
+    /// Whether lines run in more ways than one all over the page.
+    fn hasTurns(self: *const Fuzz) bool {
+        return self.version == 53 or self.version == 52;
+    }
+
+    fn chooseLines(self: *Fuzz) LayoutStyle.WritingMode {
+        return ([_]LayoutStyle.WritingMode{ .horizontal_tb, .vertical_rl, .vertical_lr, .sideways_rl, .sideways_lr })[self.rand.uintLessThan(usize, 5)];
     }
 
     /// Whether the version has details elements and contents that are skipped.
@@ -3785,7 +3868,12 @@ const Fuzz = struct {
 
     /// A style for an element called `local`.
     fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
-        return if (self.isCalm()) self.calmStyleOf(local) else self.wildStyleOf(local);
+        var s = if (self.isCalm()) self.calmStyleOf(local) else self.wildStyleOf(local);
+        if (self.hasTurns() and self.rand.uintLessThan(u8, 4) == 0) {
+            s.writing_mode = self.chooseLines();
+            s.combines = (s.writing_mode == .vertical_rl or s.writing_mode == .vertical_lr) and self.rand.uintLessThan(u8, 3) == 0;
+        }
+        return s;
     }
 
     /// Version 36: that of a block, or of an inline box, but for a few properties, as most elements of a page have it.
@@ -4368,7 +4456,7 @@ const Fuzz = struct {
         if (r.boolean()) s.min_height = .{};
         if (r.uintLessThan(u8, 8) == 0) s.margin[r.uintLessThan(usize, 4)] = .{};
         if (r.uintLessThan(u8, 12) == 0) s.visibility = .collapse;
-        if (r.uintLessThan(u8, 12) == 0) s.writing_mode = r.enumValue(LayoutStyle.WritingMode);
+        if (r.uintLessThan(u8, 12) == 0) s.writing_mode = @fromBackingInt(r.uintLessThan(u8, 5));
     }
 
     fn alignment(self: *Fuzz) platform.LayoutAlign {
@@ -4567,6 +4655,7 @@ const Fuzz = struct {
     }
 
     fn build(self: *Fuzz, count: usize) !void {
+        if (self.hasTurns() and self.rand.uintLessThan(u8, 3) == 0) self.f.tree.at(if (self.rand.boolean()) self.body else self.f.tree.at(self.body).parent).style.writing_mode = self.chooseLines();
         if (self.isCalm()) try self.buildColumns();
         for (0..count) |_| {
             const parent = self.container();
@@ -4657,6 +4746,13 @@ const Fuzz = struct {
             if (f.tree.at(element).foreign == null) return;
             self.draw(element);
             return f.mutated(element, .attribute);
+        }
+        if (self.hasTurns() and r.uintLessThan(u8, 40) == 0) {
+            const element = if (r.boolean()) self.body else f.tree.at(self.body).parent;
+            const own = &f.tree.at(element).style;
+            own.writing_mode = self.chooseLines();
+            own.combines = (own.writing_mode == .vertical_rl or own.writing_mode == .vertical_lr) and r.boolean();
+            return f.restyled(element);
         }
         if (self.version == 50 and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
             // Crane tells of the attribute, and of the style that it decides.
@@ -4936,7 +5032,6 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     var f = try Fixture.init();
     defer f.deinit();
     f.marks = model.marks;
-    f.tells_options = version >= 26;
     f.tree.draws = version >= 29;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
@@ -6454,6 +6549,35 @@ test "fuzz (version 45): tables and grids in columns: every box has its pieces w
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 45, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "fuzz (versions 52 and 53): lines that run in any way in one another, in all that boxes can be, and a page whose lines turn: every box is where the whole layout has it (GitHub #1431)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431_0051);
+    for (0..80) |n| try fuzzRoundWith(prng.random().int(u64), if (n % 4 < 2) 53 else 52, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "a fuzz round that once differed (version 53): a vertical box with a ratio was as wide as the lines made it that somebody had asked for last, where its own widths were kept (GitHub #1431)" {
+    try fuzzRoundWith(0xf2c3499d31e630fa, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once ended the layout (version 53): a vertical table with a ratio that is as high as something says was asked for its lines before it had a record (GitHub #1431)" {
+    try fuzzRoundWith(0xbe2ec9ac07e8d0c7, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 53): the line of a vertical item of a grid was asked in another height than its width (GitHub #1431)" {
+    try fuzzRoundWith(0xf31beadb409ada, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 53): the paddings in percent of a vertical fieldset that a ratio says the width of, asked how wide it is in between (GitHub #1431)" {
+    try fuzzRoundWith(0x4b615567b88ad3b9, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 52): a transform in a box whose lines turn, which was asked how wide it is and not laid out (GitHub #1431)" {
+    try fuzzRoundWith(0x441f161ee871c231, 52, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 37): what a vertical item of a column says in percent counted for nothing when it was asked the first time (GitHub #1431)" {
+    try fuzzRoundWith(0x7813d8f3eec76974, 37, .{ .marks = true, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
     try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
 }
@@ -6472,6 +6596,43 @@ test "fuzz (version 51): boxes whose first or last line ends with its letters, i
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "fuzz rounds that once differed (versions 34 and 51): the unseen box of a details element that has none itself had the lines of an older style of that (GitHub #1431)" {
+    try fuzzRoundWith(0xcac7cd7147694787, 34, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0xf70659a6a81e7c0, 51, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 37): how high a vertical box is that has a height and one of `fit-content` at the least was not asked again in the row that it was given (GitHub #1431)" {
+    try fuzzRoundWith(0xf5f73c4490818028, 37, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once stopped (version 53): what the lines of a vertical box with a ratio need was asked with no word of who asks, and all around it was laid out once more (GitHub #1431)" {
+    try fuzzRoundWith(0x5d6cb7794f3238c5, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 34): the rows of a vertical table that says its width went by how wide it became, and not by what it says (GitHub #1431)" {
+    try fuzzRoundWith(0xc87029077806293d, 34, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 21): a text that went into an option of a select in no document was told in the later versions alone" {
+    try fuzzRoundWith(0xae87b170ffd30198, 21, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
+    try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
+}
+
+test "a fuzz round that once differed (version 52): how long the lines of a vertical item want to be was asked in the width that it was laid out in last, and not in that which it was measured in (GitHub #1431)" {
+    try fuzzRoundWith(0xc4f6800c79bb3da6, 52, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 34): what a vertical box had said in a room that nobody knew was forgotten once it was asked in one that is known, and a box around it that scrolls now was not heard (GitHub #1431)" {
+    try fuzzRoundWith(0xf2cc909ecb974f51, 34, .{});
+}
+
+test "a fuzz round that once differed (version 47): the vertical item of a column whose lines want to be longer than before was as high as it was, and the column did not hear of it (GitHub #1431)" {
+    try fuzzRoundWith(0xd8fcb20ae2251d68, 47, .{ .marks = true, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 31): a size container beside a float went round to the limit of a pass, and was another one than in the whole layout (GitHub #2074)" {
     try fuzzRoundWith(0xda89ff64000f9c0b, 31, .{ .marks = true });
 }
@@ -6479,4 +6640,250 @@ test "a fuzz round that once differed (version 31): a size container beside a fl
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+// ----------------------------------------------------------------------------
+// Lines that do not run as those around them (turn.zig)
+// ----------------------------------------------------------------------------
+
+/// The page of a tree as it is with all of it turned: each box's sides and sizes are the others, and its lines run so that they lie in the page as they did.
+fn turnPage(tree: *TestTree, by: Turn) void {
+    tree.viewport = by.size(tree.viewport);
+    for (tree.nodes.items) |*node| {
+        if (node.freed) continue;
+        turn_mod.turnStyle(&node.style, by.back());
+        node.style.space = 0;
+        // Letters stand on `vertical-lr` with their tops to where the lines go on to, and to where they come from on every other: what is over a line is
+        // under it on the other page.
+        if (by.crosses != by.from_right and !by.from_below) turnOver(&node.style.vertical_align);
+        const natural = &node.natural;
+        if (by.crosses) {
+            std.mem.swap(f64, &natural.width, &natural.height);
+            std.mem.swap(bool, &natural.has_width, &natural.has_height);
+            if (natural.ratio > 0) natural.ratio = 1 / natural.ratio;
+            // (Its own: each of the two pages has made them for itself.)
+            for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| {
+                std.mem.swap(f64, &picture.size.width, &picture.size.height);
+                std.mem.swap(bool, &picture.size.has_width, &picture.size.has_height);
+                if (picture.size.ratio > 0) picture.size.ratio = 1 / picture.size.ratio;
+            }
+        }
+    }
+}
+
+test "an item whose lines go down is asked again how wide it is in the room that its container had (GitHub #1431)" {
+    // A button of 6 px whose item, a size container with lines of `sideways-lr`, has other contents and another style in one read: it was 10 px narrower than in the whole layout.
+    try fuzzRoundWith(0xaeb52ed89e1a109, 29, .{ .marks = false, .changes = 3 });
+}
+
+test "the root element's lines begin where the ones of its body do, whichever that is, and whenever one says something else (GitHub #1431)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    f.tree.at(body).style.width = LayoutLength.fixed(100);
+    f.tree.at(body).style.height = LayoutLength.fixed(20);
+    try f.start();
+    try testing.expectEqual(0, (try f.rect(body)).x);
+    for (0..2) |_| {
+        f.tree.at(body).style.direction = .rtl;
+        f.restyled(body);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        // It says of itself what it is told already.
+        f.tree.at(html).style.direction = .rtl;
+        f.restyled(html);
+        try f.expectWhole();
+        // Another body before it, whose lines begin on the other side, and none again.
+        const other = try f.tree.element(html, "body", f.tree.at(body).style);
+        f.tree.at(other).style.direction = .ltr;
+        f.tree.remove(other);
+        try f.tree.insertBefore(html, other, body);
+        f.inserted(html, other);
+        try f.expectWhole();
+        try testing.expectEqual(0, (try f.rect(body)).x);
+        f.tree.at(other).style.display.box = .none;
+        f.restyled(other);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        f.tree.at(html).style.direction = .ltr;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        f.tree.remove(other);
+        f.removed(html, other);
+        f.tree.at(body).style.direction = .ltr;
+        f.restyled(body);
+        try f.expectWhole();
+        try testing.expectEqual(0, (try f.rect(body)).x);
+    }
+}
+
+test "random pages that lines of another way had wrong once (GitHub #1431)" {
+    // A size container in a column whose lines go across those around it is as high as if it were empty, and not as what is in it wants to be.
+    try fuzzRoundWith(0x555d342f14f04851, 26, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0xef1d6ee698749959, 26, .{ .marks = true, .changes = 40 });
+    // A button whose display is that of a cell stands on its line as `vertical-align` says.
+    try expectTurned(0xaf49ba9e0e122e06, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
+    // Where the edge of a control in `vertical-lr` is that a baseline is made of, whether any box of the page has turned contents or not.
+    try fuzzRoundWith(0x7225ea1c69b18368, 30, .{ .marks = false, .changes = 40 });
+    // A list box in a cell whose height a length says: along its rows it scrolls, and only where these go down does it take no room there.
+    try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
+    // A size container whose lines go down is as wide as they are where they have no room, whatever its container's is while it is measured.
+    try fuzzRoundWith(0xae676c3cc0bc3c0, 44, .{ .marks = true, .changes = 40 });
+    // How far lines go of which something is trimmed.
+    try fuzzRoundWith(0x7adf088503dcaa7c, 51, .{ .marks = false, .changes = 40 });
+}
+
+/// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
+fn turnOver(at: *platform.LayoutVerticalAlign) void {
+    at.kind = switch (at.kind) {
+        .top => .bottom,
+        .bottom => .top,
+        .text_top => .text_bottom,
+        .text_bottom => .text_top,
+        .baseline, .length, .middle, .sub, .super => .baseline,
+    };
+}
+
+/// A picture that says no size, or whose place asks for that in percent (`replaced.contentSize`), says the one that it has then.
+fn sayUsualSize(natural: *platform.NaturalSize, is_in_percent: bool) void {
+    if (natural.ratio > 0 and !is_in_percent) return;
+    if (!natural.has_width) natural.width = 300;
+    if (!natural.has_height) natural.height = 150;
+    natural.has_width = true;
+    natural.has_height = true;
+}
+
+/// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first. (`fuzz` has its grids.)
+fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rand = prng.random();
+    f.tree.draws = false;
+    _, const body = try test_tree.page(&f.tree);
+    fuzz.* = .{ .f = f, .rand = rand, .body = body, .version = version };
+    try fuzz.build(8 + rand.uintLessThan(usize, 25));
+    // Matrices and the sizes of containers are the page's own, whichever way it lies.
+    for (f.tree.nodes.items) |*node| {
+        node.of_container = null;
+        node.style.size_container = false;
+        node.style.transformed = false;
+        node.style.clip_path = false;
+        node.corners = null;
+        node.style.writing_mode = modes[0];
+        // The left and the right side of a column of items are those of the page, whichever way that lies.
+        switch (node.style.justify_content.position) {
+            .left, .right => node.style.justify_content.position = .start,
+            else => {},
+        }
+        // A line of `vertical-lr` is that of any other mode in a mirror where all on it goes by its middle.
+        if (modes[0] == .vertical_lr or modes[1] == .vertical_lr) {
+            node.style.letters = .mixed;
+            switch (node.style.vertical_align.kind) {
+                .top, .bottom, .text_top, .text_bottom, .baseline => {},
+                .length, .middle, .sub, .super => node.style.vertical_align = .{},
+            }
+            // (In a cell it says how far down in that all is, and is as it was.)
+            if (node.style.display.box == .internal) node.style.vertical_align = .{};
+        }
+        // (A drawing knows nothing of lines.)
+        if (node.namespace == .svg) node.style.display = .{ .box = .none };
+        // A picture that says no size is 300 by 150 px whichever way the page lies.
+        sayUsualSize(&node.natural, node.style.width.has_percent or node.style.height.has_percent);
+        for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| sayUsualSize(&picture.size, false);
+    }
+    try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
+    chooseEdges(&f.tree, TestTree.document.id, .{});
+}
+
+/// An item whose lines do not lie along those of the others that it shares a baseline with has that made of one of its edges, and which one that is the page says and not its lines (block.zig
+/// `standOf`, flex.zig `baselineOf`): it asks for something else here.
+fn chooseEdges(tree: *TestTree, id: u64, around: LayoutStyle) void {
+    for (tree.at(id).children.items) |child| {
+        const style = &tree.at(child).style;
+        for ([_]*platform.LayoutAlign{ &style.justify_items, &style.align_items }, [_]bool{ true, style.display.inner == .flex and isColumn(style) }) |own, is_across| if (is_across) withoutBaseline(own);
+        if (Turn.of(style.writing_mode).crosses == Turn.of(around.writing_mode).crosses) {
+            withoutBaseline(&style.justify_self);
+            if (around.display.inner == .flex and isColumn(&around)) withoutBaseline(&style.align_self);
+        }
+        chooseEdges(tree, child, if (style.display.box == .contents) around else style.*);
+    }
+}
+
+fn isColumn(style: *const LayoutStyle) bool {
+    return style.flex_direction == .column or style.flex_direction == .column_reverse;
+}
+
+fn withoutBaseline(own: *platform.LayoutAlign) void {
+    if (own.position == .baseline or own.position == .last_baseline) own.position = .start;
+}
+
+/// What is in `id` has the lines of that, or some others.
+fn chooseModes(tree: *TestTree, rand: std.Random, id: u64, around: LayoutStyle.WritingMode, modes: [2]LayoutStyle.WritingMode) !void {
+    for (tree.at(id).children.items) |child| {
+        const node = tree.at(child);
+        const is_page = node.kind == .element and (std.mem.eql(u8, node.name, "html") or std.mem.eql(u8, node.name, "body"));
+        const own = if (!is_page and rand.uintLessThan(u8, 5) == 0) modes[rand.uintLessThan(usize, 2)] else around;
+        node.style.writing_mode = own;
+        try chooseModes(tree, rand, child, own, modes);
+    }
+}
+
+/// Each box of a page is where the page has it that is the same one turned.
+fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: Turn) !void {
+    var straight = try Fixture.init();
+    defer straight.deinit();
+    var other = try Fixture.init();
+    defer other.deinit();
+    var made: [2]Fuzz = undefined;
+    for (&made, [_]*Fixture{ &straight, &other }) |*fuzz, f| fuzz.* = .{ .f = f, .rand = undefined, .body = 0 };
+    defer for (&made) |*fuzz| fuzz.deinit();
+    for (&made, [_]*Fixture{ &straight, &other }) |*fuzz, f| try chooseTurned(f, fuzz, seed, version, modes);
+    turnPage(&other.tree, by);
+    try straight.start();
+    try other.start();
+    const window = straight.tree.viewport;
+    for (straight.tree.nodes.items, 1..) |*node, id| {
+        if (node.freed or node.kind == .document) continue;
+        const rects = try straight.layout.clientRects(TestTree.document, .{ .id = id }, testing.allocator);
+        defer testing.allocator.free(rects);
+        const turned = try other.layout.clientRects(TestTree.document, .{ .id = id }, testing.allocator);
+        defer testing.allocator.free(turned);
+        const differs = rects.len != turned.len or for (rects, turned) |*one, *is| {
+            const want = by.rectIn(one.*, window);
+            if (@abs(want.x - is.x) > 1e-6 or @abs(want.y - is.y) > 1e-6 or @abs(want.width - is.width) > 1e-6 or @abs(want.height - is.height) > 1e-6) break true;
+        } else false;
+        const own = straight.layout.layoutBox(TestTree.document, .{ .id = id });
+        const its = other.layout.layoutBox(TestTree.document, .{ .id = id });
+        const scrolls_else = if (own) |a| (if (its) |b| other_scroll: {
+            const size = by.size(.{ .width = a.scroll_width, .height = a.scroll_height });
+            // (The root's is the window.)
+            const is_window = a.client.width == window.width and a.client.height == window.height;
+            const client = if (a.flags.inline_box) a.client else if (is_window) by.rectIn(a.client, window) else by.rectIn(a.client, .{ .width = a.offset.width, .height = a.offset.height });
+            break :other_scroll @abs(size.width - b.scroll_width) > 1e-6 or @abs(size.height - b.scroll_height) > 1e-6 or
+                @abs(client.x - b.client.x) > 1e-6 or @abs(client.y - b.client.y) > 1e-6 or @abs(client.width - b.client.width) > 1e-6 or @abs(client.height - b.client.height) > 1e-6;
+        } else true) else its != null;
+        if (!differs and !scrolls_else) continue;
+        straight.dump(TestTree.document.id, 0);
+        std.debug.print("INCREMENTAL BOXES\n", .{});
+        dumpBoxes(&straight.doc().tree, straight.doc().tree.root, 0);
+        std.debug.print("WHOLE BOXES\n", .{});
+        dumpBoxes(&other.doc().tree, other.doc().tree.root, 0);
+        std.debug.print("node {d} is at {any} on the page, and at {any} on the turned one; its box {any} and {any}\n", .{ id, rects, turned, own, its });
+        std.debug.print("fuzz round seed 0x{x}, version {d}, turned {t} {t} {d}\n", .{ seed, version, modes[0], modes[1], @as(u8, @bitCast(by)) });
+        return error.TestUnexpectedResult;
+    }
+}
+
+const turned_versions = [_]u8{ 14, 21, 26, 27, 28, 30, 31, 32, 33, 34, 37, 44, 45, 46, 47 };
+
+test "a page that is turned is laid out as the page is: horizontal lines and those of `sideways-rl` as those of `sideways-lr` and horizontal ones (GitHub #1431)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431);
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .sideways_lr }, .of(.sideways_rl));
+}
+
+test "a page that is seen in a mirror is laid out as the page is: vertical lines from the left as those from the right, and those as these (GitHub #1431)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51431);
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .vertical_lr, .vertical_rl }, .{ .from_right = true });
+    for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
 }

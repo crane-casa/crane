@@ -320,10 +320,33 @@ pub const Collector = struct {
     /// Atomic inline `child` of box `parent` was laid out.
     noinline fn stand(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
         const a = self.ctx.tree.get(child);
-        if (self.place.takesObject()) self.meets(true);
+        if (self.takesAtomic(child)) self.meets(true);
         try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
         self.stands(parent);
         self.after_space = false;
+    }
+
+    /// Atomic inline `child` comes next: whether a line may end before it.
+    fn takesAtomic(self: *Collector, child: Index) bool {
+        const tree = self.ctx.tree;
+        if (tree.has_turned) if (box_tree.Builder.combinedIn(tree, child)) |own| return self.takesCombined(own);
+        return self.place.takesObject();
+    }
+
+    /// Text box `index`, which is one upright letter, comes next: before it and behind it lines end as if it was not one (CSS Writing Modes 4 9.1.2: "For line
+    /// breaking before and after the composition, it is treated as a regular inline with its actual contents").
+    noinline fn takesCombined(self: *Collector, index: Index) bool {
+        const data = std.mem.trim(u8, box_tree.shownOf(self.ctx.tree, self.ctx.reader, index).shown, " \t\n\r\x0c");
+        const rules = rulesOf(self.ctx.tree.get(index).style);
+        var may: ?bool = null;
+        var i: usize = 0;
+        while (i < data.len) {
+            const cp = text_metrics.decoded(data, &i);
+            const before = self.place.takes(rules, cp, data[i..]);
+            if (may == null) may = before;
+        }
+        // (Spaces alone are seen as a square with nothing in it.)
+        return may orelse self.place.takesObject();
     }
 
     /// One text while it is gone over.
@@ -673,6 +696,12 @@ pub const Line = struct {
     at_edges: AtEdges = .empty,
     /// How much of its height `text-box-trim` takes at its top and at its bottom: the container begins, and ends, that much within it.
     cut: [2]f64 = .{ 0, 0 },
+
+    /// Where something is that is `height` high and was placed at `y` from the over side of the line as from its first one, where the over side is the last
+    /// (`overIsLast`): what was at its top is at its bottom.
+    fn fromFirst(self: *const Line, y: f64, height: f64) f64 {
+        return 2 * self.top + self.height - y - height;
+    }
 };
 
 /// Lay out block container `index`'s inline content in `available`: its line
@@ -899,14 +928,35 @@ fn baselineOn(line: *const Line, alignment: Align) f64 {
 /// `baseline-source` names it: `block.endsOnEdge`), else its bottom margin edge. A
 /// button with no line in it stands on its content box's bottom edge, and a box to
 /// tick that the page does not draw on its own, whatever its margins are.
+///
+/// On a line that goes by its middle (`LayoutStyle.letters`) what has no baseline stands on its own middle.
 fn atomicBaseline(tree: *const Tree, index: Index) f64 {
     const a = tree.get(index);
     const outer = a.height + a.margin[top] + a.margin[bottom];
+    if (tree.has_turned or tree.get(a.parent).style.letters != .along_lines) if (turnedBaseline(tree, index, outer)) |b| return b;
     if (block.endsOnEdge(tree, index)) return outer;
     if (a.baselineOrNull()) |b| return a.margin[top] + b;
     if (a.html_role.isButton() and a.replaced == .no) return a.margin[top] + a.height - a.border()[bottom] - a.padding[bottom];
     if (a.replaced == .checkbox or a.replaced == .radio) if (!a.style.appearance_none) return a.margin[top] + a.height;
     return outer;
+}
+
+/// That from the margin edge over it, on a line that goes by its middle or whose over side comes last; null on any other.
+noinline fn turnedBaseline(tree: *const Tree, index: Index, outer: f64) ?f64 {
+    const a = tree.get(index);
+    const is_central = tree.get(a.parent).style.letters != .along_lines;
+    const is_last = overIsLast(tree, index);
+    if (!is_central and !is_last) return null;
+    const own = if (block.endsOnEdge(tree, index)) null else a.baselineOrNull();
+    const over = a.margin[if (is_last) bottom else top];
+    if (own) |b| return over + if (is_last) a.height - b else b;
+    return if (is_central) outer / 2 else outer;
+}
+
+/// Whether what is over the lines that box `index` is on lies behind them (`Turn.overIsLast`). All that stands on such a line is placed as on any other, from
+/// the over side, and then seen from the first one (`Line.fromFirst`).
+fn overIsLast(tree: *const Tree, index: Index) callconv(hot) bool {
+    return tree.has_turned and tree.spaceOf(index).overIsLast();
 }
 
 /// Line breaking (CSS Text 3 5) into the bands beside the floats, a line at a
@@ -1028,7 +1078,7 @@ const Breaker = struct {
 
     noinline fn beginTrimmed(self: *Breaker, pieces: []const Piece, style: *const LayoutStyle) void {
         self.trims = self.available.trims;
-        if (self.trims.start) self.lead = self.strut.above - Font.of(style).over(style.text_box_over);
+        if (self.trims.start) self.lead = if (overIsLast(self.ctx.tree, self.index)) self.strut.below - Font.of(style).under(style.text_box_under) else self.strut.above - Font.of(style).over(style.text_box_over);
         if (!self.trims.end) return;
         self.last = pieces.len;
         while (self.last > 0 and pieces[self.last - 1].kind != .block and !shows(self.ctx.tree, &pieces[self.last - 1])) self.last -= 1;
@@ -1042,7 +1092,7 @@ const Breaker = struct {
         const style = self.ctx.tree.get(self.index).style;
         const font = Font.of(style);
         if (self.trims.start) {
-            const cut = line.baseline - font.over(style.text_box_over);
+            const cut = self.outside(line, font, .first);
             line.top -= cut;
             line.cut[0] = cut;
             self.result.lines_end -= cut;
@@ -1055,10 +1105,17 @@ const Breaker = struct {
         const is_clamped = if (self.available.clamp) |clamp| clamp.left == 0 else false;
         if (!self.trims.end or (end < self.last and !is_clamped)) return bottom_edge;
         self.trims.end = false;
-        const cut = line.height - line.baseline - font.under(style.text_box_under);
+        const cut = self.outside(line, font, .last);
         line.cut[1] = cut;
         self.result.lines_end -= cut;
         return bottom_edge - cut;
+    }
+
+    /// How much of `line` is between that edge of it and what `text-box-edge` names of its letters there: what is over them may be on the last side (`overIsLast`).
+    fn outside(self: *const Breaker, line: *const Line, font: Font, side: enum { first, last }) f64 {
+        const style = self.ctx.tree.get(self.index).style;
+        const is_over = (side == .first) != overIsLast(self.ctx.tree, self.index);
+        return if (is_over) line.baseline - font.over(style.text_box_over) else line.height - line.baseline - font.under(style.text_box_under);
     }
 
     /// Every line has its height: what stands on it has its place, and the inline
@@ -1100,7 +1157,7 @@ const Breaker = struct {
         for (list, self.lines.items) |*own, *line| own.* = .{
             .top = line.top + line.cut[0],
             .bottom = line.top + line.height - line.cut[1],
-            .baseline = if (line.visible) line.baseline - line.cut[0] else std.math.nan(f64),
+            .baseline = if (!line.visible) std.math.nan(f64) else (if (overIsLast(self.ctx.tree, self.index)) line.height - line.baseline else line.baseline) - line.cut[0],
             .block = if (line.block) pieces[line.start].box else box_tree.none,
         };
         try self.ctx.tree.keepLineBoxes(general, self.index, list);
@@ -1917,7 +1974,7 @@ const Breaker = struct {
         self.result.lines_end = line.top + line.height;
         if (cut_off) return true;
         if (self.available.clamp) |clamp| clamp.left -= 1;
-        if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
+        if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = if (overIsLast(self.ctx.tree, self.index)) line.fromFirst(line.top + line.baseline, 0) else line.top + line.baseline;
         return true;
     }
 
@@ -2098,7 +2155,9 @@ pub fn placeAtomic(tree: *Tree, line: *const Line, p: *const Piece) void {
     a.x = p.x + a.margin[left];
     const base = atomicBaseline(tree, p.box);
     const outer_height = a.height + a.margin[top] + a.margin[bottom];
-    a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base)) - base + a.margin[top];
+    const is_last = overIsLast(tree, p.box);
+    a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base)) - base + a.margin[if (is_last) bottom else top];
+    if (is_last) a.y = line.fromFirst(a.y, a.height);
 }
 
 /// Whether something shows on a line before one of its pieces, for who asks it of
@@ -2270,6 +2329,7 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         const own = spans[first..end];
         first = end;
         const b = tree.get(box_index);
+        const is_last = overIsLast(tree, box_index);
         rects.clearRetainingCapacity();
         runs.clearRetainingCapacity();
         // Its rectangle without the lines of the blocks in it.
@@ -2291,8 +2351,10 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             }
             const font = Font.of(b.style);
             // (An inline box is as high as its `text-box-trim` says, wherever it stands, and what it is in no lower: CSS Inline 3 6.2. A text has the style of the box that it is in.)
-            const ascent = font.over(if (b.kind == .inline_box and b.style.text_box_trim_start) b.style.text_box_over else .text);
-            const descent = font.under(if (b.kind == .inline_box and b.style.text_box_trim_end) b.style.text_box_under else .text);
+            // (What is over the line may be at its last side.)
+            const trims_over, const trims_under = if (b.kind != .inline_box) .{ false, false } else if (is_last) .{ b.style.text_box_trim_end, b.style.text_box_trim_start } else .{ b.style.text_box_trim_start, b.style.text_box_trim_end };
+            const ascent = font.over(if (trims_over) b.style.text_box_over else .text);
+            const descent = font.under(if (trims_under) b.style.text_box_under else .text);
             // A text stands where the inline box around it does.
             const on = if (b.kind == .inline_box) box_index else b.parent;
             const baseline = if (on != box_tree.none and tree.get(on).kind == .inline_box) inline_baseline: {
@@ -2304,9 +2366,11 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             var rect: platform.Rect = .{ .x = x0, .y = baseline - ascent, .width = @max(0, x1 - x0), .height = ascent + descent };
             if (b.kind == .inline_box) {
                 const border = b.border();
-                rect.y -= b.padding[top] + border[top];
+                const over: usize = if (is_last) bottom else top;
+                rect.y -= b.padding[over] + border[over];
                 rect.height += b.padding[top] + b.padding[bottom] + border[top] + border[bottom];
             }
+            if (is_last) rect.y = line.fromFirst(rect.y, rect.height);
             try rects.append(scratch, rect);
             if (sp.run.last != 0) try runs.append(scratch, sp.run);
             area = if (area) |a| around(a, rect) else rect;
@@ -2396,6 +2460,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // counts for nothing here (CSS Text 3 8.1).
     var indent = indentOf(collector.ctx.tree, index, 0);
     var letters: Collector.Letters = .{};
+    // Behind an indent of less than nothing the words, pictures and letters of the first line go on as long as they need no room at all: `run` has them all then,
+    // and is less than nothing. What is seen in part is on that line too, and takes the part.
+    // (By the letter - "Typically, the inline size that would fit around its contents if all soft wrap opportunities within the box were taken", CSS Sizing 3 2.1 -
+    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. So is one with pictures in Firefox 162 and
+    // Safari 27.3; in Chrome 160 it is as wide as the widest of them: docs/deviations.md, GitHub #2127.)
+    var is_under = indent < 0;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -2420,6 +2490,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     run += indent;
                 }
                 indent = 0;
+                is_under = false;
                 out.max = @max(out.max, line - trailing_space + floats.most);
                 floats = .{};
                 line = 0;
@@ -2440,6 +2511,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 run += indent;
                 indent = 0;
                 trailing_space = if (p.collapsible) p.width else 0;
+                if (is_under and run + p.width <= 0) {
+                    run += p.width;
+                    run_space = trailing_space;
+                    continue;
+                }
+                is_under = false;
                 if (p.break_after) {
                     const own = run - run_space;
                     out.min = @max(out.min, own);
@@ -2471,7 +2548,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         var at: usize = p.from;
                         while (at < p.from + p.len) {
                             const len = text.letterAt(at, p.from + p.len);
-                            if (at > p.from) run = 0;
+                            if (at > p.from and !(is_under and run <= 0)) {
+                                is_under = false;
+                                run = 0;
+                            }
                             run += font.width(text.shown[at..][0..len]);
                             out.min = @max(out.min, run);
                             at += len;
@@ -2492,7 +2572,9 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         run = 0;
                     }
                 }
+                if (is_under and run <= 0) continue;
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
+                    is_under = false;
                     out.min = @max(out.min, run + hyphen);
                     run = 0;
                 }
@@ -2519,8 +2601,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     }
     out.max = @max(out.max, line - trailing_space + floats.most);
     out.min = @max(out.min, run - run_space);
-    // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line
-    // narrower than a word on it, or than the float beside it. (Chrome 160 the same; Firefox 162 has no such floor.)
+    // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line narrower than the float
+    // beside it.
     out.max = @max(out.max, out.min);
     return out;
 }
@@ -2593,7 +2675,7 @@ noinline fn flattenEnd(collector: *Collector, child: Index, parent: Index) Alloc
 noinline fn flattenMeasured(collector: *Collector, child: Index, parent: Index, outer: block.Intrinsic) Allocator.Error!void {
     const c = collector.ctx.tree.get(child);
     const kind: PieceKind = if (c.out_of_flow.isFloat()) .out_of_flow else if (c.kind == .atomic_inline) .atomic else .block;
-    if (kind == .atomic and collector.place.takesObject()) collector.meets(true);
+    if (kind == .atomic and collector.takesAtomic(child)) collector.meets(true);
     try collector.emit(.{ .kind = kind, .box = child, .width = outer.max, .x = outer.min });
     switch (kind) {
         .atomic => {

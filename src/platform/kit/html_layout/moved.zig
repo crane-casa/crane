@@ -137,10 +137,10 @@ pub const Matrices = struct {
             .contents => &both.contents,
         };
         if (std.mem.eql(f64, matrix, &in_place)) return null;
-        const x, const y = self.tree.absolute(index);
         const first = beginning(self.tree, index);
-        const by = self.frame.scrolledBy(self.tree, index);
-        return about(matrix, x + first.x - by.x, y + first.y - by.y);
+        const box = self.tree.get(index);
+        const at = self.tree.cornerOf(index).at(first.x, first.y).scrolled(self.frame.scrolledBy(self.tree, index)).rect(.{ .width = box.width, .height = box.height });
+        return about(matrix, at.x, at.y);
     }
 
     /// Whether box `index` shows its back, with `backface-visibility: hidden`
@@ -282,6 +282,18 @@ pub const Matrices = struct {
 /// rendering context" (CSS Overflow 3 3.3) - here onto its parent's, which it may
 /// be in the space of.
 pub noinline fn reachOf(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
+    const space = tree.spaceOf(index);
+    if (space.isNone()) return reachOn(tree, index, x, y, rect);
+    // (A matrix is of the page's sides.)
+    const box = tree.get(index);
+    const own: platform.Size = .{ .width = box.width, .height = box.height };
+    const parent = tree.get(index).parent;
+    const outside: platform.Size = if (parent == box_tree.none) .{} else .{ .width = tree.get(parent).width, .height = tree.get(parent).height };
+    const at = space.rectIn(.{ .x = x, .y = y, .width = own.width, .height = own.height }, outside);
+    return space.back().rectIn(reachOn(tree, index, at.x, at.y, space.rectIn(rect, own)), space.size(own));
+}
+
+fn reachOn(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
     if (tree.piecesOf(index)) |pieces| return reachOfPieces(tree, index, pieces, x, y, rect);
     const matrix = onParent(tree, index, x, y, if (transformsOf(tree, index)) |both| both.own else in_place);
     return boundsOf(&matrix, rect);
@@ -350,14 +362,16 @@ fn ask(tree: *const Tree, index: Index, size: platform.Size) ?platform.BoxTransf
     const src = moves.source orelse return null;
     const transform = src.transform orelse return null;
     const box = tree.get(index);
-    const border = box.border();
+    const space = tree.spaceOf(index);
+    const border = space.sidesOut(f64, tree.borderOf(index));
+    const whole = space.size(size);
     var content = fragments.contentOf(tree, index).content;
     content.x += border[style_mod.left];
     content.y += border[style_mod.top];
-    content.height = @max(0, content.height - (tree.sizeOf(index).height - size.height));
+    content.height = @max(0, content.height - (space.size(tree.sizeOf(index)).height - whole.height));
     var out: platform.BoxTransforms = .{};
     const outer = moves.ask();
-    _ = transform(src.context, box.node, &.{ .width = size.width, .height = size.height, .content = content }, &out);
+    _ = transform(src.context, box.node, &.{ .width = whole.width, .height = whole.height, .content = content }, &out);
     moves.asking = outer;
     return out;
 }
