@@ -107,6 +107,36 @@ test "parse2: controls and images go into the DOM in content runs where no form 
     try onFreshThread(controlRuns);
 }
 
+/// A page that gives rows to a DOMParser leaves their list out: they stand in the body itself, or are what a fragment is made of.
+fn rowsWithoutTheirList() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    const row = "<li data-id=1 class=todo><div class=view><input class=toggle type=checkbox><label>Buy milk</label><button class=destroy></button></div></li>";
+    const definition = "<dt>word</dt><dd class=d>what <b>it</b> says</dd>";
+    var rows: std.ArrayList(u8) = .empty;
+    defer rows.deinit(testing.allocator);
+    for (0..100) |_| try rows.appendSlice(testing.allocator, row);
+    // li, div, input, label and its text, button: only the first row's own start tag, which makes the html, the head and the body, and its end tag
+    // are not in a run.
+    const counts = try hold(document, .{ .data = rows.items });
+    try expectAtLeast(100 * 6 - 1, counts.nodes);
+    try expectAtLeast(counts.runs, 8);
+    rows.clearRetainingCapacity();
+    for (0..100) |_| try rows.appendSlice(testing.allocator, definition);
+    const defined = try hold(document, .{ .data = rows.items });
+    try expectAtLeast(100 * 7 - 2, defined.nodes);
+    try expectAtLeast(defined.runs, 8);
+    // Behind what no run takes, in a fragment: its root is as special as a body is.
+    const behind = try std.mem.concat(testing.allocator, u8, &.{ "<!--c-->", rows.items });
+    defer testing.allocator.free(behind);
+    try expectAtLeast(100 * 7 - 2, (try hold(document, .{ .data = behind, .context = "div" })).nodes);
+}
+
+test "parse2: rows whose list was left out go into the DOM in content runs" {
+    try onFreshThread(rowsWithoutTheirList);
+}
+
 test "parse2: simple markup goes into the DOM in content runs, in a document and between what a run does not take" {
     try onFreshThread(engages);
 }
@@ -118,6 +148,17 @@ const boundaries = [_]Case{
     .{ .data = "<body><div><p>one<div>two</div>three" },
     .{ .data = "<body><ul><li>one<li>two<ul><li>in</ul>x</ul>y" },
     .{ .data = "<body><dl><dt>a<dd>b<dt>c</dl>" },
+    // Rows with no list: one closes the row that is open, whatever stands between them, and a p, but goes past no special element.
+    .{ .data = "<body><li>a<li>b</li>c<li>d</li><li><i>e</i>" },
+    .{ .data = "<body><div><li>a</li><li>b</div><li>c</li><dd>d" },
+    .{ .data = "<body><p>x<li>y</li><li>z" },
+    .{ .data = "<body><li><address><li>a</li></address><dd>b<dt>c</dt><dd>d" },
+    .{ .data = "<li><div><li>x</li></div><li>y</li>" },
+    .{ .data = "<dd>a<dt>b</dt><dd><section><dd>c</dd><dt>d" },
+    .{ .data = "<body><b><li>x</li></b><li>y</li><a href=1><li><a href=2>z" },
+    .{ .data = "<!--c--><li>a</li><li>b<dd>c</dd><dt>d", .context = "div" },
+    .{ .data = "<!--c--><li>a</li><li>b<li>c</li>", .context = "li" },
+    .{ .data = "<!--c--><dd>a</dd><dt>b", .context = "p" },
     // Formatting elements left open: in the list of active formatting elements, with their
     // attributes, reconstructed after, and run through the adoption agency.
     .{ .data = "<body><p><b class=x><i>one<img></p>two<p>three</b>four</i>five" },
@@ -207,6 +248,7 @@ test "parse2: a content run ends and starts where the tree builder's state allow
 fn randomMarkup(random: std.Random, allocator: Allocator, out: *std.ArrayList(u8)) !void {
     const flow = [_][]const u8{ "div", "section", "ul", "ol", "dl", "table", "p", "h2", "blockquote" };
     const phrasing = [_][]const u8{ "span", "a", "b", "i", "em", "code", "small", "strong", "u" };
+    const items = [_][]const u8{ "li", "li", "dt", "dd" };
     const texts = [_][]const u8{ "x", "some words", " ", "\n  ", "&amp;", "&mdash; y", "\u{e9}\u{4e2d}", "a &lt; b" };
     const attributes = [_][]const u8{ "", "", "", " class=\"a b\"", " id=q", " title='t &amp; u'", " data-n=\"1\" hidden", "\n class=\"c\"" };
     const breaks = [_][]const u8{
@@ -233,6 +275,8 @@ fn randomMarkup(random: std.Random, allocator: Allocator, out: *std.ArrayList(u8
                     "tr"
                 else if (eql(u8, parent, "tr"))
                     (if (random.boolean()) "td" else "th")
+                else if (random.intRangeLessThan(u8, 0, 8) == 0)
+                    items[random.intRangeLessThan(usize, 0, items.len)]
                 else if (random.boolean())
                     flow[random.intRangeLessThan(usize, 0, flow.len)]
                 else
