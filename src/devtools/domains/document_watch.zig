@@ -2,7 +2,8 @@
 //! `Crane._craneWatchDocument`. Local-only, as `Crane._craneDumpDocument` is (crane_content.zig): another client hears that there is no such
 //! method.
 //!
-//! Params: `changes`, `content` (booleans: on or off). What it hears is `Crane._craneDocumentChanged`, with `what`:
+//! Params: `changes`, `content` (booleans: on or off). The answer says whether a look is on its way (`looks`): while there is none, the client
+//! has heard of every change that was made before it asked. What it hears is `Crane._craneDocumentChanged`, with `what`:
 //! - "changes": the tree, an attribute, a text or a control's value changed in one of the page's documents. A tool that waits for an element
 //!   or a text looks again. At most one in 100 ms, however much a page changes.
 //! - "content": the page's Markdown, as get_page_markdown gives it, is another one than at the last look. For a client that has subscribed to
@@ -72,6 +73,12 @@ pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Err
     if (on.contains(.content) and !state.on.contains(.content)) state.content_hash = contentHash(session) orelse 0;
     state.on = on;
     for (std.enums.values(What)) |what| if (!on.contains(what)) disarm(state, what);
+}
+
+/// Whether the client may hear of a change that has been made already.
+pub fn looks(session: *const PageSession) bool {
+    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+    return false;
 }
 
 /// page.zig: the session's tab loads nothing any more.

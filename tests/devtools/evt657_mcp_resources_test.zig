@@ -113,7 +113,7 @@ test "a document is another one when its Markdown is, and not for each change in
     const page = session.pages.items[0];
     const allocator = h.gpa.allocator();
     // A second session on the page, by hand: what it is told, in the order in which it is told.
-    _ = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.innerHTML = '<p id=a>text</p>' + '<p>and <b>more</b> of it</p>'.repeat(20000); }\"}");
+    _ = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.innerHTML = '<p id=a>text</p>'; }\"}");
     const link = try h.server.openLocal();
     defer link.close();
     const attach = try std.fmt.allocPrint(allocator, "{{\"id\":1,\"method\":\"Target.attachToTarget\",\"params\":{{\"targetId\":\"{s}\",\"flatten\":true}}}}", .{page.target_id});
@@ -123,32 +123,36 @@ test "a document is another one when its Markdown is, and not for each change in
     defer allocator.free(attached);
     const at = std.mem.indexOf(u8, attached, "\"sessionId\":\"").? + 13;
     const its = attached[at .. at + std.mem.indexOfScalar(u8, attached[at..], '"').?];
-    // A look is a second after a change, and the promise is kept half a second after that, on the same event loop.
     const steps = [_]struct { do: []const u8, told: bool }{
         .{ .do = "a.className = 'x'", .told = false },
         .{ .do = "a.textContent = 'another text'", .told = true },
         .{ .do = "a.setAttribute('data-n', 1); a.textContent = 'x'; a.textContent = 'another text'", .told = false },
         .{ .do = "a.hidden = true", .told = true },
     };
+    // Asked again, the watch says whether a look is on its way still: a second after a change, or nine times what the last one took (GitHub #2211).
     const watch = try std.fmt.allocPrint(allocator, "{{\"id\":2,\"method\":\"Crane._craneWatchDocument\",\"params\":{{\"content\":true}},\"sessionId\":\"{s}\"}}", .{its});
     defer allocator.free(watch);
     try link.send(watch);
     allocator.free(try next(link, "\"id\":2,"));
-    for (steps, 3..) |step, id| {
-        const source = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"{s}; new Promise((done) => setTimeout(done, 1500))\",\"awaitPromise\":true}},\"sessionId\":\"{s}\"}}", .{ id, step.do, its });
+    for (steps) |step| {
+        errdefer std.debug.print("{s}\n", .{step.do});
+        const source = try std.fmt.allocPrint(allocator, "{{\"id\":3,\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"{s}\"}},\"sessionId\":\"{s}\"}}", .{ step.do, its });
         defer allocator.free(source);
         try link.send(source);
-        var buffer: [16]u8 = undefined;
-        const answer = try std.fmt.bufPrint(&buffer, "\"id\":{d},", .{id});
-        var told = false;
-        while (true) {
-            const message = link.receive(null) orelse return error.Closed;
-            defer allocator.free(message);
-            if (std.mem.indexOf(u8, message, "Crane._craneDocumentChanged") != null) told = true;
-            if (std.mem.indexOf(u8, message, answer) != null) break;
-        }
-        if (told != step.told) std.debug.print("{s}\n", .{step.do});
-        try testing.expectEqual(step.told, told);
+        allocator.free(try next(link, "\"id\":3,"));
+        var told: usize = 0;
+        const waiting: @import("give_up").Deadline = .default();
+        while (waiting.on(step.do)) : (try testing.io.sleep(.fromMilliseconds(5), .awake)) {
+            try link.send(watch);
+            const looks = while (true) {
+                const message = link.receive(null) orelse return error.Closed;
+                defer allocator.free(message);
+                if (std.mem.indexOf(u8, message, "Crane._craneDocumentChanged") != null) told += 1;
+                if (std.mem.indexOf(u8, message, "\"id\":2,") != null) break std.mem.indexOf(u8, message, "\"looks\":true") != null;
+            };
+            if (!looks) break;
+        } else return error.StillLooks;
+        try testing.expectEqual(@intFromBool(step.told), told);
     }
 }
 

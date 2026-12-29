@@ -113,7 +113,7 @@ fn watchDocument(session: *PageSession, params: std.json.Value) ![]const u8 {
     var on: std.EnumSet(document_watch.What) = .empty;
     for (std.enums.values(document_watch.What)) |what| if (boolParam(params, @tagName(what))) on.insert(what);
     try document_watch.watch(session, on);
-    return "{}";
+    return if (document_watch.looks(session)) "{\"looks\":true}" else "{\"looks\":false}";
 }
 
 /// `Crane._craneServedMarkdown`.
