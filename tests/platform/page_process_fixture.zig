@@ -99,11 +99,13 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (std.mem.eql(u8, what, "again")) {
-        // Told to, it starts one of its own program, and says what that one answers.
+        // Told to, it starts one of its own program, as a browser does, and says what that one answers.
+        const held = platform.holdOwnProgram();
+        defer platform.letOwnProgramGo(held);
         try say(channel, "up");
         var buffer: [4]u8 = undefined;
         if (try platform.pageChannelRead(channel, &buffer) == 0) return 8;
-        const own = platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("echo")}) }) catch |err| {
+        const own = platform.startPageProcess(&.{ .own = held, .arguments = .from(&.{platform.Str.from("echo")}) }) catch |err| {
             try say(channel, @errorName(err));
             return 9;
         };

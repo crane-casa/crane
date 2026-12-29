@@ -82,6 +82,8 @@ pub const Program = struct {
     /// The first page's process, which the program has started before all else, so that the two
     /// processes start beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
+    /// The file of this very program, where that is started: the server holds it for as long as it runs.
+    own: platform.OwnProgram = .{},
     /// Who stands between the browser and each process that it starts, for a test of what such a one may say.
     between: ?Between = null,
 
@@ -108,6 +110,7 @@ pub const Program = struct {
         for (self.arguments, arguments[0..self.arguments.len]) |argument, *out| out.* = .from(argument);
         const process = try platform.startPageProcess(&.{
             .program = if (self.path) |path| .from(path) else .empty,
+            .own = self.own,
             .arguments = .from(arguments[0..self.arguments.len]),
             .channel = channel,
             .is_copied = is_copied,

@@ -6136,11 +6136,18 @@ pub const PageChannel = extern struct {
     handle: i64,
 };
 
+/// This very program's file (`holdOwnProgram`), OWNED until `letOwnProgramGo`. Below 0: none is held.
+pub const OwnProgram = extern struct {
+    handle: i64 = -1,
+};
+
 /// What `startPageProcess` starts. BORROWED for the call.
 pub const PageProcessOptions = extern struct {
     /// The program's path; empty: this very program, the file that the process was
     /// started from.
     program: Str = .empty,
+    /// Where `program` is empty: that file, where it is held.
+    own: OwnProgram = .{},
     /// Its arguments, behind its name: few and short (what a page's process needs
     /// comes in the channel's first message).
     arguments: StrList = .{},
@@ -6178,6 +6185,21 @@ pub const PageProcessEnd = extern struct {
 pub inline fn startPageProcess(options: *const PageProcessOptions) Error!PageProcess {
     comptime gate(.page_processes, "startPageProcess");
     return impl.startPageProcess(options);
+}
+
+/// Hold this program's own file, so that a page's process can be started from it for as long as this one
+/// runs, though the file is replaced or deleted meanwhile, as an update does. A system that always finds the
+/// file of a program that runs holds nothing. It is no error where it cannot be held: a start may fail then,
+/// once there is another file, or none, where it was.
+pub inline fn holdOwnProgram() OwnProgram {
+    comptime gate(.page_processes, "holdOwnProgram");
+    return impl.holdOwnProgram();
+}
+
+/// Let go of it, and of whatever the starts had to make of it. After the last one that it was given to.
+pub inline fn letOwnProgramGo(own: OwnProgram) void {
+    comptime gate(.page_processes, "letOwnProgramGo");
+    return impl.letOwnProgramGo(own);
 }
 
 /// What there is for page's processes.

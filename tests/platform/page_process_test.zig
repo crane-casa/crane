@@ -160,14 +160,27 @@ test "a page's process has the browser's surroundings, and on macOS one pool of 
     try testing.expectEqualStrings(if (builtin.os.tag.isDarwin()) "1" else "none", said.next().?);
 }
 
-/// `process` is told to start one of its own program, and says whether it did ("again").
+/// `process` is told to start one of its own program, and says whether it did ("again"). Nothing of that is left.
 fn expectAgain(process: platform.PageProcess) !void {
-    defer platform.pageChannelClose(process.channel);
-    defer _ = platform.waitPageProcess(process.id);
-    try say(process.channel, "go");
-    var buffer: [32]u8 = undefined;
-    try testing.expectEqualStrings("same", try readAll(process.channel, &buffer));
+    {
+        defer platform.pageChannelClose(process.channel);
+        defer _ = platform.waitPageProcess(process.id);
+        try say(process.channel, "go");
+        var buffer: [32]u8 = undefined;
+        try testing.expectEqualStrings("same", try readAll(process.channel, &buffer));
+    }
+    if (comptime !builtin.os.tag.isDarwin()) return;
+    const user_temp_dir: c_int = 65537;
+    var path: [1024]u8 = undefined;
+    var folder = try std.Io.Dir.openDirAbsolute(testing.io, path[0 .. confstr(user_temp_dir, &path, path.len) - 1], .{ .iterate = true });
+    defer folder.close(testing.io);
+    var its: [32]u8 = undefined;
+    const name = try std.fmt.bufPrint(&its, "crane-{d}-", .{process.id});
+    var entries = folder.iterate();
+    while (try entries.next(testing.io)) |entry| if (std.mem.startsWith(u8, entry.name, name)) return error.LeftBehind;
 }
+
+extern "c" fn confstr(name: c_int, buffer: ?[*]u8, size: usize) usize;
 
 test "a browser that was updated while it runs starts its pages from the program that it is" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
