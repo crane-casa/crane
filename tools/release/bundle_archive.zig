@@ -107,6 +107,12 @@ pub fn linkLine(arena: Allocator, os: []const u8, abi: []const u8, libs: []const
     return out.items;
 }
 
+/// The archives that `ar` can join into `out`, for `inputs`.
+pub fn wholeInputs(arena: Allocator, io: Io, out: []const u8, inputs: []const []const u8) ![]const []const u8 {
+    _ = .{ arena, io, out };
+    return inputs;
+}
+
 /// The `zig ar` commands that write `out` from `inputs` in `format`: the
 /// members of every input appended in order, then the symbol table.
 pub fn arCommands(arena: Allocator, zig: []const u8, format: Format, out: []const u8, inputs: []const []const u8) ![2][]const []const u8 {
@@ -165,7 +171,7 @@ pub fn main(init: std.process.Init) !u8 {
     const format = formatOf(head[0..n]);
 
     Io.Dir.cwd().deleteFile(io, out.?) catch {};
-    const commands = try arCommands(arena, zig.?, format, out.?, inputs.items);
+    const commands = try arCommands(arena, zig.?, format, out.?, try wholeInputs(arena, io, out.?, inputs.items));
     for (commands) |argv| {
         var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore });
         const term = try child.wait(io);
