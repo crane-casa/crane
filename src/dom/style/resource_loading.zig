@@ -565,6 +565,9 @@ pub const State = struct {
     face_rules_moved: bool = true,
     /// The document's font set waits to hear that the step is over (`Set.environmentReady`).
     set_waits: bool = false,
+    /// The document is in a frame that had no box at the last step that would have looked: nothing in it is shown, and no image and no
+    /// font is asked for before the frame is displayed (`renderingSteps`; GitHub #2235).
+    unshown: bool = false,
     /// A selection runs: what it resolves itself it looks at (`touch`).
     selecting: bool = false,
     /// The elements that an animation brings something to.
@@ -1266,6 +1269,11 @@ pub fn waits(document: *runtime.Instance) bool {
     const style_engine = hooks.engineOf(document) orelse return false;
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
+    // (A change of the documents around it shows it, and they are looked at for that: `watchForBox`.)
+    if (state.unshown and !state.set_waits) {
+        state.pending = false;
+        return false;
+    }
     if (state.every_image or state.every_text or state.touched.items.len != 0 or state.face_rules_moved or state.set_waits or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
     // A script brought the first rule that gives such a pseudo-element a picture, and read the page behind it: its element's own style is the one it was.
     if (state.picturesCome(style_engine)) return true;
@@ -1273,11 +1281,17 @@ pub fn waits(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether what the styles of `document` use is asked for when its frame has a box, and it had none (dom.update_the_rendering `watch`).
+pub fn waitsForBox(document: *runtime.Instance) bool {
+    const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
+    return state.unshown;
+}
+
 /// HTML update the rendering, after rAF and its microtasks: resolve used
 /// values for connected boxes. runInRealm only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
-    if (!hasPending(document) and !animated_resources.isDue(document)) return;
+    if (!hasPending(document) and !animated_resources.isDue(document) and !(waitsForBox(document) and @import("engine.zig").documentHasBoxes(document))) return;
     @import("engine").runInRealm(document.ctx, renderingSteps, document) catch {};
 }
 
@@ -1289,6 +1303,16 @@ fn renderingSteps(context: ?*anyopaque) void {
     if (!document_activity.fullyActive(document, state.document_generation)) return;
     state.pending = false;
     state.set_waits = false;
+    // What is in a frame that is not displayed has no box, whatever its own styles say: nobody sees an image or a font there, and there may never be anybody
+    // (the frames of a news page's ads). They are asked for when it is displayed, whatever has changed until then, as in Chrome 160 and Firefox 162; the WebKit of
+    // Safari 27 asks at once. Its fonts are ready meanwhile: none is used.
+    state.unshown = !@import("engine.zig").documentHasBoxes(document);
+    if (state.unshown) {
+        state.touchAll();
+        @import("../update_the_rendering.zig").watchForBox(document);
+        if (state.fontSet()) |set| set.environmentReady();
+        return;
+    }
     // The styles that a change made stale are made again first, and what is
     // another then is touched where the engine keeps it. (In a document that
     // declares a transition or an animation the update of its styles, just
