@@ -1695,11 +1695,12 @@ pub const Cuts = struct {
 };
 
 /// Cuts off `line` of `text` where it is longer than from `from` to `to`, so that `words` have room behind what is left of it (`text-overflow` of a field, CSS UI 4 5.2): where they begin then. Null where it is
-/// not longer, or no letter has room beside them.
+/// not longer, or no letter has room beside them, or it begins before that: who scrolls a field wants to read its end (Chrome 160, Firefox 162 and Safari 27.3).
 pub fn cutLine(line: *Line, text: Text, style: *const LayoutStyle, words: []const u8, from: f64, to: f64) ?f64 {
     const is_rtl = style.direction == .rtl;
     const hair = 1.0 / 64.0;
     if ((if (is_rtl) to - line.left else line.right - from) <= to - from + hair) return null;
+    if (if (is_rtl) line.right > to + hair else line.left < from - hair) return null;
     const wide = Font.of(style).width(words);
     var letters = lettersOf(line, style, text);
     var kept: ?Line = null;

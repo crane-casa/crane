@@ -103,6 +103,9 @@ fn ticksOf(scratch: Allocator, element: *Instance, least: f64, most: f64) Error!
     if (a11y.attribute(element, "list") == null) return &.{};
     const list = (interfaces.HTMLInputElement.get_list(element) catch return &.{}) orelse return &.{};
     const all = bridge.getNodeBase(list) orelse return &.{};
+    const says_any = if (a11y.attribute(element, "step")) |said| std.ascii.eqlIgnoreCase(said, "any") else false;
+    const step: ?f64 = if (says_any) null else if (numberOf(element, "step")) |said| (if (said > 0) said else 1) else 1;
+    const base = numberOf(element, "min") orelse numberOf(element, "value") orelse 0;
     var ticks: std.ArrayList(f64) = .empty;
     var at = all.firstChild();
     while (at) |node| {
@@ -120,7 +123,10 @@ fn ticksOf(scratch: Allocator, element: *Instance, least: f64, most: f64) Error!
         var value = interfaces.HTMLOptionElement.get_value(option) catch continue;
         defer value.deinit(option.ctx.allocator);
         const number = std.fmt.parseFloat(f64, value.asSlice()) catch continue;
-        if (number >= least and number <= most) try ticks.append(scratch, (number - least) / (most - least));
+        if (number < least or number > most) continue;
+        // (Nor has one that it cannot have, as in the three: "step mismatch", 4.10.5.3.8.)
+        if (step) |one| if (@abs((number - base) / one - @round((number - base) / one)) > 1e-9) continue;
+        try ticks.append(scratch, (number - least) / (most - least));
     }
     return ticks.items;
 }
