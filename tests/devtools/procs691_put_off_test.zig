@@ -40,7 +40,7 @@ fn goes(tab: Tab, way: Way) !void {
     switch (way) {
         .asked_to => _ = try tab.tell("Page.crash", .{}),
         .by_its_address => _ = try tab.tell("Page.navigate", .{ .url = "chrome://crash" }),
-        .killed => platform.killPageProcess(try tab.fx.processOf(tab.target)),
+        .killed => if (comptime platform.capabilities.page_processes != .unsupported) platform.killPageProcess(try tab.fx.processOf(tab.target)),
         .closed, .closed_in_a_script => {
             if (way == .closed_in_a_script) _ = try tab.tell("Runtime.evaluate", .{ .expression = "while (true);" });
             _ = try Tab.browser(tab.fx).ok("Target.closeTarget", .{ .targetId = tab.target });
