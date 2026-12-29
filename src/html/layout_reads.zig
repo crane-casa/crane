@@ -68,7 +68,7 @@ pub fn clientRects(element: *runtime.Instance, allocator: std.mem.Allocator) ![]
 }
 
 /// Whether `element` is an SVG element with an svg element around it.
-fn isDrawn(element: *runtime.Instance) bool {
+pub fn isDrawn(element: *runtime.Instance) bool {
     const data = dom.element_data.of(element) orelse return false;
     if (data.name.namespace != .svg) return false;
     return dom.svg_fragments.ownerSvg(dom.instance_bridge.getNodeBase(element) orelse return false) != null;

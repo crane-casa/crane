@@ -101,23 +101,37 @@ pub const Over = struct {
             .space_between => return null,
         };
         const limit = if (style.ruby_over_spaces) room else half;
-        return .{ .before = @min(both[0], limit), .behind = @min(both[1], limit), .spaces = style.ruby_over_spaces, .size = style.font_size };
+        return .{ .before = whole(@min(both[0], limit)), .behind = whole(@min(both[1], limit)), .spaces = style.ruby_over_spaces, .size = style.font_size };
     }
 
-    /// In how many places the letters in `base` are apart where they have more room than they need (inline.zig `Breaker.spreadOut`).
+    /// In 64ths of a px, which are what the browsers count in: a part of a third is one that no script can add to without a rest (WPT css/css-ruby/position-relative.html).
+    fn whole(px: f64) f64 {
+        return @floor(px * 64) / 64;
+    }
+
+    /// In how many places the letters in `base` are apart where they have more room than they need (inline.zig `Breaker.spreadOut`). White space that collapses is one space, and at an end none.
     fn placesIn(ctx: *const block_layout.Context, base: Index) usize {
         const tree = ctx.tree;
         var count: usize = 0;
         var before: u21 = 0;
+        var is_spaced = false;
         var at = tree.get(base).first_child;
         while (at != box_tree.none) : (at = tree.following(at, base)) {
             if (tree.get(at).kind != .text) continue;
             const text = box_tree.shownOf(tree, ctx.reader, at).shown;
+            const collapse = tree.get(at).style.white_space_collapse == .collapse;
             var i: usize = 0;
             while (i < text.len) {
                 const letter = text[i..][0..text_metrics.letterLength(text[i..])];
                 const first, const last = text_metrics.ends(letter);
-                if (first != 0) {
+                if (collapse and (first == ' ' or first == '\t' or first == '\n')) {
+                    is_spaced = before != 0;
+                } else if (first != 0) {
+                    if (is_spaced) {
+                        count += @intFromBool(justified.isPlace(.auto, before, ' '));
+                        before = ' ';
+                        is_spaced = false;
+                    }
                     if (before != 0) count += @intFromBool(justified.isPlace(.auto, before, first));
                     before = last;
                 }

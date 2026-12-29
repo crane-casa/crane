@@ -729,12 +729,12 @@ fn flatParentOf(node: *runtime.Instance) ?*runtime.Instance {
 fn boxOf(target: *runtime.Instance) ?platform.ContentBox {
     const reads = @import("html").layout_reads;
     var box = (if (reads.isShown(target)) reads.contentBox(target) else null) orelse return null;
-    // (In px of its own: `devicePixels` has them in the page's again.)
-    const zoom = dom.zoom.used(target);
-    if (zoom != 1) inline for (.{ &box.offset, &box.content }) |size| {
-        size.width /= zoom;
-        size.height /= zoom;
-    };
+    // (In px of its own: `devicePixels` has them in the page's again. A shape in a drawing has them in the drawing's units, which are its own.)
+    const zoom = if (reads.isDrawn(target)) 1 else dom.zoom.used(target);
+    if (zoom == 1) return box;
+    box.offset.width /= zoom;
+    box.offset.height /= zoom;
+    inline for (.{ "x", "y", "width", "height" }) |side| @field(box.content, side) /= zoom;
     return box;
 }
 

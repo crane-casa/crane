@@ -868,7 +868,8 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
 }
 
 /// "If a box has a different writing-mode value than its parent box ... if the box is a block container, then it establishes a new block formatting context" (CSS Writing Modes 4 3.2): also where the lines
-/// of the two run the same way, `sideways-rl` in `vertical-rl`.
+/// of the two run the same way, `sideways-rl` in `vertical-rl`, which is all that is asked here: one whose lines run another way has a space of its own (box_tree.zig `Builder.turnsInside`), and a box
+/// says of its mode only how it lies in the space around it.
 noinline fn isTurnedAgainst(tree: *const Tree, box: *const Box) bool {
     if (box.node_kind != .element) return false;
     var at = box.parent;
@@ -876,7 +877,7 @@ noinline fn isTurnedAgainst(tree: *const Tree, box: *const Box) bool {
         at = tree.get(at).parent;
         if (at == box_tree.none) return false;
     }
-    return tree.get(at).style.writing_mode != box.style.writing_mode;
+    return tree.get(at).style.is_sideways != box.style.is_sideways;
 }
 
 /// Whether something in `style` makes a block one, whatever the box is.
