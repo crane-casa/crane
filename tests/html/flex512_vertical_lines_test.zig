@@ -23,6 +23,7 @@ fn stands() !void {
         \\  'a table': '<table t=c class=rl><tr><td t=a>XXX<td t=b>X<tr><td>X<td>XX</table>',
         \\  'a float in it': '<div class=rl style="width:100px;height:60px"><span t=a style="float:left;width:20px;height:20px"></span><span t=b>XXXX X</span></div>',
         \\  'positioned': '<div class=rl style="position:relative;width:100px;height:60px"><div t=a style="position:absolute;inset-block-start:10px;inset-inline-start:5px">XX</div></div>',
+        \\  'pictures that say no size': '<div class="lr k" style="height:200px"><style>.k > * { display: block; border: 0 }</style><svg t=a></svg><video t=b></video><canvas t=c></canvas><iframe t=d></iframe><svg t=e style="width:60px"></svg><svg t=f style="height:60px"></svg></div>',
         \\};
         \\const rects = (e) => { const r = document.createRange(); r.selectNodeContents(e); return [...r.getClientRects()]; };
         \\globalThis.places = Object.entries(pages).map(([name, html]) => {
@@ -49,6 +50,7 @@ fn stands() !void {
         \\a table: c=0,0,20,50 | a=10,0,10,30 [10,0,10,30] | b=10,30,10,20 [10,30,10,10]
         \\a float in it: a=80,0,20,20 | b=80,20,20,40 [90,20,10,40 80,20,10,10]
         \\positioned: a=80,5,10,20 [80,5,10,20]
+        \\pictures that say no size: a=0,0,300,150 | b=300,0,300,150 | c=600,0,300,150 | d=900,0,300,150 | e=1200,0,60,150 | f=1260,0,300,60
     , places);
     const scrolls = try page.evaluate("scrolls");
     defer testing.allocator.free(scrolls);
