@@ -13,6 +13,7 @@ const Site = site_mod.Site;
 const Route = site_mod.Route;
 const RefusingPort = @import("loopback_listener").RefusingPort;
 const dump_run = @import("dump_run.zig");
+const give_up = @import("give_up");
 const both_ways = dump_run.both_ways;
 const runDump = dump_run.runDump;
 
@@ -293,34 +294,59 @@ test "runDump --wait-until=domcontentloaded dumps at DOMContentLoaded; at load, 
         try testing.expectEqualStrings("# Waiting\n\ninteractive\n", field(lines[0].value, "markdown").string);
         try testing.expectEqualStrings("", run.err.written());
     }
-    for (both_ways) |processes| {
-        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--timeout=400", "--html-markdown-images=none", page });
+    for (both_ways) |processes| try expectGivesUp(processes, page, &.{"--html-markdown-images=none"}, "# Waiting\n\ninteractive\n");
+}
+
+/// A dump of `page`, which never gets ready, gives up at `--timeout`: that is no failure, stderr
+/// names the limit, and what is printed is what was there. How far a page gets within a
+/// limit is the machine's affair and nothing here depends on it: the limits begin at 1 ms,
+/// and each is eight times as long as the last, until what was there is all that the page
+/// ever has.
+fn expectGivesUp(processes: dump_run.Processes, page: []const u8, flags: []const []const u8, whole: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const waiting: give_up.Deadline = .start(180_000);
+    var limit_ms: u64 = 1;
+    var there: []const u8 = "";
+    while (waiting.on("a dump of all that the page has")) : (limit_ms *= 8) {
+        const limit = try std.fmt.allocPrint(arena, "--timeout={d}", .{limit_ms});
+        var run = try runDump(processes, try std.mem.concat(arena, []const u8, &.{ &.{ "--html-dump=markdown", "--json", limit }, flags, &.{page} }));
         defer run.deinit();
-        // Giving up is not a failure: the page is dumped as it is.
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "crane: {s}: not ready after {d} ms; dumping what is there\n", .{ page, limit_ms }), run.err.written());
         try testing.expectEqual(@as(u8, 0), run.code);
         const lines = try jsonLines(run.out.written());
         defer freeLines(lines);
+        try testing.expectEqual(@as(usize, 1), lines.len);
         try testing.expect(field(lines[0].value, "timed_out").bool);
-        try testing.expectEqualStrings("# Waiting\n\ninteractive\n", field(lines[0].value, "markdown").string);
-        const want = try std.fmt.allocPrint(testing.allocator, "crane: {s}: not ready after 400 ms; dumping what is there\n", .{page});
-        defer testing.allocator.free(want);
-        try testing.expectEqualStrings(want, run.err.written());
+        there = try arena.dupe(u8, field(lines[0].value, "markdown").string);
+        if (std.mem.eql(u8, whole, there)) return;
     }
+    return testing.expectEqualStrings(whole, there);
 }
 
+/// Its last paragraph waits for the page's load event, an answer to `word`, and a timer, in this order.
 const page_late =
     \\<!doctype html><html><body><main><h1>Late</h1></main>
-    \\<script>addEventListener('load', () => setTimeout(() => { const p = document.createElement('p'); p.id = 'late'; p.textContent = 'arrived'; document.querySelector('main').append(p); }, 300));</script>
+    \\<script>addEventListener('load', () => fetch('word').then(() => setTimeout(() => { const p = document.createElement('p'); p.id = 'late'; p.textContent = 'arrived'; document.querySelector('main').append(p); }, 300)));</script>
     \\</body></html>
 ;
 
 test "runDump --wait-selector waits past load until an element matches; one that never matches runs into --timeout" {
-    const site = try Site.start(testing.allocator, &.{.{ .path = "/late", .body = page_late }});
+    const site = try Site.start(testing.allocator, &.{
+        .{ .path = "/late/page", .body = page_late },
+        .{ .path = "/late/word" },
+        // The same page where the word never comes: at load, and however long after it, the paragraph is not there.
+        .{ .path = "/held/page", .body = page_late },
+        .{ .path = "/held/word", .hang = true },
+    });
     defer site.stop();
-    const page = try site.url(testing.allocator, "/late");
+    const page = try site.url(testing.allocator, "/late/page");
     defer testing.allocator.free(page);
+    const held = try site.url(testing.allocator, "/held/page");
+    defer testing.allocator.free(held);
     for (both_ways) |processes| {
-        var run = try runDump(processes, &.{ "--html-dump=markdown", page });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", held });
         defer run.deinit();
         try testing.expectEqualStrings("# Late\n", run.out.written());
     }
@@ -331,15 +357,7 @@ test "runDump --wait-selector waits past load until an element matches; one that
         try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
         try testing.expectEqualStrings("", run.err.written());
     }
-    for (both_ways) |processes| {
-        var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=#never", "--timeout=900", page });
-        defer run.deinit();
-        try testing.expectEqual(@as(u8, 0), run.code);
-        try testing.expectEqualStrings("# Late\n\narrived\n", run.out.written());
-        const want = try std.fmt.allocPrint(testing.allocator, "crane: {s}: not ready after 900 ms; dumping what is there\n", .{page});
-        defer testing.allocator.free(want);
-        try testing.expectEqualStrings(want, run.err.written());
-    }
+    for (both_ways) |processes| try expectGivesUp(processes, page, &.{"--wait-selector=#never"}, "# Late\n\narrived\n");
     for (both_ways) |processes| {
         var run = try runDump(processes, &.{ "--html-dump=markdown", "--wait-selector=main >", page });
         defer run.deinit();
