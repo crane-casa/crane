@@ -7,10 +7,8 @@
 //! reads where on the page a box is has that turned back in one place (box_tree.Origin). So no other part of the layout
 //! asks how lines run, and a page without such an element pays for two compared bytes for each box that is made.
 //!
-//! Blink does the layout in logical sizes and turns each child's offset into a physical one when its parent's fragment is
-//! made (WritingModeConverter); Gecko has LogicalRect and WritingMode in all of its reflow; WebKit asks at each width
-//! whether the lines are horizontal, and keeps positions flipped along the blocks for `vertical-rl`
-//! (flipForWritingMode). They were read for the design; no code is taken.
+//! Chrome does the layout in logical sizes and turns each child's offset into a physical one when its parent's fragment is made
+//! (third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h, BSD-3-Clause, read on December 27, 2026). Nothing here follows it.
 
 const std = @import("std");
 const hot = @import("invariant").hot;
