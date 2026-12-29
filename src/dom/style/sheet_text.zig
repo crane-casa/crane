@@ -266,7 +266,7 @@ const Reader = struct {
                 source.unref();
                 return .{ .dropped = close.at + 1 };
             };
-            rule.data.style.block.kind.animated = close.remembers;
+            rule.data.style.block.kind.animated = close.updates;
             // (A rule in another is held to its tokens with that one.)
             if (comptime builtin.mode == .debug) if (options.nesting == null) self.checkLater(&options, self.text[at .. close.at + 1], rule);
             return .{ .rule = .{ .rule = rule, .end = close.at + 1 } };
@@ -452,7 +452,7 @@ const Reader = struct {
         const style = &rule.data.style;
         const unread = style.block;
         defer style.block = unread;
-        const asked: css.declarations.Says = .{ .loads = true, .animates = true, .remembers = true };
+        const asked: css.declarations.Says = .{ .loads = true, .animates = true, .remembers = true, .snaps = true };
         const said = sheet_says.ofRule(rule, asked);
         var room: [8 * 1024]u8 = undefined;
         var first: std.heap.BufferFirstAllocator = .init(&room, options.parse.allocator);

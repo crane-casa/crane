@@ -155,6 +155,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const hot = invariant.hot;
+const hot_union = invariant.hot_union;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -1050,7 +1051,7 @@ noinline fn giveConstructedNode(info: *const ffi.FunctionCallbackInfo, known: *c
     return true;
 }
 
-fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) callconv(hot) Unanswered!Left {
+fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) Unanswered!Left {
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
     const Of = function.param_types[0].?;
@@ -1068,7 +1069,7 @@ fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read
 }
 
 /// The answer of `read`, whose object `receiver` is, to the call `info`.
-fn answerWith(comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot) AskGeneric!Left {
+fn answerWith(comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) AskGeneric!Left {
     const function = @typeInfo(@TypeOf(read)).@"fn";
     if (comptime writesTexts(read)) {
         try answerTexts(read, receiver, info);
@@ -1203,7 +1204,7 @@ inline fn tryWriteNodeWith(comptime Interface: type, comptime checked: Receiver,
     leaveWriter(isolate, teardown);
 }
 
-fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) callconv(hot) Unanswered!void {
+fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) Unanswered!void {
     // A test gives every write to the generic callback, to compare with what that does.
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const isolate = layout.isolateOf(info);
@@ -1221,7 +1222,7 @@ fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime chang
 }
 
 /// The change that `change`, a member of `Interface`, makes to `object` for the call `info`, and its result.
-fn writeWith(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, object: anytype, isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown, info: *const ffi.FunctionCallbackInfo) callconv(hot) AskGeneric!void {
+fn writeWith(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, object: anytype, isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) AskGeneric!void {
     const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
     const takes_nodes = comptime takes.len == 2 and takes[1].? == *const dom.CallNodes;
     const takes_texts = comptime takes.len == 2 and takes[1].? == *const dom.CallTexts;
@@ -1526,7 +1527,7 @@ fn answerCharactersIn(room: *[longest_joined]u8, comptime read: anytype, object:
 
 /// What `read` says of `receiver` with the call's arguments, for a member whose arguments, if it has any, are no objects: a
 /// text or a number is every world's.
-pub fn ask(comptime how: std.builtin.CallModifier, comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot) Answered(read) {
+pub fn ask(comptime how: std.builtin.CallModifier, comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) Answered(read) {
     const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
     if (comptime parameters.len == 1) return @call(how, read, .{receiver});
     if (comptime parameters[1].? == *dom.CallText) {
@@ -1949,7 +1950,7 @@ pub fn firstOf(comptime Interface: type, comptime attribute: []const u8) type {
     return if (@hasDecl(Interface, name)) @field(Interface, name) else void;
 }
 
-fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, comptime first: type, info: *const ffi.FunctionCallbackInfo) callconv(hot) Unanswered!void {
+fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, comptime first: type, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) Unanswered!void {
     const isolate = layout.isolateOf(info);
     const Reads = @typeInfo(@TypeOf(kept)).@"fn".param_types[0].?;
     var owner: *const runtime.Instance = undefined;
@@ -2139,7 +2140,7 @@ pub inline fn holderState(comptime Interface: type, comptime holder: Holder, iso
 }
 
 /// The node `this` is, when it is a node's main-world wrapper and the node implements `Interface`.
-fn nodeReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot) Unanswered!*const NodeBase {
+fn nodeReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) callconv(hot_union) Unanswered!*const NodeBase {
     if (comptime checked == .signed) {
         // A wrapper is made from the template of its node's own interface: an heir of `Interface`, V8 says.
         const signed = try nodeOfSlot(layout.signedReceiverNodeSlot(isolate, info) orelse return error.Elsewhere);
@@ -2163,7 +2164,7 @@ fn nodeImplements(comptime Interface: type, node: *const NodeBase) callconv(hot)
 
 /// The object `this` is, and its `Interface` State, when it is a non-node platform object's own wrapper and the object
 /// implements `Interface`; with `main_world`, only when the wrapper is the main world's.
-fn objectReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) callconv(hot) Unanswered!Linked(Interface) {
+fn objectReceiver(comptime Interface: type, comptime checked: Receiver, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) callconv(hot_union) Unanswered!Linked(Interface) {
     if (comptime checked.isGlobal()) {
         const global = context_manager.currentGlobalObject(info) orelse return error.AskGeneric;
         if (comptime checked == .own_unwatched_global) if (protocol_realms.windowAccessMonitored(global)) return error.AskGeneric;
@@ -2200,7 +2201,7 @@ pub fn platformLinkOfReceiver(comptime checked: Receiver, isolate: *ffi.Isolate,
 /// `Interface.vtable` - which nothing freed and nothing of another type has, so the net and the brand check are this one
 /// comparison - and their State starts with `Interface.State`. An heir's object (a RadioNodeList, for NodeList) is found
 /// in its ancestry (runtime.Instance.stateAs).
-pub fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) callconv(hot) AskGeneric!Linked(Interface) {
+pub fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) callconv(hot_union) AskGeneric!Linked(Interface) {
     const linked: *const runtime.Instance = @ptrCast(link.instance() orelse return error.AskGeneric);
     if (linked.vtable == &Interface.vtable) {
         // The field read as what it is: a cast of its value would test its alignment at every read.
@@ -2254,7 +2255,7 @@ pub fn lentObject(comptime Interface: type, isolate: *ffi.Isolate, slot: usize) 
 /// [ruling lean1-5], [ruling bind621-2]: in every build, the one word a use after free would show in - the node's owner
 /// - is read and tested before anything else of the node is (NodeBase.ownerIsAddress). An anchor is severed before its
 /// node is freed, so it never fails; it is the net for the day that stops being the rule. Six instructions.
-pub fn nodeOfSlot(slot: *layout.NodeSlot) callconv(hot) AskGeneric!*const NodeBase {
+pub fn nodeOfSlot(slot: *layout.NodeSlot) callconv(hot_union) AskGeneric!*const NodeBase {
     const node: *const NodeBase = dom.refcount.nodeOfWrapperSlot(@ptrCast(slot));
     return if (node.ownerIsAddress()) node else error.AskGeneric;
 }
@@ -2278,7 +2279,7 @@ inline fn nodeToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackIn
 
 /// Argument `index` as the text a writer takes: a String's, or that of a number or a boolean, which has `place` of the two there
 /// are for one.
-fn textToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, index: c_int, place: u1) callconv(hot) AskGeneric!*dom.CallText {
+fn textToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, index: c_int, place: u1) callconv(hot_union) AskGeneric!*dom.CallText {
     if (string_caches.textArgument(isolate, info, index)) |text| return text;
     return string_caches.primitiveArgument(isolate, info, index, place) orelse error.AskGeneric;
 }
@@ -2433,7 +2434,7 @@ inline fn setValue(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo,
 }
 
 /// The result as the call's return value, and what is left to do: nothing, or the wrapper of an object that has none.
-pub fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) callconv(hot) AskGeneric!Left {
+pub fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) callconv(hot_union) AskGeneric!Left {
     switch (@TypeOf(value)) {
         // V8 starts the return slot at undefined (builtins, Generate_CallApiCallbackImpl).
         void => {},

@@ -529,6 +529,32 @@ pub const CountedRef = struct {
     }
 };
 
+/// A document that is kept while steps run that a script may end it in: by its
+/// wrapper, which the page may have put something on. Of a realm that waits for the
+/// engine (GitHub #1981) no script has seen anything, and there is no wrapper: its
+/// count keeps it, and its realm goes on waiting.
+pub const StepsHold = union(enum) {
+    wrapper: engine.Owned,
+    counted: struct { ref: CountedRef, document: *runtime.Instance },
+
+    pub fn take(document: *runtime.Instance) engine.Error!StepsHold {
+        if (!document.ctx.waitsForEngine()) return .{ .wrapper = try engine.retainValue(document.ctx, .{ .instance = document }) };
+        var ref: CountedRef = .{};
+        ref.take(document, instance_bridge.getNodeBase(document));
+        return .{ .counted = .{ .ref = ref, .document = document } };
+    }
+
+    pub fn release(self: StepsHold) void {
+        switch (self) {
+            .wrapper => |held| held.release(),
+            .counted => |kept| {
+                var ref = kept.ref;
+                ref.release(kept.document);
+            },
+        }
+    }
+};
+
 // ============================================================================
 // Task holds: what a queued native task keeps
 // ============================================================================
@@ -939,7 +965,7 @@ pub fn ElementTask(comptime Payload: type) type {
             self.leaveList();
             const element = self.holds[0].get() orelse return;
             // A realm retired by a navigation runs nothing.
-            if (element.ctx.engine_ctx == null) return;
+            if (!element.ctx.hasEngine()) return;
             engine.runTaskInRealm(element.ctx, steps, self) catch |err| {
                 log.warn("{s} not run: {}", .{ kind, err });
             };

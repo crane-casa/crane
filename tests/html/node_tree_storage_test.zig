@@ -36,7 +36,8 @@ fn runOnFreshThread(scenario: Scenario) !void {
             try browser.navigate("about:blank", .window);
             const page = browser.current_context orelse return error.TestUnexpectedResult;
             const ctx = page.realm orelse return error.TestUnexpectedResult;
-            try testing.expect(ctx.hasEngine());
+            // The engine's half of the realm, and what comes with it, before the count.
+            try testing.expect(ctx.engineContext() != null);
 
             const before_instances = browser.scope.slab.stats().currently_allocated;
             const before_states = browser.scope.arena.stats().bytes_in_use;

@@ -14,10 +14,15 @@ pub const State = Interface.State;
 pub const ImplError = error{ TypeError, InvalidState, OutOfMemory };
 
 pub const InternalState = struct {
-    /// Its transform.
-    pub const traced_fields = js.fieldsOf(&.{js.slot.transform_stream});
+    pub const traced_fields = st.Coder.traced_fields;
     allocator: std.mem.Allocator,
-    transform: ?*runtime.Instance = null,
+    coder: st.Coder = .{},
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what the transform keeps.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = (instance.stateAs(State) orelse return).own._internal orelse return;
+        internal.coder.trace(tracer);
+    }
 };
 
 pub fn installHooks() void {
@@ -27,7 +32,7 @@ pub fn installHooks() void {
 fn transformOf(instance: *runtime.Instance) ?*runtime.Instance {
     const state = instance.stateAs(State) orelse return null;
     const internal = state.own._internal orelse return null;
-    return internal.transform;
+    return internal.coder.transform;
 }
 
 pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const runtime.VTable, ctx: runtime.Context) !*runtime.Instance {
@@ -41,13 +46,9 @@ pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *con
 
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
-    // [[transform]] is a traced edge, which dies with this object's wrapper;
-    // one made natively and freed unwrapped (dom.text_stream) ends the edge
-    // still waiting for a wrapper.
-    engine.forgetTracedChild(instance, js.slot.transform_stream);
     if (state.own._internal) |internal| {
-        // Only the controller owns the codec. Script may retain the stream
-        // sides after this API object has been collected.
+        // (The codec is the transform's controller's.)
+        internal.coder.deinit();
         internal.allocator.destroy(internal);
         state.own._internal = null;
     }
@@ -63,12 +64,8 @@ pub fn call_constructor(instance: *runtime.Instance, format: enums.CompressionFo
         // Compression constructor step 1: capability-off rejects the format.
         ._brotli_ => if (compression.brotli_supported) .brotli else return error.TypeError,
     });
-    // setUp takes ownership at the call, including on failure.
-    const transform_stream = try st.setUp(realm, ctx, .{ .ctx = codec, .vtable = &transformer });
-    instance.getState(State).own._internal.?.transform = transform_stream;
-    // This object keeps its TransformStream (Blink: the codec stream traces
-    // its transform_), which its readable and writable keep back.
-    try engine.traceChildChecked(instance, transform_stream, js.slot.transform_stream);
+    // `begin` takes ownership at the call, including on failure.
+    try instance.getState(State).own._internal.?.coder.begin(realm, instance, .{ .ctx = codec, .vtable = &transformer });
 }
 
 fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, chunk: js.Value) js.Error!js.Promised {

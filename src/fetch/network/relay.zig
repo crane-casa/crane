@@ -46,6 +46,7 @@ const clear_site_data = @import("../algorithms/clear_site_data.zig");
 const relay_cache = @import("relay_cache.zig");
 const relay_passwords = @import("relay_passwords.zig");
 const Relayed = @import("relayed.zig").Relayed;
+const WalkedList = @import("../internal/walked_list.zig").WalkedList;
 const http_fetch = @import("../algorithms/http_fetch.zig");
 const Cached = relay_cache.Cached;
 const Waiting = relay_cache.Waiting;
@@ -87,6 +88,9 @@ pub const NetworkRelay = struct {
     /// Under `mutex`: what the page asked for, until it was told the end of it or wants it
     /// no more.
     transfers: std.AutoArrayHashMapUnmanaged(messages.Id, Going) = .empty,
+    /// Those of them that wait for another one's response, in the order that they began to: what the
+    /// network thread looks at in each of its turns, and not all of them (GitHub #2073).
+    waiting: WalkedList = .{},
     /// The stores that wait for the page's word (`FromPage.decided`), each with a
     /// reference.
     stores: std.AutoArrayHashMapUnmanaged(messages.Id, *Cached) = .empty,
@@ -266,7 +270,7 @@ pub const NetworkRelay = struct {
                 if (goes_on) ex.reader_paused = false;
                 unlock(&ex.mutex);
                 if (!is_true) return error.Malformed;
-                if (goes_on) ex.far.thread.poke();
+                if (goes_on) ex.far.thread.pokeFor(ex);
             },
             .cancel => |id| {
                 if (id > self.last) return error.Malformed;
@@ -274,6 +278,7 @@ pub const NetworkRelay = struct {
                 lock(&self.mutex);
                 const going = if (self.transfers.fetchSwapRemove(id)) |its| its.value else null;
                 const is_ours = if (going) |its| its != .waiting or !its.waiting.begins else false;
+                if (is_ours and going.? == .waiting) self.waiting.remove(&going.?.waiting.node);
                 unlock(&self.mutex);
                 if (is_ours) switch (going.?) {
                     .exchange => |ex| end(ex),
@@ -453,6 +458,7 @@ pub const NetworkRelay = struct {
         lock(&self.mutex);
         var transfers = self.transfers;
         self.transfers = .empty;
+        self.waiting = .{};
         for (transfers.values()) |going| switch (going) {
             .waiting => |waiting| if (!waiting.begins) waiting.destroy(),
             // (The network thread takes `relayed` from one under the same lock: `goesAgain`.)
@@ -491,7 +497,7 @@ pub const NetworkRelay = struct {
                     continue;
                 },
             };
-            ex.far.thread.poke();
+            ex.far.thread.pokeFor(ex);
             ex.release();
         }
         transfers.deinit(self.allocator);
@@ -627,6 +633,7 @@ pub const NetworkRelay = struct {
         const place = self.transfers.getPtr(id);
         const old: ?Going = if (place) |its| (if (its.is(what)) its.* else null) else null;
         if (old != null) _ = self.transfers.swapRemove(id);
+        if (old) |its| if (its == .waiting and !its.waiting.begins) self.waiting.remove(&its.waiting.node);
         unlock(&self.mutex);
         const was = old orelse return false;
         if (was == .exchange) was.exchange.release();
@@ -643,6 +650,7 @@ pub const NetworkRelay = struct {
             const place = self.transfers.getPtr(id) orelse return error.Gone;
             if (!place.is(waiting)) return error.Gone;
             waiting.begins = false;
+            self.waiting.append(&waiting.node);
             return;
         }
         const waiting = blk: {
@@ -653,10 +661,15 @@ pub const NetworkRelay = struct {
             if (request.body) |body| copy.body = try arena.allocator().dupe(u8, body);
             break :blk try Waiting.create(arena, &copy, record, now);
         };
-        self.become(id, .{ .waiting = waiting }, null) catch |err| {
-            waiting.destroy();
-            return err;
-        };
+        waiting.id = id;
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            errdefer waiting.destroy();
+            if (self.port == null) return error.Gone;
+            try self.transfers.put(self.allocator, id, .{ .waiting = waiting });
+            self.waiting.append(&waiting.node);
+        }
         self.attend() catch |err| {
             // (The reading thread alone ends one that waits, and this is it.)
             if (self.takeOut(id, waiting)) waiting.destroy();
@@ -685,28 +698,33 @@ pub const NetworkRelay = struct {
     fn lookAtWaiting(context: *anyopaque, now: u64, _: *scheduler.NetworkThread.Waits) ?u64 {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         while (true) {
-            var ready: ?struct { id: messages.Id, waiting: *Waiting } = null;
+            // All that waited for one response are answered in one go.
+            var ready: WalkedList = .{};
             var next: ?u64 = null;
             {
                 lock(&self.mutex);
                 defer unlock(&self.mutex);
-                var each = self.transfers.iterator();
-                while (each.next()) |one| switch (one.value_ptr.*) {
-                    .waiting => |waiting| if (waiting.lookAgainAt(now)) |at| {
+                var node = self.waiting.first();
+                while (node) |its| {
+                    node = its.next;
+                    const waiting: *Waiting = @fieldParentPtr("node", its);
+                    if (waiting.lookAgainAt(now)) |at| {
                         next = @min(next orelse at, at);
-                    } else {
-                        waiting.begins = true;
-                        ready = .{ .id = one.key_ptr.*, .waiting = waiting };
-                        break;
-                    },
-                    else => {},
-                };
-                if (ready == null and next == null) self.is_attended = false;
+                        continue;
+                    }
+                    // It is this thread's from here on.
+                    waiting.begins = true;
+                    self.waiting.remove(its);
+                    ready.append(its);
+                }
+                if (ready.len == 0 and next == null) self.is_attended = false;
             }
-            const its = ready orelse return next;
-            // All those that waited for one response are answered now.
+            if (ready.len == 0) return next;
             self.flushAfterTurn(self.context.networkThread());
-            if (!self.begin(its.id, &its.waiting.request, its.waiting)) its.waiting.destroy();
+            while (ready.popFirst()) |node| {
+                const waiting: *Waiting = @fieldParentPtr("node", node);
+                if (!self.begin(waiting.id, &waiting.request, waiting)) waiting.destroy();
+            }
         }
     }
 
@@ -916,7 +934,7 @@ pub const NetworkRelay = struct {
     /// Nobody wants `ex` any more, whose reference goes.
     fn end(ex: *Exchange) void {
         endWithoutPage(ex);
-        ex.far.thread.poke();
+        ex.far.thread.pokeFor(ex);
         ex.release();
     }
 
@@ -947,8 +965,11 @@ pub const NetworkRelay = struct {
         }
         // The page has not read so much of it: the thread reads no more until it has.
         ex.under_way += more;
+        var is_to_stop = !is_kept or ex.under_way >= scheduler.max_buffered;
         if (ex.under_way >= scheduler.max_buffered) ex.reader_paused = true;
         unlock(&ex.mutex);
+        // (This is its thread, which looks at none that it is not told of.)
+        defer if (is_to_stop) ex.far.thread.lookAt(ex);
 
         var saying: Saying = .{ .relay = self, .news = .{ .id = ex.id, .encoded = encoded }, .is_soon = true };
         // What `saying` has of it is its.
@@ -968,6 +989,7 @@ pub const NetworkRelay = struct {
                 lock(&ex.mutex);
                 ex.cancelled = true;
                 unlock(&ex.mutex);
+                is_to_stop = true;
                 ended = out_of_memory;
                 break :blk null;
             } else null;
@@ -993,6 +1015,7 @@ pub const NetworkRelay = struct {
                 lock(&ex.mutex);
                 ex.cancelled = true;
                 unlock(&ex.mutex);
+                is_to_stop = true;
             }
         }
         // Before the page hears of the end: what it asks for next may be this.

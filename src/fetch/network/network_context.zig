@@ -1199,6 +1199,7 @@ pub const NetworkContext = struct {
             .kept_connections = self.keeping.connections,
             .early_wait_ns = self.keeping.early_wait_ns,
             .tidier = .{ .context = self, .due_ns = &self.tidy_due_ns, .tidy = tidy },
+            .slots = self,
         }) catch |err| {
             log.warn("no network thread ({s}): the Browser's transfers fail", .{@errorName(err)});
             self.network_thread_failed = true;
@@ -1233,6 +1234,14 @@ pub const NetworkContext = struct {
         return self.slots.tryTake(self.allocator, destination, holder, ask);
     }
 
+    /// The same for who goes without one rather than wait: false where none is free, and nothing is
+    /// left of its asking.
+    pub fn tryTakeFreeConnectionSlot(self: *NetworkContext, destination: []const u8, holder: *const anyopaque, ask: SlotAsk) Allocator.Error!bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.slots.tryTakeFree(self.allocator, destination, holder, ask);
+    }
+
     /// How many transfers wait for a connection slot, across every
     /// destination (a Browser-level test's signal).
     pub fn waitingForConnectionSlot(self: *NetworkContext) usize {
@@ -1241,11 +1250,32 @@ pub const NetworkContext = struct {
         return self.slots.waitingCount();
     }
 
+    /// How many transfers hold a connection slot or wait for one (a unit test's signal that every
+    /// one has ended).
+    pub fn connectionSlotsInUse(self: *NetworkContext) usize {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.slots.members.count();
+    }
+
     /// Give back the slot `holder` took, if it took one.
     pub fn releaseConnectionSlot(self: *NetworkContext, holder: *const anyopaque) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.slots.release(self.allocator, holder);
+    }
+
+    /// Tell of each waiter that a slot was handed to since the last call, or that needs none any
+    /// more, in the order that they were: the network thread starts them. Under this context's
+    /// lock, which whoever ends a waiter takes first: it is there while it is told of. False: some
+    /// could not be named for want of memory, and each has to be asked (`tryTakeConnectionSlot`).
+    pub fn tellHanded(self: *NetworkContext, listener: anytype, comptime tell: fn (@TypeOf(listener), *const anyopaque) void) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.slots.handed.items) |holder| tell(listener, holder);
+        self.slots.handed.clearRetainingCapacity();
+        defer self.slots.handed_unnamed = false;
+        return !self.slots.handed_unnamed;
     }
 
     /// Whether `holder` holds one of its destination's slots: taken, or
@@ -1707,6 +1737,11 @@ pub const ConnectionSlots = struct {
     /// destination - for the Browser's whole life (infra.tombstones).
     groups_guard: TombstoneGuard = .{},
     members_guard: TombstoneGuard = .{},
+    /// Who was handed a slot, or let go because its destination multiplexes, and has not been
+    /// told (`NetworkContext.tellHanded`): in the order that they were.
+    handed: std.ArrayListUnmanaged(*const anyopaque) = .empty,
+    /// There was no memory to name one of them: any waiter may be one.
+    handed_unnamed: bool = false,
     /// Unit tests only: how many entries the operations looked at (each
     /// map lookup, each queue entry inspected) - the scaling test's measure.
     probes: usize = 0,
@@ -1820,11 +1855,7 @@ pub const ConnectionSlots = struct {
         self.probe();
         const group = try self.groupOf(allocator, destination);
         if (group.multiplexed) return true;
-        const owed = switch (ask.class) {
-            .urgent => group.urgent.waiting,
-            .normal => group.waiting(),
-        };
-        if (group.used < limit(ask.class) and owed == 0) {
+        if (isFree(group, ask.class)) {
             self.members_guard.beforeInsert(&self.members);
             try self.members.put(allocator, holder, .{ .group = group, .ticket = 0, .ask = ask });
             group.used += 1;
@@ -1839,6 +1870,23 @@ pub const ConnectionSlots = struct {
         self.next_ticket += 1;
         q.waiting += 1;
         return false;
+    }
+
+    /// Whether one that asks now has a slot at once: none that may have it waits.
+    fn isFree(group: *const Group, class: SlotClass) bool {
+        const owed = switch (class) {
+            .urgent => group.urgent.waiting,
+            .normal => group.waiting(),
+        };
+        return group.used < limit(class) and owed == 0;
+    }
+
+    /// `tryTake` for a holder that is new and would not wait.
+    pub fn tryTakeFree(self: *ConnectionSlots, allocator: Allocator, destination: []const u8, holder: *const anyopaque, ask: SlotAsk) Allocator.Error!bool {
+        self.probe();
+        const group = try self.groupOf(allocator, destination);
+        if (!group.multiplexed and !isFree(group, ask.class)) return false;
+        return self.tryTake(allocator, destination, holder, ask);
     }
 
     /// Give back `holder`'s slot, if it has one, and `holder`'s place among
@@ -1858,12 +1906,14 @@ pub const ConnectionSlots = struct {
     /// this moment, and hears so when it next asks.
     pub fn release(self: *ConnectionSlots, allocator: Allocator, holder: *const anyopaque) void {
         self.probe();
+        // Whoever it was handed a slot for is not to hear of it any more.
+        if (std.mem.indexOfScalar(*const anyopaque, self.handed.items, holder)) |at| _ = self.handed.orderedRemove(at);
         const member = self.members.get(holder) orelse return;
         if (member.ticket != 0) return self.leaveQueue(allocator, holder, member);
         self.forget(holder);
         const group = member.group;
-        if (self.handOn(group, &group.urgent)) return;
-        if (group.used <= max_connections_per_host and self.handOnOrdinary(group)) return;
+        if (self.handOn(allocator, group, &group.urgent)) return;
+        if (group.used <= max_connections_per_host and self.handOnOrdinary(allocator, group)) return;
         group.used -= 1;
         self.dropIfIdle(allocator, group);
     }
@@ -1897,7 +1947,7 @@ pub const ConnectionSlots = struct {
     /// pass - an urgent start's is not (its own class, #523), nor one to an
     /// older waiter - and a waiter that becomes the oldest counts only its
     /// own passes, so the bound never hands one a slot early.
-    fn handOnOrdinary(self: *ConnectionSlots, group: *Group) bool {
+    fn handOnOrdinary(self: *ConnectionSlots, allocator: Allocator, group: *Group) bool {
         // Each urgency's oldest waiter: the most urgent one's, and the
         // oldest of all of them, the destination's oldest ordinary waiter.
         var most_urgent: ?*Queue = null;
@@ -1918,16 +1968,16 @@ pub const ConnectionSlots = struct {
         }
         const q = if (group.passes >= max_waiter_passes) oldest.? else next;
         if (q != oldest.?) group.passes += 1;
-        self.serveFront(q);
+        self.serveFront(allocator, q);
         return true;
     }
 
     /// The oldest of `q`'s waiters, if one waits, holds the slot a release
     /// gave back (Chromium's ProcessPendingRequest: the group's next request
     /// gets the socket). Whether one did.
-    fn handOn(self: *ConnectionSlots, group: *Group, q: *Queue) bool {
+    fn handOn(self: *ConnectionSlots, allocator: Allocator, group: *Group, q: *Queue) bool {
         _ = self.liveFront(group, q) orelse return false;
-        self.serveFront(q);
+        self.serveFront(allocator, q);
         return true;
     }
 
@@ -1954,12 +2004,20 @@ pub const ConnectionSlots = struct {
     }
 
     /// `q`'s front (`liveFront`) holds the slot from now on.
-    fn serveFront(self: *ConnectionSlots, q: *Queue) void {
+    fn serveFront(self: *ConnectionSlots, allocator: Allocator, q: *Queue) void {
         const waiter = q.entries.items[q.head];
+        self.name(allocator, waiter.holder);
         q.head += 1;
         q.waiting -= 1;
         self.members.getPtr(waiter.holder).?.ticket = 0;
         trimQueue(q);
+    }
+
+    /// `holder` may start.
+    fn name(self: *ConnectionSlots, allocator: Allocator, holder: *const anyopaque) void {
+        self.handed.append(allocator, holder) catch {
+            self.handed_unnamed = true;
+        };
     }
 
     /// Whether `holder` holds a slot now.
@@ -1993,7 +2051,9 @@ pub const ConnectionSlots = struct {
             for (q.entries.items[q.head..]) |waiter| {
                 self.probe();
                 const member = self.members.get(waiter.holder) orelse continue;
-                if (member.group == group and member.ticket == waiter.ticket) self.forget(waiter.holder);
+                if (member.group != group or member.ticket != waiter.ticket) continue;
+                self.forget(waiter.holder);
+                self.name(allocator, waiter.holder);
             }
             q.entries.clearRetainingCapacity();
             q.head = 0;
@@ -2006,6 +2066,7 @@ pub const ConnectionSlots = struct {
         while (it.next()) |group| destroyGroup(allocator, group.*);
         self.groups.deinit(allocator);
         self.members.deinit(allocator);
+        self.handed.deinit(allocator);
         self.* = .{};
     }
 

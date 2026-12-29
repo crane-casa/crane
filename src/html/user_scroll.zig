@@ -17,6 +17,7 @@ const css = @import("css");
 const dom = @import("dom");
 const focus = @import("focus.zig");
 const layout_reads = @import("layout_reads.zig");
+const scroll_snap = @import("scroll_snap.zig");
 const scrolling = @import("scrolling.zig");
 
 const Instance = runtime.Instance;
@@ -36,6 +37,16 @@ const Way = union(enum) {
     pages: f64,
     start,
     end,
+
+    /// What it means to a box that snaps (CSS Scroll Snap 1 6.1).
+    fn intent(self: Way) scroll_snap.How {
+        return switch (self) {
+            .turn => .by,
+            .lines => .step,
+            .pages => .page,
+            .start, .end => .to,
+        };
+    }
 };
 
 /// Scroll what a turn by (`x`, `y`) in units of `mode` (WheelEvent.deltaMode)
@@ -153,12 +164,16 @@ fn scrollElement(element: *Instance, way: Way, does: Does) Outcome {
     const box = layout_reads.layoutBox(element) orelse return .goes_on;
     if (!box.flags.scroll_container) return .goes_on;
     const lets: Lets = .of(held.style, held.style.keyword(.overflow_x), held.style.keyword(.overflow_y));
-    const x, const y = lets.distance(way, box.client.width, box.client.height);
+    const region = viewed(element, box.client.width, box.client.height);
+    const x, const y = lets.distance(way, region.x, region.y);
     const before = layout_reads.scrollPosition(element);
     const to_x = if (lets.x) before.x + x else before.x;
     const to_y = if (lets.y) before.y + y else before.y;
     switch (does) {
-        .move => if (scrolling.scrollElement(element, to_x, to_y)) return .scrolled,
+        .move => {
+            const rest = scroll_snap.restingPlace(element, before, .{ .x = to_x, .y = to_y }, way.intent());
+            if (scrolling.scrollElement(element, rest.x, rest.y)) return .scrolled;
+        },
         // The renderer alone knows how far a box goes: there and back, and no event tells of it.
         .ask => {
             layout_reads.setScrollPosition(element, .{ .x = to_x, .y = to_y });
@@ -173,14 +188,18 @@ fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .kept;
     const before = layout_reads.viewportScrollPosition(document) orelse return .kept;
     const lets = userScrolls(document) orelse return .kept;
-    const x, const y = lets.distance(way, @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0), @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0));
+    const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
+    const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+    const region = if (interfaces.Document.get_documentElement(document) catch null) |root| viewed(root, width, height) else @import("platform").Point{ .x = width, .y = height };
+    const x, const y = lets.distance(way, region.x, region.y);
     const to_x = before.x + if (lets.x) x else 0;
     const to_y = before.y + if (lets.y) y else 0;
     if (to_x != before.x or to_y != before.y) {
         // Clamped to what there is to scroll.
         const after = switch (does) {
             .move => after: {
-                dom.window_globals.performScroll(window, to_x, to_y, .user);
+                const rest = scroll_snap.restingPlace(document, before, .{ .x = to_x, .y = to_y }, way.intent());
+                dom.window_globals.performScroll(window, rest.x, rest.y, .user);
                 break :after layout_reads.viewportScrollPosition(document);
             },
             .ask => after: {
@@ -191,6 +210,13 @@ fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
         if (after.x != before.x or after.y != before.y) return .scrolled;
     }
     return lets.atItsEnd(x, y);
+}
+
+/// How much `element` shows of what it scrolls, or the window for the root element, where that is `width` by `height`: "reduce the amount of scrolling for paging
+/// operations ... so that within the optimal viewing region of the scrollport the user sees a continuous stream of content" (CSS Scroll Snap 1 4.2).
+fn viewed(element: *Instance, width: f64, height: f64) @import("platform").Point {
+    const region = scrolling.lessPadding(element, .{ .left = 0, .top = 0, .right = width, .bottom = height });
+    return .{ .x = @max(0, region.right - region.left), .y = @max(0, region.bottom - region.top) };
 }
 
 /// Longer than any page.
