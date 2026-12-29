@@ -13,6 +13,7 @@
 //! The page is a real Browser's (native_read_page), on std.testing.allocator.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const runtime = @import("runtime");
@@ -130,6 +131,31 @@ fn askedOnce(page: Page) !void {
 
 test "what a list's rows have in common is asked for once, and not for rows that script holds" {
     try native_read_page.onPage(askedOnce);
+}
+
+/// What the removal of rows that script holds asks of the tree and the ranges, where a style was read and a range is somewhere else.
+fn heldAskOnce(page: Page) !void {
+    if (comptime builtin.mode != .debug) return error.SkipZigTest;
+    try run(page, list);
+    try run(page, "document.head.appendChild(document.createElement('style')).textContent = 'p:first-child { color: rgb(1, 2, 3) }'; globalThis.range = new Range(); range.selectNode(box);");
+    for ([_][]const u8{ "", "getSelection().setBaseAndExtent(box.children[3].lastChild.firstChild, 1, box, 7);" }) |also| {
+        try run(page, "fill(box); globalThis.kept = [...box.children]; if (getComputedStyle(kept[0]).color !== 'rgb(1, 2, 3)') throw new Error('no style');");
+        try run(page, also);
+        var counts: dom.work_counts.Counts = .{};
+        {
+            const counting = dom.work_counts.overrideForTest(&counts);
+            defer counting.restore();
+            try run(page, "box.textContent = ''");
+        }
+        try expectText(page, "0,true,1", "[box.childNodes.length, kept.every((row) => row.parentNode === null && !row.isConnected), kept.length / 200].join()");
+        errdefer std.debug.print("{d} looks for who reads the text above, {d} at a range\n", .{ counts.text_readers, counts.live_visits });
+        try testing.expect(counts.text_readers <= 2);
+        try testing.expect(counts.live_visits <= 8);
+    }
+}
+
+test "rows that script holds go with one question for all of them" {
+    try native_read_page.onPage(heldAskOnce);
 }
 
 fn longList(page: Page) !void {
