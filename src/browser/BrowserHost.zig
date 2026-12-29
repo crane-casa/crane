@@ -584,10 +584,7 @@ pub const BrowserHost = struct {
     /// `run` and `drop` runs; false when the Browser has ended (`drop` already
     /// ran).
     pub fn postSessionMessage(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, false);
-        self.lockEnd();
-        defer self.unlockEnd();
-        return self.postSessionMessageLocked(ctx, run, drop, false);
+        return self.postMessage(ctx, run, drop, .in_order);
     }
 
     /// `postSessionMessage` for one that asks nothing of the page, which
@@ -595,67 +592,14 @@ pub const BrowserHost = struct {
     /// hold it up (runtime.BrowserPause). `run` runs no script and changes
     /// nothing of the page.
     pub fn postSessionMessageBesideDialogs(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        if (self.isBrowserThread()) return self.postSessionMessageLocked(ctx, run, drop, true);
-        self.lockEnd();
-        defer self.unlockEnd();
-        return self.postSessionMessageLocked(ctx, run, drop, true);
+        return self.postMessage(ctx, run, drop, .beside_dialogs);
     }
 
     /// `postSessionMessage` for a client's input: it does not wait for what the page's own scheduler has raised (`EventLoop.scheduled`),
     /// which input goes in front of. A page whose user-blocking tasks each schedule the next kept it out for good (GitHub #1538). On any
     /// other page it has its place among the page's tasks, as before.
     pub fn postSessionMessageOfInput(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        const own = self.isBrowserThread();
-        if (!own) self.lockEnd();
-        defer if (!own) self.unlockEnd();
-        const pause = self.pause orelse return self.post(ctx, run, drop);
-        const sink = self.sink orelse {
-            drop(ctx);
-            return false;
-        };
-        const command = self.allocator.create(PostedCommand) catch {
-            drop(ctx);
-            return false;
-        };
-        command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
-        // Before the message is: whoever takes it frees `command`.
-        const turn = self.allocator.create(UrgentTurn) catch null;
-        if (turn) |t| t.* = .{ .host = self, .command = command, .before_raised = true };
-        if (!pause.postMessage(.{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal })) {
-            if (turn) |t| self.allocator.destroy(t);
-            return false;
-        }
-        _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
-        if (turn) |t| _ = sink.postUrgent(.{ .run = UrgentTurn.run, .drop = UrgentTurn.drop, .data = t, .source = .internal });
-        return true;
-    }
-
-    /// `postSessionMessage` with `pause` stable: on the Browser's thread, or
-    /// under `end_lock`.
-    fn postSessionMessageLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, beside_dialogs: bool) bool {
-        const pause = self.pause orelse return self.post(ctx, run, drop);
-        const sink = self.sink orelse {
-            drop(ctx);
-            return false;
-        };
-        const command = self.allocator.create(PostedCommand) catch {
-            drop(ctx);
-            return false;
-        };
-        command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
-        const message: runtime.task_sink.CrossThreadTask = .{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal };
-        if (!(if (beside_dialogs) pause.postMessageBesideDialogs(message) else pause.postMessage(message))) return false;
-        // The loop's turn for it: runs the oldest queued session message,
-        // unless the nested loop of a pause already ran it.
-        _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
-        return true;
-    }
-
-    fn runNextSessionMessage(data: ?*anyopaque) void {
-        const self: *BrowserHost = @ptrCast(@alignCast(data.?));
-        const pause = self.pause orelse return;
-        const message = pause.takeMessage() orelse return;
-        message.run(message.data);
+        return self.postMessage(ctx, run, drop, .input);
     }
 
     /// `postSessionMessage` for a message the browser answers itself and
@@ -671,15 +615,18 @@ pub const BrowserHost = struct {
     /// (navigation_client.mojom). Exactly one of `run` and `drop` runs;
     /// false when the Browser has ended (`drop` already ran).
     pub fn postSessionMessageUrgent(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        if (self.isBrowserThread()) return self.postSessionMessageUrgentLocked(ctx, run, drop);
-        self.lockEnd();
-        defer self.unlockEnd();
-        return self.postSessionMessageUrgentLocked(ctx, run, drop);
+        return self.postMessage(ctx, run, drop, .urgent);
     }
 
-    /// `postSessionMessageUrgent` with `pause` stable (`postSessionMessageLocked`).
-    fn postSessionMessageUrgentLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        const pause = self.pause orelse return self.postUrgentCommand(ctx, run, drop);
+    /// How a session message comes to its turn in the loop.
+    const Way = enum { in_order, beside_dialogs, input, urgent };
+
+    fn postMessage(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, way: Way) bool {
+        // (`pause` stays what it is.)
+        const own = self.isBrowserThread();
+        if (!own) self.lockEnd();
+        defer if (!own) self.unlockEnd();
+        const pause = self.pause orelse return if (way == .urgent) self.postUrgent(ctx, run, drop) else self.post(ctx, run, drop);
         const sink = self.sink orelse {
             drop(ctx);
             return false;
@@ -688,19 +635,16 @@ pub const BrowserHost = struct {
             drop(ctx);
             return false;
         };
-        command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
-        const turn = self.allocator.create(UrgentTurn) catch {
-            // No memory for an urgent turn: an ordinary one.
-            if (!pause.postMessage(.{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal })) return false;
-            _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
-            return true;
+        // (The message may be over before its turns are said.)
+        command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop, .holders = .init(2) };
+        defer command.letGo();
+        const message: runtime.task_sink.CrossThreadTask = .{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal };
+        if (!(if (way == .beside_dialogs) pause.postMessageBesideDialogs(message) else pause.postMessage(message))) return false;
+        _ = switch (way) {
+            .in_order, .beside_dialogs, .input => sink.post(command.turn(PostedCommand.runTurn)),
+            .urgent => sink.postUrgent(command.turn(PostedCommand.runTurn)),
         };
-        turn.* = .{ .host = self, .command = command };
-        if (!pause.postMessage(.{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal })) {
-            self.allocator.destroy(turn);
-            return false;
-        }
-        _ = sink.postUrgent(.{ .run = UrgentTurn.run, .drop = UrgentTurn.drop, .data = turn, .source = .internal });
+        if (way == .input) _ = sink.postUrgent(command.turn(PostedCommand.runTurnBeforeRaised));
         return true;
     }
 
@@ -715,12 +659,6 @@ pub const BrowserHost = struct {
     /// Exactly one of `run` and `drop` runs; false when the Browser has
     /// ended (`drop` already ran).
     pub fn postUrgent(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
-        return self.postUrgentCommand(ctx, run, drop);
-    }
-
-    /// `post`, urgent: a command with no pause to order it among session
-    /// messages.
-    fn postUrgentCommand(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
         const sink = self.sink orelse {
             drop(ctx);
             return false;
@@ -732,41 +670,6 @@ pub const BrowserHost = struct {
         command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
         return sink.postUrgent(.{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal });
     }
-
-    /// An urgent session message's turn: the session messages queued up to
-    /// and including `command`, in order. One the nested loop of a pause
-    /// already ran is not found: the turn then runs what is queued - later
-    /// messages early, still in order - which their own turns find gone.
-    const UrgentTurn = struct {
-        host: *BrowserHost,
-        /// Compared, never read: it may have run and been freed.
-        command: *PostedCommand,
-        /// Only where the page's own scheduler has raised a task (`postSessionMessageOfInput`).
-        before_raised: bool = false,
-
-        fn run(data: ?*anyopaque) void {
-            const self: *UrgentTurn = @ptrCast(@alignCast(data.?));
-            const host = self.host;
-            const mine: ?*anyopaque = self.command;
-            const before_raised = self.before_raised;
-            host.allocator.destroy(self);
-            const pause = host.pause orelse return;
-            if (before_raised) {
-                const loop = (host.browser_ptr orelse return).event_loop orelse return;
-                if (!loop.hasRaised()) return;
-            }
-            while (pause.takeMessage()) |message| {
-                const last = message.data == mine;
-                message.run(message.data);
-                if (last) return;
-            }
-        }
-
-        fn drop(data: ?*anyopaque) void {
-            const self: *UrgentTurn = @ptrCast(@alignCast(data.?));
-            self.host.allocator.destroy(self);
-        }
-    };
 
     /// Answer the simple dialog open on tab `tab` (html.simple_dialogs:
     /// accept or dismiss, a prompt's text), from any thread - while the
@@ -1685,25 +1588,57 @@ pub const BrowserHost = struct {
         return @intCast(std.Thread.getCurrentId());
     }
 
-    /// A `post`ed command, freed when it ran or was dropped.
+    /// A `post`ed command, or a session message.
     const PostedCommand = struct {
         host: *BrowserHost,
         ctx: ?*anyopaque,
         run: *const fn (ctx: ?*anyopaque, b: *Browser) void,
         drop: *const fn (ctx: ?*anyopaque) void,
+        /// Whoever runs it or drops it, and each turn that it has.
+        holders: std.atomic.Value(u32) = .init(1),
+
+        fn letGo(self: *PostedCommand) void {
+            if (self.holders.fetchSub(1, .acq_rel) == 1) self.host.allocator.destroy(self);
+        }
 
         fn runTask(data: ?*anyopaque) void {
             const self: *PostedCommand = @ptrCast(@alignCast(data.?));
-            const host = self.host;
-            defer host.allocator.destroy(self);
-            if (host.browser_ptr) |b| self.run(self.ctx, b) else self.drop(self.ctx);
+            defer self.letGo();
+            if (self.host.browser_ptr) |b| self.run(self.ctx, b) else self.drop(self.ctx);
         }
 
         fn dropTask(data: ?*anyopaque) void {
             const self: *PostedCommand = @ptrCast(@alignCast(data.?));
-            const allocator = self.host.allocator;
+            defer self.letGo();
             self.drop(self.ctx);
-            allocator.destroy(self);
+        }
+
+        /// A turn of this session message in the loop.
+        fn turn(self: *PostedCommand, comptime takes: fn (data: ?*anyopaque) void) runtime.task_sink.CrossThreadTask {
+            _ = self.holders.fetchAdd(1, .monotonic);
+            return .{ .run = takes, .drop = dropTurn, .data = self, .source = .internal };
+        }
+
+        /// The session messages queued up to this one run, in order. Where it has run by then - in a pause, or with a navigation's, which
+        /// goes ahead of the thread's tasks - its turn is nobody's: one that came later waits for its own, behind the tasks that came
+        /// before it (GitHub #2204).
+        fn runTurn(data: ?*anyopaque) void {
+            const self: *PostedCommand = @ptrCast(@alignCast(data.?));
+            defer self.letGo();
+            const pause = self.host.pause orelse return;
+            while (pause.takeMessageUpTo(self)) |message| message.run(message.data);
+        }
+
+        /// The turn that a client's input has beside its own, in front of what the page's scheduler has raised.
+        fn runTurnBeforeRaised(data: ?*anyopaque) void {
+            const self: *PostedCommand = @ptrCast(@alignCast(data.?));
+            const loop = if (self.host.browser_ptr) |b| b.event_loop else null;
+            if (loop != null and loop.?.hasRaised()) runTurn(data) else self.letGo();
+        }
+
+        fn dropTurn(data: ?*anyopaque) void {
+            const self: *PostedCommand = @ptrCast(@alignCast(data.?));
+            self.letGo();
         }
     };
 
