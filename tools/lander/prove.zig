@@ -7,7 +7,7 @@
 //! by side on other machines, from a checkout of its own, so that the work can go on:
 //! - `crane-check` and the lints
 //! - the test directories that the change reaches (reaches.txt), and those of `--tests`
-//! - the new and changed tests, ten times in one process and five times alone
+//! - the new and changed tests, in src/ too, ten times in one process and five times alone
 //! - the same tests at `--red`, the commit that has them and not the repair: at least one
 //!   must fail there and pass now. A change that has nothing to fail says why.
 //!
@@ -693,6 +693,42 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     try lane.expectSaid("not clean:\nA  src/csp/b.zig");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqual(null, try git.commit(arena, "ready/x"));
+}
+
+test "a test that stands beside the code in src/ is repeated and seen to fail as one below tests/ is" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    // A change with no other test than these.
+    try lane.repository.do(&.{ "switch", "-q", "main" });
+    try lane.repository.do(&.{ "switch", "-q", "-c", "lane/y" });
+    try lane.write("src/csp/parse.zig", "// wrong\ntest \"three\" {}\ntest {}\n");
+    lane.red = try lane.repository.commit("red", 1_700_000_200);
+    try lane.write("src/csp/parse.zig", "// right\ntest \"three\" {}\ntest {}\n");
+    lane.tip = try lane.repository.commit("green", 1_700_000_300);
+    var ends = [_]jobs_.Fake.End{
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+        .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "repeated", .log = try lane.log(lane.tip, 0, "VERIFY PASS parse.test.three: batched 10/10 in one process, alone 5/5") },
+        .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "VERIFY FAIL parse.test.three: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify src-csp failure\nfailed command: x") },
+    };
+    {
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &ends };
+        defer fake.deinit();
+        try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
+        try lane.expectSaid("4 jobs passed, 1 tests repeated, 1 seen to fail at ");
+        for (fake.started.items) |a| if (std.mem.eql(u8, a.name, "repeated") or std.mem.eql(u8, a.name, "red")) try testing.expect(std.mem.find(u8, a.command, "-Dverify-files=src/csp/parse.zig ") != null);
+    }
+    // No program had it: that is said, and it is not handed in.
+    ends[2].log = try lane.log(lane.tip, 0, "");
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &ends };
+    defer fake.deinit();
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = try lane.message() }));
+    try lane.expectSaid("  it did not run: three");
 }
 
 test "a job that never began is given again, to another place, and three times at most" {
