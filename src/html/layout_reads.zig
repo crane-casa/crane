@@ -649,6 +649,18 @@ pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
     }
 }
 
+/// Where `document`'s viewport was scrolled to as it was laid out last, for one
+/// who only writes it down: a session history entry that is left (HTML 7.4.6.5,
+/// "save persisted state"). What a script has changed since, and where the page
+/// would snap to for it, is no reason to lay it out: the place is one to scroll
+/// to again, and it snaps then. Null with no renderer, as above.
+pub fn lastViewportScrollPosition(document: *runtime.Instance) ?platform.Point {
+    if (platform.capabilities.layout == .unsupported) return null;
+    const browser = platform_state.of(document.ctx) orelse return .{};
+    const id = dom.layout_source.nodeId(document);
+    return platform.scrollPosition(browser, id, id);
+}
+
 /// CSSOM View 1 "perform a scroll" of `document`'s viewport to (`x`, `y`)
 /// through the renderer (protocol 6.9 setScrollPosition), which clamps it to
 /// the viewport's scrolling area: the position it took, or null with no

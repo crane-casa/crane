@@ -804,7 +804,10 @@ fn urlAndHistoryUpdate(
     // The entry left keeps the viewport's scroll position ("save persisted
     // state", JointHistory.saveScrollPosition) - before the navigation API's
     // handlers run (the update below), as browsers save it.
-    history.saveScrollPosition(bc.id, interfaces.Window.get_scrollX(window) catch 0, interfaces.Window.get_scrollY(window) catch 0);
+    // (As it was laid out last: a page says its address as it starts, and is
+    // not laid out for that.)
+    const at = @import("dom").window_globals.lastScrollPosition(window);
+    history.saveScrollPosition(bc.id, at[0], at[1]);
     const nav = try history.navigateSameDocument(bc.id, new_url, owned, effective, .undefined);
     // Step 8: "Restore the history object state" - the next read deserializes
     // the new entry's state.

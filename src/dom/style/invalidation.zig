@@ -428,7 +428,7 @@ const OwnNames = struct {
     }
 };
 
-/// Two features, or parts of them, say the same: what is in no map's order and at no address of its own. (`names_grew` and its kin say how they were made.)
+/// Two features, or parts of them, say the same: what is in no map's order and at no address of its own. (`fresh` and its kin say how they were made.)
 fn expectSame(a: anytype, b: @TypeOf(a)) !void {
     @setEvalBranchQuota(100_000);
     const T = @TypeOf(a.*);
@@ -455,11 +455,12 @@ fn expectSame(a: anytype, b: @TypeOf(a)) !void {
             if (info.layout == .@"packed") return std.testing.expectEqual(a.*, b.*);
             inline for (info.field_names) |name| {
                 // What says where the keys are, and what is written by a change alone.
-                if (comptime std.mem.indexOf(u8, " allocator borrowed names_grew grew answers extended walk_epoch walked walked_memo memo_roots memo_roots_memo numbers changed subject rule around forms ", " " ++ name ++ " ") != null) continue;
+                if (comptime std.mem.indexOf(u8, " allocator borrowed fresh grew answers extended walk_epoch walked walked_memo memo_roots memo_roots_memo numbers changed subject rule around forms ", " " ++ name ++ " ") != null) continue;
                 try expectSame(&@field(a, name), &@field(b, name));
             }
         },
         .array => for (a, b) |*one, *other| try expectSame(one, other),
+        .pointer => |info| if (info.size == .one) try expectSame(a.*, b.*) else try std.testing.expectEqual(a.*, b.*),
         else => try std.testing.expectEqual(a.*, b.*),
     }
 }
@@ -735,7 +736,6 @@ pub const UserAgent = struct {
         errdefer features.deinit();
         // A name too many costs a walk, and one too few would be a wrong style: also what an @media keeps from some documents.
         for (sheets) |contents| try features.addRules(contents, .all);
-        features.names_grew = false;
         features.own.grew = false;
         var size: usize = 0;
         var count: usize = 0;
@@ -763,7 +763,7 @@ pub const UserAgent = struct {
         repoint(&features.argument_names, &features.names);
         repoint(&features.descendant_sets, &features.names);
         var sets = features.descendant_sets.valueIterator();
-        while (sets.next()) |set| repoint(&set.keys, &features.subject_keys);
+        while (sets.next()) |set| repoint(&set.*.keys, &features.subject_keys);
         inline for (Features.subject_sets) |name| repoint(&@field(features, name).keys, &features.subject_keys);
         for (features.arguments.items) |*argument| {
             repoint(&argument.anchors.keys, &features.subject_keys);
@@ -853,18 +853,17 @@ pub const Features = struct {
     /// compounds - so a change of the name invalidates, under its element,
     /// only the descendants carrying one (`invalidateDescendants`), and
     /// the whole subtree when some subject names nothing. Keys borrowed
-    /// from `names`.
-    descendant_sets: std.StringHashMapUnmanaged(Subjects) = .empty,
-    /// Every rule's subject, when `collect_rule_subjects` asks for it: a
-    /// document sheet's added or removed rules as one set
-    /// (`invalidateRuleSubjects`, Blink's StyleEngine::
+    /// from `names`; the sets OWNED, each at one address for as long as these
+    /// features are there (`Numbers.Place.set`).
+    descendant_sets: std.StringHashMapUnmanaged(*Subjects) = .empty,
+    /// Every rule's subject, of a document sheet's added or removed rules
+    /// as one set (`addRuleSubjects`, for `invalidateRuleSubjects`; Blink's StyleEngine::
     /// InvalidateForRuleSetChanges).
     rule_subjects: Subjects = .{},
     /// For a rule whose subject names nothing, as in `#banner *`, a name of the
     /// nearest compound that the subject is in (`nearestAround`): it is for what is
     /// in those elements. Whole where no such compound names anything.
     rule_roots: Subjects = .{},
-    collect_rule_subjects: bool = false,
     /// Some selector has a ::part(): it styles elements of a shadow tree
     /// that carry none of its subject compound's names.
     uses_part: bool = false,
@@ -928,10 +927,11 @@ pub const Features = struct {
     /// No selector names the style attribute: said where the numbers are made,
     /// for `inlineStyleChanged`.
     style_unnamed: bool = false,
-    /// The sheets that came after these were made (`extend`), and whether the one
-    /// that is read now brought `names` or `descendant_sets` something.
+    /// The sheets that came after these were made (`extend`).
     extended: usize = 0,
-    names_grew: bool = false,
+    /// The names that the one that is read now brought, or brought something for, once
+    /// for each time: those whose numbers have to hear of it. Keys of `names`.
+    fresh: std.ArrayList([]const u8) = .empty,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -1071,7 +1071,12 @@ pub const Features = struct {
         inline for (subject_sets) |name| @field(self, name).keys = try @field(from, name).keys.clone(allocator);
         try self.descendant_sets.ensureTotalCapacity(allocator, from.descendant_sets.count());
         var sets = from.descendant_sets.iterator();
-        while (sets.next()) |entry| self.descendant_sets.putAssumeCapacityNoClobber(entry.key_ptr.*, try entry.value_ptr.copy(allocator));
+        while (sets.next()) |entry| {
+            const set = try allocator.create(Subjects);
+            errdefer allocator.destroy(set);
+            set.* = try entry.value_ptr.*.copy(allocator);
+            self.descendant_sets.putAssumeCapacityNoClobber(entry.key_ptr.*, set);
+        }
         try self.arguments.ensureTotalCapacity(allocator, from.arguments.items.len);
         for (from.arguments.items) |*argument| {
             var anchors = try argument.anchors.copy(allocator);
@@ -1113,8 +1118,12 @@ pub const Features = struct {
         for (self.arguments.items) |*argument| argument.deinit(self.allocator);
         self.arguments.deinit(self.allocator);
         var sets = self.descendant_sets.valueIterator();
-        while (sets.next()) |set| set.keys.deinit(self.allocator);
+        while (sets.next()) |set| {
+            set.*.keys.deinit(self.allocator);
+            self.allocator.destroy(set.*);
+        }
         self.descendant_sets.deinit(self.allocator);
+        self.fresh.deinit(self.allocator);
         self.rule_subjects.keys.deinit(self.allocator);
         self.rule_roots.keys.deinit(self.allocator);
         self.positional_subjects.keys.deinit(self.allocator);
@@ -1136,16 +1145,20 @@ pub const Features = struct {
     /// the names, before there were its own, goes.
     pub fn extend(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
         self.extended += 1;
-        self.names_grew = false;
         self.own.grew = false;
+        // (As many as one sheet brings, and not kept: a page has few of thousands, and then nobody asks for more.)
+        defer self.fresh.clearAndFree(self.allocator);
         try self.addContents(contents);
         if (self.own.grew) self.own.answers = @splat(.{});
-        if (self.names_grew) {
-            if (self.numbers) |numbers| numbers.deinit(self.allocator);
-            self.numbers = null;
-            self.without_numbers = false;
-            self.style_unnamed = false;
-        }
+        if (self.numbers) |*numbers| {
+            if (self.fresh.items.len != 0) {
+                numbers.take(self, self.fresh.items) catch {
+                    numbers.deinit(self.allocator);
+                    self.numbers = null;
+                };
+                self.style_unnamed = self.numbers != null and self.numbers.?.find(.attribute, @backingInt(style_attribute)) == null;
+            }
+        } else self.without_numbers = false;
         // A walk under a root looked for fewer names than the sets have now.
         self.walk_epoch +%= 1;
     }
@@ -1165,11 +1178,6 @@ pub const Features = struct {
             const of_part = hasPseudoElement(&rule.complex.compound, "part");
             self.subject = if (of_part and !hasPseudoElement(&rule.complex.compound, "slotted")) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
             self.rule = .of(contents, rule);
-            if (self.collect_rule_subjects) switch (ofScope(&rule.complex.compound)) {
-                .element => if (self.subject == .whole) try self.addSubjectTo(&self.rule_roots, try self.nearestAround(rule.complex)) else try self.addSubject(&self.rule_subjects),
-                .host => self.host_subject = true,
-                .slotted => self.slotted_subject = true,
-            };
             try self.addComplex(rule.complex, if (of_part) .ancestor else .self, .plain);
         }
         self.subject = .whole;
@@ -1181,6 +1189,59 @@ pub const Features = struct {
             if (scope.start) |list| try self.addList(list, .self, .scope);
             if (scope.end) |list| try self.addList(list, .self, .scope);
         }
+    }
+
+    /// What each rule of `contents` that may apply is for, into `rule_subjects` and `rule_roots`, `host_subject` and `slotted_subject`, and nothing else that
+    /// it names (GitHub #2259). False at the first rule that is for more than what it names - `*`, a pseudo-class alone -, for a part of another tree, or in
+    /// an @scope: a sheet that has one is for every element, whatever its other rules say.
+    fn addRuleSubjects(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!bool {
+        if (contents.scopes.items.len != 0) return false;
+        for (contents.rules.items) |*rule| {
+            if (!contents.mayApply(rule)) continue;
+            if (!saysWhatItIsFor(rule.complex)) return false;
+            switch (ofScope(&rule.complex.compound)) {
+                .element => {
+                    const subject = try self.subjectOf(&rule.complex.compound);
+                    if (subject != .whole) {
+                        try self.addSubjectTo(&self.rule_subjects, subject);
+                        continue;
+                    }
+                    try self.addSubjectTo(&self.rule_roots, try self.nearestAround(rule.complex));
+                    if (self.rule_roots.whole) return false;
+                },
+                .host => self.host_subject = true,
+                .slotted => self.slotted_subject = true,
+            }
+        }
+        return true;
+    }
+
+    /// Whether `complex` has neither an unresolved `&` nor a ::part().
+    fn saysWhatItIsFor(complex: *const selector.ComplexSelector) bool {
+        if (!compoundSaysIt(&complex.compound)) return false;
+        for (complex.combinators) |*pair| if (!compoundSaysIt(&pair.compound)) return false;
+        return true;
+    }
+
+    fn compoundSaysIt(compound: *const selector.CompoundSelector) bool {
+        for (compound.simple_selectors) |*simple| {
+            const inside: ?*const selector.SelectorList = switch (simple.*) {
+                .Nesting => return false,
+                .PseudoElement => |pseudo| argument: {
+                    if (pseudo.part_names.len != 0 or std.mem.eql(u8, pseudo.name, "part")) return false;
+                    break :argument pseudo.argument;
+                },
+                .PseudoClass => |pseudo| switch (pseudo.kind) {
+                    .Not, .Is, .Where, .Has => |list| list,
+                    .Host => |maybe| maybe,
+                    .NthChild, .NthLastChild => |pattern| pattern.of,
+                    else => null,
+                },
+                else => null,
+            };
+            if (inside) |list| for (list.selectors) |*complex| if (!saysWhatItIsFor(complex)) return false;
+        }
+        return true;
     }
 
     /// Whether `compound` has the pseudo-element `name`.
@@ -1663,12 +1724,13 @@ pub const Features = struct {
             return;
         };
         const entry = try self.names.getOrPut(self.allocator, key);
+        // Whether a change of the name reaches more than it did.
+        var grew = !entry.found_existing;
         if (entry.found_existing) {
             const merged = entry.value_ptr.merge(add);
-            if (merged != entry.value_ptr.*) self.names_grew = true;
+            grew = merged != entry.value_ptr.*;
             entry.value_ptr.* = merged;
         } else {
-            self.names_grew = true;
             entry.key_ptr.* = self.allocator.dupe(u8, key) catch |err| {
                 self.names.removeByPtr(entry.key_ptr);
                 return err;
@@ -1677,22 +1739,23 @@ pub const Features = struct {
         }
         if (ctx == .has) {
             const arguments = try self.argument_names.getOrPutValue(self.allocator, entry.key_ptr.*, 0);
-            if (arguments.value_ptr.* & self.argument == 0) self.names_grew = true;
+            if (arguments.value_ptr.* & self.argument == 0) grew = true;
             arguments.value_ptr.* |= self.argument;
         }
         // A name in an ancestor position: its descendant set gets this
         // rule's subject.
         if (ctx == .plain and relation == .ancestor) {
-            // Looked up first: `getOrPut` makes room before it looks, and what the
-            // names' numbers point to (`Numbers.Place.set`) would move.
-            const set = self.descendant_sets.getPtr(entry.key_ptr.*) orelse new: {
-                self.names_grew = true;
-                const made = try self.descendant_sets.getOrPut(self.allocator, entry.key_ptr.*);
-                made.value_ptr.* = .{};
-                break :new made.value_ptr;
+            const set = self.descendant_sets.get(entry.key_ptr.*) orelse new: {
+                const made = try self.allocator.create(Subjects);
+                errdefer self.allocator.destroy(made);
+                made.* = .{};
+                try self.descendant_sets.putNoClobber(self.allocator, entry.key_ptr.*, made);
+                grew = true;
+                break :new made;
             };
             try self.addSubject(set);
         }
+        if (grew and self.numbers != null) try self.fresh.append(self.allocator, entry.key_ptr.*);
     }
 
     /// Add the current rule's subject to `set`.
@@ -1899,6 +1962,8 @@ pub const Features = struct {
 const Numbers = struct {
     scope: *runtime.BrowserScope,
     places: []Place,
+    /// How many of them have a name.
+    len: usize = 0,
 
     /// What a change of one name reaches.
     const Place = struct {
@@ -1912,35 +1977,62 @@ const Numbers = struct {
     };
 
     fn of(features: *const Features, scope: *runtime.BrowserScope) Allocator.Error!Numbers {
-        const size = std.math.ceilPowerOfTwo(usize, @max(16, 2 * @as(usize, features.names.count()))) catch return error.OutOfMemory;
-        const self: Numbers = .{ .scope = scope, .places = try features.allocator.alloc(Place, size) };
-        @memset(self.places, .{});
+        var self: Numbers = .{ .scope = scope, .places = try placesFor(features.allocator, features.names.count()) };
         errdefer self.deinit(features.allocator);
-        var names = features.names.iterator();
-        while (names.next()) |entry| {
-            @import("../work_counts.zig").add(.names_numbered);
-            const key = entry.key_ptr.*;
-            const kind = std.enums.fromInt(Kind, key[0]).?;
-            const number: u32 = switch (kind) {
-                .attribute => @backingInt(try attribute_names.intern(scope, null, null, key[2..])),
-                .class, .id => @backingInt(try attribute_values.intern(scope, key[2..])),
-                // A type selector's name is a subject's alone.
-                .tag => continue,
-            };
-            self.places[self.placeFor(keyFor(kind, number))] = .{ .key = keyFor(kind, number), .relation = entry.value_ptr.*, .set = features.descendant_sets.getPtr(key), .arguments = features.argument_names.get(key) orelse 0 };
-        }
+        var names = features.names.keyIterator();
+        while (names.next()) |key| try self.put(features, key.*);
         return self;
     }
 
-    fn deinit(self: Numbers, allocator: Allocator) void {
-        for (self.places) |place| if (place.key != 0) {
-            const number: u32 = @truncate(place.key);
-            switch (std.enums.fromInt(Kind, @as(u8, @intCast(place.key >> 32))).?) {
-                .attribute => attribute_names.release(self.scope, @fromBackingInt(number)),
-                .class, .id => attribute_values.release(self.scope, @fromBackingInt(number)),
-                .tag => invariant.fail(@src(), "the name of a type selector has a number"),
-            }
+    /// Twice as many as `count`, all empty.
+    fn placesFor(allocator: Allocator, count: usize) Allocator.Error![]Place {
+        const places = try allocator.alloc(Place, std.math.ceilPowerOfTwo(usize, @max(16, 2 * count)) catch return error.OutOfMemory);
+        @memset(places, .{});
+        return places;
+    }
+
+    /// `keys`, those of `features`' names that came since these were made or that reach more by now: each has its number here, with what it reaches. The
+    /// others stay as they are, so that a sheet that comes costs its own names and not those of all that are there (GitHub #2259).
+    fn take(self: *Numbers, features: *const Features, keys: []const []const u8) Allocator.Error!void {
+        if (2 * (self.len + keys.len) > self.places.len) {
+            const before = self.places;
+            // (Twice the names there are, so that not each sheet makes it anew.)
+            self.places = try placesFor(features.allocator, 2 * (self.len + keys.len));
+            for (before) |place| if (place.key != 0) {
+                self.places[self.placeFor(place.key)] = place;
+            };
+            features.allocator.free(before);
+        }
+        for (keys) |key| try self.put(features, key);
+    }
+
+    /// The name `key` of `features`, with what it reaches now. There is room for it.
+    fn put(self: *Numbers, features: *const Features, key: []const u8) Allocator.Error!void {
+        @import("../work_counts.zig").add(.names_numbered);
+        const kind = std.enums.fromInt(Kind, key[0]).?;
+        const number: u32 = switch (kind) {
+            .attribute => @backingInt(try attribute_names.intern(self.scope, null, null, key[2..])),
+            .class, .id => @backingInt(try attribute_values.intern(self.scope, key[2..])),
+            // A type selector's name is a subject's alone.
+            .tag => return,
         };
+        const place = &self.places[self.placeFor(keyFor(kind, number))];
+        // (One hold of the number for its place.)
+        if (place.key != 0) self.release(place.key) else self.len += 1;
+        place.* = .{ .key = keyFor(kind, number), .relation = features.names.get(key).?, .set = features.descendant_sets.get(key), .arguments = features.argument_names.get(key) orelse 0 };
+    }
+
+    fn release(self: *const Numbers, key: u64) void {
+        const number: u32 = @truncate(key);
+        switch (std.enums.fromInt(Kind, @as(u8, @intCast(key >> 32))).?) {
+            .attribute => attribute_names.release(self.scope, @fromBackingInt(number)),
+            .class, .id => attribute_values.release(self.scope, @fromBackingInt(number)),
+            .tag => invariant.fail(@src(), "the name of a type selector has a number"),
+        }
+    }
+
+    fn deinit(self: Numbers, allocator: Allocator) void {
+        for (self.places) |place| if (place.key != 0) self.release(place.key);
         allocator.free(self.places);
     }
 
@@ -2457,7 +2549,7 @@ const Change = struct {
         self.relation = self.relation.merge(relation);
         if (relation.in_has) self.arguments |= features.argument_names.get(key) orelse 0;
         if (!relation.ancestor or self.whole) return;
-        const set = features.descendant_sets.getPtr(key) orelse return;
+        const set = features.descendant_sets.get(key) orelse return;
         if (set.whole or !self.sets.add(set)) self.whole = true;
     }
 };
@@ -3688,13 +3780,9 @@ pub fn adoptionHandled(node: *NodeBase, document: *runtime.Instance) void {
 /// unresolved `&`, an @scope - or a mark cannot be made: every cached style
 /// is keyed again.
 pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets: []const *const sheet_mod.Contents) bool {
-    var features: Features = .{ .allocator = allocator, .collect_rule_subjects = true };
+    var features: Features = .{ .allocator = allocator };
     defer features.deinit();
-    for (sheets) |contents| {
-        if (contents.scopes.items.len != 0) return false;
-        features.addContents(contents) catch return false;
-    }
-    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole or features.rule_roots.whole) return false;
+    for (sheets) |contents| if (!(features.addRuleSubjects(contents) catch return false)) return false;
     return invalidateCarriers(&features, document, document.documentBitsConst().use_trees_seen);
 }
 
@@ -3799,13 +3887,9 @@ pub fn invalidateScopeSubjects(allocator: Allocator, root: *NodeBase, sheets: []
         if (rules == 0) break;
         if (node.node_type == NodeBase.ELEMENT_NODE) rules -= 1;
     } else return invalidateShadowScope(root);
-    var features: Features = .{ .allocator = allocator, .collect_rule_subjects = true };
+    var features: Features = .{ .allocator = allocator };
     defer features.deinit();
-    for (sheets) |contents| {
-        if (contents.scopes.items.len != 0) return invalidateShadowScope(root);
-        features.addContents(contents) catch return invalidateShadowScope(root);
-    }
-    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole or features.rule_roots.whole) return invalidateShadowScope(root);
+    for (sheets) |contents| if (!(features.addRuleSubjects(contents) catch return invalidateShadowScope(root))) return invalidateShadowScope(root);
     if (features.host_subject and !invalidate(host, false)) return false;
     if (features.slotted_subject and !invalidateSlotted(host, 0)) return false;
     return invalidateCarriers(&features, root, false);
