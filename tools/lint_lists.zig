@@ -31,18 +31,62 @@ pub const Problem = struct { line: usize, what: []const u8 };
 
 /// Everything that is wrong with the list `text` by itself.
 pub fn problems(arena: Allocator, kind: Kind, text: []const u8) ![]const Problem {
-    _ = arena;
-    _ = kind;
-    _ = text;
-    return &.{};
+    var out: std.ArrayList(Problem) = .empty;
+    var seen: std.StringHashMapUnmanaged(usize) = .empty;
+    var rows: std.ArrayList(struct { usize, [first_cells][]const u8 }) = .empty;
+    var before: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |line| {
+        n += 1;
+        for ([_][]const u8{ "<<<<<<< ", "=======", ">>>>>>> ", "||||||| " }) |mark| if (std.mem.startsWith(u8, line, mark)) try out.append(arena, .{ .line = n, .what = "a mark of a conflict" });
+        const key = keyOf(kind, line) orelse continue;
+        const known = try seen.getOrPut(arena, key);
+        if (known.found_existing) {
+            try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "it is in line {d} too: {s}", .{ known.value_ptr.*, short(key) }) });
+            continue;
+        }
+        known.value_ptr.* = n;
+        switch (kind) {
+            .lessons => {},
+            .paths => {
+                if (std.mem.order(u8, before, key) == .gt) try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "it stands behind {s}: {s}", .{ before, key }) });
+                before = key;
+            },
+            .departures => {
+                const cells = cellsOf(line) orelse {
+                    try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "a row has at least {d} cells: {s}", .{ first_cells + 1, short(line) }) });
+                    continue;
+                };
+                for (rows.items) |row| if (isSame(row[1], cells)) {
+                    try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "line {d} speaks of the same: {s}", .{ row[0], short(line) }) });
+                };
+                try rows.append(arena, .{ n, cells });
+            },
+        }
+    }
+    return out.items;
 }
 
 /// The list without a line that it has twice, and paths in their order. A row in two
 /// versions stays: which one is right is for whoever wrote them.
 pub fn tidy(arena: Allocator, kind: Kind, text: []const u8) ![]const u8 {
-    _ = arena;
-    _ = kind;
-    return text;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var head: std.ArrayList([]const u8) = .empty;
+    var paths: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (lines.next()) |line| {
+        if (keyOf(kind, line) != null and (try seen.getOrPut(arena, line)).found_existing) continue;
+        try (if (kind == .paths and keyOf(kind, line) != null) &paths else &head).append(arena, line);
+    }
+    std.mem.sort([]const u8, paths.items, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.before);
+    try head.appendSlice(arena, paths.items);
+    try head.append(arena, "");
+    return std.mem.join(arena, "\n", head.items);
 }
 
 /// `ours` with everything that `theirs` made of `base`: the lines that it took out are gone,
@@ -50,11 +94,27 @@ pub fn tidy(arena: Allocator, kind: Kind, text: []const u8) ![]const u8 {
 /// both changed is there in both versions, which `problems` finds. For a list that git
 /// cannot merge by itself, because both added at one place.
 pub fn merge(arena: Allocator, kind: Kind, base: []const u8, ours: []const u8, theirs: []const u8) ![]const u8 {
-    _ = arena;
-    _ = kind;
-    _ = base;
-    _ = theirs;
-    return ours;
+    const in_base = try linesOf(arena, base);
+    const in_theirs = try linesOf(arena, theirs);
+    var out: std.ArrayList([]const u8) = .empty;
+    var in_ours: std.StringHashMapUnmanaged(void) = .empty;
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, ours, "\n"), '\n');
+    while (lines.next()) |line| {
+        try in_ours.put(arena, line, {});
+        if (keyOf(kind, line) != null and in_base.contains(line) and !in_theirs.contains(line)) continue;
+        try out.append(arena, line);
+    }
+    var behind: ?[]const u8 = null;
+    lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, theirs, "\n"), '\n');
+    while (lines.next()) |line| : (behind = line) {
+        if (keyOf(kind, line) == null or in_base.contains(line) or in_ours.contains(line)) continue;
+        const at = if (behind) |b| for (out.items, 0..) |o, i| {
+            if (o.len > 0 and std.mem.eql(u8, o, b)) break i + 1;
+        } else out.items.len else out.items.len;
+        try out.insert(arena, at, line);
+    }
+    try out.append(arena, "");
+    return tidy(arena, kind, try std.mem.join(arena, "\n", out.items));
 }
 
 fn linesOf(arena: Allocator, text: []const u8) !std.StringHashMapUnmanaged(void) {

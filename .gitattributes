@@ -1,3 +1,9 @@
 
 # Use bd merge for beads JSONL files
 .beads/beads.jsonl merge=beads
+
+# Lists that every change adds a line to: git takes the lines of both sides. `zig build
+# lint-lists` says where that kept two versions of one (GitHub #2178).
+docs/deviations.md merge=union
+docs/lessons/README.md merge=union
+tests/wpt_0_1_worklist.txt merge=union
