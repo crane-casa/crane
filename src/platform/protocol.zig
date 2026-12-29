@@ -2496,6 +2496,9 @@ pub const LayoutStyle = extern struct {
     /// `text-box-edge` (6.3), of which `auto` is `text`.
     text_box_over: TextEdge = .text,
     text_box_under: TextEdge = .text,
+    /// `overflow-anchor: none` (CSS Scroll Anchoring 1 3): neither the box nor what is in it keeps the place that a scroll container around it is scrolled to, and as a
+    /// scroll container it is not held.
+    overflow_anchor_none: bool = false,
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
@@ -3053,6 +3056,14 @@ pub const LayoutFace = struct {
     }
 };
 
+/// What `LayoutSource.anchorHints` says.
+pub const AnchorHints = extern struct {
+    /// The used `scroll-padding`, in px: top, right, bottom, left. What is under it is not looked at.
+    padding: [4]f64 = @splat(0),
+    /// "The DOM anchor of the focused area of the document, if such an anchor is text editable": it is the anchor, if it is in view. None: 0.
+    preferred: LayoutNode = .none,
+};
+
 pub const LayoutSource = extern struct {
     context: ?*anyopaque = null,
     /// The FLAT tree's children of `node` (DOM 4.2.2.3, CSS Scoping 3:
@@ -3139,12 +3150,23 @@ pub const LayoutSource = extern struct {
     /// renderer reads null as "never".
     passRanOutOfMemory: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) bool = null,
     /// A layout ended the scrolling area of `node`'s scrolling box - the
-    /// viewport's when it is `document` - before where it was scrolled to, and
-    /// so moved it: Crane queues the scroll events (CSSOM View 13.2 "whenever an
-    /// element gets scrolled"; GitHub #640). Told within the read that found
+    /// viewport's when it is `document` - before where it was scrolled to, or
+    /// moved what the box is held by (CSS Scroll Anchoring 1; GitHub #2249), and
+    /// so scrolled it, which was at `from`: Crane queues the scroll events
+    /// (CSSOM View 13.2 "whenever an element gets scrolled"; GitHub #640), and
+    /// forgets them if it is back there by then. Told within the read that found
     /// out; it runs no script and changes nothing the layout reads. Optional: a
     /// renderer reads null as nobody to tell.
-    scrolled: ?*const fn (context: ?*anyopaque, document: LayoutNode, node: LayoutNode) callconv(.c) void = null,
+    scrolled: ?*const fn (context: ?*anyopaque, document: LayoutNode, node: LayoutNode, from: Point) callconv(.c) void = null,
+    /// What the renderer needs that chooses what the scroll container of `node` - a document's viewport - is held by when its contents change (CSS Scroll
+    /// Anchoring 1 2.1): asked before a layout, of one that is scrolled away from its beginning. `port` is the size of its scrollport. Optional: a renderer
+    /// that finds none has no padding and prefers nothing.
+    anchorHints: ?*const fn (context: ?*anyopaque, node: LayoutNode, port: Size, out: *AnchorHints) callconv(.c) void = null,
+    /// What a pass takes away of what the scroll container `container` is held by, `anchor`: the outermost node that has no box any more, or is in the tree no more,
+    /// of `anchor` and what is around it in the container, and `.none` where all have theirs. Asked in a pass, before it reads anything else, of what is held then: what is
+    /// held by next is chosen without it. A style that is read for it is not one that was answered (`styleChanged`). Optional: a renderer that finds none lets such a
+    /// container stay where it is.
+    anchorGone: ?*const fn (context: ?*anyopaque, container: LayoutNode, anchor: LayoutNode) callconv(.c) LayoutNode = null,
     /// The renderer has made the boxes of the open pass and goes on to place
     /// them: it reads no more computed styles, but a generated text's. Crane
     /// counts what a pass did before it as the style recalculation of the
@@ -4077,6 +4099,12 @@ pub inline fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(Layout
 pub inline fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) Point {
     comptime gate(.layout, "scrollPosition");
     return impl.scrollPosition(browser, document, node);
+}
+
+/// Where the viewport was scrolled to as `document` was laid out last, or somebody scrolled it since. Lays nothing out: for who writes the place down, to scroll there again (GitHub #2260).
+pub inline fn lastScrollPosition(browser: *BrowserPlatform, document: LayoutNode) Point {
+    comptime gate(.layout, "lastScrollPosition");
+    return impl.lastScrollPosition(browser, document);
 }
 
 pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: Point, behavior: ScrollBehavior) void {

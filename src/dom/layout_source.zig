@@ -514,6 +514,8 @@ pub const Source = struct {
             .endPass = endPass,
             .passRanOutOfMemory = passRanOutOfMemory,
             .scrolled = scrolled,
+            .anchorHints = anchorHints,
+            .anchorGone = anchorGone,
             .boxesMade = boxesMade,
             .shownText = shownText,
             .isIdeographic = isTextIdeographic,
@@ -807,13 +809,48 @@ fn passRanOutOfMemory(context: ?*anyopaque, document: LayoutNode) callconv(.c) b
 }
 
 /// Protocol 6.9 LayoutSource.scrolled: a layout moved the scroll position of
-/// `node`'s scrolling box, to the end of what there is now. The page hears of it
-/// as of any scroll (CSSOM View 13.2), in the next frame.
-fn scrolled(context: ?*anyopaque, document: LayoutNode, node: LayoutNode) callconv(.c) void {
+/// `node`'s scrolling box, `from` where it was: to the end of what there is now, or
+/// with what it is held by. The page hears of it as of any scroll (CSSOM View 13.2),
+/// in the next frame, unless it is back there by then.
+fn scrolled(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, from: platform.Point) callconv(.c) void {
     const self = sourceOf(context);
     const of = (self.resolveId(document) orelse return).node;
-    if (node.id == document.id) return scroll_events.queueViewportScroll(of);
-    scroll_events.queueTargetScroll(of, (self.resolveId(node) orelse return).node, true);
+    scroll_events.queueLayoutScroll(of, if (node.id == document.id) of else (self.resolveId(node) orelse return).node, from);
+}
+
+/// Protocol 6.9 LayoutSource.anchorHints: the `scroll-padding` of the scroll container - the root element's for a viewport - and what is edited in the document. A style
+/// that is not made is not made for it: the layout is about to read it.
+fn anchorHints(context: ?*anyopaque, node: LayoutNode, port: platform.Size, out: *platform.AnchorHints) callconv(.c) void {
+    const of = (sourceOf(context).resolveId(node) orelse return).node;
+    const base = bridge.getNodeBase(of) orelse return;
+    const document = if (base.node_type == NodeBase.DOCUMENT_NODE) of else (interfaces.Node.get_ownerDocument(of) catch null) orelse return;
+    if (@import("html").focus.editedArea(document)) |edited| out.preferred = idOf(edited, .none);
+    const element = if (of != document) of else (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    const cached = (element_style.existingOf(element) orelse return).cached orelse return;
+    const zoom = if (cached.style.flags.zoomed) @import("zoom.zig").ofStyle(element, cached.style, false) else 1;
+    for (&out.padding, [_]Longhand{ .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left }, 0..) |*side, which, i| {
+        side.* = zoom * usedLength(document.ctx.allocator, cached.style.get(which), (if (i % 2 == 0) port.height else port.width) / zoom);
+    }
+}
+
+/// Protocol 6.9 LayoutSource.anchorGone.
+fn anchorGone(context: ?*anyopaque, container: LayoutNode, anchor: LayoutNode) callconv(.c) LayoutNode {
+    const source = sourceOf(context);
+    var gone: LayoutNode = .none;
+    var at = anchor;
+    while (at.id != container.id) {
+        const resolved = source.resolveRead(at) orelse return at;
+        const base = resolved.nodeBase() orelse return gone;
+        if (base.node_type == NodeBase.ELEMENT_NODE) if (source.passReader()) |reader| {
+            // (Out of memory nothing is known of it, and the pass that is open hears of that by itself.)
+            const computed = (reader.walkStyle(resolved.node) catch return gone) orelse return at;
+            if (computed.display().box == .none) gone = at;
+        };
+        const up = parentOf(context, at);
+        if (up.id == 0) return at;
+        at = up;
+    }
+    return gone;
 }
 
 fn endPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
@@ -3229,6 +3266,7 @@ pub const layout_longhands = [_]Longhand{
     .text_autospace,          .white_space_trim,          .wrap_inside,               .zoom,
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
+    .overflow_anchor,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4082,6 +4120,7 @@ fn inColumns(computed: RareRead(false), calculations: Calculations, out: *Layout
         out.avoids_page_break = own == .avoid or own == .avoid_page;
     }
     if (computed.hasOwn(.box_decoration_break)) out.frames_each_piece = computed.keyword(.box_decoration_break) == .clone;
+    if (computed.hasOwn(.overflow_anchor)) out.overflow_anchor_none = computed.keyword(.overflow_anchor) == .none;
 }
 
 fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {

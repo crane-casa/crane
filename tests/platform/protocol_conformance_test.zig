@@ -161,8 +161,10 @@ test "conformance: the bound platform matches every operation" {
     // there may be (6.13: pageProcessRoom; GitHub #691); 316 since a browser
     // holds its own program's file for them (6.13: holdOwnProgram,
     // letOwnProgramGo; GitHub #691); 317 since stickyBoxes (6.9: the boxes that
-    // stick, for where they are at any scroll position; GitHub #2228).
-    try testing.expectEqual(@as(usize, 317), count);
+    // stick, for where they are at any scroll position; GitHub #2228); 318 since
+    // lastScrollPosition (6.9: where a page was, with nothing laid out for the
+    // question; GitHub #2249).
+    try testing.expectEqual(@as(usize, 318), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
@@ -961,6 +963,7 @@ test "every built-in platform lays out through the source it is handed: the HTML
         try testing.expectEqual(platform.Rect{ .x = 7 + sign * rects[0].x, .y = 4 + sign * rects[0].y, .width = 2 }, mapped);
     }
     try testing.expectEqual(@as(?platform.Rect, null), platform.adapter.mapRect(browser, document, .{ .id = 3 }, .{}, .into));
+    try testing.expectEqual(platform.Point{}, platform.adapter.lastScrollPosition(browser, document));
     const sticky = try platform.adapter.stickyBoxes(browser, document, root, document, allocator);
     defer allocator.free(sticky);
     try testing.expectEqual(@as(usize, 0), sticky.len);

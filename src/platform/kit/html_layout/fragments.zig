@@ -524,6 +524,17 @@ fn sizeIn(rect: Rect) platform.Size {
     return .{ .width = rect.width, .height = rect.height };
 }
 
+/// The client box of `index`'s box on the page, as the layout has it: what a scroll container shows its contents in.
+pub fn portOnPage(tree: *const Tree, index: Index) Rect {
+    return tree.cornerOf(index).rect(clientBox(tree, index));
+}
+
+/// How far right and down `index`'s box and what it lets out of it reach, from its corner; nowhere for one with no area and nothing in it.
+pub fn reachesTo(tree: *Tree, index: Index) struct { f64, f64 } {
+    const contents = extent(tree, index);
+    return reach(tree, index, contents);
+}
+
 /// Whether `index`'s box has a scroll position of its own: a scroll container, and
 /// a control, which scrolls its text whatever its `overflow` says.
 pub fn hasScrollPosition(tree: *const Tree, index: Index) bool {

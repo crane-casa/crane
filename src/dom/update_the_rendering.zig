@@ -499,7 +499,7 @@ pub fn look(document: *runtime.Instance) Look {
     const scroll_events = @import("scroll_events.zig");
     if (scroll_events.isScrolled(document)) {
         waits = true;
-        if (scroll_events.mayMoveBack(document)) return .work;
+        if (scroll_events.mayMove(document)) return .work;
     }
     if (@import("fragment_scroll.zig").isShort(document)) {
         waits = true;
