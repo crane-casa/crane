@@ -398,6 +398,12 @@ test "the server: a file, isolation headers, loopback bytes, a mark, a 404" {
     try testing.expect(std.mem.indexOf(u8, page, "content-type: text/html; charset=utf-8\r\n") != null);
     try testing.expect(std.mem.endsWith(u8, page, "<!doctype html><p>hi"));
 
+    // A browser may keep a page for going back that does not say no-store.
+    try testing.expect(std.mem.indexOf(u8, page, "cache-control: no-store\r\n") != null);
+    const kept = try fetchRaw(testing.allocator, server.port(), "GET /page.html?perf=t.0&kept=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(kept);
+    try testing.expect(std.mem.indexOf(u8, kept, "cache-control: no-cache\r\n") != null and std.mem.indexOf(u8, kept, "no-store") == null);
+
     const bytes = try fetchRaw(testing.allocator, server.port(), "GET /__perf/bytes?n=100000 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     defer testing.allocator.free(bytes);
     try testing.expect(std.mem.indexOf(u8, bytes, "content-length: 100000\r\n") != null);

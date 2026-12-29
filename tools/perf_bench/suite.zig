@@ -241,6 +241,9 @@ test "a suite's rules" {
     try testing.expectError(error.McpNotTimed, parse(a,
         \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"chain","steps":2,"mcp":true,"workloads":["x.a"]}]}
     ));
+    try testing.expectError(error.KeptNotChain, parse(a,
+        \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"timed","kept":true,"workloads":["x.a"]}]}
+    ));
     try testing.expectError(error.UnknownField, parse(a,
         \\{"format":"crane-perf-suite/1","pages":[{"page":"a.html","kind":"timed","workloads":["x.a"],"step":3}]}
     ));
