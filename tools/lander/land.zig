@@ -290,6 +290,7 @@ pub const Lander = struct {
             const paper = std.json.parseFromSliceLeaky(prove.Paper, arena, paper_text, .{ .ignore_unknown_fields = true }) catch continue;
             // The branch comes after its paper: it has moved since.
             if (!std.mem.eql(u8, paper.commit, commit)) continue;
+            if (self.only) |only| if (!paper.takes_out and !std.mem.eql(u8, only, change)) continue;
             const checked = try std.process.run(arena, self.io, .{ .argv = try settings_.fill(arena, self.settings.message_check, &.{.{ "{file}", paper.message }}) });
             if (!checked.term.success()) {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
