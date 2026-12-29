@@ -59,6 +59,7 @@ pub const WindowProxyError = window_proxy.WindowProxyError;
 // IFrame Integration (§7.5)
 pub const iframe_integration = @import("iframe_integration.zig");
 pub const IFrameIntegration = iframe_integration.IFrameIntegration;
+pub const unreachableUrl = iframe_integration.unreachableUrl;
 pub const IFrameState = iframe_integration.IFrameState;
 pub const IFrameError = iframe_integration.IFrameError;
 

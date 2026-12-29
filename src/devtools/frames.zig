@@ -342,6 +342,7 @@ pub fn describeAt(session: *const PageSession, arena: Allocator, bc: *BrowsingCo
         .name = if (bc.target_name.len > 0) try arena.dupe(u8, bc.target_name) else null,
         .url = if (hash) |i| url[0..i] else url,
         .urlFragment = if (hash) |i| url[i..] else null,
+        .unreachableUrl = if (@import("html").window.unreachableUrl(bc)) |failed| try arena.dupe(u8, failed) else null,
         // TODO(cdph): the registrable domain from the public suffix list
         // (Chrome's net::registry_controlled_domains); "" as Chrome gives for
         // an IP address or a host with no registrable domain.

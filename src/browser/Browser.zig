@@ -1761,7 +1761,7 @@ pub const Browser = struct {
         }.lessThan);
         for (contexts.items) |bc| {
             const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-            const url = try documentUrl(allocator, document);
+            const url = try urlOf(allocator, bc);
             errdefer allocator.free(url);
             const title = try documentTitle(allocator, document);
             errdefer allocator.free(title);
@@ -1892,11 +1892,10 @@ pub const Browser = struct {
     }
 
     /// Traversable `id`'s active document's URL ("about:blank" while it has
-    /// none). OWNED by `allocator`; error.NoSuchTraversable once it closed.
+    /// none), or of a page that could not be loaded the address that failed.
+    /// OWNED by `allocator`; error.NoSuchTraversable once it closed.
     pub fn traversableUrl(self: *Browser, allocator: std.mem.Allocator, id: u64) ![]u8 {
-        const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
-        const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-        return documentUrl(allocator, document);
+        return urlOf(allocator, self.openTraversable(id) orelse return error.NoSuchTraversable);
     }
 
     /// The response status of the navigation that made traversable `id`'s
@@ -2286,6 +2285,13 @@ pub const Browser = struct {
         const origin = interfaces.Window.get_origin(window) catch return .{ .url = url, .origin = try allocator.dupe(u8, "null") };
         defer window.ctx.allocator.free(origin);
         return .{ .url = url, .origin = try allocator.dupe(u8, origin) };
+    }
+
+    /// Where `bc` is, as an address bar says it. OWNED by `allocator`.
+    fn urlOf(allocator: std.mem.Allocator, bc: *html_mod.BrowsingContext) ![]u8 {
+        if (html_mod.window.unreachableUrl(bc)) |url| return allocator.dupe(u8, url);
+        const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
+        return documentUrl(allocator, document);
     }
 
     /// `document`'s URL, "about:blank" for none. OWNED by `allocator`.
@@ -2840,8 +2846,7 @@ pub const Browser = struct {
     }
 
     fn navigableInfoOf(allocator: std.mem.Allocator, bc: *html_mod.BrowsingContext, depth_left: ?u32) !NavigableInfo {
-        const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-        const url = try documentUrl(allocator, document);
+        const url = try urlOf(allocator, bc);
         errdefer allocator.free(url);
         var children: std.ArrayListUnmanaged(NavigableInfo) = .empty;
         errdefer {

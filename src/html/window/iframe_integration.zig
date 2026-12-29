@@ -43,6 +43,24 @@ const joint_history = @import("../navigation/joint_history.zig");
 const infra = @import("infra");
 
 /// Error types for iframe integration
+/// Where the document is that says that a page could not be loaded: an address
+/// of its own, which no site has (GitHub #1551). HTML makes that document of a
+/// response with no address (7.5.7 "loading a document for inline content that
+/// doesn't have a DOM", step 4), and so says none. This one is Chrome's, whose
+/// clients know it; Firefox's is about:neterror. The tab is at the address that
+/// failed, in both (`unreachableUrl`). docs/deviations.md has the row.
+pub const error_page_url = "chrome-error://chromewebdata/";
+
+/// The address that `context`'s active document could not be loaded from, while
+/// it is one that says so; else null. BORROWED until the next commit.
+pub fn unreachableUrl(context: *const BrowsingContext) ?[]const u8 {
+    const navigables = context.navigables orelse return null;
+    for (navigables.integrations.items) |integration| {
+        if (integration.browsing_context == context) return if (integration.shows_error_page) integration.loaded_url else null;
+    }
+    return null;
+}
+
 pub const IFrameError = error{
     /// Failed to create browsing context
     ContextCreationFailed,
@@ -248,6 +266,10 @@ pub const IFrameIntegration = struct {
     /// URL of the document the last navigation committed, after redirects.
     /// Null until one commits. Owned.
     loaded_url: ?[]u8,
+
+    /// The document that the last navigation committed says that it failed: it
+    /// is at `error_page_url`, and `loaded_url` is the address that failed.
+    shows_error_page: bool = false,
 
     /// The iframe's name attribute
     name: []const u8,
@@ -1163,8 +1185,9 @@ pub const IFrameIntegration = struct {
     pub fn commitResponse(self: *IFrameIntegration, url: []const u8, response: *const navigation_fetch.NavigationFetchResult) IFrameError!void {
         if (response.is_network_error) {
             if (self.window_proxy) |*proxy| proxy.setDocumentOrigin(Origin.createOpaque());
-            self.updateLocationUrl(url);
+            self.updateLocationUrl(error_page_url);
             try self.markCommitted(url, "text/html");
+            self.shows_error_page = true;
             _ = try self.commitHtmlDocument("", null, .{});
             return;
         }
@@ -1380,6 +1403,7 @@ pub const IFrameIntegration = struct {
         if (self.loaded_content_type) |old| self.allocator.free(old);
         self.loaded_url = new_url;
         self.loaded_content_type = new_type;
+        self.shows_error_page = false;
     }
 
     /// The MIME type essence of the document the last navigation committed, or
