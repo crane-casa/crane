@@ -89,7 +89,7 @@ pub const Sample = struct {
     }
 };
 
-fn bytesOf(b: *Builder, arena: Allocator) ![]const u8 {
+pub fn bytesOf(b: *Builder, arena: Allocator) ![]const u8 {
     return std.mem.sliceAsBytes(try b.toBitcode(arena, .{ .name = "test", .version = .{ .major = 0, .minor = 17, .patch = 1 } }));
 }
 

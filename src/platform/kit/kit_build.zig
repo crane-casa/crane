@@ -156,24 +156,27 @@ pub fn vectorizesAtLink(target: std.Target) bool {
     return target.cpu.arch != .aarch64;
 }
 
-/// How many parts `optimizeAtLink` makes the machine code of a program for
-/// `target` in. Eight is measured on the release crane (GitHub #805): four held
-/// 19.2 GB at their most where eight held 17.3, took no less time, and gave a
-/// program of the same speed.
+/// How many parts the linker makes the machine code of a program for `target`
+/// in, where it is asked for that (`optimizeAtLink`). Eight is measured on the
+/// release crane (GitHub #805): four held 19.2 GB at their most where eight held
+/// 17.3, took no less time, and gave a program of the same speed.
 ///
-/// One for a Mac. What one part has and another uses gets a name for the whole
-/// link, the functions among it that were private by then, and of those LLVM may
-/// have changed how they take their arguments. Some are functions of a C++
+/// One for a Mac. (What ships is made in parts there too, by a tool that knows
+/// of these two things: tools/llvm_parts/cut.zig.)
+///
+/// What one part has and another uses gets a name for the whole link, the
+/// functions among it that were private by then, and of those LLVM may have
+/// changed how they take their arguments. Some are functions of a C++
 /// header that the engine's library has as well. Zig's Mach-O link gave its calls of
 /// `std::vector<uint8_t>::emplace_back(const uint8_t&)` Crane's, which took the
 /// byte itself where the engine passes its address: the DevTools protocol then refused
 /// each array and each null (GitHub #1394). An ELF link has read the libraries
 /// before it optimizes, and leaves what they use as it is.
 ///
-/// On an Intel Mac there is a second reason. For x86-64 LLVM keeps a table of
-/// addresses as their distances from the table (RelLookupTableConverter), and
-/// Mach-O has no distance to what another object has: "symbol '___anon_1586276'
-/// can not be undefined in a subtraction expression".
+/// And for x86-64 LLVM keeps a table of addresses as their distances from the
+/// table (RelLookupTableConverter), and Mach-O has no distance to what another
+/// object has: "symbol '___anon_1586276' can not be undefined in a subtraction
+/// expression".
 pub fn linkTimeParts(target: std.Target) u8 {
     return if (target.ofmt == .macho) 1 else 8;
 }
@@ -278,7 +281,7 @@ pub const Leaves = union(enum) {
 
 /// What the last link gets of an optimized program.
 pub const Optimized = struct {
-    /// The machine code, in `linkTimeParts` objects.
+    /// The machine code, an object for each part.
     objects: []const std.Build.LazyPath,
     /// With a profile: how much of it the program has, in a line of text.
     report: ?std.Build.LazyPath = null,
