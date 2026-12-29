@@ -548,7 +548,8 @@ fn takeArrayFlag(args: []const []const u8, index: *usize, names: []const []const
 
 pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsError, bad: []const u8, usage: []const u8) std.Io.Writer.Error!void {
     switch (err) {
-        error.RefusedOption => return w.print("{s}: {s}: not supported ({s})\n", .{ program, bad, refusalReason(bad) orelse external_browser }),
+        // (`parse` takes --process-per-tab wherever there are processes: `refusalReason` knows nothing of it.)
+        error.RefusedOption => return w.print("{s}: {s}: not supported ({s})\n", .{ program, bad, if (std.mem.eql(u8, bad, "--process-per-tab")) one_process else refusalReason(bad) orelse external_browser }),
         // The option's coerce (src/config/mcp-options.ts): "Invalid
         // maxNavigationSaved ${value}. Expected an integer between 1 and
         // ${MAX_NAVIGATION_SAVED_LIMIT}.", the value as JavaScript prints it.
@@ -757,7 +758,6 @@ fn spells(arg: []const u8, comptime names: []const []const u8) bool {
 
 /// Why `arg` is refused by name, if it is.
 pub fn refusalReason(arg: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, arg, "--process-per-tab")) return one_process;
     inline for (refusals) |refusal| {
         if (spells(arg, refusal.names)) return refusal.reason;
     }
