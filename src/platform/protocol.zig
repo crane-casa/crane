@@ -538,6 +538,9 @@ fn gateAny(comptime any: []const Capability, comptime operation: []const u8) voi
 pub const PlatformOptions = extern struct {
     /// The fonts of the machine are not asked (`fallbackFont` has none): a page has the same picture and the same widths on every machine.
     without_font_fallback: bool = false,
+    /// This process has no page, and none of a page's workers: they are processes of their own (`page_processes`). kit/posix on glibc: the
+    /// allocator has one arena for all of its threads then (`shareMallocArenas`).
+    without_pages: bool = false,
 };
 
 /// The storage engine a platform uses by default (6.6).

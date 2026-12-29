@@ -37,6 +37,10 @@
 //!    delay is longer than any idle period HTML gives a page (50 ms), so a
 //!    loop between two bursts of one workload is not idle: memory about to
 //!    be used again is not returned first.
+//!    The browser's process, whose pages are processes of their own (GitHub
+//!    #691), has no window event loop: what those pages say to it is its work,
+//!    and the Profile's thread asks once none has said a word for as long
+//!    (`OthersWatch`).
 //! 2. WHERE. Not on the loop's thread. glibc's trim can be neither
 //!    interrupted nor given a time limit (about 8 ms for 275 MB returned),
 //!    and a page idle for 200 ms must not have its next wake - a worker's
@@ -156,6 +160,61 @@ pub const IdleWatch = struct {
     /// The release ran: nothing more to ask for until the loop works again.
     pub fn released(self: *IdleWatch) void {
         self.armed = false;
+    }
+};
+
+/// How soon an idle loop, or who looks for others, asks the process's gate again while another release runs, whose end nothing announces.
+pub const running_recheck_ns: i64 = 100 * std.time.ns_per_ms;
+
+/// Rule 1 for a thread that has no work of its own to go by. In the browser's process, whose pages are processes of their own (GitHub
+/// #691), no event loop is there that finds nothing to run. What those pages say is that process's work: the messages, a client's
+/// answers until it has read them, the network's. Once nobody has done any of it for `idle_delay_ns` the Profile's thread asks the gate,
+/// once for each such stretch (profile_thread.zig).
+pub const OthersWatch = struct {
+    state: std.atomic.Value(State) = .init(.at_rest),
+    /// How often they came to rest: a count that only rises.
+    rests: std.atomic.Value(u64) = .init(0),
+    /// The looking thread's own: when it looks again. Null: once it is woken.
+    due_ns: ?i64 = null,
+    /// The looking thread's own: this rest has been counted, and the gate was not open yet.
+    is_counted: bool = false,
+
+    const State = enum(u8) {
+        /// Who looks sleeps until it is woken.
+        at_rest,
+        /// It will look again by itself, and nobody has worked since it last did.
+        watched,
+        /// Somebody has.
+        worked,
+    };
+
+    /// Any thread: some work was done. True: who looks is to be woken, which one of them says for all that follows.
+    pub fn worked(self: *OthersWatch) bool {
+        if (self.state.load(.monotonic) == .worked) return false;
+        return self.state.swap(.worked, .acq_rel) == .at_rest;
+    }
+
+    /// The looking thread, at `now_ns`: asks `gate` where they have rested for long enough. When to look again; null: once it is woken.
+    pub fn look(self: *OthersWatch, gate: Gate, now_ns: i64) ?i64 {
+        if (self.due_ns) |due| if (now_ns < due) return due;
+        if (self.state.cmpxchgStrong(.worked, .watched, .acq_rel, .acquire) == null) {
+            self.is_counted = false;
+            self.due_ns = now_ns +| idle_delay_ns;
+            return self.due_ns;
+        }
+        // (At rest already, and woken for something else.)
+        if (self.due_ns == null) return null;
+        if (!self.is_counted) _ = self.rests.fetchAdd(1, .monotonic);
+        self.is_counted = true;
+        if (!gate.release(.idle)) {
+            const opens = gate.hold.not_before_ns.load(.acquire);
+            self.due_ns = if (HoldOff.isRunning(opens)) now_ns +| running_recheck_ns else @max(opens, now_ns +| 1);
+            return self.due_ns;
+        }
+        self.due_ns = null;
+        if (self.state.cmpxchgStrong(.watched, .at_rest, .acq_rel, .acquire) == null) return null;
+        // Somebody has worked meanwhile, and woke nobody.
+        return self.look(gate, now_ns);
     }
 };
 

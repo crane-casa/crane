@@ -1144,6 +1144,8 @@ pub const HttpServer = struct {
         var first = true;
 
         while (!self.stopping.load(.acquire)) {
+            // (Behind the arena's end, which had the page's answers.)
+            defer self.mcp_server.link.hasLetGo();
             var arena_state = std.heap.ArenaAllocator.init(self.allocator);
             defer arena_state.deinit();
             const arena = arena_state.allocator();

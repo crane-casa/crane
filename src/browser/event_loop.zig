@@ -1457,7 +1457,7 @@ pub const EventLoop = struct {
             const not_before = self.memory_gate.hold.not_before_ns.load(.acquire);
             // A release running now (another Browser's): ask again shortly
             // after; its end writes the hold-off, which nothing announces.
-            const gate_open = if (memory_release.HoldOff.isRunning(not_before)) now + release_running_recheck_ns else not_before;
+            const gate_open = if (memory_release.HoldOff.isRunning(not_before)) now + memory_release.running_recheck_ns else not_before;
             due = @max(stretch_ripe, gate_open);
         }
         if (self.heap != null and !self.heap_decommit_idle_done) {
@@ -1485,10 +1485,6 @@ pub const EventLoop = struct {
         if (self.before_wait) |hook| hook.run(hook.context, wait_ns);
         self.sink.waitForWorkSince(wake_seen, wait_ns);
     }
-
-    /// How soon an idle loop asks the process's gate again while another
-    /// Browser's release runs.
-    const release_running_recheck_ns: i64 = 100 * std.time.ns_per_ms;
 
     /// The longest step 4 may wait, whatever its wake-ups (step 3): none
     /// when work came while the turn ran - a command step 3b ran may have

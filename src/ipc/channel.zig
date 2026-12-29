@@ -174,6 +174,8 @@ pub const Channel = struct {
     /// Written before `run` alone (`listen`).
     listeners: [Service.count]?Listener = @splat(null),
     ended: std.atomic.Value(End) = .init(.open),
+    /// Who is told, on the reading thread, each time that something was read and its messages were heard. Written before `run` alone.
+    after_read: ?AfterRead = null,
 
     // -- Sending: under `sending` ------------------------------------------
     sending: std.Io.Mutex = .init,
@@ -200,6 +202,12 @@ pub const Channel = struct {
     heard: std.atomic.Value(u64) = .init(0),
     /// How often the system was given some of them: each wakes the other end, if it sleeps.
     writes: std.atomic.Value(u64) = .init(0),
+
+    pub const AfterRead = struct {
+        context: *anyopaque,
+        /// It never blocks.
+        call: *const fn (context: *anyopaque) void,
+    };
 
     const Waiting = struct {
         /// OWNED.
@@ -601,8 +609,14 @@ pub const Channel = struct {
             if (wants > buffer.len and have == buffer.len) {
                 buffer = self.allocator.realloc(buffer, @min(wants, buffer.len * 2)) catch return .closed;
             } else if (have == 0 and buffer.len > usual_buffer) {
-                buffer = self.allocator.realloc(buffer, usual_buffer) catch buffer;
+                // Another one, and not this one made shorter: the C library's allocator says yes to that and gives nothing back
+                // (std.heap.c_allocator), and the longest message that ever came would stay for as long as the process lives.
+                if (self.allocator.alloc(u8, usual_buffer)) |usual| {
+                    self.allocator.free(buffer);
+                    buffer = usual;
+                } else |_| {}
             }
+            if (self.after_read) |told| told.call(told.context);
         }
     }
 
@@ -981,6 +995,32 @@ test "the memory that a long message was read into goes with it, at either end" 
         echo.waitBytes(long.len + "one".len);
         errdefer std.debug.print("{t}: {d} bytes\n", .{ reads, memory.holds() });
         try testing.expect(memory.holds() <= 2 * usual_buffer);
+    }
+}
+
+test "who asked is told each time that something was read, once its messages were heard" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const Hearer = struct {
+        echo: *Echo,
+        /// The bytes that had been heard by the last time.
+        by_then: std.atomic.Value(usize) = .init(0),
+
+        fn hear(context: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.by_then.store(self.echo.bytes.load(.acquire), .release);
+        }
+    };
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var hearer: Hearer = .{ .echo = &echo };
+    var two: Two = try .init();
+    two.browser.listen(.network, echo.listener());
+    two.browser.after_read = .{ .context = &hearer, .call = Hearer.hear };
+    try two.run();
+    defer two.deinit();
+    for ([_][]const u8{ "one", "two", "three" }, [_]usize{ 3, 6, 11 }) |message, bytes| {
+        try testing.expect(two.page.send(.network, message));
+        while (hearer.by_then.load(.acquire) < bytes) try std.Thread.yield();
     }
 }
 

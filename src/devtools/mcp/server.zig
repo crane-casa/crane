@@ -503,6 +503,7 @@ pub fn serveStdio(allocator: Allocator, devtools: *DevtoolsServer, stdio: *Stdio
         defer allocator.free(line);
         const served = if (std.mem.eql(u8, line, Stdio.to_tell)) tellAll(allocator, server, stdio, &subscriber, &listens) else serveLine(allocator, server, stdio, &waits, line);
         served catch |err| return if (err == error.Stopped) {} else err;
+        server.link.hasLetGo();
     }
 }
 
