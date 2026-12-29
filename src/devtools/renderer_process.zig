@@ -311,6 +311,7 @@ const RendererProcess = struct {
                     .in_order, .lets_go => browser_side.MessageTask.post(side, session, m.raw),
                     .beside_dialogs => browser_side.MessageTask.postBesideDialogs(side, session, m.raw),
                     .navigation => browser_side.MessageTask.postUrgent(side, session, m.raw),
+                    .input => browser_side.MessageTask.postInput(side, session, m.raw),
                     .at_once => return self.answerAtOnce(side, session, m.raw, arena_state.allocator()),
                 };
                 // Its Browser has ended, and the process ends with it.

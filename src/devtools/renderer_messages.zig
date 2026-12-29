@@ -235,6 +235,8 @@ pub const ToPage = union(enum) {
         beside_dialogs,
         /// It starts a navigation: ahead of what the page has queued.
         navigation,
+        /// Its client's input: ahead of what the page's own scheduler has raised.
+        input,
         /// It is about what the page's thread may stand in: the thread that reads answers it
         /// (Server.handleMessage says which these are).
         at_once,
