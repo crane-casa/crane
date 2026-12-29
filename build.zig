@@ -1602,9 +1602,10 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
-/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). The step that optimizes a release at
-/// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
-/// and as the counted profile fits, and runs when the others are over.
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
+/// none: the second optimization of a release where it makes the machine code as well
+/// (kit_build.zig `linkTimeParts`). It takes 18 to 33 GB, as the counted profile fits, and
+/// runs when the others are over.
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -4369,7 +4370,7 @@ pub fn build(b: *std.Build) void {
     // Each is read where it is made. The memory: the most that was seen of a release on any
     // system in December 2026, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 6_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -4945,8 +4946,9 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
-                    // A small program through the whole way of a counted profile.
-                    const counted = countedFixture(b, &releases, counted_profile_tool, target);
+                    // A small program through the whole way of a counted profile. It takes no memory to speak of.
+                    var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
+                    const counted = countedFixture(b, &small, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
                         if (counted) |made| options.addOptionPath(name, @field(made, name)) else options.addOption([]const u8, name, "");
                     }
@@ -11053,16 +11055,18 @@ const ProgramRequest = struct {
 
 /// A program that links the engine: the release crane, a WPT runner,
 /// gc_bench. Where its modes ask for it and the toolchain can do it for the
-/// target, it is optimized as a whole at its link (GitHub #746), in four
-/// steps in place of one:
+/// target, it is optimized as a whole at its link (GitHub #746), in steps
+/// that each let go of what the next one does not need:
 ///
-/// 1. The analysis, down to the code that LLVM gets and no further, and LLVM's
-///    first optimization of it, which copies the functions of `callconv(hot)`
-///    into their callers (tools/llvm_parts/program_in_parts.zig `code`).
-/// 2. The optimizer (kit_build.zig `optimizeAtLink`): that code and the engine
-///    adapter's C++, as code too, optimized as one program and turned into
-///    machine code by as many threads as it has parts (GitHub #805).
-/// 3. The link: those objects and every library the program links
+/// 1. The analysis, down to the code that LLVM gets and no further.
+/// 2. LLVM's first optimization of it, which copies the functions of
+///    `callconv(hot)` into their callers (tools/llvm_parts/program_in_parts.zig
+///    `code`).
+/// 3. The second one (kit_build.zig `optimizeAtLink`): that code and the engine
+///    adapter's C++, as code too, optimized as one program.
+/// 4. The machine code, in parts that are made beside each other
+///    (`machineCode`, GitHub #805, #2039).
+/// 5. The link: those objects and every library the program links
 ///    (`addLinkOf`). The step compiles no Zig and has no root file.
 ///
 /// As one step the compiler starts the linker as its child and waits for it
@@ -11117,6 +11121,10 @@ const CountedFixture = struct {
     counted_report: std.Build.LazyPath,
     counted_edited_report: std.Build.LazyPath,
     counted_program: std.Build.LazyPath,
+    /// That program without its debug information, and what it is when the linker makes its
+    /// machine code.
+    counted_apart: std.Build.LazyPath,
+    counted_by_linker: std.Build.LazyPath,
 };
 
 /// A small program through the whole way of a counted profile, each step as the
@@ -11141,14 +11149,14 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
             }) });
             return compiled;
         }
-        fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, code: std.Build.LazyPath, name: []const u8, counts: kit_build.Counts) Made {
+        fn program(owner: *std.Build, in_parts: *program_in_parts.Programs, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, code: std.Build.LazyPath, name: []const u8, counts: kit_build.Counts, machine_code: MachineCode, strip: bool) Made {
             const module = compiled.root_module;
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
             if (kit_build.inPieces(module.resolved_target.?.result, module.optimize.?)) kit_build.takeApart(library);
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{code}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
-            const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
+            const optimized = optimizeWhole(owner, in_parts, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{code}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent }, machine_code);
+            const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .strip = strip, .link_libc = true }) });
             exe.root_module.linkLibrary(library);
             linkArranged(exe, optimized);
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
@@ -11159,7 +11167,7 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
 
     const compiled = make.compile(b, target, false);
     const code = apart.code(compiled);
-    const recording = make.program(b, tool, compiled, code, "counted_recording", .record);
+    const recording = make.program(b, apart, tool, compiled, code, "counted_recording", .record, .in_parts, false);
     recording.exe.root_module.addObject(countedRuntime(b, target));
     kit_build.keepRecords(recording.exe);
     const run = b.addRunArtifact(recording.exe);
@@ -11191,14 +11199,16 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
-    const counted = make.program(b, tool, compiled, code, "counted", .{ .profile = profile });
+    const counted = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, false);
     const after_edit = make.compile(b, target, true);
-    const edited = make.program(b, tool, after_edit, apart.code(after_edit), "counted_edited", .{ .profile = profile });
+    const edited = make.program(b, apart, tool, after_edit, apart.code(after_edit), "counted_edited", .{ .profile = profile }, .in_parts, false);
     return .{
         .counted_profile = profile,
         .counted_report = counted.optimized.report.?,
         .counted_edited_report = edited.optimized.report.?,
         .counted_program = counted.exe.getEmittedBin(),
+        .counted_apart = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, true).exe.getEmittedBin(),
+        .counted_by_linker = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .by_linker, true).exe.getEmittedBin(),
     };
 }
 
@@ -11229,7 +11239,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {},
     };
     code.append(b.allocator, own_code) catch @panic("OOM");
-    const optimized = kit_build.optimizeAtLink(b, .{
+    const optimized = optimizeWhole(b, request.apart, .{
         .name = name,
         .target = program.resolved_target.?.result,
         .tool = request.optimizer,
@@ -11237,13 +11247,36 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-    });
+        // 15,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 2026, and a fifth more.
+        .memory = if (program.strip == true) 10_600_000_000 else 18_200_000_000,
+    }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     systemRuntime(b, exe);
     platform_build.layOut(exe);
     return .{ exe, optimized };
 }
+
+/// The machine code of a program that is optimized as a whole, in steps none of which holds
+/// what another one needs (GitHub #2039): LLVM's second optimization, down to its own code; an
+/// object of each part of that, each made by a process of its own, as many beside each other
+/// as the build's memory holds; and what the last link has to know of the objects.
+fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_build.LinkedCode, machine_code: MachineCode) kit_build.Optimized {
+    const parts = kit_build.linkTimeParts(linked.target);
+    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker or parts == 1) .objects else .code);
+    const objects = switch (whole.leaves) {
+        .code => |code| apart.machineCode(linked.name, linked.target, code, parts, kit_build.machineCodeFlags(b, linked)),
+        .objects => |made| made,
+    };
+    return kit_build.finish(b, linked, whole, objects);
+}
+
+/// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
+/// process that optimizes it. It does where a program is made in one part, as a Mac's is: a
+/// process of its own for that part would hold as much (23.1 GB where the two in one hold 24.4,
+/// GitHub #2039). And a test holds the parts to what it makes.
+const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its
 /// own, and put what is marked in front (kit_build.zig `Optimized.archives`).

@@ -27,7 +27,7 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    - Linux x86_64: ZIG_TARGET=x86_64-linux, V8_TARGET=linux-x86_64
    Any other platform is unsupported: stop and say so.
 
-2. Check the prerequisites: git, curl, tar, xz, python3, about 20 GB of free disk, and the machine's memory: step 6 needs 32 GB. With less, tell me so before you start, and in step 6 build `$ZIG build crane -j2` instead, the Debug build, which needs 16 GB; with less than that, stop and tell me to install a finished program (docs/install.md). On macOS, also the Xcode Command Line Tools (`xcode-select -p`; if missing, run `xcode-select --install` and wait for it). Ask me before installing anything that is missing.
+2. Check the prerequisites: git, curl, tar, xz, python3, about 20 GB of free disk, and the machine's memory: step 6 needs 16 GB. With less, tell me so before you start, and in step 6 build `$ZIG build crane -j2` instead, the Debug build, which needs 8 GB; with less than that, stop and tell me to install a finished program (docs/install.md). On macOS, also the Xcode Command Line Tools (`xcode-select -p`; if missing, run `xcode-select --install` and wait for it). Ask me before installing anything that is missing.
 
 3. Clone the repository and work inside it:
    git clone https://github.com/crane-casa/crane.git && cd crane
@@ -51,7 +51,7 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 6. Build the release CLI:
    set -o pipefail
    $ZIG build crane-release -j2 -Dstrip-programs
-   - `-Dstrip-programs` leaves out the debug information: with it the build needs 64 GB of memory, and a crash's trace has names. Leave the option away on a machine that has them.
+   - `-Dstrip-programs` leaves out the debug information: with it the build needs 32 GB of memory, and a crash's trace has names. Leave the option away on a machine that has them.
    - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at 3 to 24 GB of memory, and a bare build compiles about nineteen of them at once.
    - The first build takes about 15 to 45 minutes. Run it in the foreground or wait for it; do not start a second build while it runs.
 
@@ -65,18 +65,18 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and a release is optimized a second time as a whole at its link, which is the largest step of all. What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own. On Linux LLVM's first optimization is the largest; on macOS its second one makes the machine code too and is the largest ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 20 GB | 28 GB | 18 GB |
-| `zig build crane-release` | 30 GB | 40 GB | 22 GB |
+| `zig build crane-release -Dstrip-programs` | 8.7 GB | 8.7 GB | 11.2 GB |
+| `zig build crane-release` | 14.8 GB | 14.3 GB | 21.4 GB |
 
-`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). A release that 16 GB are enough for is still to come ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8).
+`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). A release with its debug information in 12 GB is still to come ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8).
 
-A release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of a profile that fits 99.5 % of the program. With one that fitted 78 % the same build held 44, 56 and 33 GB, and the row above it is from then.
+On macOS a release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of a profile that fits all of the program; with one that fitted 78 % the same build held 33 GB. On Linux LLVM's first optimization is the largest step, which has no counts.
 
 ### What a step may hold, and what a build held
 
@@ -140,24 +140,30 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 - **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
-### A release in four steps
+### A release in five steps
 
-LLVM works twice on a release, and each of the two has a process of its own, so that none holds more than one of them:
+LLVM works three times on a release, and on Linux each time in a process of its own, so that none holds more than one of them:
 
 1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM.
 2. **LLVM's first optimization** of that file (`tools/llvm_parts`, `optimized`). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
-3. **The second one, of the program as a whole,** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile").
-4. **The link,** which puts what runs together side by side.
+3. **The second one, of the program as a whole,** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile"). It ends with the program in one file of LLVM's own code.
+4. **The machine code** of that file, in eight parts, each by a process of its own, as many beside each other as the memory has room for.
+5. **The link,** which puts what runs together side by side.
 
-The library (`crane-lib-release`) and a counting console have no third step: LLVM makes their machine code in the second.
+The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. On macOS the program is one part (`linkTimeParts` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig) says why), and the linker still makes it: a process of its own would hold as much.
 
-The first two together, on December 27, 2026, in billion instructions and GB:
+The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
+
+In billion instructions and GB for each process, with a counted profile that fits all of the program, December 2026:
 
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
-| in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
-| the analysis | 1,866, 3.8 GB | 1,634, 3.5 GB | 1,513, 3.7 GB |
-| LLVM's first optimization | 3,496, 15.1 GB | 2,670, 13.6 GB | 2,787, 9.4 GB |
+| the first two in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
+| the analysis | 1,724, 3.6 GB | 1,510, 3.6 GB | 1,006, 3.5 GB |
+| LLVM's first optimization | 3,023, 14.8 GB | 2,808, 14.0 GB | 2,877, 9.1 GB |
+| the next two in one process, before | 5,259, 28.4 GB | 4,817, 39.2 GB | 4,524, 21.6 GB |
+| LLVM's second optimization | 1,617, 14.1 GB | 1,538, 14.1 GB | 4,809, 21.1 GB with the machine code |
+| the machine code, in eight processes | 3,888, up to 3.5 GB each | 3,482, up to 4.8 GB each | |
 
 ## Getting V8
 

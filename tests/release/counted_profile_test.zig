@@ -29,6 +29,20 @@ fn sectionOf(file: []const u8, name: []const u8) !?[2]u64 {
     return null;
 }
 
+const Section = struct { name: []const u8, bytes: []const u8 };
+
+/// What an ELF program's file has in each of its sections.
+fn sectionsOf(arena: std.mem.Allocator, file: []const u8) ![]const Section {
+    const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
+    const table = std.mem.bytesAsSlice(std.elf.Elf64_Shdr, file[head.e_shoff..][0 .. @as(usize, head.e_shnum) * @sizeOf(std.elf.Elf64_Shdr)]);
+    const sections = try arena.alloc(Section, table.len);
+    for (table, sections) |of, *section| section.* = .{
+        .name = std.mem.sliceTo(file[table[head.e_shstrndx].sh_offset + of.sh_name ..], 0),
+        .bytes = if (of.sh_type == std.elf.SHT_NOBITS) "" else file[of.sh_offset..][0..of.sh_size],
+    };
+    return sections;
+}
+
 /// The address of the function `name` in a program's file; null: it has none.
 fn functionIn(file: []const u8, name: []const u8) !?u64 {
     const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
@@ -158,6 +172,24 @@ test "a program that is optimized as one has the system's memcpy, and none of it
     // The reader reads: the function that the program has under a name of its own.
     try testing.expectEqualStrings("counted_step ", try symbols.definedIn(arena, file, &.{ "counted_step", "no such function" }));
     try testing.expectEqualStrings("", try symbols.definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
+}
+
+test "the machine code that a process makes of each part of a program is the linker's own of the whole (GitHub #2039)" {
+    // A Mac's program is one part, and the linker makes it (kit_build.zig `linkTimeParts`).
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const apart = try read(arena, fixtures.counted_apart);
+    const linker = try read(arena, fixtures.counted_by_linker);
+    if (std.mem.eql(u8, apart, linker)) return;
+    std.debug.print("{s}, whose machine code was made in parts, is not\n{s}. They differ in", .{ fixtures.counted_apart, fixtures.counted_by_linker });
+    const theirs = try sectionsOf(arena, linker);
+    for (try sectionsOf(arena, apart), 0..) |section, i| {
+        if (i >= theirs.len or !std.mem.eql(u8, section.name, theirs[i].name) or !std.mem.eql(u8, section.bytes, theirs[i].bytes)) std.debug.print(" {s}", .{section.name});
+    }
+    std.debug.print("\n", .{});
+    return error.NotTheSameProgram;
 }
 
 test "a library's C code calls a function that the program hides, and hands over its arguments as it knows them" {

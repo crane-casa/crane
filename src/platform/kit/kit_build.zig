@@ -187,7 +187,7 @@ pub fn arrangesByUse(target: std.Target) bool {
     return target.ofmt == .elf;
 }
 
-/// A program `optimizeAtLink` optimizes.
+/// A program that is optimized as a whole (`optimizeAtLink`).
 pub const LinkedCode = struct {
     name: []const u8,
     target: std.Target,
@@ -210,6 +210,9 @@ pub const LinkedCode = struct {
     /// How much of a counted profile must fit, in percent: with less the report
     /// says that the profile is too old (tools/counted_bar.zig).
     least_counted_percent: u8,
+    /// How many bytes its optimization may hold, when it leaves the machine code to others
+    /// (`std.Build.Step.max_rss`); 0 says nothing.
+    memory: u64 = 0,
 };
 
 /// How often the blocks of a program run, for the optimizer that makes it one
@@ -254,7 +257,26 @@ pub fn countedName(b: *std.Build, target: std.Target) []const u8 {
 /// has a profile of: `<name>.profile`, recorded on that target.
 pub const counted_targets = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
 
-/// What `optimizeAtLink` makes.
+/// What `optimizeAtLink` makes, and `finish` reads.
+pub const Whole = struct {
+    leaves: Leaves,
+    /// The names of its functions, one a line.
+    functions: ?std.Build.LazyPath = null,
+    /// With a profile: how much of it the program has.
+    counted: ?std.Build.LazyPath = null,
+};
+
+/// What the optimization of a program leaves.
+pub const Leaves = union(enum) {
+    /// LLVM's own code of the program, after the last optimization, in one file. Its machine code
+    /// is made of parts of that, each in a process of its own (tools/llvm_parts/program_in_parts.zig
+    /// `machineCode`).
+    code: std.Build.LazyPath,
+    /// The machine code, in `linkTimeParts` objects.
+    objects: []const std.Build.LazyPath,
+};
+
+/// What the last link gets of an optimized program.
 pub const Optimized = struct {
     /// The machine code, in `linkTimeParts` objects.
     objects: []const std.Build.LazyPath,
@@ -272,82 +294,141 @@ pub const Optimized = struct {
     script: ?std.Build.LazyPath = null,
 };
 
-/// The machine code of a program optimized as a whole (`linkTimeOptimization`),
-/// in `linkTimeParts` objects, each made by a thread of its own (GitHub
-/// #805). It is the optimization a compile step's `lto` asks of the linker, the
-/// same passes over the same code; the build system has no word for the
-/// linker's `--lto-partitions`, and without it one thread makes the machine
-/// code. `--disable-verify` leaves out LLVM's check of itself, that the code
-/// between its passes is well formed (half a minute here): nothing in the
-/// program goes with it.
+/// A program optimized as a whole (`linkTimeOptimization`). It is the optimization a compile
+/// step's `lto` asks of the linker, the same passes over the same code. `--disable-verify`
+/// leaves out LLVM's check of itself, that the code between its passes is well formed (half a
+/// minute here): nothing in the program goes with it.
 ///
-/// The step is a link of the executable that lacks its libraries: only the
-/// objects it makes on the way are kept, and the program's own link takes them
-/// with everything else.
+/// Told to leave `code`, the step ends there. Told to leave `objects`, the linker goes on to
+/// the machine code, and holds the whole program beside each thread that makes some (GitHub
+/// #805, #2039). A process for each part has to make the same objects of the code. It is told
+/// in other words (`machineCodeFlags`), and another process divides the program; so a test
+/// holds one to the other (tests/release/counted_profile_test.zig).
 ///
-/// For macOS it is the toolchain's ELF linker as well. The code says itself
-/// what machine code it wants, so the objects are Mach-O ones, and Zig's own
-/// linker links them with the rest. The ELF linker reads no Mach-O library: the
-/// tool reads what they take from the code (tools/release/taken_symbols.zig).
+/// The step is a link of the executable that lacks its libraries: only what is asked for is kept.
 ///
-/// On every system the tool then reads the objects, and fails the build when one
-/// shows the last link a function that the optimizer took for the program's own
-/// under a name that a library uses or has (GitHub #1394).
-///
-/// A profile also says what of the program runs until it rests and what while
-/// pages are open. The tool marks that in the objects and in copies of the
-/// archives, and the last link puts it in front (`arrangesByUse`).
-pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
-    var made: Optimized = .{ .objects = &.{} };
+/// For macOS it is the toolchain's ELF linker as well. The code says itself what machine it
+/// is for, so the objects are Mach-O ones, and Zig's own linker links them with the rest. The
+/// ELF linker reads no Mach-O library: the tool reads what they take from the code
+/// (tools/release/taken_symbols.zig).
+pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode, leaves: std.meta.Tag(Leaves)) Whole {
     const macho = linked.target.ofmt == .macho;
     const run = b.addRunArtifact(linked.tool);
     run.setName(b.fmt("optimize {s} as one program", .{linked.name}));
     run.addArg("optimize");
+    var made: Whole = .{ .leaves = undefined };
     switch (linked.counts) {
         .none => {},
         .profile => |file| {
             run.addPrefixedFileArg("--profile=", file);
             _ = run.addPrefixedOutputFileArg("--indexed=", b.fmt("{s}.profdata", .{linked.name}));
-            made.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
+            made.counted = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
             run.addArg(b.fmt("--least={d}", .{linked.least_counted_percent}));
         },
-        .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
+        .record => run.addArg("--record=true"),
     }
-    if (linked.counts != .none) for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
+    if (linked.counts != .none) {
+        made.functions = run.addPrefixedOutputFileArg("--functions=", b.fmt("{s}.functions", .{linked.name}));
+        for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
+    }
     if (macho) run.addArg("--format=macho");
     _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
     for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
-    if (linked.counts == .profile and arrangesByUse(linked.target)) {
-        const arranged = b.allocator.alloc(std.Build.LazyPath, linked.archives.len) catch @panic("OOM");
-        for (arranged, 0..) |*file, i| file.* = run.addPrefixedOutputFileArg("--arranged=", b.fmt("{s}-library-{d}.a", .{ linked.name, i }));
-        made.archives = arranged;
-        made.script = b.path("tools/release/by_use.ld");
-    }
     run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
-    const parts = linkTimeParts(linked.target);
-    run.addArg(b.fmt("--lto-partitions={d}", .{parts}));
     // What the compiler itself tells the linker about the target.
     if (linked.target.cpu.arch == .x86_64) run.addArgs(&.{ "-mllvm", "-float-abi=hard" });
     if (!vectorizesAtLink(linked.target)) run.addArgs(&.{ "-mllvm", "-vectorize-loops=false" });
     // A Mach-O name begins with an underscore, and its code runs at any address.
     if (macho) run.addArgs(&.{ "-m", if (linked.target.cpu.arch == .aarch64) "aarch64linux" else "elf_x86_64", "-pie", "--entry=_main" }) else run.addArg("--entry=main");
-    run.addArgs(&.{ "--unresolved-symbols=ignore-all", "-o", "/dev/null" });
-    // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
-    const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
+    run.addArg("--unresolved-symbols=ignore-all");
+    switch (leaves) {
+        .code => {
+            run.step.max_rss = linked.memory;
+            run.addArg("--lto-emit-llvm");
+            made.leaves = .{ .code = run.addPrefixedOutputFileArg("-o", b.fmt("{s}.optimized.bc", .{linked.name})) };
+        },
+        .objects => {
+            const flags = machineCodeFlags(b, linked);
+            for (flags, 0..) |flag, i| if (std.mem.eql(u8, flag, "-mllvm")) run.addArgs(flags[i..][0..2]);
+            const objects = b.allocator.alloc(std.Build.LazyPath, linkTimeParts(linked.target)) catch @panic("OOM");
+            run.addArgs(&.{ b.fmt("--lto-partitions={d}", .{objects.len}), "-o", "/dev/null" });
+            // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
+            const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
+            // Each under a name that says what it is.
+            const named = b.addWriteFiles();
+            for (objects, 0..) |*object, part| {
+                const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
+                object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
+            }
+            made.leaves = .{ .objects = objects };
+        },
+    }
     for (linked.code) |file| run.addFileArg(file);
     if (!macho) for (linked.archives) |file| run.addFileArg(file);
-
-    const objects = b.allocator.alloc(std.Build.LazyPath, parts) catch @panic("OOM");
-    // Each under a name that says what it is.
-    const named = b.addWriteFiles();
-    for (objects, 0..) |*object, part| {
-        const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
-        object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
-    }
-    made.objects = objects;
     return made;
+}
+
+/// What LLVM is told when it makes the machine code of `linked`, in clang's words: what the
+/// linker would tell it.
+pub fn machineCodeFlags(b: *std.Build, linked: LinkedCode) []const []const u8 {
+    var flags: std.ArrayList([]const u8) = .empty;
+    const add = struct {
+        fn add(owner: *std.Build, list: *std.ArrayList([]const u8), more: []const []const u8) void {
+            list.appendSlice(owner.allocator, more) catch @panic("OOM");
+        }
+    }.add;
+    const macho = linked.target.ofmt == .macho;
+    // A Mach-O program runs at any address. In ELF each function and each variable is a piece
+    // of its own, which the last link may put anywhere or leave out.
+    add(b, &flags, if (macho) &.{"-fPIC"} else &.{ "-fno-pic", "-ffunction-sections", "-fdata-sections" });
+    if (linked.counts == .profile) {
+        // Which blocks follow each other: by the calls and jumps that were counted
+        // ("extended TSP", Newell and Pupyrev, 2020).
+        add(b, &flags, &.{ "-mllvm", "-enable-ext-tsp-block-placement=1" });
+        // And for an ELF program: what never ran of a function that did stands apart
+        // from it. (LLVM has no place for that in a Mach-O program: "Cannot switch to
+        // a null section!".) Without the second option it also moves what ran seldom
+        // beside all the rest of the program, which is most of what a page uses that
+        // is not in a loop: the parts of one short function would lie in two places.
+        if (!macho) add(b, &flags, &.{ "-mllvm", "-enable-split-machine-functions", "-mllvm", "-mfs-psi-cutoff=0" });
+    }
+    return flags.items;
+}
+
+/// Has the finished `objects` of `linked` read before the last link gets them. The build fails
+/// when one shows the last link a function that the optimizer took for the program's own
+/// under a name that a library uses or has (GitHub #1394).
+///
+/// A profile also says what of the program runs until it rests and what while
+/// pages are open. The tool marks that in copies of the objects and of the
+/// archives, and the last link puts it in front (`arrangesByUse`).
+pub fn finish(b: *std.Build, linked: LinkedCode, whole: Whole, objects: []const std.Build.LazyPath) Optimized {
+    const run = b.addRunArtifact(linked.tool);
+    run.setName(b.fmt("read the machine code of {s}", .{linked.name}));
+    run.addArg("finish");
+    if (linked.target.ofmt == .macho) run.addArg("--format=macho");
+    const read = b.allocator.alloc(std.Build.LazyPath, objects.len) catch @panic("OOM");
+    for (objects, read, 0..) |object, *made, i| {
+        run.addPrefixedFileArg("--object=", object);
+        made.* = run.addPrefixedOutputFileArg("--made=", b.fmt("{s}-{d}.o", .{ linked.name, i }));
+    }
+    var optimized: Optimized = .{ .objects = read, .functions = whole.functions };
+    for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    if (linked.counts == .profile) {
+        run.addPrefixedFileArg("--counted=", whole.counted.?);
+        optimized.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
+        if (arrangesByUse(linked.target)) {
+            run.addPrefixedFileArg("--profile=", linked.counts.profile);
+            run.addPrefixedFileArg("--functions=", whole.functions.?);
+            const arranged = b.allocator.alloc(std.Build.LazyPath, linked.archives.len) catch @panic("OOM");
+            for (arranged, 0..) |*file, i| file.* = run.addPrefixedOutputFileArg("--arranged=", b.fmt("{s}-library-{d}.a", .{ linked.name, i }));
+            optimized.archives = arranged;
+            optimized.script = b.path("tools/release/by_use.ld");
+        }
+    }
+    return optimized;
 }
 
 /// Whether an unoptimized program for `target` is compiled with a section for

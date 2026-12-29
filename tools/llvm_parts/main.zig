@@ -51,6 +51,11 @@
 //! their callers (copied.zig). The analysis writes it, of those that the source declares
 //! `callconv(hot)`, where it is given the same argument.
 //!
+//!   llvm_parts cut --whole=<file> (--part=<file>)...
+//!
+//! A release's code after the last of LLVM's optimizations, divided among so many files
+//! (cut.zig): the machine code of each is made by a process of its own.
+//!
 //!   llvm_parts linked --program=<file> --part=<object>...
 //!
 //! Whether the program that was linked of the parts has every function of theirs
@@ -75,6 +80,7 @@ const check = @import("check.zig");
 const linked = @import("linked.zig");
 const reports = @import("reports.zig");
 const copied = @import("copied.zig");
+const cut = @import("cut.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
 const patched = @import("patched.zig");
@@ -105,6 +111,8 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     var object = false;
     var optimized = false;
+    var cuts = false;
+    var whole_path: ?[]const u8 = null;
     var copied_path: ?[]const u8 = null;
     var keeps = false;
     var says = false;
@@ -130,6 +138,10 @@ pub fn main(init: std.process.Init) !void {
             stay_in = a["--stay=".len..];
         } else if (std.mem.eql(u8, a, "optimized")) {
             optimized = true;
+        } else if (std.mem.eql(u8, a, "cut")) {
+            cuts = true;
+        } else if (std.mem.startsWith(u8, a, "--whole=")) {
+            whole_path = a["--whole=".len..];
         } else if (std.mem.eql(u8, a, "linked")) {
             question = .linked;
         } else if (std.mem.eql(u8, a, "reports")) {
@@ -178,6 +190,15 @@ pub fn main(init: std.process.Init) !void {
     if (keeps) {
         const name, const file = std.mem.cutScalar(u8, if (data.items.len == 1) data.items[0] else "", '=') orelse fail("usage: llvm_parts keep --stay=<directory> --data=<name>=<file>", .{});
         return patched.keep(arena, io, stay_in orelse fail("keep it where?", .{}), name, file);
+    }
+    if (cuts) {
+        const padded = try readPadded(arena, io, whole_path orelse fail("usage: llvm_parts cut --whole=<file> (--part=<file>)...", .{}));
+        var cutter = cut.Cutter.init(arena, padded, @intCast(parts.items.len), null) catch |err| fail("the program cannot be divided: {t}", .{err});
+        for (parts.items, 0..) |path, number| {
+            const made = cutter.part(@intCast(number)) catch |err| fail("part {d} of the program cannot be written: {t}", .{ number, err });
+            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = made });
+        }
+        return;
     }
     if (programs.items.len == 1 and parts.items.len == 0) {
         if (stay_in == null or sums.items.len != 1 or argv.items.len < 2) fail("usage: llvm_parts --stay=<directory> --program=<file> --sum=<file> -- <zig> <build-exe|test> <argument>...", .{});
@@ -696,6 +717,7 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
 test {
     _ = @import("parts_test.zig");
     _ = @import("names_test.zig");
+    _ = @import("cut_test.zig");
     _ = program;
     _ = bitstream;
     _ = @import("records.zig");
