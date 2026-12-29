@@ -50,6 +50,9 @@ pub const Out = struct {
     log: []const u8,
 };
 
+/// A failure that nobody was asked about, for `member` goes back for another one and may have done it too.
+pub const Unasked = struct { member: usize, failure: Failure };
+
 /// A failure that is no member's.
 pub const Note = struct {
     kind: enum {
@@ -83,6 +86,7 @@ pub const Asked = struct {
     certain: bool = false,
     /// Who goes back. It is told now; the others are joined again once everything is answered.
     out: []const Out = &.{},
+    unasked: []const Unasked = &.{},
     /// What is main's own.
     of_main: []const Note = &.{},
 };
@@ -115,6 +119,7 @@ const Judging = struct {
     running: usize = 0,
     stuck: ?[]const u8 = null,
     out: std.ArrayList(Out) = .empty,
+    unasked: std.ArrayList(Unasked) = .empty,
     notes: std.ArrayList(Note) = .empty,
 
     /// What became of a job, or null as long as it runs. One that never began, or whose
@@ -171,7 +176,7 @@ const Judging = struct {
     }
 
     fn sendOut(self: *Judging, member: usize, why: @FieldType(Out, "why"), check: *const Check, failure: Failure, log: []const u8) !void {
-        for (self.out.items) |o| if (o.member == member) return;
+        for (self.out.items) |o| if (o.member == member) return self.unasked.append(self.d.arena, .{ .member = member, .failure = failure });
         try self.out.append(self.d.arena, .{ .member = member, .check = check.name, .why = why, .failure = failure, .log = log });
     }
 
@@ -250,7 +255,9 @@ const Judging = struct {
         }
         if (left.items.len == 0) return;
         // Another failure named one of them already: without it the next round says more.
-        for (self.out.items) |o| if (std.mem.findScalar(usize, suspects.items, o.member) != null) return;
+        for (self.out.items) |o| if (std.mem.findScalar(usize, suspects.items, o.member) != null) {
+            return self.unasked.append(arena, .{ .member = o.member, .failure = try together(arena, left.items) });
+        };
         const all = try arena.dupe(usize, try blame_.everybody(arena, members));
         std.mem.sort(usize, all, {}, std.sort.asc(usize));
         var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .asked = left.items, .left = left.items, .last = all[all.len - 1] };
@@ -640,6 +647,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         for (groups.values()) |g| try j.consider(members, c, g.items, done.path);
     }
     asked.out = j.out.items;
+    asked.unasked = j.unasked.items;
     var of_main: std.ArrayList(Note) = .empty;
     for (j.notes.items) |n| if (n.kind == .of_main) try of_main.append(arena, n);
     asked.of_main = of_main.items;

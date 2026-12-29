@@ -280,6 +280,56 @@ fn waitFor(arena: Allocator, jobs: Jobs, ask: Ask) !u8 {
     };
 }
 
+/// A job's command that goes on until `file` is in its checkout, or until nobody can put it there any
+/// more. A job outlives whoever started it. A test that failed takes the directory away; one that ran
+/// over its limit is killed and takes nothing away, but its process, `by`, is gone.
+fn until(arena: Allocator, file: []const u8, by: std.posix.pid_t) ![]const u8 {
+    return std.fmt.allocPrint(arena, "while [ ! -e {s} ]; do [ -e ../checkout ] && kill -0 {d} 2>/dev/null || exit 9; sleep 0.01; done", .{ file, by });
+}
+
+/// The number of the process that runs the tests: a shell says whose child it is.
+fn ownNumber(arena: Allocator) !std.posix.pid_t {
+    const r = try std.process.run(arena, testing.io, .{ .argv = &.{ "/bin/sh", "-c", "echo $PPID" } });
+    return std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, r.stdout, " \n"), 10);
+}
+
+/// How many processes have `word` among their arguments.
+fn processesWith(arena: Allocator, word: []const u8) !usize {
+    const r = try std.process.run(arena, testing.io, .{ .argv = &.{ "ps", "-A", "-ww", "-o", "command=" } });
+    if (!r.term.success()) return error.NoProcesses;
+    var n: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, r.stdout, '\n');
+    while (lines.next()) |line| n += @intFromBool(std.mem.find(u8, line, word) != null);
+    return n;
+}
+
+test "a test's job ends with the test's process, however that one ends" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const here = try tmp.dir.realPathFileAlloc(testing.io, ".", arena);
+    try tmp.dir.createDirPath(testing.io, "checkout");
+    // It stands for a test that runs over its limit: it is killed, and takes nothing away.
+    var test_process = try std.process.spawn(testing.io, .{ .argv = &.{ "sleep", "600" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    defer test_process.kill(testing.io);
+    var local: Local = .{ .io = testing.io, .runs = try std.fs.path.join(arena, &.{ here, "runs" }), .program = &.{ "/bin/sh", "-c", "{command}" } };
+    const ask: Ask = .{ .name = "check", .commit = "0123456789", .checkout = try std.fs.path.join(arena, &.{ here, "checkout" }), .place = "x", .command = try until(arena, "go", test_process.id.?) };
+    try local.jobs().start(arena, ask);
+    defer tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" }) catch {};
+    try testing.expectEqual(State.running, try local.jobs().state(arena, ask));
+    try testing.expect(try processesWith(arena, here) > 0);
+    test_process.kill(testing.io);
+    // Half a minute at least, on a machine that has nothing else to do.
+    for (0..300) |_| {
+        if (try processesWith(arena, here) == 0) break;
+        Io.sleep(testing.io, .fromMilliseconds(100), .awake) catch {};
+    }
+    try testing.expectEqual(0, try processesWith(arena, here));
+    try testing.expectEqual(State{ .ended = 9 }, try local.jobs().state(arena, ask));
+}
+
 test "a job goes on by itself: another tool finds it running, reads its end, and knows one that is gone" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -295,8 +345,8 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
         .place = "x-1",
         .system = .macos,
         .minutes = 7,
-        // It waits for a file that the test makes, and ends when a test that failed takes the directory away.
-        .command = "pwd; while [ ! -e go ]; do [ -e ../checkout ] || exit 9; sleep 0.01; done; echo ended; exit 3",
+        // It waits for a file that the test makes.
+        .command = try std.fmt.allocPrint(arena, "pwd; {s}; echo ended; exit 3", .{try until(arena, "go", try ownNumber(arena))}),
     };
     const program = [_][]const u8{ "/bin/sh", "-c", "echo $1 $2 $3 $4; eval \"$5\"", "remote", "{system}", "{minutes}", "{place}", "own={held}", "{command}" };
     {
@@ -356,7 +406,7 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     // One that nobody wants any more is ended by the program that knows how, and no other one.
     var first_of_two = ask;
     first_of_two.commit = "5555555555";
-    first_of_two.command = "while [ ! -e stop ]; do [ -e ../checkout ] || exit 9; sleep 0.01; done; exit 130";
+    first_of_two.command = try std.fmt.allocPrint(arena, "{s}; exit 130", .{try until(arena, "stop", try ownNumber(arena))});
     try jobs.start(arena, first_of_two);
     second.end_program = &.{ "/bin/sh", "-c", "case $0 in */5555555555/check.log) : > \"$1\" ;; *) exit 1 ;; esac", "{log}", try std.fs.path.join(arena, &.{ here, "checkout", "stop" }) };
     try jobs.end(arena, "4444444444");
