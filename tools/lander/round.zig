@@ -242,7 +242,23 @@ const Judging = struct {
                 self.unnamed = try std.fmt.allocPrint(arena, "{s} failed twice and names nothing that failed: {s}", .{ check.name, log });
                 return;
             }
-        } else if (kind == .@"test" or is_program) self.certain = true;
+        } else if (kind == .@"test" or (is_program and command.len == 0)) self.certain = true;
+
+        // A program compares two trees, and what it lost in the one may be the machine's or the network's of that minute,
+        // whatever the program itself makes of it. Before a tree between is asked, this one has to lose it again.
+        if (is_program and command.len > 0) {
+            const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
+            var still: std.ArrayList(Failure) = .empty;
+            for (left.items) |f| switch (try answerOf(arena, alone, f, left.items.len)) {
+                .fails => try still.append(arena, f),
+                .passes => if (results.isCrash(f)) {
+                    self.stuck = try std.fmt.allocPrint(arena, "{s} does not come again when it is asked for alone, and it is no chance: {s}", .{ f.names[0], log });
+                } else try self.note(.chance, check, f, log),
+                .nothing => self.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whether {s} is lost hangs on it: {s}", .{ name, self.round.head()[0..9], f.names[0], alone.path }),
+            };
+            if (still.items.len > 0) self.certain = true;
+            left = still;
+        }
 
         if (kind == .@"test") {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
@@ -272,7 +288,7 @@ const Judging = struct {
         const all = try arena.dupe(usize, try blame_.everybody(arena, members));
         std.mem.sort(usize, all, {}, std.sort.asc(usize));
         var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .asked = left.items, .left = left.items, .last = all[all.len - 1] };
-        // A program compares with what was there before, and has asked more than once.
+        // A program compares with what was there before.
         var main_answered = true;
         if (!is_program) {
             const there = try q.howMany(main);
@@ -703,7 +719,7 @@ test "a program's finding is his whose files reach it, or it is asked for alone 
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words", .{name}), try t.started(arena));
     try testing.expect(!t.asked.certain);
     // A crash is no chance, and a question that says nothing is no answer.
-    try testing.expectEqualStrings("css/a.html does not come again when it is asked for alone, and it is no chance: ", (try t.verdict(arena, &.{try t.end(arena, "web", "words", 1, "lander: web css/a.html crashed")})).stuck[0..84]);
+    try testing.expect(std.mem.startsWith(u8, (try t.verdict(arena, &.{try t.end(arena, "web", "words", 1, "lander: web css/a.html crashed")})).stuck, "css/a.html does not come again when it is asked for alone, and it is no chance: "));
     try testing.expect(std.mem.find(u8, (try t.verdict(arena, &.{ lost, try t.end(arena, name, "words", 1, "no room on the disk") })).stuck, " says nothing plain at ") != null);
     // One of two comes again: that one is looked for, under both names, for they were asked for together.
     const two = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6\nlander: web css/b.html 9 passed, now 3");
