@@ -119,6 +119,32 @@ const Pending = struct {
     hw: bool = false,
 };
 
+/// 0 in a record whose launch could not count the thread that runs the page: its two figures are not there.
+pub const main_thread_counted = "main_thread_counted";
+/// In a record whose instructions and cycles are only a part of what the launch retired: the part of its threads' time on a CPU that was counted
+/// (`proc.Delta.countedShare`), where it is under `proc.whole_count`.
+pub const counted_share = "counted_share";
+
+/// What a launch's records do not know, as a line for whoever reads the run: null when they know everything.
+pub fn uncounted(arena: Allocator, records: []const journal.Record) Allocator.Error!?[]const u8 {
+    var no_main: usize = 0;
+    var least: f64 = 1;
+    var parts: usize = 0;
+    for (records) |r| for (r.counters) |c| {
+        if (std.mem.eql(u8, c.name, main_thread_counted) and c.value == 0) no_main += 1;
+        if (std.mem.eql(u8, c.name, counted_share)) {
+            parts += 1;
+            least = @min(least, c.value);
+        }
+    };
+    if (no_main == 0 and parts == 0) return null;
+    var out: std.ArrayList(u8) = .empty;
+    if (no_main > 0) try out.print(arena, "NOT COUNTED: the page's thread in {d} of {d} records", .{ no_main, records.len });
+    if (parts > 0) try out.print(arena, "{s}COUNTED IN PART: {d} of {d} records, the least {d:.0} % of the time on a CPU", .{ if (no_main > 0) "; " else "", parts, records.len, least * 100 });
+    try out.appendSlice(arena, " (no hardware counter was free: does something else count here?)");
+    return out.items;
+}
+
 /// A record's named counters from a launch's counts (#692; lane icount1's
 /// main thread before it): the main thread's instructions where it was
 /// counted, and where the launch has its own counters (Linux) - the main
@@ -134,13 +160,17 @@ pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const j
             return @floatFromInt(v);
         }
     }.of;
-    if (d.main_instructions > 0) try out.append(arena, .{ .name = "main_thread_instructions", .value = f(d.main_instructions) });
+    // A thread that no counter counted has no figures, and least of all a 0 (GitHub #2212).
+    if (d.main_uncounted) {
+        try out.append(arena, .{ .name = main_thread_counted, .value = 0 });
+    } else if (d.main_instructions > 0) try out.append(arena, .{ .name = "main_thread_instructions", .value = f(d.main_instructions) });
     if (d.counted) {
+        if (!d.main_uncounted) try out.append(arena, .{ .name = "main_thread_cycles", .value = f(d.main_cycles) });
+        if (d.countedShare()) |share| if (share < proc.whole_count) try out.append(arena, .{ .name = counted_share, .value = @round(share * 1e4) / 1e4 });
         try out.appendSlice(arena, &.{
             // 1: the main_thread_* counters are the page's thread's (Crane's
             // Browser thread), 0: the process's first thread's (a browser).
             .{ .name = "page_thread", .value = if (d.page_thread) 1 else 0 },
-            .{ .name = "main_thread_cycles", .value = f(d.main_cycles) },
             .{ .name = "branch_misses", .value = f(d.branch_misses) },
             .{ .name = "l1d_misses", .value = f(d.l1d_misses) },
             .{ .name = "task_clock_ms", .value = journal.roundUs(f(d.task_clock_ns) / 1e6) },
@@ -836,6 +866,33 @@ test "a launch whose main thread no hardware counter was free for says so, and h
         if (std.mem.eql(u8, c.name, "main_thread_counted")) said = c.value == 0;
     }
     try testing.expect(said);
+}
+
+test "a record of a launch that was counted in part says which part, and the run says both in a line (GitHub #2212)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = linuxReading(0, 0, 0, 0, .{ .instructions = 1, .main_instructions = 1, .main_cycles = 1, .task_clock_ns = 1_000, .whole_running_ns = 2_000, .hw_enabled_ns = 1 });
+    var counts: proc.LaunchCounts = .{ .instructions = 60_001, .cycles = 90_000, .main_instructions = 40_001, .main_cycles = 50_001, .task_clock_ns = 101_000, .whole_running_ns = 202_000, .hw_enabled_ns = 9 };
+    var records: [2]journal.Record = @splat(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok });
+    // All of the threads' time, and all but a hundredth of it: whole.
+    for ([_]u64{ 202_000, 200_000 }) |running| {
+        counts.whole_running_ns = running;
+        const after = linuxReading(0, 0, 0, 0, counts);
+        records[0].counters = try launchCounters(arena, after.since(&before));
+        try testing.expectEqual(@as(?f64, null), counterOf(records[0], counted_share));
+        try testing.expectEqual(@as(?f64, 50_000), counterOf(records[0], "main_thread_cycles"));
+        try testing.expectEqual(@as(?[]const u8, null), try uncounted(arena, &records));
+    }
+    // One thread's counters found no register for two fifths of the time.
+    counts.whole_running_ns = 122_000;
+    counts.main_uncounted = true;
+    const after = linuxReading(0, 0, 0, 0, counts);
+    records[1].counters = try launchCounters(arena, after.since(&before));
+    try testing.expectEqual(@as(?f64, 0.6), counterOf(records[1], counted_share));
+    try testing.expectEqual(@as(?f64, 0), counterOf(records[1], main_thread_counted));
+    try testing.expectEqual(@as(?f64, null), counterOf(records[1], "main_thread_instructions"));
+    try testing.expectEqualStrings("NOT COUNTED: the page's thread in 1 of 2 records; COUNTED IN PART: 1 of 2 records, the least 60 % of the time on a CPU (no hardware counter was free: does something else count here?)", (try uncounted(arena, &records)).?);
 }
 
 test "#806: a record says nothing of the context switches when a thread that ended left /proc's sum lower than it was" {
