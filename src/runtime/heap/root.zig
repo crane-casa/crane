@@ -1689,6 +1689,14 @@ pub const Engine = struct {
         return engine;
     }
 
+    /// What this heap has drawn at random is drawn anew, from `seed`: in the copy of a process, where every other copy has the same (GitHub
+    /// #2337). On the window agent's thread, before the Browser has a node: one that is there already stays in the bucket that its kind had, and
+    /// goes back to that one.
+    pub fn drawAnew(engine: *Engine, seed: u64) void {
+        engine.prng = .init(seed);
+        engine.halves = .of(engine.prng.random());
+    }
+
     /// Start `heap`'s engine: commit its state and lay out its partitions
     /// by the rung the heap got. `seed` seeds the quarantine's evictions
     /// (the Browser's random stream, so a seeded run replays them).
