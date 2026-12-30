@@ -2771,19 +2771,16 @@ pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue 
 /// a target for hit testing at coordinates x,y ..., return the associated
 /// element. 3. If the document has a root element, return the root element.
 /// 4. Return null." Steps 1-3 are the renderer's hit test (html.layout_reads
-/// .hitTestOf: its answers end with the root element; a text answers the
+/// .topmostAt: the root element where nothing else is; a text answers the
 /// element that it is a child of), retargeted against this document, as
 /// Blink's TreeScope::HitTestPoint retargets: a hit in a shadow tree answers
 /// its host. With no renderer there is no viewport to hit test in, and every
 /// point answers null.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
 pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!?*runtime.Instance {
-    const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
-    defer allocator.free(hits);
-    if (hits.len == 0) return null;
+    const hit = (try @import("html").layout_reads.topmostAt(instance, x, y, instance.ctx.allocator)) orelse return null;
     // An image with an image map answers the area there, as in every browser.
-    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hits[0], .{ .x = x, .y = y }), instance);
+    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hit, .{ .x = x, .y = y }), instance);
 }
 
 /// `document.createElement(name)`, answered from the call's own words (engines/v8 direct_members.zig): another element of

@@ -428,6 +428,48 @@ fn expectHitStands(asks: Asks) !void {
     try expectStood(&f, &page.reads, passes);
 }
 
+test "where the boxes are is found out for a point once, and again when one is elsewhere: not for a transform, for what sticks, nor for a style that lays nothing out (GitHub #2278)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var bar_style = sized(100, 20);
+    bar_style.position = .sticky;
+    bar_style.inset[0] = LayoutLength.fixed(0);
+    const bar = try f.tree.element(body, "div", bar_style);
+    const in_bar = try f.tree.element(bar, "div", sized(10, 10));
+    const box = try f.tree.element(body, "div", transformed(sized(100, 60)));
+    const inner = try f.tree.element(box, "div", sized(100, 60));
+    const long = try f.tree.element(body, "div", sized(50, 5000));
+    f.tree.at(box).moves = matrix(1, 0, 0, 1, 200, 0);
+    try f.start();
+    try expectHit(&f, 250, 50, inner);
+    try expectHit(&f, 5, 5, in_bar);
+    const map = f.doc().tree.hit_map.?;
+    const epoch = map.epoch;
+    move(&f, box, matrix(1, 0, 0, 1, 400, 0));
+    try expectHit(&f, 250, 50, body);
+    try expectHit(&f, 450, 50, inner);
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 1000 }, .auto);
+    try expectHit(&f, 5, 5, in_bar);
+    try expectHit(&f, 80, 15, bar);
+    try expectHit(&f, 5, 25, long);
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 30 }, .auto);
+    try expectHit(&f, 450, 20, inner);
+    try expectHit(&f, 5, 5, in_bar);
+    f.restyled(long);
+    try expectHit(&f, 5, 60, long);
+    try testing.expectEqual(epoch, f.doc().tree.hit_map.?.epoch);
+    // The bar is higher, and what is behind it is further down. (At the top of the page: in a scrolled one what is looked at stays, anchoring.zig.)
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 0 }, .auto);
+    try expectHit(&f, 450, 30, inner);
+    f.tree.at(bar).style.height = LayoutLength.fixed(40);
+    f.restyled(bar);
+    try expectHit(&f, 450, 30, body);
+    try expectHit(&f, 450, 90, inner);
+    try testing.expect(epoch != f.doc().tree.hit_map.?.epoch);
+    _ = html;
+}
+
 test "a hit test has the boxes that it began with, whatever the source reads to say what moves one" {
     try expectHitStands(.transform);
 }

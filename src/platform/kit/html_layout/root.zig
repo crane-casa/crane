@@ -51,6 +51,7 @@ pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
 const grid = @import("grid.zig");
 pub const hit_test = @import("hit_test.zig");
+const HitMap = @import("hit_map.zig").Map;
 pub const scroll = @import("scroll.zig");
 const anchoring = @import("anchoring.zig");
 pub const source = @import("source.zig");
@@ -184,6 +185,8 @@ pub const DocumentLayout = struct {
     /// same one elsewhere (`currentNumber`): a pass that was told of a colour, and
     /// found that nothing which it knows of is another, leaves this as it was.
     boxes_epoch: u64 = 0,
+    /// The same but for what a transform moves, which leaves every box where it is on the page as it is laid out (hit_map.zig).
+    places_epoch: u64 = 0,
     /// A box was moved by its transform while a pass was running (`Layout.boxMoved`).
     moved_in_pass: bool = false,
     /// The epoch `scroll` and `positions` were last clamped at (`frameOf`): a
@@ -845,6 +848,7 @@ pub const Layout = struct {
                 whole = true;
             }
         }
+        if (made_whole or is_another) doc.places_epoch = doc.epoch;
         if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
         if (self.verify_incremental and (!made_whole or rounds > 0)) {
             // (Before the other layout, which reads everything.)
@@ -1543,6 +1547,21 @@ pub const Layout = struct {
         return std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(a)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(b)));
     }
 
+    /// Where the boxes of `doc` are, whose painting order is known: made by the first question after one of them moved.
+    fn placesOf(doc: *DocumentLayout, frame: fragments.Frame, allocator: Allocator) Allocator.Error!*HitMap {
+        const tree = &doc.tree;
+        if (tree.hit_map) |map| if (map.epoch == doc.places_epoch) return map;
+        const map = tree.hit_map orelse new: {
+            const own = try allocator.create(HitMap);
+            own.* = .{};
+            tree.hit_map = own;
+            break :new own;
+        };
+        errdefer tree.forgetPlaces(allocator);
+        try map.make(tree, tree.paint_order.?, doc.places_epoch, frame, allocator);
+        return map;
+    }
+
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
         const doc = self.ensure(document) orelse return allocator.alloc(LayoutNode, 0);
         // CSSOM View 5 step 1: a point outside the viewport hits nothing.
@@ -1552,7 +1571,9 @@ pub const Layout = struct {
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
         const src = self.sourceNow() orelse return allocator.alloc(LayoutNode, 0);
-        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
+        const frame = self.frameOf(document, doc);
+        const map = placesOf(doc, frame, self.allocator) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, map, point, targets, frame, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -1584,6 +1605,8 @@ pub const Layout = struct {
     noinline fn stick(self: *Layout, doc: *DocumentLayout, frame: fragments.Frame) void {
         doc.stuck_at = .{ doc.epoch, doc.scrolls };
         sticky.stick(&doc.tree, frame, self.allocator) catch {};
+        // (Elsewhere what is at a point is asked as it sticks: hit_map.zig `Plane.stuck_by`.)
+        if (doc.tree.has_turned) doc.tree.forgetPlaces(self.allocator);
     }
 
     /// Protocol 6.9 forceLayout: with what is scrolled within what there is now (`frameOf`).
