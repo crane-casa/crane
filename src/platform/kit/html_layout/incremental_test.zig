@@ -7083,6 +7083,10 @@ test "a fuzz round that once differed (version 21): a text that went into an opt
     try fuzzRoundWith(0xae87b170ffd30198, 21, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 37): a grid item that is a rounding error wide counted for how far the box around it is scrolled (GitHub #2312)" {
+    for ([_]bool{ false, true }) |marks| try fuzzRoundWith(0xbee470d95f124a00, 37, .{ .subgrids = true, .marks = marks, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
     try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
 }
