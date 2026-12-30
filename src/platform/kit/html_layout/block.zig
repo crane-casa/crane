@@ -841,10 +841,8 @@ pub fn ratioWidth(style: *const LayoutStyle, height: f64, extra_h: f64, extra_v:
     return @max(0, style_mod.bounded((height + extra_v) * style.aspect_ratio) - extra_h);
 }
 
-/// Whether that is no less than the contents need (CSS Sizing 4 5.1.1: "the
-/// automatic minimum size in the ratio-dependent axis of a box with a preferred
-/// aspect ratio that is neither a replaced element nor a scroll container is its
-/// min-content size").
+/// Whether that is no less than the contents need (CSS Sizing 4 5.1.1): so it is
+/// with `min-width: auto`, unless the box scrolls.
 pub fn hasRatioMinimum(style: *const LayoutStyle) bool {
     return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
 }
@@ -922,7 +920,7 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     return tree.has_turned and isTurnedAgainst(tree, box);
 }
 
-/// "If a box has a different writing-mode value than its parent box ... if the box is a block container, then it establishes a new block formatting context" (CSS Writing Modes 4 3.2): also where the lines
+/// A block whose writing mode is not its parent's has a formatting context of its own (CSS Writing Modes 4 3.2): also where the lines
 /// of the two run the same way, `sideways-rl` in `vertical-rl`, which is all that is asked here: one whose lines run another way has a space of its own (box_tree.zig `Builder.turnsInside`), and a box
 /// says of its mode only how it lies in the space around it.
 noinline fn isTurnedAgainst(tree: *const Tree, box: *const Box) bool {
