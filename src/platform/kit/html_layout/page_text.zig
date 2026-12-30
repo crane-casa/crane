@@ -31,6 +31,7 @@ const inline_layout = @import("inline.zig");
 const letters_mod = @import("letters.zig");
 const segment_breaks = @import("segment_breaks.zig");
 const line_breaks = @import("line_breaks.zig");
+const unspaced = @import("unspaced.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const Font = @import("text_metrics.zig").Font;
@@ -1575,6 +1576,7 @@ pub const Cuts = struct {
     fn wrapped(self: *const Cuts, rows: []const Row, from: f64, to: f64, room: f64, is_turned_block: bool) Allocator.Error!f64 {
         const tree = self.asked.tree;
         var before: line_breaks.Before = .{};
+        var words: unspaced.Words = .{};
         // Where the last letter ends that is no space, and where it did at the last place where a line may end.
         var end: f64 = 0;
         var last: f64 = 0;
@@ -1594,6 +1596,8 @@ pub const Cuts = struct {
             parts = parts or wraps and style.overflow_wrap != .normal;
             const rules = inline_layout.rulesOf(style);
             const text = box_tree.shownOf(tree, self.asked.reader, row.box);
+            words.begin();
+            defer words.finish(text.shown.len);
             const is_turned = isTurned(line);
             var letters = lettersOf(line, style, text);
             while (letters.next()) |letter| {
@@ -1603,7 +1607,12 @@ pub const Cuts = struct {
                 while (at < shown.len) {
                     const is_first = at == 0;
                     const cp = text_metrics.decoded(shown, &at);
-                    if (before.takes(rules, cp, shown[at..]) and is_first and wraps) last = end;
+                    const behind = before.cp;
+                    var may_end = before.takes(rules, cp, shown[at..]);
+                    if (!may_end and is_first and unspaced.mayBe(cp)) if (unspaced.scriptOf(cp)) |script| {
+                        may_end = try words.beginsAt(self.asked.reader, rules, script, text.shown, @intFromPtr(shown.ptr) - @intFromPtr(text.shown.ptr), behind);
+                    };
+                    if (may_end and is_first and wraps) last = end;
                 }
                 if (isSpace(text.own[letter.from])) continue;
                 const left = if (is_turned) turned(line, letter.right) else letter.left;

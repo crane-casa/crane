@@ -1705,6 +1705,11 @@ pub const Capabilities = struct {
     /// and a client that asks for another is refused (JavaScriptCore's is one for the
     /// process, and private: WTF overrideUserPreferredLanguages; QuickJS has no Intl).
     default_locale: Support,
+    /// Where the words of a text end in Thai, Lao, Khmer and Burmese, which have no spaces between
+    /// them (`wordsIn`; GitHub #2239). Unsupported: a line of such a text ends between any two
+    /// letters (JavaScriptCore has ICU to itself; an iOS host asks CFStringTokenizer: TODO with its
+    /// adapter. QuickJS has none).
+    words_of_languages: Support,
 };
 
 /// The capabilities of the engine this build selected.
@@ -6172,6 +6177,35 @@ pub inline fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 pub inline fn diagnosticCounters(allocator: std.mem.Allocator) Error![]Counter {
     comptime gate(.diagnostic_counters, "diagnosticCounters");
     return impl.diagnosticCounters(allocator);
+}
+
+// ============================================================================
+// 4.14 Languages
+// ============================================================================
+
+/// What knows the words of the languages that `words_of_languages` names: tables that an engine
+/// has for script (ECMA-402 Intl.Segmenter), and a page's lines need. No script and no realm is in
+/// it; one thread at a time asks one.
+pub const LanguageWords = opaque {};
+
+/// OWNED: `closeLanguageWords`. Null without memory, or data.
+pub inline fn openLanguageWords() ?*LanguageWords {
+    comptime gate(.words_of_languages, "openLanguageWords");
+    return impl.openLanguageWords();
+}
+
+pub inline fn closeLanguageWords(words: *LanguageWords) void {
+    comptime gate(.words_of_languages, "closeLanguageWords");
+    impl.closeLanguageWords(words);
+}
+
+/// Where a line may end in `text`, letters of one of these scripts without a space: where a word
+/// begins that another is right before (UAX #14, LB1, class SA). In bytes of `text`, which is
+/// UTF-8, going up, neither 0 nor its length: as many as `out` has room for are written there, and
+/// the count is that of all. Null where the engine has no words of its language.
+pub inline fn wordsIn(words: *LanguageWords, text: []const u8, out: []u32) ?u32 {
+    comptime gate(.words_of_languages, "wordsIn");
+    return impl.wordsIn(words, text, out);
 }
 
 // ============================================================================

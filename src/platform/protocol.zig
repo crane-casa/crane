@@ -3070,6 +3070,9 @@ pub const AnchorHints = extern struct {
 };
 
 pub const LayoutSource = extern struct {
+    /// `wordsIn`: none is known.
+    pub const no_words = std.math.maxInt(u32);
+
     context: ?*anyopaque = null,
     /// The FLAT tree's children of `node` (DOM 4.2.2.3, CSS Scoping 3:
     /// slots assigned, a host's shadow root in) in order, with the boxes an
@@ -3341,6 +3344,12 @@ pub const LayoutSource = extern struct {
     /// Asked when a picture is made, of each box that is in it, and never for a layout; nothing of the answer is kept. How many commands of `to` it left open, which the renderer closes
     /// with as many `pop`: of `.group` alone. Less than 0: there was no memory for it. Optional: no box is seen.
     paint: ?*const fn (context: ?*anyopaque, node: LayoutNode, what: *const BoxToPaint, to: *display_list.Builder) callconv(.c) i32 = null,
+    /// Where words begin in `text` that another is right before, as `children` has it: letters of one script whose languages have no spaces between their words - Thai, Lao, Khmer, Burmese (UAX #14, LB1,
+    /// class SA) -, UTF-8, and nothing else. The places go up, in bytes, and none is 0. A line may end there (CSS Text 4 6.1.1.1, "Lexical Word Breaking"). `no_words`: nobody here knows them, and a line
+    /// ends between any two letters then (6.1.1.3).
+    ///
+    /// Asked for a layout, and answered by the text alone: what `text` and `shownText` answered last stands. Optional: as one that always answers `no_words`.
+    wordsIn: ?*const fn (context: ?*anyopaque, text: Str, out: [*]u32, capacity: u32) callconv(.c) u32 = null,
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
     /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and

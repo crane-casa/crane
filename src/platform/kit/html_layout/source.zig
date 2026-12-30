@@ -182,6 +182,20 @@ pub const Reader = struct {
         return room[0..@min(room.len, ask(self.source.context, node, boxes, width, lines, room.ptr, @intCast(room.len)))];
     }
 
+    /// Where words begin in `letters` that another is right before (LayoutSource.wordsIn), into `out`, in the scratch; false where nobody knows the words of its language.
+    pub fn wordsIn(self: Reader, letters: []const u8, out: *std.ArrayList(u32)) Allocator.Error!bool {
+        const ask = self.source.wordsIn orelse return false;
+        try out.ensureTotalCapacity(self.scratch, 16);
+        var count = ask(self.source.context, .from(letters), out.allocatedSlice().ptr, @intCast(out.capacity));
+        if (count == platform.LayoutSource.no_words) return false;
+        if (count > out.capacity) {
+            try out.ensureTotalCapacity(self.scratch, count);
+            count = @min(count, ask(self.source.context, .from(letters), out.allocatedSlice().ptr, @intCast(out.capacity)));
+        }
+        out.items.len = count;
+        return true;
+    }
+
     /// Whether there may be any in `document`.
     pub fn hasForeignObjects(self: Reader, document: LayoutNode) bool {
         const ask = self.source.foreignObjects orelse return false;

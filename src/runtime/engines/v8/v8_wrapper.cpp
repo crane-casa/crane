@@ -37,6 +37,7 @@
 // wrapperFlags).
 #include <unicode/locid.h>
 #include <unicode/timezone.h>
+#include <unicode/ubrk.h>
 #include <unicode/uloc.h>
 #include <cppgc/allocation.h>
 #include <cppgc/garbage-collected.h>
@@ -14189,6 +14190,46 @@ void* v8_Isolate_EnteredRealmEntry(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetEnteredOrMicrotaskContext();
     return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
+}
+
+// ============================================================================
+// [words_of_languages] Where words end that have no space between them
+// (engine.wordsIn; GitHub #2239)
+// ============================================================================
+//
+// ICU's iterator for line ends finds the words of Thai, Lao, Khmer and Burmese by
+// dictionaries, which are in V8's archive for Intl.Segmenter. Chrome 160 and Safari
+// 27.3 end the lines of the four texts of the issue where these words end; Firefox
+// 162 ends the Thai ones at other words, and the three others where these do.
+
+UBreakIterator* v8_LanguageWords_Open() {
+    UErrorCode status = U_ZERO_ERROR;
+    // (By the script of the letters, whatever the locale.)
+    UBreakIterator* words = ubrk_open(UBRK_LINE, "", nullptr, 0, &status);
+    if (U_SUCCESS(status)) return words;
+    if (words) ubrk_close(words);
+    return nullptr;
+}
+
+void v8_LanguageWords_Close(UBreakIterator* words) { ubrk_close(words); }
+
+int32_t v8_LanguageWords_In(UBreakIterator* words, const char* text, int32_t length, uint32_t* out, int32_t capacity) {
+    UErrorCode status = U_ZERO_ERROR;
+    // (It keeps no copy: the bytes stand until the end of this call, and the last line has it forget them.)
+    UText* bytes = utext_openUTF8(nullptr, text, length, &status);
+    if (U_FAILURE(status)) return -1;
+    ubrk_setUText(words, bytes, &status);
+    int32_t count = 0;
+    if (U_SUCCESS(status)) {
+        for (int32_t at = ubrk_next(words); at != UBRK_DONE && at < length; at = ubrk_next(words)) {
+            if (count < capacity) out[count] = static_cast<uint32_t>(at);
+            count++;
+        }
+    }
+    utext_close(bytes);
+    UErrorCode ignored = U_ZERO_ERROR;
+    ubrk_setText(words, u"", 0, &ignored);
+    return U_SUCCESS(status) ? count : -1;
 }
 
 // ============================================================================

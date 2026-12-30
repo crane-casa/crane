@@ -56,6 +56,7 @@ pub const capabilities: engine.Capabilities = .{
     .memory_limit = .unsupported,
     .system_time_zone = .unsupported,
     .default_locale = .unsupported,
+    .words_of_languages = .unsupported,
 };
 
 /// No engine behind it.
@@ -156,6 +157,15 @@ pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine
 /// Gated: no caller compiles it here.
 pub fn setDefaultLocale(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.DefaultLocaleError!void {
     return error.InvalidLocale;
+}
+
+/// Gated: no caller compiles them here.
+pub fn openLanguageWords() ?*engine.LanguageWords {
+    return null;
+}
+pub fn closeLanguageWords(_: *engine.LanguageWords) void {}
+pub fn wordsIn(_: *engine.LanguageWords, _: []const u8, _: []u32) ?u32 {
+    return null;
 }
 
 // 4.2 Realms
