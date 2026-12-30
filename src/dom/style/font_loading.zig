@@ -299,9 +299,19 @@ pub const Face = struct {
 
     /// A text needs it: "the user agent first attempts to use" it (CSS Fonts 4 3.2), and its periods begin. (A script's `load()` is no use: a page that loads its
     /// font and shows its texts in it only then has it whenever it comes, in Chrome 160; Firefox 162 and Safari 27.3 count from the `load()`.)
+    ///
+    /// The text is about to be measured or drawn, so what can be had with no wait is had now: a file that the document has or that may be kept from the page before, or an address
+    /// that is its data. The font is there for this text then, in Chrome 160, Firefox 162 and Safari 27.3 alike, and `status` says so. Script hears of it in a task, as of any other.
     fn neededByText(self: *Face) !void {
-        try self.start();
-        if (self.status == .loading and self.isNewToTexts()) self.load.?.beginPeriods();
+        if (try self.begin()) |load| load.tryAtOnce();
+        const load = self.load orelse return;
+        if (self.status != .loading or !self.isNewToTexts()) return;
+        load.beginPeriods();
+        if (load.font == null) return;
+        self.status = .loaded;
+        self.font = LoadedFont.share(load.font);
+        self.notifySets();
+        self.fontsMoved(null);
     }
 
     /// No set has more of it than its place: it had no font yet when it was discarded. One that has its font keeps it for as long as a set has the face, in whatever
@@ -476,15 +486,20 @@ pub const Face = struct {
     }
 
     pub fn start(self: *Face) !void {
+        if (try self.begin()) |load| load.queue(.next_source);
+    }
+
+    /// The load of a face that had none, whose sources are still to be tried; null where there is nothing to start.
+    fn begin(self: *Face) !?*FaceLoad {
         // Font Loading 3 §2.2 steps 2–4: a buffer or settled face keeps
         // the same status promise; an unloaded URL face starts once.
-        if (self.retired or self.binary or self.status != .unloaded) return;
+        if (self.retired or self.binary or self.status != .unloaded) return null;
         const load = try FaceLoad.create(self, null);
         self.load = load;
         self.status = .loading;
         load.beginLoadEventDelay();
         self.notifySets();
-        load.queue(.next_source);
+        return load;
     }
 
     pub fn startBuffer(self: *Face, bytes: []const u8) !void {
@@ -649,13 +664,16 @@ pub const ResourceEntry = struct {
         try fetch.internal.populateRequestFromClient(request, settings.request);
         if (self.key.referrer) |referrer| try request.setReferrerUrl(referrer);
         request_owned = false;
-        self.handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(client.realm), .{
+        const handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(client.realm), .{
             .context = self,
             .done = done,
             .alive = alive,
             .gone = gone,
             .finished = finished,
         });
+        // (Whoever measures a text has it at once: `Face.neededByText`.)
+        if (handle.takeOutcomeAtHand()) |outcome| return done(self, outcome);
+        self.handle = handle;
     }
 
     fn alive(context: *anyopaque) bool {
@@ -859,6 +877,8 @@ const FaceLoad = struct {
     kept: bool = false,
     queued: bool = false,
     action: Action = .next_source,
+    /// While `tryAtOnce` runs: the source that was tried is none, and the next one is to be.
+    at_once: ?enum { waits, next } = null,
     abort_marked: bool = false,
     /// The font download timer of CSS Fonts 4 3.2: how far it is, and what still comes of it, whose timers hold this load (window_documents.startTimeoutSteps). Each has its own, all from the same
     /// moment: a page that is busy for four seconds has waited as long as one that is not.
@@ -997,6 +1017,10 @@ const FaceLoad = struct {
             self.cancel();
             return;
         }
+        if (self.at_once != null and action == .next_source) {
+            self.at_once = .next;
+            return;
+        }
         std.debug.assert(!self.queued);
         self.action = action;
         self.queued = true;
@@ -1034,6 +1058,11 @@ const FaceLoad = struct {
             .next_source => self.tryNext(),
             .success, .failure => {
                 defer self.finishPending();
+                // The texts have it since they needed it (`Face.neededByText`).
+                if (face.status == .loaded) {
+                    face.settleLoaded() catch {};
+                    return;
+                }
                 // It has come, and no text is to have it any more.
                 const is_out = face.isOut();
                 if (is_out) self.takeFont(null);
@@ -1059,6 +1088,15 @@ const FaceLoad = struct {
             return;
         }
         self.queue(.failure);
+    }
+    /// The sources one behind the other for as long as each is known at once to be none, as `local()` is: a text needs the font.
+    fn tryAtOnce(self: *FaceLoad) void {
+        defer self.at_once = null;
+        while (true) {
+            self.at_once = .waits;
+            self.tryNext();
+            if (self.at_once.? == .waits) return;
+        }
     }
     /// The document's fonts; null in a worker, which keeps none.
     fn cacheOf(self: *const FaceLoad) !?*ResourceCache {
@@ -3104,6 +3142,8 @@ const UsedFonts = struct {
                             if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
                             try face.neededByText();
                             for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                            // It was at hand.
+                            if (face.status == .loaded) if (whose == .line or face.font.?.has(letter)) return else continue;
                         }
                     },
                 }
@@ -3218,6 +3258,9 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     if (set.retired or set.members.items.len == 0) return;
     const hold = engine.holdTeardowns(set.realm);
     defer hold.release();
+    // (A font that is at hand moves lines and the lengths that are made of it, and none does before every text was looked at.)
+    set.holdNews();
+    defer set.tellNews();
     var selector: UsedFonts = .{ .set = set, .described = try set.takeDescribed(), .auditing = which.auditing, .room = .init(set.allocator) };
     defer selector.deinit();
     defer set.giveDescribed(selector.described);

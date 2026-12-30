@@ -1377,6 +1377,12 @@ pub const StyleEngine = struct {
             rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document);
     }
 
+    /// Whether the sheets are to be built before a style is read, for which rules there are.
+    pub fn sheetsWait(self: *const StyleEngine) bool {
+        const active = if (self.active) |*a| a else return true;
+        return active.sheets_version != self.sheets_version or if (self.rare) |rare| rare.viewport_moved else false;
+    }
+
     /// The inputs of the whole document that its styles are made from now.
     fn updateInputs(self: *const StyleEngine, document: *runtime.Instance) AnimationGate.Inputs {
         return .{
@@ -2536,7 +2542,7 @@ pub const StyleEngine = struct {
     }
 
     /// The active sheets, rebuilt first if anything they depend on moved.
-    fn ensureActive(self: *StyleEngine, document: *runtime.Instance) Error!*Active {
+    pub fn ensureActive(self: *StyleEngine, document: *runtime.Instance) Error!*Active {
         if (builtin.mode == .debug) if (self.rare) |rare| {
             rare.active_checks += 1;
         };
@@ -11424,8 +11430,14 @@ fn shadowTreeMoved(root: *NodeBase) bool {
 /// flushes the composed document, of which it has none).
 pub fn updateStyleForRead(element: *runtime.Instance) void {
     const document = connectedDocument(@import("../node_base.zig").ofState(element.state)) orelse return;
-    if (!declaresAnimations(document)) return;
+    if (!readWaits(document)) return;
     @import("engine").runStepsOf(document.ctx, recalculateForRead, document) catch {};
+}
+
+/// Whether there is something to bring up to date before a box in `document` is read.
+fn readWaits(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    return engine.declaresAnimations() and stylesWait(document) or resource_loading.fontsWait(engine, document);
 }
 
 /// Whether `updateStyleForRead` has something to do for `node`: what a direct
@@ -11433,7 +11445,7 @@ pub fn updateStyleForRead(element: *runtime.Instance) void {
 /// starts transitions and animations, which are objects of the document's
 /// realm: a read that needs one is the generic callback's.
 pub fn waitsForStyle(node: *const NodeBase) bool {
-    return updateWaits(connectedDocument(node) orelse return false);
+    return readWaits(connectedDocument(node) orelse return false);
 }
 
 /// The document that `node` is in; null when it is in none.
@@ -11442,7 +11454,9 @@ fn connectedDocument(node: *const NodeBase) ?*runtime.Instance {
 }
 
 fn recalculateForRead(context: ?*anyopaque) void {
-    recalculate(@ptrCast(@alignCast(context orelse return)), .forced_read);
+    const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
+    recalculate(document, .forced_read);
+    if (resource_loading.fontsWait(hooks.engineOf(document) orelse return, document)) resource_loading.fontsForRead(document);
 }
 
 /// Whether `document` declares CSS transitions or CSS animations: its
@@ -11869,7 +11883,7 @@ fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleE
     // update a full walk again for nothing. Only then: every forced read
     // comes here, and the clean ones must stay a few loads
     // (tests/perf's style.geometry-read).
-    if (if (engine.active) |*a| a.sheets_version != engine.sheets_version or rare.viewport_moved else true) _ = engine.ensureActive(document) catch {};
+    if (engine.sheetsWait()) _ = engine.ensureActive(document) catch {};
     const inputs = engine.updateInputs(document);
     const root = instance_bridge.getNodeBase(document) orelse return;
     if (rare.animations.updated) |updated| if (updated.eql(inputs) and !rare.animations.updated_volatile) {
