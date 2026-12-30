@@ -675,6 +675,10 @@ pub const InternalRequest = struct {
     /// across clones and redirects.
     local_file_access: bool = false,
 
+    /// Its current URL is a file's that it may have, and somebody holds requests (observer.zig `may_hold`): it goes the way of one that
+    /// the network answers, where it can be held, and the file is the network's answer (FetchJob `fileAnswer`). Not a clone's.
+    is_held_file: bool = false,
+
     /// Reserved client for navigation/worker requests (internal HTML spec concept)
     reserved_client: ?*anyopaque = null,
 

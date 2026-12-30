@@ -288,6 +288,7 @@ fn futexIo() std.Io {
 
 /// Perform HTTP-network fetch's request now, blocking until it is answered.
 fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.NetworkRequest) NetworkError!NetworkResponse {
+    if (job.request.is_held_file) return job.fileAnswer();
     // The network of a page's process is the browser's.
     if (job.network_route.network) |context| if (context.channel) |channel| {
         var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };

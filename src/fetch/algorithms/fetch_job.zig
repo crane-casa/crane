@@ -44,6 +44,7 @@ const validation = @import("../internal/validation.zig");
 const cookies = @import("cookies.zig");
 const orb = @import("orb.zig");
 const scheme_fetch = @import("scheme_fetch.zig");
+const file_fetch = @import("file_fetch.zig");
 const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
 const document_resources = @import("../internal/document_resources.zig");
 const cache_transaction = @import("../cache/transaction.zig");
@@ -1063,6 +1064,8 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
+        // (Nothing went over the network.)
+        if (self.request.is_held_file) return;
         self.askForDetails();
         self.letWatch(false);
         const request = if (self.network_request) |*r| r else return;
@@ -1075,6 +1078,7 @@ pub const FetchJob = struct {
     /// its observer hears it (response_head_received).
     pub fn observeResponseHead(self: *FetchJob, head: *const NetworkResponse) void {
         self.tellAnswer(head, true);
+        if (self.request.is_held_file) return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
         // (A stored response is no answer of the network's.)
@@ -1144,7 +1148,10 @@ pub const FetchJob = struct {
         // the next proxy of its URL's list (fallBackToNextProxy). Otherwise a
         // connection that closed with no response byte: a GET, HEAD or
         // OPTIONS once more, on a new connection (retryEmptyResponse).
-        if (result) |_| {} else |err| if (self.client_failure == null) {
+        if (result) |_| {
+            // (A file that was not there, and that a client has answered for since: `fileAnswer`.)
+            self.client_failure = null;
+        } else |err| if (self.client_failure == null) {
             if (self.fallBackToNextProxy(err, requests_sent) or self.retryEmptyResponse(err, requests_sent)) {
                 return .{ .network = .{ .request = &self.network_request.? } };
             }
@@ -1394,6 +1401,39 @@ pub const FetchJob = struct {
         if (next.location) |location| self.allocator.free(location);
     }
 
+    /// (InternalRequest.is_held_file.)
+    fn isHeldFile(self: *const FetchJob) bool {
+        if (!std.ascii.startsWithIgnoreCase(self.request.currentUrl(), "file:")) return false;
+        const o = self.observer() orelse return false;
+        const holds = o.may_hold orelse return false;
+        return holds(o.context, self.request) and scheme_fetch.mayHaveFiles(self.request);
+    }
+
+    /// The network's answer to the waiting request of a held file: the file that its URL names, which a client may have changed. (With a
+    /// URL that is no file's nothing is loaded, as in Chrome 160.)
+    pub fn fileAnswer(self: *FetchJob) NetworkError!NetworkResponse {
+        const allocator = self.allocator;
+        const url = (self.pendingNetworkRequest() orelse return NetworkError.Unknown).url;
+        self.client_failure = .failed;
+        if (!std.ascii.startsWithIgnoreCase(url, "file:")) return NetworkError.Unknown;
+        const file = switch (file_fetch.read(allocator, url, file_fetch.max_file_bytes) catch return NetworkError.OutOfMemory) {
+            .file => |found| found,
+            .not_found, .bad_host => {
+                self.client_failure = .file_not_found;
+                return NetworkError.Unknown;
+            },
+        };
+        defer allocator.free(file.path);
+        defer allocator.free(file.bytes);
+        self.client_failure = null;
+        var date: [29]u8 = undefined;
+        const modified = file_fetch.lastModified(&date, file.path);
+        const headers = [_]NetworkResponse.Header{ .{ .name = "Content-Type", .value = file.mime_type }, .{ .name = "Last-Modified", .value = modified orelse "" } };
+        var response = network.observer.fulfilledResponse(allocator, url, .{ .status = 200, .status_message = "OK", .headers = headers[0..if (modified == null) 1 else 2], .body = file.bytes }) catch return NetworkError.OutOfMemory;
+        response.is_clients = false;
+        return response;
+    }
+
     /// Main fetch, at the current depth, as far as it can go - unless the
     /// host refuses the URL it has come to (Observer.refuses_request).
     fn mainFetch(self: *FetchJob) FetchError!Step {
@@ -1402,6 +1442,7 @@ pub const FetchJob = struct {
             const refused = internal_response.networkErrorWith(allocator, .blocked_by_client) catch return FetchError.OutOfMemory;
             return self.mainFetchFetched(refused);
         };
+        self.request.is_held_file = self.isHeldFile();
         const begun = main_fetch.mainFetchStart(allocator, self.params, self.depth > 0) catch {
             return FetchError.OutOfMemory;
         };

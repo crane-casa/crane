@@ -482,7 +482,7 @@ fn splitSerializedOrigin(origin: []const u8) ?OriginParts {
 /// (scheme fetch's "HTTP(S) scheme" branch), the scheme's own steps
 /// otherwise.
 fn schemeFetch(allocator: Allocator, request: *const InternalRequest, scheme: []const u8) MainFetchError!MainFetchStart {
-    if (scheme_fetch.isHttpScheme(scheme)) return .http_fetch;
+    if (scheme_fetch.isHttpScheme(scheme) or request.is_held_file) return .http_fetch;
     const scheme_result = scheme_fetch.schemeFetchRequest(allocator, request) catch |err| {
         switch (err) {
             error.OutOfMemory => return MainFetchError.OutOfMemory,

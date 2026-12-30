@@ -195,6 +195,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .intercept_response = interceptResponse,
         .intercept_auth = interceptAuth,
         .answers_prompts = answersPrompts,
+        .may_hold = mayHold,
         .interception_dropped = interceptionDropped,
         .context = relay,
         .will_send_request = willSendRequest,
@@ -1496,6 +1497,12 @@ fn interceptAuth(context: *anyopaque, request: *const InternalRequest, challenge
 }
 
 /// Whether a session that hears of `request` gives passwords for it (Fetch.enable's handleAuthRequests).
+fn mayHold(context: *anyopaque, request: *const InternalRequest) bool {
+    const relay = relayOf(context);
+    const reach = heldBy(relay);
+    return reach.pages or reach.browser or isHeldByItsOwn(relay, request);
+}
+
 fn answersPrompts(context: *anyopaque, request: *const InternalRequest) bool {
     return holdRequest(relayOf(context), request, .auth, null, null);
 }
