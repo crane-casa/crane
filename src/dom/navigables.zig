@@ -29,7 +29,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const process_start = @import("process_start.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -184,10 +184,10 @@ pub const Implementation = struct {
     stays_on_its_way: ?*const fn (browsing_context: *anyopaque, asker: Asker, whose: Whose) bool = null,
 };
 
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by the container's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 

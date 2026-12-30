@@ -74,6 +74,7 @@ const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const dictionaries = @import("dictionaries");
 const Hook = @import("process").hook.Hook;
+const Known = @import("process").hook.Known;
 const attribute_change_steps = @import("../attribute_change_steps.zig");
 const attribute_values = @import("../attribute_values.zig");
 const element_data = @import("../element_data.zig");
@@ -311,12 +312,12 @@ pub const SvgElementSteps = struct {
 };
 
 /// Process-wide, written once at start-up (hook.zig).
-var animation_steps: Hook(?AnimationElementSteps) = .init(null);
+var animation_steps: Known(AnimationElementSteps) = .init(null);
 /// Process-wide, written once at start-up (hook.zig).
 var svg_steps: Hook(?SvgElementSteps) = .init(null);
 
 /// Called by SVGAnimationElement's installHooks, once, at process start.
-pub fn installAnimationElement(steps: AnimationElementSteps) void {
+pub fn installAnimationElement(comptime steps: AnimationElementSteps) void {
     animation_steps.install(steps);
     for ([_][]const u8{ "requiredExtensions", "systemLanguage" }) |attribute| {
         attribute_change_steps.installForAttribute(svg_namespace, attribute, .{ .change = &conditionChanged, .in_document_alone = true });

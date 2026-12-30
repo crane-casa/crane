@@ -165,6 +165,7 @@ pub const process_start = @import("process_start.zig");
 /// A hook slot: installed while the process starts, frozen after (hook.zig).
 pub const hook = @import("hook.zig");
 pub const Hook = hook.Hook;
+pub const Known = hook.Known;
 pub const event_construction = @import("event_construction.zig");
 /// An event whose attributes are the members of its init dictionary.
 pub const dictionary_event = @import("dictionary_event.zig");

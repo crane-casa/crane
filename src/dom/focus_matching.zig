@@ -10,7 +10,7 @@
 
 const std = @import("std");
 const process_start = @import("process_start.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const runtime = @import("runtime");
 
 /// What Document supplies.
@@ -29,10 +29,10 @@ pub const Implementation = struct {
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 

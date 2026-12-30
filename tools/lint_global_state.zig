@@ -283,15 +283,16 @@ fn resolveImportPath(tree: *const std.zig.Ast, aliases: *const Aliases, node: st
     }
 }
 
-/// Whether `path`, named in the file at `file`, is the Hook type: `Hook` of
+/// Whether `path`, named in the file at `file`, is a hook's type: `Hook`, or
+/// `Known` for a table that is known when the program is made, of
 /// the `dom` module (`@import("dom").Hook`), of the `process` module
 /// (`@import("process").Hook` or `.hook.Hook`), or of `hook.zig` imported
 /// from a file of src/dom or src/process - the hook module's own directory.
 pub fn isHookPath(file: []const u8, path: ImportPath) bool {
-    if (path.is("dom", &.{"Hook"})) return true;
-    if (path.is("process", &.{"Hook"}) or path.is("process", &.{ "hook", "Hook" })) return true;
-    if (path.is("hook.zig", &.{"Hook"})) {
-        return std.mem.startsWith(u8, file, "src/dom/") or std.mem.startsWith(u8, file, "src/process/");
+    for ([_][]const u8{ "Hook", "Known" }) |name| {
+        if (path.is("dom", &.{name})) return true;
+        if (path.is("process", &.{name}) or path.is("process", &.{ "hook", name })) return true;
+        if (path.is("hook.zig", &.{name})) return std.mem.startsWith(u8, file, "src/dom/") or std.mem.startsWith(u8, file, "src/process/");
     }
     return false;
 }
@@ -335,7 +336,10 @@ fn lastName(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) ?[]const u8 
     };
 }
 
-/// The slot whose `value` or `overrides` the place `node` names - an
+/// The fields of a hook's slot (src/process/hook.zig `Hook`, `Known`), which only it writes.
+const slot_fields = [_][]const u8{ "value", "overrides", "table", "given" };
+
+/// The slot whose field the place `node` names - an
 /// assignment's left side, an `&`'s operand - reaches through, if any
 /// (`slot.value = x`, `slot.value.field = x`, `&slot.overrides`,
 /// `Outer.slot.value = x`): the slot's last name, one of `slots`.
@@ -346,7 +350,9 @@ fn slotFieldWritten(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index, slot
             .field_access => {
                 const lhs, const field = tree.nodeData(at).node_and_token;
                 const name = tree.tokenSlice(field);
-                if (std.mem.eql(u8, name, "value") or std.mem.eql(u8, name, "overrides")) {
+                if (for (slot_fields) |own| {
+                    if (std.mem.eql(u8, name, own)) break true;
+                } else false) {
                     if (lastName(tree, lhs)) |slot| {
                         for (slots) |s| if (std.mem.eql(u8, s, slot)) return s;
                     }
@@ -2103,7 +2109,8 @@ test "rule: a Hook slot passes by its type, in every spelling of the hook module
         \\const hook = @import("hook.zig");
         \\var implementation: Hook(?Implementation) = .init(null);
         \\var steps: hook.Hook(hook.List(Step, 8)) = .init(.empty);
-    , &.{ "implementation:hook", "steps:hook" });
+        \\var table: hook.Known(Implementation) = .init(null);
+    , &.{ "implementation:hook", "steps:hook", "table:hook" });
     // Anywhere: the dom module's.
     try expectRule("src/html/script_element.zig",
         \\const Hook = @import("dom").Hook;

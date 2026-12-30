@@ -10,6 +10,7 @@ const engine = @import("engine");
 const indexeddb_values = @import("indexeddb_values.zig");
 const bfcache = @import("bfcache.zig");
 const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 pub const FactorySteps = struct {
     /// Run the factory's open requests that wait on an upgrade transaction
@@ -507,7 +508,7 @@ var requests: Hook(?RequestSteps) = .init(null);
 // process-wide: hook table written once at process start by IDBDatabase.installHooks (B0); comptime in B9
 var databases: Hook(?DatabaseSteps) = .init(null);
 // process-wide: hook table written once at process start by IDBTransaction.installHooks (B0); comptime in B9
-var transactions: Hook(?TransactionSteps) = .init(null);
+var transactions: Known(TransactionSteps) = .init(null);
 
 // process-wide: hook table written once at process start by IDBObjectStore.installHooks (B0); comptime in B9
 var stores: Hook(?StoreSteps) = .init(null);
@@ -544,7 +545,7 @@ pub fn installRequests(steps: RequestSteps) void {
 pub fn installDatabases(steps: DatabaseSteps) void {
     databases.install(steps);
 }
-pub fn installTransactions(steps: TransactionSteps) void {
+pub fn installTransactions(comptime steps: TransactionSteps) void {
     transactions.install(steps);
 }
 
