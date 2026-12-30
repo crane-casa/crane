@@ -814,6 +814,7 @@ pub const AsyncFetch = struct {
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
     fn startTransfer(self: *AsyncFetch, request: *const network.NetworkRequest) NetworkError!void {
+        if (self.job.request.is_held_file) return self.answerFromFile();
         if (self.password_given) self.job.requestSentAgain() else self.job.observeRequestSent();
         self.password_given = false;
         self.awaiting_head = true;
@@ -831,6 +832,20 @@ pub const AsyncFetch = struct {
         };
         // (In a page's process, whose browser's let go of its copy as this came: `NetworkRequest.instead_of`.)
         if (self.job.isPreflight()) put_off.keepBehindPreflight(self.job, self.transfer.?.exchange.id) else self.job.request.put_off = null;
+    }
+
+    /// The file is the network's answer (FetchJob `fileAnswer`), whole at once.
+    fn answerFromFile(self: *AsyncFetch) void {
+        self.awaiting_head = true;
+        self.job.network_end_ms = null;
+        var response = self.job.fileAnswer() catch |err| return networkEnd(self, err);
+        const body = response.body orelse "";
+        response.body = null;
+        defer self.allocator.free(body);
+        networkHead(self, response);
+        networkData(self, body);
+        networkEncoded(self, body.len);
+        networkEnd(self, {});
     }
 
     /// The handle the observer answers a hold of this fetch through.

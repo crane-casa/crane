@@ -193,6 +193,10 @@ pub const Observer = struct {
     /// without a prompt where nobody would.
     answers_prompts: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
+    /// Whether somebody holds requests now (`intercept_request`, `intercept_response`), who is then asked for those too that no network
+    /// answers: a file's (`InternalRequest.is_held_file`).
+    may_hold: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
     /// A held request's fetch ended before the observer answered (its client
     /// went): the `Interception` it holds for `request_id` is dead.
     interception_dropped: ?*const fn (context: *anyopaque, request_id: u64) void = null,
