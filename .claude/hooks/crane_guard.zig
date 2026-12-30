@@ -7,6 +7,7 @@
 //! the Xcode project untracked (2026-07-05) and deleted (2026-09-03), the Mac's
 //! disk filled by lanes' local builds (2026-10-23), the pool's shared WPT tree
 //! deleted (2026-11-03), a broad pkill on chat (2026-10-28).
+//! Agents that are woken when a job ends looked at it again and again all the same (2026-12-30, GitHub #2351).
 //!
 //! Run as: `zig run .claude/hooks/crane_guard.zig -- pretooluse` (and
 //! `-- userprompt` as the UserPromptSubmit hook, which records the user's
@@ -535,6 +536,144 @@ fn isLane(agent_type: ?[]const u8) bool {
     return std.mem.eql(u8, a, "lane") or std.mem.startsWith(u8, a, "lane-");
 }
 
+/// The agents that work for main: they are woken when a job of theirs ends, so none has to wait or look. A written rule had changed little: of
+/// their calls 40 % were looks at jobs, logs and hosts before it, and 37 % after (December 30, 2026).
+fn isWoken(agent_type: ?[]const u8) bool {
+    const a = agent_type orelse return false;
+    return isLane(a) or std.mem.startsWith(u8, a, "routed");
+}
+
+/// The longest wait in front that an agent may make, in seconds.
+const longest_wait_s = 20;
+
+/// No long `sleep` in front by an agent: each such call reads the whole conversation again, and says "not yet". A loop that waits is one call.
+pub fn checkLongSleep(command: []const u8, agent_type: ?[]const u8, in_background: bool) Verdict {
+    if (in_background or !isWoken(agent_type)) return null;
+    const word = "sleep";
+    var start: usize = 0;
+    while (std.mem.indexOfPos(u8, command, start, word)) |at| : (start = at + word.len) {
+        const after = at + word.len;
+        if (after >= command.len or !isSpace(command[after])) continue;
+        if (insideQuotes(command, at) or commandStart(command, at) != .plain) continue;
+        // The step of a loop: the loop is the wait, and it ends with what it waits for.
+        const segment = std.mem.trimStart(u8, segmentAround(command, at), " \t");
+        if (std.mem.startsWith(u8, segment, "do ")) continue;
+        var args = ArgIter{ .text = command[after..] };
+        if (secondsOf(args.next() orelse continue) <= longest_wait_s) continue;
+        return "no long `sleep` in front: you are woken when a job of yours ends. Give the wait as ONE command with run_in_background: true (until <what you wait for>; do sleep 20; done; <what you want to see>) and end your turn, or do other work";
+    }
+    return null;
+}
+
+fn secondsOf(text: []const u8) u32 {
+    if (text.len == 0) return 0;
+    const unit: u32 = switch (text[text.len - 1]) {
+        'm' => 60,
+        'h' => 3600,
+        else => 1,
+    };
+    const digits = if (allDigits(text)) text else text[0 .. text.len - 1];
+    const n = std.fmt.parseInt(u32, digits, 10) catch return 0;
+    return n *| unit;
+}
+
+/// What a command looks at, where all that it does is look whether a job goes on: the job's log (`tail` of a log), the host (`ps`, `uptime` or
+/// `tail` over ssh), or the landing program. Null for all else: the reading of a file from page to page, and whatever does something beside it.
+pub fn lookKey(command: []const u8) ?[]const u8 {
+    const bare = if (std.mem.indexOf(u8, command, "# why:")) |at| command[0..at] else command;
+    if (wordAt(bare, "ssh")) |at| {
+        if (at != 0) return null;
+        var args = ArgIter{ .text = bare["ssh".len..] };
+        const host = while (args.next()) |arg| {
+            if (std.mem.eql(u8, arg, "-o")) _ = args.next() else if (arg[0] != '-') break arg;
+        } else return null;
+        const there = std.mem.trim(u8, bare[@intFromPtr(host.ptr) - @intFromPtr(bare.ptr) + host.len ..], " '\"\n");
+        if (!onlyLooks(there)) return null;
+        return if (hasWordAny(there, &.{ "ps", "uptime", "tail" })) host else null;
+    }
+    if (!onlyLooks(bare)) return null;
+    if (std.mem.indexOf(u8, bare, "lander status") != null) return "lander status";
+    const at = wordAt(bare, "tail") orelse return null;
+    var args = ArgIter{ .text = bare[at + "tail".len ..] };
+    while (args.next()) |arg| for ([_][]const u8{ ".log", ".out", ".output" }) |end| if (std.mem.endsWith(u8, arg, end)) return arg;
+    return null;
+}
+
+/// Whether each command of `text` only shows something.
+fn onlyLooks(text: []const u8) bool {
+    const showing = [_][]const u8{ "tail", "head", "cat", "ls", "ps", "uptime", "free", "df", "date", "echo", "printf", "grep", "/usr/bin/grep", "egrep", "cut", "sort", "uniq", "wc", "tr", "sleep", "stat", "true", "sed", "awk", "lander" };
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= text.len) : (i += 1) {
+        if (i < text.len and (!isSegmentEnd(text[i]) or insideQuotes(text, i))) continue;
+        const segment = std.mem.trim(u8, text[start..i], " \t\n'\"");
+        start = i + 1;
+        if (segment.len == 0) continue;
+        const word = basename(segment[0 .. std.mem.indexOfAny(u8, segment, " \t\n") orelse segment.len]);
+        for (showing) |w| {
+            if (std.mem.eql(u8, word, basename(w))) break;
+        } else return false;
+        if (std.mem.eql(u8, word, "lander") and std.mem.indexOf(u8, segment, "lander status") == null) return false;
+        if (std.mem.eql(u8, word, "sed") and std.mem.indexOf(u8, segment, " -i") != null) return false;
+        if (std.mem.indexOfScalar(u8, segment, '>') != null and std.mem.indexOf(u8, segment, "2>") == null) return false;
+    }
+    return true;
+}
+
+/// Where `word` stands as a command of its own, outside of quotes.
+fn wordAt(command: []const u8, word: []const u8) ?usize {
+    var start: usize = 0;
+    while (std.mem.indexOfPos(u8, command, start, word)) |at| : (start = at + word.len) {
+        const after = at + word.len;
+        if (after < command.len and !isSpace(command[after])) continue;
+        if (!insideQuotes(command, at) and commandStart(command, at) == .plain) return at;
+    }
+    return null;
+}
+
+/// How often in a row an agent has looked at one and the same job. One line for each agent, in tmp/guard-looks/<agent>.
+pub const Looks = struct {
+    key: u64 = 0,
+    count: u32 = 0,
+    /// When the last of them was, in seconds.
+    at: i64 = 0,
+
+    /// Two looks may be needed to see that a job goes on; the third says nothing new.
+    const most = 2;
+    pub const window_s = 30 * 60;
+    pub const line_most = 64;
+
+    /// Takes `command` into account and says whether it is refused.
+    pub fn refuses(self: *Looks, command: []const u8, now_s: i64) bool {
+        const key = lookKey(command) orelse {
+            self.* = .{};
+            return false;
+        };
+        const hash = std.hash.Wyhash.hash(0, key);
+        const again = hash == self.key and now_s - self.at <= window_s;
+        if (std.mem.indexOf(u8, command, "# why:") != null) {
+            self.* = .{ .key = hash, .count = 1, .at = now_s };
+            return false;
+        }
+        self.* = .{ .key = hash, .count = if (again) self.count + 1 else 1, .at = now_s };
+        return self.count > most;
+    }
+
+    pub const reason = "the third look in a row at the same job: it says nothing new, and you are woken when a job of yours ends. End your turn, or do other work. If you must see it now, say why at the command's end: # why: <reason>";
+
+    pub fn write(self: Looks, buf: *[line_most]u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{d} {d} {d}\n", .{ self.key, self.count, self.at }) catch unreachable;
+    }
+
+    pub fn read(line: []const u8) Looks {
+        var parts = std.mem.tokenizeAny(u8, line, " \n");
+        const key = std.fmt.parseInt(u64, parts.next() orelse return .{}, 10) catch return .{};
+        const count = std.fmt.parseInt(u32, parts.next() orelse return .{}, 10) catch return .{};
+        const at = std.fmt.parseInt(i64, parts.next() orelse return .{}, 10) catch return .{};
+        return .{ .key = key, .count = count, .at = at };
+    }
+};
+
 /// Whether the text before a `zig build` sends it to a pool host.
 fn isRemote(before: []const u8) bool {
     return std.mem.indexOf(u8, before, "crane-remote.sh") != null or
@@ -849,7 +988,11 @@ fn run(init: std.process.Init) !void {
 
     var verdict: Verdict = null;
     if (std.mem.eql(u8, tool, "Bash")) {
-        if (stringField(tool_input, "command")) |cmd| verdict = checkBash(cmd, agent_type);
+        if (stringField(tool_input, "command")) |cmd| {
+            const in_background = if (tool_input.get("run_in_background")) |v| v == .bool and v.bool else false;
+            verdict = checkBash(cmd, agent_type) orelse checkLongSleep(cmd, agent_type, in_background) orelse
+                if (project_dir) |dir| checkLooks(io, allocator, dir, cmd, agent_type, stringField(root, "agent_id"), in_background) else null;
+        }
     } else if (std.mem.eql(u8, tool, "Edit") or std.mem.eql(u8, tool, "Write") or
         std.mem.eql(u8, tool, "MultiEdit") or std.mem.eql(u8, tool, "NotebookEdit"))
     {
@@ -870,6 +1013,25 @@ fn run(init: std.process.Init) !void {
         std.process.exit(2);
     }
 }
+
+/// `Looks` of the agent `agent_id`, read and written again. A file that cannot be read or written refuses nothing.
+fn checkLooks(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir, command: []const u8, agent_type: ?[]const u8, agent_id: ?[]const u8, in_background: bool) Verdict {
+    const agent = agent_id orelse return null;
+    if (in_background or !isWoken(agent_type) or agent.len == 0) return null;
+    for (agent) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return null;
+    const path = std.fmt.allocPrint(allocator, looks_dir ++ "/{s}", .{agent}) catch return null;
+    defer allocator.free(path);
+    const held: ?[]u8 = dir.readFileAlloc(io, path, allocator, .limited(256)) catch null;
+    defer if (held) |h| allocator.free(h);
+    var looks: Looks = .read(held orelse "");
+    const refused = looks.refuses(command, std.Io.Clock.real.now(io).toSeconds());
+    var buf: [Looks.line_most]u8 = undefined;
+    dir.createDirPath(io, looks_dir) catch return null;
+    dir.writeFile(io, .{ .sub_path = path, .data = looks.write(&buf) }) catch return null;
+    return if (refused) Looks.reason else null;
+}
+
+const looks_dir = "tmp/guard-looks";
 
 /// The last assistant text in the transcript, read from its last 4 MiB.
 fn transcriptTailText(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !?[]u8 {
@@ -1165,6 +1327,10 @@ test "a look at a running job has a key: the log or the host; reading a file fro
         "cat notes.md",
         "tail -40 docs/performance.md",
         "ssh linux-2 'cd ~/crane-work/x && ./run.sh'",
+        "ssh linux-2 'cd ~/crane-work/x && ./run.sh; tail -5 run.log'",
+        "ssh linux-2 'rm -rf ~/crane-work/x; ps -A'",
+        "bash run.sh; tail -5 /tmp/run.log",
+        "tail -5 /tmp/run.log > /tmp/last.txt",
         "git log --oneline -5",
         "grep -n tail /tmp/prove.log",
     }) |command| try std.testing.expectEqual(null, lookKey(command));
