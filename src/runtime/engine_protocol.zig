@@ -5867,8 +5867,8 @@ pub const TracedFrom = enum {
 /// platform/bindings/dom_data_store.h, script_wrappable.cc) - and the node
 /// keeps its collections as traced Members (NodeListsNodeData's
 /// `Member<NodeList> child_node_list_`, `Member<HTMLCollection> children_`
-/// and the atomic_name_caches_ Members; core/dom/node_lists_node_data.h;
-/// chromium 0ee8b45cee63, BSD). So whichever world's wrapper reaches the
+/// and the atomic_name_caches_ Members; core/dom/node_lists_node_data.h, which
+/// is LGPL-2.0-or-later; chromium 0ee8b45cee63). So whichever world's wrapper reaches the
 /// owner keeps them, and none waits for a main-world wrapper. Crane hangs
 /// the edge on each wrapper instead of on the object.
 ///
