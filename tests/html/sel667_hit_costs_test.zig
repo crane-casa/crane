@@ -1,6 +1,7 @@
 //! What is at a point of a page is found without asking each of its boxes (GitHub #2278): `elementFromPoint()`, a click and each move of a mouse ask it. Crane had gone over all of them, 1.6 million
 //! instructions a call on a page of 3,000 elements and ten times that on one of 30,000.
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const platform = @import("platform");
 const instruction_count = @import("instruction_count");
@@ -28,6 +29,8 @@ fn asked(page: helpers.Page, question: []const u8) !void {
 
 fn costs() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    // (Its own instructions are most of what the thread checker's build does, more of them on a long page: how many boxes are looked at is counted in the layout's own tests, moved_test.zig.)
+    if (builtin.sanitize_thread) return error.SkipZigTest;
     // (A Debug build asks each box too, to compare, of a page that is not too long.)
     const page = try helpers.Page.open();
     defer page.close();
