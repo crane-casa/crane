@@ -344,7 +344,11 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (std.mem.eql(u8, red.?, tip) or !try git.isAncestor(arena, red.?, tip)) return refuse(r, "--red={s} is not a commit before this one", .{rev});
         var red_tests: std.ArrayList([]const u8) = .empty;
         for (try r.lines(&.{ "diff", "--name-only", "--no-renames", "--diff-filter=AMR", base, red.? })) |p| {
-            if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
+            // What came with main after that commit differs there too, and is not this change's.
+            const is_own = for (change.paths) |own| {
+                if (std.mem.eql(u8, own, p)) break true;
+            } else false;
+            if (is_own and reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
         if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
