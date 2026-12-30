@@ -103,3 +103,30 @@ fn noListNoLooks() !void {
 test "a change is looked at for the lists that queries made, and not where there is none" {
     try helpers.onFreshThread(noListNoLooks);
 }
+
+/// A name that a page asks for after each change of a row gets its list, whatever the changes: what the questions paid stands, though nobody looked at
+/// the changes while there was no list.
+fn paidStands() !void {
+    if (comptime @import("builtin").mode != .debug) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.innerHTML = '<p>x</p>'.repeat(2000) + '<ul id=list></ul>'; globalThis.list = document.getElementById('list');
+        \\globalThis.click = (name, n) => { for (let i = 0; i < n; i++) { list.innerHTML = '<li><b class="view">x</b></li>'.repeat(100 + i); if (document.querySelectorAll(name).length !== 100 + i) throw new Error(name); } };
+    );
+    const document = page.browser.current_context.?.document_instance.?;
+    for ([_][]const u8{ "li", ".view" }) |name| {
+        var buffer: [64]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&buffer, "click('{s}', 3); list.lastChild.remove();", .{name}));
+        const before = dom.tree_ordered_map.queryStats(document).visited;
+        try page.run(try std.fmt.bufPrint(&buffer, "for (let i = 0; i < 10; i++) {{ document.querySelectorAll('{s}'); list.lastChild.remove(); }}", .{name}));
+        const visited = dom.tree_ordered_map.queryStats(document).visited - before;
+        errdefer std.debug.print("{s}: {d} elements visited\n", .{ name, visited });
+        // One walk may make the list; then each question reads it.
+        try testing.expect(visited < 3 * 2300);
+    }
+}
+
+test "what queries have paid for a list stands over changes" {
+    try helpers.onFreshThread(paidStands);
+}

@@ -487,14 +487,14 @@ pub const Index = struct {
     /// loses the id; what other elements do moves none of its elements past
     /// another.
     ///
-    /// What queries have paid so far is no list: a change takes nothing from it, and there is nothing to look at (a page whose
-    /// queries end at the first element they meet, and which makes its rows anew at each step, had each of them looked at for
-    /// nothing; GitHub #2251).
+    /// With no list there is nothing to look at, and the watch ends: what queries have paid so far no change takes away
+    /// (`Slot.current`). A page whose queries end at the first element they meet, and which makes its rows anew at each step,
+    /// had each of them looked at for nothing (GitHub #2251).
     fn follow(self: *Index, change: Change) bool {
         if (self.entries.count() > most_keys) return false;
         if (self.made == 0) {
             if (debug_checks) invariant.assert(self.held() == 0, @src());
-            return true;
+            return false;
         }
         if (!self.mayLook()) return false;
         switch (change) {
@@ -1165,14 +1165,15 @@ pub const Slot = struct {
     /// The index, right for the tree as it is, or null when there is none yet
     /// (`make`). `watched`: every change since it was last asked for was reported to it
     /// (`follow`; refcount's query watch). If not, or a class operand was
-    /// freed since its lists were made, they are freed here, never read.
+    /// freed since its lists were made, they are freed here, never read. An
+    /// index with no list was not watched, and has what queries paid.
     /// `nodes`: the nodes whose node document this is, its size without a
     /// walk. Those of detached and shadow trees count too, and only make a
     /// list wait longer.
     pub inline fn current(self: *Slot, watched: bool, nodes: usize) ?*Index {
         const index = self.index orelse return null;
         const frees = operandFrees(index.scope);
-        if (!watched or index.operand_frees != frees) index.reset(frees, nodes);
+        if ((!watched and index.made != 0) or index.operand_frees != frees) index.reset(frees, nodes);
         index.ask(nodes);
         return index;
     }
@@ -1208,6 +1209,12 @@ pub const Slot = struct {
             .noted => index.tags.items.len != 0,
             .made => index.tags_made,
         };
+    }
+
+    /// Whether there is an index that has no list, which the document's changes were not reported to: right as it is, once they are again.
+    pub fn hasNoList(self: *const Slot) bool {
+        const index = self.index orelse return false;
+        return index.made == 0;
     }
 
     /// The index if it is right as it is (`watched`, `nodes`: `current`):
