@@ -193,8 +193,20 @@ pub const Lander = struct {
         }
         if (left.items.len > 0) return self.joinAgain(arena, state, left.items, main);
         try self.endTrees(arena, &state);
+        try self.webTestsAt(arena, main);
         try self.remove(arena, "round.json");
         return .again;
+    }
+
+    /// Puts the checkout of the web tests at the commit that `rev` names of them. Whatever runs elsewhere takes Crane's
+    /// own ones from there: on December 29, 2026 a landing's first runs had not the twelve files that it brought.
+    fn webTestsAt(self: *Lander, arena: Allocator, rev: []const u8) !void {
+        const tests = self.tests orelse return;
+        const commit = (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{rev}) })) orelse return;
+        const now = try tests.commit(arena, "HEAD");
+        if (now != null and std.mem.eql(u8, now.?, commit)) return;
+        // git goes over nobody's work there. Whoever asks again, asks for this too.
+        if ((try tests.run(arena, &.{ "checkout", "-q", commit })) == null) return error.WebTestsNotCheckedOut;
     }
 
     /// The integrator has to look, and is told so once.
@@ -352,6 +364,7 @@ pub const Lander = struct {
         var s = state;
         s.round = .{ .main = main, .members = joined.members };
         s.candidates = taken.items;
+        try self.webTestsAt(arena, s.round.head());
         try self.write(arena, "round.json", s);
         try self.write(arena, "last.json", .{ .number = s.number });
         var names: std.ArrayList([]const u8) = .empty;
@@ -1405,4 +1418,45 @@ test "who goes back hears of every suite that failed, whether or not it was aske
     const why = (try d.lander.fileText(arena, "back/bad.txt")).?;
     try testing.expect(std.mem.find(u8, why, Seeds.url ++ "' failed:") != null);
     try testing.expect(std.mem.endsWith(u8, why, "This failed in the same round, and may be its doing too; nobody was asked:\n  tests-urlpattern: " ++ port ++ "\n"));
+}
+
+test "the web tests stand at the round's commit of them before its first job, and at main's again when nothing of it lands" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const r = &d.world.repository;
+    const tests: change_times.Repository = try .init(arena, try std.fmt.allocPrint(arena, "{s}/tests", .{&tmp.sub_path}));
+    const at = struct {
+        fn at(a: Allocator, repository: *const change_times.Repository, commit: []const u8) !void {
+            try repository.do(&.{ "update-index", "--add", "--cacheinfo", try std.fmt.allocPrint(a, "160000,{s},tests/wpt", .{commit}) });
+        }
+    }.at;
+    const before = (try tests.git.commit(arena, "main")).?;
+    try at(arena, r, before);
+    _ = try r.commit("the web tests", 1_700_000_300);
+    try r.do(&.{ "push", "-q", d.settings.remote, "main" });
+    // A change with a file more there.
+    try join.World.write(arena, tests.git, "crane/new.html", "x");
+    const after = try tests.commit("a test", 1_700_000_400);
+    try tests.do(&.{ "switch", "-q", "--detach", before });
+    d.lander.tests = tests.git;
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try r.do(&.{ "switch", "-q", "lane/one" });
+    try at(arena, r, after);
+    var c = d.world.candidates.getLast();
+    c.commit = try r.commit("its web test", 8);
+    try d.paper(c, "Merge lane/one @TIP@ (Fixes #7): one\n\nFixes #7\n", 8);
+    try r.do(&.{ "switch", "-q", "main" });
+    d.fake.ends = try d.failsWith("src/a.zig");
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    // The jobs take Crane's own web tests from there.
+    try testing.expectEqual(0, d.fake.started.items.len);
+    try testing.expectEqualStrings(after, (try tests.git.commit(arena, "HEAD")).?);
+    try d.work();
+    try testing.expectEqualStrings("began\nback one\nround_red\n", try d.told());
+    try testing.expectEqualStrings(before, (try tests.git.commit(arena, "HEAD")).?);
 }
