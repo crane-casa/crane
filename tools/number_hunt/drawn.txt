@@ -1,0 +1,969 @@
+# Styles, drawings and canvases with a number of a page in them, one a line: a kind, a tab, the text (tools/number_hunt.zig `Kind`).
+#
+# Each property that has a number in its grammar, once with it in a sum and once as it stands, for what is endless is no number there.
+style	z-index: calc(NUMBER)
+style	z-index: NUMBER
+style	order: calc(NUMBER)
+style	order: NUMBER
+style	orphans: calc(NUMBER)
+style	orphans: NUMBER
+style	widows: calc(NUMBER)
+style	widows: NUMBER
+style	column-count: calc(NUMBER)
+style	column-count: NUMBER
+style	math-depth: calc(NUMBER)
+style	math-depth: NUMBER
+style	math-depth: add(calc(NUMBER))
+style	math-depth: add(NUMBER)
+style	line-clamp: calc(NUMBER)
+style	line-clamp: NUMBER
+style	-webkit-line-clamp: calc(NUMBER)
+style	-webkit-line-clamp: NUMBER
+style	max-lines: calc(NUMBER)
+style	max-lines: NUMBER
+style	hyphenate-limit-chars: calc(NUMBER) calc(NUMBER) calc(NUMBER)
+style	hyphenate-limit-chars: NUMBER NUMBER NUMBER
+style	initial-letter: calc(NUMBER) calc(NUMBER)
+style	initial-letter: NUMBER NUMBER
+style	initial-letter: calc(NUMBER)
+style	initial-letter: NUMBER
+style	tab-size: calc(NUMBER)
+style	tab-size: NUMBER
+style	tab-size: calc(NUMBER * 1px)
+style	tab-size: NUMBERpx
+style	counter-reset: a calc(NUMBER)
+style	counter-reset: a NUMBER
+style	counter-increment: a calc(NUMBER)
+style	counter-increment: a NUMBER
+style	counter-set: a calc(NUMBER) b calc(NUMBER)
+style	counter-set: a NUMBER b NUMBER
+style	counter-reset: reversed(a) calc(NUMBER)
+style	counter-reset: reversed(a) NUMBER
+style	grid-row: calc(NUMBER) / calc(NUMBER)
+style	grid-row: NUMBER / NUMBER
+style	grid-column: span calc(NUMBER)
+style	grid-column: span NUMBER
+style	grid-area: calc(NUMBER) / span calc(NUMBER) / a calc(NUMBER) / calc(NUMBER)
+style	grid-area: NUMBER / span NUMBER / a NUMBER / NUMBER
+style	grid-template-columns: repeat(calc(NUMBER), 1px)
+style	grid-template-columns: repeat(NUMBER, 1px)
+style	grid-template-columns: calc(NUMBER * 1px) minmax(calc(NUMBER * 1px), calc(NUMBER * 1fr))
+style	grid-template-columns: NUMBERpx minmax(NUMBERpx, NUMBERfr)
+style	grid-template-rows: fit-content(calc(NUMBER * 1%)) calc(NUMBER * 1px)
+style	grid-template-rows: fit-content(NUMBER%) NUMBERpx
+style	grid-auto-rows: calc(NUMBER * 1px)
+style	grid-auto-rows: NUMBERpx
+style	grid-auto-columns: minmax(calc(NUMBER * 1px),calc(NUMBER * 1%))
+style	grid-auto-columns: minmax(NUMBERpx,NUMBER%)
+style	opacity: calc(NUMBER)
+style	opacity: NUMBER
+style	opacity: calc(NUMBER * 1%)
+style	opacity: NUMBER%
+style	flex: calc(NUMBER) calc(NUMBER) calc(NUMBER * 1px)
+style	flex: NUMBER NUMBER NUMBERpx
+style	flex-grow: calc(NUMBER)
+style	flex-grow: NUMBER
+style	flex-shrink: calc(NUMBER)
+style	flex-shrink: NUMBER
+style	line-height: calc(NUMBER)
+style	line-height: NUMBER
+style	line-height: calc(NUMBER * 1%)
+style	line-height: NUMBER%
+style	line-height: calc(NUMBER * 1px)
+style	line-height: NUMBERpx
+style	font-size: calc(NUMBER * 1px)
+style	font-size: NUMBERpx
+style	font-size: calc(NUMBER * 1%)
+style	font-size: NUMBER%
+style	font-weight: calc(NUMBER)
+style	font-weight: NUMBER
+style	font-stretch: calc(NUMBER * 1%)
+style	font-stretch: NUMBER%
+style	font-style: oblique calc(NUMBER * 1deg)
+style	font-style: oblique NUMBERdeg
+style	font-size-adjust: calc(NUMBER)
+style	font-size-adjust: NUMBER
+style	font-size-adjust: cap-height calc(NUMBER)
+style	font-size-adjust: cap-height NUMBER
+style	font-variation-settings: "wght" calc(NUMBER)
+style	font-variation-settings: "wght" NUMBER
+style	font-feature-settings: "liga" calc(NUMBER)
+style	font-feature-settings: "liga" NUMBER
+style	zoom: calc(NUMBER)
+style	zoom: NUMBER
+style	zoom: calc(NUMBER * 1%)
+style	zoom: NUMBER%
+style	scale: calc(NUMBER) calc(NUMBER) calc(NUMBER)
+style	scale: NUMBER NUMBER NUMBER
+style	scale: calc(NUMBER * 1%)
+style	scale: NUMBER%
+style	rotate: calc(NUMBER * 1deg)
+style	rotate: NUMBERdeg
+style	rotate: calc(NUMBER) calc(NUMBER) calc(NUMBER) calc(NUMBER * 1deg)
+style	rotate: NUMBER NUMBER NUMBER NUMBERdeg
+style	rotate: x calc(NUMBER * 1deg)
+style	rotate: x NUMBERdeg
+style	translate: calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px)
+style	translate: NUMBERpx NUMBER% NUMBERpx
+style	transform: matrix(calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER))
+style	transform: matrix(NUMBER,NUMBER,NUMBER,NUMBER,NUMBER,NUMBER)
+style	transform: rotate3d(calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER * 1deg))
+style	transform: rotate3d(NUMBER,NUMBER,NUMBER,NUMBERdeg)
+style	transform: perspective(calc(NUMBER * 1px)) scale3d(calc(NUMBER),calc(NUMBER),calc(NUMBER)) skew(calc(NUMBER * 1deg),calc(NUMBER * 1deg))
+style	transform: perspective(NUMBERpx) scale3d(NUMBER,NUMBER,NUMBER) skew(NUMBERdeg,NUMBERdeg)
+style	transform: translate3d(calc(NUMBER * 1px),calc(NUMBER * 1%),calc(NUMBER * 1px))
+style	transform: translate3d(NUMBERpx,NUMBER%,NUMBERpx)
+style	transform-origin: calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px)
+style	transform-origin: NUMBERpx NUMBER% NUMBERpx
+style	perspective: calc(NUMBER * 1px)
+style	perspective: NUMBERpx
+style	perspective-origin: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	perspective-origin: NUMBERpx NUMBER%
+style	aspect-ratio: calc(NUMBER) / calc(NUMBER)
+style	aspect-ratio: NUMBER / NUMBER
+style	aspect-ratio: auto calc(NUMBER)
+style	aspect-ratio: auto NUMBER
+style	animation-duration: calc(NUMBER * 1s)
+style	animation-duration: NUMBERs
+style	animation-delay: calc(NUMBER * 1s)
+style	animation-delay: NUMBERs
+style	animation-iteration-count: calc(NUMBER)
+style	animation-iteration-count: NUMBER
+style	animation-timing-function: steps(calc(NUMBER))
+style	animation-timing-function: steps(NUMBER)
+style	animation-timing-function: steps(calc(NUMBER), jump-none)
+style	animation-timing-function: steps(NUMBER, jump-none)
+style	animation-timing-function: cubic-bezier(0,calc(NUMBER),1,calc(NUMBER))
+style	animation-timing-function: cubic-bezier(0,NUMBER,1,NUMBER)
+style	animation-timing-function: cubic-bezier(calc(NUMBER),0,calc(NUMBER),1)
+style	animation-timing-function: cubic-bezier(NUMBER,0,NUMBER,1)
+style	animation-timing-function: linear(0, calc(NUMBER) calc(NUMBER * 1%), 1)
+style	animation-timing-function: linear(0, NUMBER NUMBER%, 1)
+style	animation-timing-function: linear(0 calc(NUMBER * 1%), calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER * 1%), calc(NUMBER), calc(NUMBER), 1 calc(NUMBER * 1%))
+style	animation-timing-function: linear(0 NUMBER%, NUMBER NUMBER% NUMBER%, NUMBER, NUMBER, 1 NUMBER%)
+style	animation: a calc(NUMBER * 1s) linear calc(NUMBER) calc(NUMBER * 1s)
+style	animation: a NUMBERs linear NUMBER NUMBERs
+style	animation-range: entry calc(NUMBER * 1%) exit calc(NUMBER * 1px)
+style	animation-range: entry NUMBER% exit NUMBERpx
+style	animation-range: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	animation-range: NUMBERpx NUMBER%
+style	transition: opacity calc(NUMBER * 1s) steps(calc(NUMBER)) calc(NUMBER * 1s)
+style	transition: opacity NUMBERs steps(NUMBER) NUMBERs
+style	transition-duration: calc(NUMBER * 1s)
+style	transition-duration: NUMBERs
+style	transition-delay: calc(NUMBER * 1s)
+style	transition-delay: NUMBERs
+style	transition-timing-function: linear(calc(NUMBER), calc(NUMBER))
+style	transition-timing-function: linear(NUMBER, NUMBER)
+style	view-timeline-inset: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	view-timeline-inset: NUMBERpx NUMBER%
+style	interest-delay: calc(NUMBER * 1s) calc(NUMBER * 1s)
+style	interest-delay: NUMBERs NUMBERs
+style	filter: blur(calc(NUMBER * 1px))
+style	filter: blur(NUMBERpx)
+style	filter: hue-rotate(calc(NUMBER * 1deg))
+style	filter: hue-rotate(NUMBERdeg)
+style	filter: brightness(calc(NUMBER)) contrast(calc(NUMBER * 1%)) grayscale(calc(NUMBER)) invert(calc(NUMBER * 1%)) opacity(calc(NUMBER)) saturate(calc(NUMBER * 1%)) sepia(calc(NUMBER))
+style	filter: brightness(NUMBER) contrast(NUMBER%) grayscale(NUMBER) invert(NUMBER%) opacity(NUMBER) saturate(NUMBER%) sepia(NUMBER)
+style	filter: drop-shadow(calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px))
+style	filter: drop-shadow(NUMBERpx NUMBERpx NUMBERpx)
+style	backdrop-filter: hue-rotate(calc(NUMBER * 1deg)) blur(calc(NUMBER * 1px))
+style	backdrop-filter: hue-rotate(NUMBERdeg) blur(NUMBERpx)
+style	box-shadow: calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) red
+style	box-shadow: NUMBERpx NUMBERpx NUMBERpx NUMBERpx red
+style	text-shadow: calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) red
+style	text-shadow: NUMBERpx NUMBERpx NUMBERpx red
+style	clip: rect(calc(NUMBER * 1px), calc(NUMBER * 1px), calc(NUMBER * 1px), calc(NUMBER * 1px))
+style	clip: rect(NUMBERpx, NUMBERpx, NUMBERpx, NUMBERpx)
+style	clip-path: inset(calc(NUMBER * 1px) calc(NUMBER * 1%) round calc(NUMBER * 1px) / calc(NUMBER * 1%))
+style	clip-path: inset(NUMBERpx NUMBER% round NUMBERpx / NUMBER%)
+style	clip-path: circle(calc(NUMBER * 1px) at calc(NUMBER * 1px) calc(NUMBER * 1%))
+style	clip-path: circle(NUMBERpx at NUMBERpx NUMBER%)
+style	clip-path: ellipse(calc(NUMBER * 1%) calc(NUMBER * 1px))
+style	clip-path: ellipse(NUMBER% NUMBERpx)
+style	clip-path: polygon(calc(NUMBER * 1px) calc(NUMBER * 1%), calc(NUMBER * 1px) calc(NUMBER * 1px))
+style	clip-path: polygon(NUMBERpx NUMBER%, NUMBERpx NUMBERpx)
+style	clip-path: polygon(round calc(NUMBER * 1px), calc(NUMBER * 1px) calc(NUMBER * 1%), calc(NUMBER * 1px) calc(NUMBER * 1px), 0 0)
+style	clip-path: polygon(round NUMBERpx, NUMBERpx NUMBER%, NUMBERpx NUMBERpx, 0 0)
+style	clip-path: rect(calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px) calc(NUMBER * 1%) round calc(NUMBER * 1px))
+style	clip-path: rect(NUMBERpx NUMBER% NUMBERpx NUMBER% round NUMBERpx)
+style	clip-path: xywh(calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px) calc(NUMBER * 1%) round calc(NUMBER * 1px))
+style	clip-path: xywh(NUMBERpx NUMBER% NUMBERpx NUMBER% round NUMBERpx)
+style	clip-path: shape(from calc(NUMBER * 1px) calc(NUMBER * 1%), line by calc(NUMBER * 1px) calc(NUMBER * 1%), curve to calc(NUMBER * 1px) calc(NUMBER * 1%) with calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER * 1px) calc(NUMBER * 1%), arc to calc(NUMBER * 1px) calc(NUMBER * 1px) of calc(NUMBER * 1px) calc(NUMBER * 1%) rotate calc(NUMBER * 1deg), hline to calc(NUMBER * 1px), vline by calc(NUMBER * 1%), smooth by calc(NUMBER * 1px) calc(NUMBER * 1px), close)
+style	clip-path: shape(from NUMBERpx NUMBER%, line by NUMBERpx NUMBER%, curve to NUMBERpx NUMBER% with NUMBERpx NUMBER% / NUMBERpx NUMBER%, arc to NUMBERpx NUMBERpx of NUMBERpx NUMBER% rotate NUMBERdeg, hline to NUMBERpx, vline by NUMBER%, smooth by NUMBERpx NUMBERpx, close)
+style	clip-path: shape(from center, arc by 1px 1px of calc(NUMBER * 1px) cw large rotate calc(NUMBER * 1deg))
+style	clip-path: shape(from center, arc by 1px 1px of NUMBERpx cw large rotate NUMBERdeg)
+style	shape-outside: circle(calc(NUMBER * 1%))
+style	shape-outside: circle(NUMBER%)
+style	shape-outside: inset(calc(NUMBER * 1px))
+style	shape-outside: inset(NUMBERpx)
+style	shape-outside: shape(from calc(NUMBER * 1px) calc(NUMBER * 1px), hline by calc(NUMBER * 1px))
+style	shape-outside: shape(from NUMBERpx NUMBERpx, hline by NUMBERpx)
+style	shape-margin: calc(NUMBER * 1px)
+style	shape-margin: NUMBERpx
+style	shape-image-threshold: calc(NUMBER)
+style	shape-image-threshold: NUMBER
+style	offset-path: ray(calc(NUMBER * 1deg) at calc(NUMBER * 1px) calc(NUMBER * 1%))
+style	offset-path: ray(NUMBERdeg at NUMBERpx NUMBER%)
+style	offset-path: circle(calc(NUMBER * 1px))
+style	offset-path: circle(NUMBERpx)
+style	offset-path: shape(from calc(NUMBER * 1px) calc(NUMBER * 1px), arc to calc(NUMBER * 1px) calc(NUMBER * 1px) of calc(NUMBER * 1px) rotate calc(NUMBER * 1deg))
+style	offset-path: shape(from NUMBERpx NUMBERpx, arc to NUMBERpx NUMBERpx of NUMBERpx rotate NUMBERdeg)
+style	offset-distance: calc(NUMBER * 1%)
+style	offset-distance: NUMBER%
+style	offset-rotate: auto calc(NUMBER * 1deg)
+style	offset-rotate: auto NUMBERdeg
+style	offset-rotate: calc(NUMBER * 1deg)
+style	offset-rotate: NUMBERdeg
+style	offset-position: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	offset-position: NUMBERpx NUMBER%
+style	offset-anchor: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	offset-anchor: NUMBERpx NUMBER%
+style	offset: ray(calc(NUMBER * 1deg)) calc(NUMBER * 1px) calc(NUMBER * 1deg)
+style	offset: ray(NUMBERdeg) NUMBERpx NUMBERdeg
+style	color: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER) / calc(NUMBER))
+style	color: rgb(NUMBER NUMBER NUMBER / NUMBER)
+style	color: rgb(calc(NUMBER * 1%) calc(NUMBER * 1%) calc(NUMBER * 1%) / calc(NUMBER * 1%))
+style	color: rgb(NUMBER% NUMBER% NUMBER% / NUMBER%)
+style	color: hsl(calc(NUMBER * 1deg) calc(NUMBER * 1%) calc(NUMBER * 1%) / calc(NUMBER))
+style	color: hsl(NUMBERdeg NUMBER% NUMBER% / NUMBER)
+style	color: hsl(calc(NUMBER) calc(NUMBER) calc(NUMBER))
+style	color: hsl(NUMBER NUMBER NUMBER)
+style	color: hwb(calc(NUMBER * 1deg) calc(NUMBER * 1%) calc(NUMBER * 1%))
+style	color: hwb(NUMBERdeg NUMBER% NUMBER%)
+style	color: lab(calc(NUMBER) calc(NUMBER) calc(NUMBER) / calc(NUMBER * 1%))
+style	color: lab(NUMBER NUMBER NUMBER / NUMBER%)
+style	color: lab(calc(NUMBER * 1%) calc(NUMBER * 1%) calc(NUMBER * 1%))
+style	color: lab(NUMBER% NUMBER% NUMBER%)
+style	color: lch(calc(NUMBER) calc(NUMBER) calc(NUMBER * 1deg))
+style	color: lch(NUMBER NUMBER NUMBERdeg)
+style	color: oklab(calc(NUMBER * 1%) calc(NUMBER) calc(NUMBER))
+style	color: oklab(NUMBER% NUMBER NUMBER)
+style	color: oklch(calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER * 1deg))
+style	color: oklch(NUMBER NUMBER% NUMBERdeg)
+style	color: color(srgb calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER) / calc(NUMBER))
+style	color: color(srgb NUMBER NUMBER% NUMBER / NUMBER)
+style	color: color(display-p3 calc(NUMBER * 1%) calc(NUMBER * 1%) calc(NUMBER * 1%))
+style	color: color(display-p3 NUMBER% NUMBER% NUMBER%)
+style	color: color(xyz-d50 calc(NUMBER) calc(NUMBER) calc(NUMBER))
+style	color: color(xyz-d50 NUMBER NUMBER NUMBER)
+style	color: color(rec2020 calc(NUMBER) calc(NUMBER) calc(NUMBER))
+style	color: color(rec2020 NUMBER NUMBER NUMBER)
+style	color: color-mix(in srgb, red calc(NUMBER * 1%), blue)
+style	color: color-mix(in srgb, red NUMBER%, blue)
+style	color: color-mix(in oklch longer hue, red calc(NUMBER * 1%), blue calc(NUMBER * 1%))
+style	color: color-mix(in oklch longer hue, red NUMBER%, blue NUMBER%)
+style	color: color-mix(in lab, red calc(NUMBER * 1%), blue calc(NUMBER * 1%), lime calc(NUMBER * 1%))
+style	color: color-mix(in lab, red NUMBER%, blue NUMBER%, lime NUMBER%)
+style	color: color-mix(in hsl, rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER)), color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER)) calc(NUMBER * 1%))
+style	color: color-mix(in hsl, rgb(NUMBER NUMBER NUMBER), color(srgb NUMBER NUMBER NUMBER) NUMBER%)
+style	color: rgb(from red calc(r * calc(NUMBER)) calc(NUMBER) calc(NUMBER) / calc(NUMBER))
+style	color: rgb(from red calc(r * NUMBER) NUMBER NUMBER / NUMBER)
+style	color: oklch(from red l calc(c * calc(NUMBER)) calc(NUMBER * 1deg))
+style	color: oklch(from red l calc(c * NUMBER) NUMBERdeg)
+style	color: hsl(from red calc(h + calc(NUMBER)) s l)
+style	color: hsl(from red calc(h + NUMBER) s l)
+style	color: lab(from color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER)) l a b)
+style	color: lab(from color(srgb NUMBER NUMBER NUMBER) l a b)
+style	color: hsl(from color(srgb calc(NUMBER) 0 0) h s l)
+style	color: hsl(from color(srgb NUMBER 0 0) h s l)
+style	color: hwb(from color(xyz calc(NUMBER) 0 0) h w b)
+style	color: hwb(from color(xyz NUMBER 0 0) h w b)
+style	color: light-dark(rgb(calc(NUMBER) 0 0), red)
+style	color: light-dark(rgb(NUMBER 0 0), red)
+style	color: contrast-color(rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER)))
+style	color: contrast-color(rgb(NUMBER NUMBER NUMBER))
+style	color: contrast-color(color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER)))
+style	color: contrast-color(color(srgb NUMBER NUMBER NUMBER))
+style	color: device-cmyk(calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER) calc(NUMBER * 1%))
+style	color: device-cmyk(NUMBER NUMBER% NUMBER NUMBER%)
+style	color: alpha(from red / calc(NUMBER))
+style	color: alpha(from red / NUMBER)
+style	background-image: linear-gradient(calc(NUMBER * 1deg), red calc(NUMBER * 1px), blue calc(NUMBER * 1%))
+style	background-image: linear-gradient(NUMBERdeg, red NUMBERpx, blue NUMBER%)
+style	background-image: linear-gradient(red, calc(NUMBER * 1%), blue)
+style	background-image: linear-gradient(red, NUMBER%, blue)
+style	background-image: conic-gradient(from calc(NUMBER * 1deg) at calc(NUMBER * 1px) calc(NUMBER * 1%), red calc(NUMBER * 1deg), blue calc(NUMBER * 1%))
+style	background-image: conic-gradient(from NUMBERdeg at NUMBERpx NUMBER%, red NUMBERdeg, blue NUMBER%)
+style	background-image: conic-gradient(in oklch longer hue, red calc(NUMBER * 1deg), calc(NUMBER * 1deg), blue)
+style	background-image: conic-gradient(in oklch longer hue, red NUMBERdeg, NUMBERdeg, blue)
+style	background-image: radial-gradient(calc(NUMBER * 1px) calc(NUMBER * 1%) at calc(NUMBER * 1px) calc(NUMBER * 1%), red calc(NUMBER * 1px), blue)
+style	background-image: radial-gradient(NUMBERpx NUMBER% at NUMBERpx NUMBER%, red NUMBERpx, blue)
+style	background-image: radial-gradient(circle calc(NUMBER * 1px), red, blue)
+style	background-image: radial-gradient(circle NUMBERpx, red, blue)
+style	background-image: repeating-linear-gradient(red calc(NUMBER * 1px) calc(NUMBER * 1%), blue)
+style	background-image: repeating-linear-gradient(red NUMBERpx NUMBER%, blue)
+style	background-image: image-set(url(a.png) calc(NUMBER * 1dppx), url(b.png) 1x)
+style	background-image: image-set(url(a.png) NUMBERdppx, url(b.png) 1x)
+style	background-image: image-set(linear-gradient(red,blue) calc(NUMBER * 1dppx))
+style	background-image: image-set(linear-gradient(red,blue) NUMBERdppx)
+style	background-image: cross-fade(red calc(NUMBER * 1%), blue calc(NUMBER * 1%))
+style	background-image: cross-fade(red NUMBER%, blue NUMBER%)
+style	background-image: cross-fade(url(a.png) calc(NUMBER * 1%), blue)
+style	background-image: cross-fade(url(a.png) NUMBER%, blue)
+style	background-image: -webkit-cross-fade(url(a.png), url(b.png), calc(NUMBER))
+style	background-image: -webkit-cross-fade(url(a.png), url(b.png), NUMBER)
+style	background-image: -webkit-gradient(linear, 0 0, calc(NUMBER) calc(NUMBER), from(red), color-stop(calc(NUMBER), blue), to(red))
+style	background-image: -webkit-gradient(linear, 0 0, NUMBER NUMBER, from(red), color-stop(NUMBER, blue), to(red))
+style	background-image: -webkit-gradient(radial, 0 0, calc(NUMBER), 5 5, calc(NUMBER), from(red), to(blue))
+style	background-image: -webkit-gradient(radial, 0 0, NUMBER, 5 5, NUMBER, from(red), to(blue))
+style	content: image-set(url(a.png) calc(NUMBER * 1dppx))
+style	content: image-set(url(a.png) NUMBERdppx)
+style	image-resolution: calc(NUMBER * 1dppx)
+style	image-resolution: NUMBERdppx
+style	image-resolution: from-image calc(NUMBER * 1dppx) snap
+style	image-resolution: from-image NUMBERdppx snap
+style	background-position: right calc(NUMBER * 1px) bottom calc(NUMBER * 1%)
+style	background-position: right NUMBERpx bottom NUMBER%
+style	background-position: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	background-position: NUMBERpx NUMBER%
+style	background-size: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	background-size: NUMBERpx NUMBER%
+style	border-image: url(a.png) calc(NUMBER) calc(NUMBER * 1%) / calc(NUMBER) calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER) calc(NUMBER * 1px)
+style	border-image: url(a.png) NUMBER NUMBER% / NUMBER NUMBERpx NUMBER% / NUMBER NUMBERpx
+style	border-image-slice: calc(NUMBER) calc(NUMBER * 1%) fill
+style	border-image-slice: NUMBER NUMBER% fill
+style	border-image-width: calc(NUMBER) calc(NUMBER * 1px)
+style	border-image-width: NUMBER NUMBERpx
+style	border-image-outset: calc(NUMBER) calc(NUMBER * 1px)
+style	border-image-outset: NUMBER NUMBERpx
+style	mask-border: url(a.png) calc(NUMBER) / calc(NUMBER) / calc(NUMBER * 1px)
+style	mask-border: url(a.png) NUMBER / NUMBER / NUMBERpx
+style	mask: url(a.png) calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	mask: url(a.png) NUMBERpx NUMBER% / NUMBERpx NUMBER%
+style	object-position: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	object-position: NUMBERpx NUMBER%
+style	object-view-box: xywh(calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px) calc(NUMBER * 1%))
+style	object-view-box: xywh(NUMBERpx NUMBER% NUMBERpx NUMBER%)
+style	object-view-box: inset(calc(NUMBER * 1px) calc(NUMBER * 1%))
+style	object-view-box: inset(NUMBERpx NUMBER%)
+style	object-view-box: rect(calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px))
+style	object-view-box: rect(NUMBERpx NUMBERpx NUMBERpx NUMBERpx)
+style	border-radius: calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER * 1%) calc(NUMBER * 1px)
+style	border-radius: NUMBERpx NUMBER% / NUMBER% NUMBERpx
+style	border-shape: circle(calc(NUMBER * 1px))
+style	border-shape: circle(NUMBERpx)
+style	corner-shape: superellipse(calc(NUMBER))
+style	corner-shape: superellipse(NUMBER)
+style	corner-shape: superellipse(calc(NUMBER)) bevel
+style	corner-shape: superellipse(NUMBER) bevel
+style	border-width: calc(NUMBER * 1px)
+style	border-width: NUMBERpx
+style	border-spacing: calc(NUMBER * 1px) calc(NUMBER * 1px)
+style	border-spacing: NUMBERpx NUMBERpx
+style	outline: calc(NUMBER * 1px) solid
+style	outline: NUMBERpx solid
+style	outline-offset: calc(NUMBER * 1px)
+style	outline-offset: NUMBERpx
+style	column-width: calc(NUMBER * 1px)
+style	column-width: NUMBERpx
+style	columns: calc(NUMBER * 1px) calc(NUMBER)
+style	columns: NUMBERpx NUMBER
+style	column-gap: calc(NUMBER * 1%)
+style	column-gap: NUMBER%
+style	gap: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	gap: NUMBERpx NUMBER%
+style	column-height: calc(NUMBER * 1px)
+style	column-height: NUMBERpx
+style	column-rule-width: calc(NUMBER * 1px)
+style	column-rule-width: NUMBERpx
+style	rule-width: repeat(calc(NUMBER), calc(NUMBER * 1px))
+style	rule-width: repeat(NUMBER, NUMBERpx)
+style	width: calc(NUMBER * 1px)
+style	width: NUMBERpx
+style	width: calc(NUMBER * 1%)
+style	width: NUMBER%
+style	height: calc(NUMBER * 1px)
+style	height: NUMBERpx
+style	min-width: calc(NUMBER * 1px)
+style	min-width: NUMBERpx
+style	max-width: calc(NUMBER * 1%)
+style	max-width: NUMBER%
+style	inline-size: calc(NUMBER * 1px)
+style	inline-size: NUMBERpx
+style	block-size: calc(NUMBER * 1%)
+style	block-size: NUMBER%
+style	width: fit-content(calc(NUMBER * 1px))
+style	width: fit-content(NUMBERpx)
+style	width: calc-size(calc(NUMBER * 1px), size * calc(NUMBER))
+style	width: calc-size(NUMBERpx, size * NUMBER)
+style	width: calc-size(min-content, size + calc(NUMBER * 1%))
+style	width: calc-size(min-content, size + NUMBER%)
+style	width: anchor-size(width, calc(NUMBER * 1px))
+style	width: anchor-size(width, NUMBERpx)
+style	top: anchor(top, calc(NUMBER * 1px))
+style	top: anchor(top, NUMBERpx)
+style	left: anchor(calc(NUMBER * 1%))
+style	left: anchor(NUMBER%)
+style	inset: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	inset: NUMBERpx NUMBER%
+style	margin: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	margin: NUMBERpx NUMBER%
+style	padding: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	padding: NUMBERpx NUMBER%
+style	contain-intrinsic-size: calc(NUMBER * 1px) auto calc(NUMBER * 1px)
+style	contain-intrinsic-size: NUMBERpx auto NUMBERpx
+style	overflow-clip-margin: content-box calc(NUMBER * 1px)
+style	overflow-clip-margin: content-box NUMBERpx
+style	scroll-margin: calc(NUMBER * 1px)
+style	scroll-margin: NUMBERpx
+style	scroll-padding: calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	scroll-padding: NUMBERpx NUMBER%
+style	text-indent: calc(NUMBER * 1px) hanging
+style	text-indent: NUMBERpx hanging
+style	text-indent: calc(NUMBER * 1%)
+style	text-indent: NUMBER%
+style	text-decoration-thickness: calc(NUMBER * 1px)
+style	text-decoration-thickness: NUMBERpx
+style	text-decoration-thickness: calc(NUMBER * 1%)
+style	text-decoration-thickness: NUMBER%
+style	text-underline-offset: calc(NUMBER * 1%)
+style	text-underline-offset: NUMBER%
+style	text-decoration-inset: calc(NUMBER * 1px) calc(NUMBER * 1px)
+style	text-decoration-inset: NUMBERpx NUMBERpx
+style	letter-spacing: calc(NUMBER * 1px)
+style	letter-spacing: NUMBERpx
+style	letter-spacing: calc(NUMBER * 1%)
+style	letter-spacing: NUMBER%
+style	word-spacing: calc(NUMBER * 1%)
+style	word-spacing: NUMBER%
+style	text-size-adjust: calc(NUMBER * 1%)
+style	text-size-adjust: NUMBER%
+style	-webkit-text-stroke-width: calc(NUMBER * 1px)
+style	-webkit-text-stroke-width: NUMBERpx
+style	-webkit-text-stroke: calc(NUMBER * 1px) red
+style	-webkit-text-stroke: NUMBERpx red
+style	vertical-align: calc(NUMBER * 1px)
+style	vertical-align: NUMBERpx
+style	vertical-align: calc(NUMBER * 1%)
+style	vertical-align: NUMBER%
+style	baseline-shift: calc(NUMBER * 1%)
+style	baseline-shift: NUMBER%
+style	line-height-step: calc(NUMBER * 1px)
+style	line-height-step: NUMBERpx
+style	hyphenate-limit-zone: calc(NUMBER * 1px)
+style	hyphenate-limit-zone: NUMBERpx
+style	-webkit-box-flex: calc(NUMBER)
+style	-webkit-box-flex: NUMBER
+style	-webkit-box-ordinal-group: calc(NUMBER)
+style	-webkit-box-ordinal-group: NUMBER
+style	shape-padding: calc(NUMBER * 1px)
+style	shape-padding: NUMBERpx
+style	flow-tolerance: calc(NUMBER * 1px)
+style	flow-tolerance: NUMBERpx
+style	item-slack: calc(NUMBER * 1px)
+style	item-slack: NUMBERpx
+style	reading-order: calc(NUMBER)
+style	reading-order: NUMBER
+style	image-orientation: calc(NUMBER * 1deg)
+style	image-orientation: NUMBERdeg
+style	image-orientation: calc(NUMBER * 1deg) flip
+style	image-orientation: NUMBERdeg flip
+style	azimuth: calc(NUMBER * 1deg)
+style	azimuth: NUMBERdeg
+style	voice-volume: calc(NUMBER)
+style	voice-volume: NUMBER
+style	voice-rate: calc(NUMBER * 1%)
+style	voice-rate: NUMBER%
+style	pause: calc(NUMBER * 1s) calc(NUMBER * 1s)
+style	pause: NUMBERs NUMBERs
+style	speech-rate: calc(NUMBER)
+style	speech-rate: NUMBER
+style	stroke-width: calc(NUMBER)
+style	stroke-width: NUMBER
+style	stroke-width: calc(NUMBER * 1px)
+style	stroke-width: NUMBERpx
+style	stroke-width: calc(NUMBER * 1%)
+style	stroke-width: NUMBER%
+style	stroke-dasharray: calc(NUMBER), calc(NUMBER * 1px) calc(NUMBER * 1%)
+style	stroke-dasharray: NUMBER, NUMBERpx NUMBER%
+style	stroke-dashoffset: calc(NUMBER * 1%)
+style	stroke-dashoffset: NUMBER%
+style	stroke-miterlimit: calc(NUMBER)
+style	stroke-miterlimit: NUMBER
+style	stroke-opacity: calc(NUMBER)
+style	stroke-opacity: NUMBER
+style	fill-opacity: calc(NUMBER * 1%)
+style	fill-opacity: NUMBER%
+style	stop-opacity: calc(NUMBER)
+style	stop-opacity: NUMBER
+style	flood-opacity: calc(NUMBER * 1%)
+style	flood-opacity: NUMBER%
+style	r: calc(NUMBER * 1px)
+style	r: NUMBERpx
+style	rx: calc(NUMBER * 1%)
+style	rx: NUMBER%
+style	ry: calc(NUMBER * 1px)
+style	ry: NUMBERpx
+style	cx: calc(NUMBER * 1px)
+style	cx: NUMBERpx
+style	cy: calc(NUMBER * 1%)
+style	cy: NUMBER%
+style	x: calc(NUMBER * 1px)
+style	x: NUMBERpx
+style	y: calc(NUMBER * 1%)
+style	y: NUMBER%
+style	d: path("M calc(NUMBER) calc(NUMBER) calc(NUMBER * 1px) calc(NUMBER) calc(NUMBER) calc(NUMBER * 1deg) calc(NUMBER) calc(NUMBER) calc(NUMBER) 0 1 calc(NUMBER) N")
+style	d: path("M NUMBER NUMBER NUMBERpx NUMBER NUMBER NUMBERdeg NUMBER NUMBER NUMBER 0 1 NUMBER N")
+style	path-length: calc(NUMBER)
+style	path-length: NUMBER
+style	stop-color: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER))
+style	stop-color: rgb(NUMBER NUMBER NUMBER)
+style	lighting-color: color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER))
+style	lighting-color: color(srgb NUMBER NUMBER NUMBER)
+style	--p: calc(NUMBER * 1px)
+style	--p: NUMBERpx
+style	--p: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER))
+style	--p: rgb(NUMBER NUMBER NUMBER)
+style	width: if(style(--a: b): calc(NUMBER * 1px); else: calc(NUMBER * 1%))
+style	width: if(style(--a: b): NUMBERpx; else: NUMBER%)
+style	width: env(--a, calc(NUMBER * 1px))
+style	width: env(--a, NUMBERpx)
+style	width: random-item(--a, calc(NUMBER * 1px), calc(NUMBER * 1%))
+style	width: random-item(--a, NUMBERpx, NUMBER%)
+style	width: calc(calc(NUMBER * 1px) * random(0, 1))
+style	width: calc(NUMBERpx * random(0, 1))
+style	width: attr(data-a calc(NUMBER * 1px), calc(NUMBER * 1px))
+style	width: attr(data-a NUMBERpx, NUMBERpx)
+
+# The same between two times of an animation, added to itself, and by the typed interface.
+motion	z-index: calc(NUMBER)
+motion	order: calc(NUMBER)
+motion	orphans: calc(NUMBER)
+motion	widows: calc(NUMBER)
+motion	column-count: calc(NUMBER)
+motion	math-depth: calc(NUMBER)
+motion	math-depth: add(calc(NUMBER))
+motion	line-clamp: calc(NUMBER)
+motion	-webkit-line-clamp: calc(NUMBER)
+motion	max-lines: calc(NUMBER)
+motion	hyphenate-limit-chars: calc(NUMBER) calc(NUMBER) calc(NUMBER)
+motion	initial-letter: calc(NUMBER) calc(NUMBER)
+motion	initial-letter: calc(NUMBER)
+motion	tab-size: calc(NUMBER)
+motion	tab-size: calc(NUMBER * 1px)
+motion	counter-reset: a calc(NUMBER)
+motion	counter-increment: a calc(NUMBER)
+motion	counter-set: a calc(NUMBER) b calc(NUMBER)
+motion	counter-reset: reversed(a) calc(NUMBER)
+motion	grid-row: calc(NUMBER) / calc(NUMBER)
+motion	grid-column: span calc(NUMBER)
+motion	grid-area: calc(NUMBER) / span calc(NUMBER) / a calc(NUMBER) / calc(NUMBER)
+motion	grid-template-columns: repeat(calc(NUMBER), 1px)
+motion	grid-template-columns: calc(NUMBER * 1px) minmax(calc(NUMBER * 1px), calc(NUMBER * 1fr))
+motion	grid-template-rows: fit-content(calc(NUMBER * 1%)) calc(NUMBER * 1px)
+motion	grid-auto-rows: calc(NUMBER * 1px)
+motion	grid-auto-columns: minmax(calc(NUMBER * 1px),calc(NUMBER * 1%))
+motion	opacity: calc(NUMBER)
+motion	opacity: calc(NUMBER * 1%)
+motion	flex: calc(NUMBER) calc(NUMBER) calc(NUMBER * 1px)
+motion	flex-grow: calc(NUMBER)
+motion	flex-shrink: calc(NUMBER)
+motion	line-height: calc(NUMBER)
+motion	line-height: calc(NUMBER * 1%)
+motion	line-height: calc(NUMBER * 1px)
+motion	font-size: calc(NUMBER * 1px)
+motion	font-size: calc(NUMBER * 1%)
+motion	font-weight: calc(NUMBER)
+motion	font-stretch: calc(NUMBER * 1%)
+motion	font-style: oblique calc(NUMBER * 1deg)
+motion	font-size-adjust: calc(NUMBER)
+motion	font-size-adjust: cap-height calc(NUMBER)
+motion	font-variation-settings: "wght" calc(NUMBER)
+motion	font-feature-settings: "liga" calc(NUMBER)
+motion	zoom: calc(NUMBER)
+motion	zoom: calc(NUMBER * 1%)
+motion	scale: calc(NUMBER) calc(NUMBER) calc(NUMBER)
+motion	scale: calc(NUMBER * 1%)
+motion	rotate: calc(NUMBER * 1deg)
+motion	rotate: calc(NUMBER) calc(NUMBER) calc(NUMBER) calc(NUMBER * 1deg)
+motion	rotate: x calc(NUMBER * 1deg)
+motion	translate: calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px)
+motion	transform: matrix(calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER))
+motion	transform: rotate3d(calc(NUMBER),calc(NUMBER),calc(NUMBER),calc(NUMBER * 1deg))
+motion	transform: perspective(calc(NUMBER * 1px)) scale3d(calc(NUMBER),calc(NUMBER),calc(NUMBER)) skew(calc(NUMBER * 1deg),calc(NUMBER * 1deg))
+motion	transform: translate3d(calc(NUMBER * 1px),calc(NUMBER * 1%),calc(NUMBER * 1px))
+motion	transform-origin: calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px)
+motion	perspective: calc(NUMBER * 1px)
+motion	perspective-origin: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	aspect-ratio: calc(NUMBER) / calc(NUMBER)
+motion	aspect-ratio: auto calc(NUMBER)
+motion	animation-duration: calc(NUMBER * 1s)
+motion	animation-delay: calc(NUMBER * 1s)
+motion	animation-iteration-count: calc(NUMBER)
+motion	animation-timing-function: steps(calc(NUMBER))
+motion	animation-timing-function: steps(calc(NUMBER), jump-none)
+motion	animation-timing-function: cubic-bezier(0,calc(NUMBER),1,calc(NUMBER))
+motion	animation-timing-function: cubic-bezier(calc(NUMBER),0,calc(NUMBER),1)
+motion	animation-timing-function: linear(0, calc(NUMBER) calc(NUMBER * 1%), 1)
+motion	animation-timing-function: linear(0 calc(NUMBER * 1%), calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER * 1%), calc(NUMBER), calc(NUMBER), 1 calc(NUMBER * 1%))
+motion	animation: a calc(NUMBER * 1s) linear calc(NUMBER) calc(NUMBER * 1s)
+motion	animation-range: entry calc(NUMBER * 1%) exit calc(NUMBER * 1px)
+motion	animation-range: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	transition: opacity calc(NUMBER * 1s) steps(calc(NUMBER)) calc(NUMBER * 1s)
+motion	transition-duration: calc(NUMBER * 1s)
+motion	transition-delay: calc(NUMBER * 1s)
+motion	transition-timing-function: linear(calc(NUMBER), calc(NUMBER))
+motion	view-timeline-inset: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	interest-delay: calc(NUMBER * 1s) calc(NUMBER * 1s)
+motion	filter: blur(calc(NUMBER * 1px))
+motion	filter: hue-rotate(calc(NUMBER * 1deg))
+motion	filter: brightness(calc(NUMBER)) contrast(calc(NUMBER * 1%)) grayscale(calc(NUMBER)) invert(calc(NUMBER * 1%)) opacity(calc(NUMBER)) saturate(calc(NUMBER * 1%)) sepia(calc(NUMBER))
+motion	filter: drop-shadow(calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px))
+motion	backdrop-filter: hue-rotate(calc(NUMBER * 1deg)) blur(calc(NUMBER * 1px))
+motion	box-shadow: calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) red
+motion	text-shadow: calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) red
+motion	clip: rect(calc(NUMBER * 1px), calc(NUMBER * 1px), calc(NUMBER * 1px), calc(NUMBER * 1px))
+motion	clip-path: inset(calc(NUMBER * 1px) calc(NUMBER * 1%) round calc(NUMBER * 1px) / calc(NUMBER * 1%))
+motion	clip-path: circle(calc(NUMBER * 1px) at calc(NUMBER * 1px) calc(NUMBER * 1%))
+motion	clip-path: ellipse(calc(NUMBER * 1%) calc(NUMBER * 1px))
+motion	clip-path: polygon(calc(NUMBER * 1px) calc(NUMBER * 1%), calc(NUMBER * 1px) calc(NUMBER * 1px))
+motion	clip-path: polygon(round calc(NUMBER * 1px), calc(NUMBER * 1px) calc(NUMBER * 1%), calc(NUMBER * 1px) calc(NUMBER * 1px), 0 0)
+motion	clip-path: rect(calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px) calc(NUMBER * 1%) round calc(NUMBER * 1px))
+motion	clip-path: xywh(calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px) calc(NUMBER * 1%) round calc(NUMBER * 1px))
+motion	clip-path: shape(from calc(NUMBER * 1px) calc(NUMBER * 1%), line by calc(NUMBER * 1px) calc(NUMBER * 1%), curve to calc(NUMBER * 1px) calc(NUMBER * 1%) with calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER * 1px) calc(NUMBER * 1%), arc to calc(NUMBER * 1px) calc(NUMBER * 1px) of calc(NUMBER * 1px) calc(NUMBER * 1%) rotate calc(NUMBER * 1deg), hline to calc(NUMBER * 1px), vline by calc(NUMBER * 1%), smooth by calc(NUMBER * 1px) calc(NUMBER * 1px), close)
+motion	clip-path: shape(from center, arc by 1px 1px of calc(NUMBER * 1px) cw large rotate calc(NUMBER * 1deg))
+motion	shape-outside: circle(calc(NUMBER * 1%))
+motion	shape-outside: inset(calc(NUMBER * 1px))
+motion	shape-outside: shape(from calc(NUMBER * 1px) calc(NUMBER * 1px), hline by calc(NUMBER * 1px))
+motion	shape-margin: calc(NUMBER * 1px)
+motion	shape-image-threshold: calc(NUMBER)
+motion	offset-path: ray(calc(NUMBER * 1deg) at calc(NUMBER * 1px) calc(NUMBER * 1%))
+motion	offset-path: circle(calc(NUMBER * 1px))
+motion	offset-path: shape(from calc(NUMBER * 1px) calc(NUMBER * 1px), arc to calc(NUMBER * 1px) calc(NUMBER * 1px) of calc(NUMBER * 1px) rotate calc(NUMBER * 1deg))
+motion	offset-distance: calc(NUMBER * 1%)
+motion	offset-rotate: auto calc(NUMBER * 1deg)
+motion	offset-rotate: calc(NUMBER * 1deg)
+motion	offset-position: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	offset-anchor: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	offset: ray(calc(NUMBER * 1deg)) calc(NUMBER * 1px) calc(NUMBER * 1deg)
+motion	color: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER) / calc(NUMBER))
+motion	color: rgb(calc(NUMBER * 1%) calc(NUMBER * 1%) calc(NUMBER * 1%) / calc(NUMBER * 1%))
+motion	color: hsl(calc(NUMBER * 1deg) calc(NUMBER * 1%) calc(NUMBER * 1%) / calc(NUMBER))
+motion	color: hsl(calc(NUMBER) calc(NUMBER) calc(NUMBER))
+motion	color: hwb(calc(NUMBER * 1deg) calc(NUMBER * 1%) calc(NUMBER * 1%))
+motion	color: lab(calc(NUMBER) calc(NUMBER) calc(NUMBER) / calc(NUMBER * 1%))
+motion	color: lab(calc(NUMBER * 1%) calc(NUMBER * 1%) calc(NUMBER * 1%))
+motion	color: lch(calc(NUMBER) calc(NUMBER) calc(NUMBER * 1deg))
+motion	color: oklab(calc(NUMBER * 1%) calc(NUMBER) calc(NUMBER))
+motion	color: oklch(calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER * 1deg))
+motion	color: color(srgb calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER) / calc(NUMBER))
+motion	color: color(display-p3 calc(NUMBER * 1%) calc(NUMBER * 1%) calc(NUMBER * 1%))
+motion	color: color(xyz-d50 calc(NUMBER) calc(NUMBER) calc(NUMBER))
+motion	color: color(rec2020 calc(NUMBER) calc(NUMBER) calc(NUMBER))
+motion	color: color-mix(in srgb, red calc(NUMBER * 1%), blue)
+motion	color: color-mix(in oklch longer hue, red calc(NUMBER * 1%), blue calc(NUMBER * 1%))
+motion	color: color-mix(in lab, red calc(NUMBER * 1%), blue calc(NUMBER * 1%), lime calc(NUMBER * 1%))
+motion	color: color-mix(in hsl, rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER)), color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER)) calc(NUMBER * 1%))
+motion	color: rgb(from red calc(r * calc(NUMBER)) calc(NUMBER) calc(NUMBER) / calc(NUMBER))
+motion	color: rgb(from red calc(r * NUMBER) NUMBER NUMBER / NUMBER)
+motion	color: oklch(from red l calc(c * calc(NUMBER)) calc(NUMBER * 1deg))
+motion	color: oklch(from red l calc(c * NUMBER) NUMBERdeg)
+motion	color: hsl(from red calc(h + calc(NUMBER)) s l)
+motion	color: hsl(from red calc(h + NUMBER) s l)
+motion	color: lab(from color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER)) l a b)
+motion	color: hsl(from color(srgb calc(NUMBER) 0 0) h s l)
+motion	color: hwb(from color(xyz calc(NUMBER) 0 0) h w b)
+motion	color: light-dark(rgb(calc(NUMBER) 0 0), red)
+motion	color: contrast-color(rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER)))
+motion	color: contrast-color(color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER)))
+motion	color: device-cmyk(calc(NUMBER) calc(NUMBER * 1%) calc(NUMBER) calc(NUMBER * 1%))
+motion	color: alpha(from red / calc(NUMBER))
+motion	background-image: linear-gradient(calc(NUMBER * 1deg), red calc(NUMBER * 1px), blue calc(NUMBER * 1%))
+motion	background-image: linear-gradient(red, calc(NUMBER * 1%), blue)
+motion	background-image: conic-gradient(from calc(NUMBER * 1deg) at calc(NUMBER * 1px) calc(NUMBER * 1%), red calc(NUMBER * 1deg), blue calc(NUMBER * 1%))
+motion	background-image: conic-gradient(in oklch longer hue, red calc(NUMBER * 1deg), calc(NUMBER * 1deg), blue)
+motion	background-image: radial-gradient(calc(NUMBER * 1px) calc(NUMBER * 1%) at calc(NUMBER * 1px) calc(NUMBER * 1%), red calc(NUMBER * 1px), blue)
+motion	background-image: radial-gradient(circle calc(NUMBER * 1px), red, blue)
+motion	background-image: repeating-linear-gradient(red calc(NUMBER * 1px) calc(NUMBER * 1%), blue)
+motion	background-image: image-set(url(a.png) calc(NUMBER * 1dppx), url(b.png) 1x)
+motion	background-image: image-set(linear-gradient(red,blue) calc(NUMBER * 1dppx))
+motion	background-image: cross-fade(red calc(NUMBER * 1%), blue calc(NUMBER * 1%))
+motion	background-image: cross-fade(url(a.png) calc(NUMBER * 1%), blue)
+motion	background-image: -webkit-cross-fade(url(a.png), url(b.png), calc(NUMBER))
+motion	background-image: -webkit-gradient(linear, 0 0, calc(NUMBER) calc(NUMBER), from(red), color-stop(calc(NUMBER), blue), to(red))
+motion	background-image: -webkit-gradient(radial, 0 0, calc(NUMBER), 5 5, calc(NUMBER), from(red), to(blue))
+motion	content: image-set(url(a.png) calc(NUMBER * 1dppx))
+motion	image-resolution: calc(NUMBER * 1dppx)
+motion	image-resolution: from-image calc(NUMBER * 1dppx) snap
+motion	background-position: right calc(NUMBER * 1px) bottom calc(NUMBER * 1%)
+motion	background-position: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	background-size: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	border-image: url(a.png) calc(NUMBER) calc(NUMBER * 1%) / calc(NUMBER) calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER) calc(NUMBER * 1px)
+motion	border-image-slice: calc(NUMBER) calc(NUMBER * 1%) fill
+motion	border-image-width: calc(NUMBER) calc(NUMBER * 1px)
+motion	border-image-outset: calc(NUMBER) calc(NUMBER * 1px)
+motion	mask-border: url(a.png) calc(NUMBER) / calc(NUMBER) / calc(NUMBER * 1px)
+motion	mask: url(a.png) calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	object-position: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	object-view-box: xywh(calc(NUMBER * 1px) calc(NUMBER * 1%) calc(NUMBER * 1px) calc(NUMBER * 1%))
+motion	object-view-box: inset(calc(NUMBER * 1px) calc(NUMBER * 1%))
+motion	object-view-box: rect(calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px) calc(NUMBER * 1px))
+motion	border-radius: calc(NUMBER * 1px) calc(NUMBER * 1%) / calc(NUMBER * 1%) calc(NUMBER * 1px)
+motion	border-shape: circle(calc(NUMBER * 1px))
+motion	corner-shape: superellipse(calc(NUMBER))
+motion	corner-shape: superellipse(calc(NUMBER)) bevel
+motion	border-width: calc(NUMBER * 1px)
+motion	border-spacing: calc(NUMBER * 1px) calc(NUMBER * 1px)
+motion	outline: calc(NUMBER * 1px) solid
+motion	outline-offset: calc(NUMBER * 1px)
+motion	column-width: calc(NUMBER * 1px)
+motion	columns: calc(NUMBER * 1px) calc(NUMBER)
+motion	column-gap: calc(NUMBER * 1%)
+motion	gap: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	column-height: calc(NUMBER * 1px)
+motion	column-rule-width: calc(NUMBER * 1px)
+motion	rule-width: repeat(calc(NUMBER), calc(NUMBER * 1px))
+motion	width: calc(NUMBER * 1px)
+motion	width: calc(NUMBER * 1%)
+motion	height: calc(NUMBER * 1px)
+motion	min-width: calc(NUMBER * 1px)
+motion	max-width: calc(NUMBER * 1%)
+motion	inline-size: calc(NUMBER * 1px)
+motion	block-size: calc(NUMBER * 1%)
+motion	width: fit-content(calc(NUMBER * 1px))
+motion	width: calc-size(calc(NUMBER * 1px), size * calc(NUMBER))
+motion	width: calc-size(min-content, size + calc(NUMBER * 1%))
+motion	width: anchor-size(width, calc(NUMBER * 1px))
+motion	top: anchor(top, calc(NUMBER * 1px))
+motion	left: anchor(calc(NUMBER * 1%))
+motion	inset: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	margin: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	padding: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	contain-intrinsic-size: calc(NUMBER * 1px) auto calc(NUMBER * 1px)
+motion	overflow-clip-margin: content-box calc(NUMBER * 1px)
+motion	scroll-margin: calc(NUMBER * 1px)
+motion	scroll-padding: calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	text-indent: calc(NUMBER * 1px) hanging
+motion	text-indent: calc(NUMBER * 1%)
+motion	text-decoration-thickness: calc(NUMBER * 1px)
+motion	text-decoration-thickness: calc(NUMBER * 1%)
+motion	text-underline-offset: calc(NUMBER * 1%)
+motion	text-decoration-inset: calc(NUMBER * 1px) calc(NUMBER * 1px)
+motion	letter-spacing: calc(NUMBER * 1px)
+motion	letter-spacing: calc(NUMBER * 1%)
+motion	word-spacing: calc(NUMBER * 1%)
+motion	text-size-adjust: calc(NUMBER * 1%)
+motion	-webkit-text-stroke-width: calc(NUMBER * 1px)
+motion	-webkit-text-stroke: calc(NUMBER * 1px) red
+motion	vertical-align: calc(NUMBER * 1px)
+motion	vertical-align: calc(NUMBER * 1%)
+motion	baseline-shift: calc(NUMBER * 1%)
+motion	line-height-step: calc(NUMBER * 1px)
+motion	hyphenate-limit-zone: calc(NUMBER * 1px)
+motion	-webkit-box-flex: calc(NUMBER)
+motion	-webkit-box-ordinal-group: calc(NUMBER)
+motion	shape-padding: calc(NUMBER * 1px)
+motion	flow-tolerance: calc(NUMBER * 1px)
+motion	item-slack: calc(NUMBER * 1px)
+motion	reading-order: calc(NUMBER)
+motion	image-orientation: calc(NUMBER * 1deg)
+motion	image-orientation: calc(NUMBER * 1deg) flip
+motion	azimuth: calc(NUMBER * 1deg)
+motion	voice-volume: calc(NUMBER)
+motion	voice-rate: calc(NUMBER * 1%)
+motion	pause: calc(NUMBER * 1s) calc(NUMBER * 1s)
+motion	speech-rate: calc(NUMBER)
+motion	stroke-width: calc(NUMBER)
+motion	stroke-width: calc(NUMBER * 1px)
+motion	stroke-width: calc(NUMBER * 1%)
+motion	stroke-dasharray: calc(NUMBER), calc(NUMBER * 1px) calc(NUMBER * 1%)
+motion	stroke-dashoffset: calc(NUMBER * 1%)
+motion	stroke-miterlimit: calc(NUMBER)
+motion	stroke-opacity: calc(NUMBER)
+motion	fill-opacity: calc(NUMBER * 1%)
+motion	stop-opacity: calc(NUMBER)
+motion	flood-opacity: calc(NUMBER * 1%)
+motion	r: calc(NUMBER * 1px)
+motion	rx: calc(NUMBER * 1%)
+motion	ry: calc(NUMBER * 1px)
+motion	cx: calc(NUMBER * 1px)
+motion	cy: calc(NUMBER * 1%)
+motion	x: calc(NUMBER * 1px)
+motion	y: calc(NUMBER * 1%)
+motion	d: path("M calc(NUMBER) calc(NUMBER) calc(NUMBER * 1px) calc(NUMBER) calc(NUMBER) calc(NUMBER * 1deg) calc(NUMBER) calc(NUMBER) calc(NUMBER) 0 1 calc(NUMBER) N")
+motion	path-length: calc(NUMBER)
+motion	stop-color: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER))
+motion	lighting-color: color(srgb calc(NUMBER) calc(NUMBER) calc(NUMBER))
+motion	--p: calc(NUMBER * 1px)
+motion	--p: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER))
+motion	width: if(style(--a: b): calc(NUMBER * 1px); else: calc(NUMBER * 1%))
+motion	width: env(--a, calc(NUMBER * 1px))
+motion	width: random-item(--a, calc(NUMBER * 1px), calc(NUMBER * 1%))
+motion	width: calc(calc(NUMBER * 1px) * random(0, 1))
+motion	width: calc(NUMBERpx * random(0, 1))
+motion	width: attr(data-a calc(NUMBER * 1px), calc(NUMBER * 1px))
+
+# Properties of the page's own.
+script	try { CSS.registerProperty({ name: '--r', syntax: '<length-percentage>', inherits: true, initialValue: '0px' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--r: calc(NUMBER * 1px); width: var(--r)`; getComputedStyle(e).getPropertyValue('--r'); e.offsetWidth; e.animate({ '--r': [`calc(NUMBER * 1px)`, '0px'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--r');
+script	try { CSS.registerProperty({ name: '--r', syntax: '<length-percentage>', inherits: true, initialValue: '0px' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--r: NUMBERpx; width: var(--r)`; getComputedStyle(e).getPropertyValue('--r'); e.offsetWidth; e.animate({ '--r': [`NUMBERpx`, '0px'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--r');
+script	try { CSS.registerProperty({ name: '--ri', syntax: '<integer>', inherits: true, initialValue: '0' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--ri: calc(NUMBER); width: var(--ri)`; getComputedStyle(e).getPropertyValue('--ri'); e.offsetWidth; e.animate({ '--ri': [`calc(NUMBER)`, '0'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--ri');
+script	try { CSS.registerProperty({ name: '--ri', syntax: '<integer>', inherits: true, initialValue: '0' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--ri: NUMBER; width: var(--ri)`; getComputedStyle(e).getPropertyValue('--ri'); e.offsetWidth; e.animate({ '--ri': [`NUMBER`, '0'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--ri');
+script	try { CSS.registerProperty({ name: '--rn', syntax: '<number>+', inherits: true, initialValue: '0' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rn: calc(NUMBER); width: var(--rn)`; getComputedStyle(e).getPropertyValue('--rn'); e.offsetWidth; e.animate({ '--rn': [`calc(NUMBER)`, '0'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rn');
+script	try { CSS.registerProperty({ name: '--rn', syntax: '<number>+', inherits: true, initialValue: '0' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rn: NUMBER; width: var(--rn)`; getComputedStyle(e).getPropertyValue('--rn'); e.offsetWidth; e.animate({ '--rn': [`NUMBER`, '0'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rn');
+script	try { CSS.registerProperty({ name: '--ra', syntax: '<angle>', inherits: true, initialValue: '0deg' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--ra: calc(NUMBER * 1deg); width: var(--ra)`; getComputedStyle(e).getPropertyValue('--ra'); e.offsetWidth; e.animate({ '--ra': [`calc(NUMBER * 1deg)`, '0deg'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--ra');
+script	try { CSS.registerProperty({ name: '--ra', syntax: '<angle>', inherits: true, initialValue: '0deg' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--ra: NUMBERdeg; width: var(--ra)`; getComputedStyle(e).getPropertyValue('--ra'); e.offsetWidth; e.animate({ '--ra': [`NUMBERdeg`, '0deg'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--ra');
+script	try { CSS.registerProperty({ name: '--rt', syntax: '<time>', inherits: true, initialValue: '0s' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rt: calc(NUMBER * 1s); width: var(--rt)`; getComputedStyle(e).getPropertyValue('--rt'); e.offsetWidth; e.animate({ '--rt': [`calc(NUMBER * 1s)`, '0s'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rt');
+script	try { CSS.registerProperty({ name: '--rt', syntax: '<time>', inherits: true, initialValue: '0s' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rt: NUMBERs; width: var(--rt)`; getComputedStyle(e).getPropertyValue('--rt'); e.offsetWidth; e.animate({ '--rt': [`NUMBERs`, '0s'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rt');
+script	try { CSS.registerProperty({ name: '--rr', syntax: '<resolution>', inherits: true, initialValue: '1dppx' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rr: calc(NUMBER * 1dppx); width: var(--rr)`; getComputedStyle(e).getPropertyValue('--rr'); e.offsetWidth; e.animate({ '--rr': [`calc(NUMBER * 1dppx)`, '1dppx'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rr');
+script	try { CSS.registerProperty({ name: '--rr', syntax: '<resolution>', inherits: true, initialValue: '1dppx' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rr: NUMBERdppx; width: var(--rr)`; getComputedStyle(e).getPropertyValue('--rr'); e.offsetWidth; e.animate({ '--rr': [`NUMBERdppx`, '1dppx'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rr');
+script	try { CSS.registerProperty({ name: '--rp', syntax: '<percentage>#', inherits: true, initialValue: '0%' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rp: calc(NUMBER * 1%); width: var(--rp)`; getComputedStyle(e).getPropertyValue('--rp'); e.offsetWidth; e.animate({ '--rp': [`calc(NUMBER * 1%)`, '0%'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rp');
+script	try { CSS.registerProperty({ name: '--rp', syntax: '<percentage>#', inherits: true, initialValue: '0%' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rp: NUMBER%; width: var(--rp)`; getComputedStyle(e).getPropertyValue('--rp'); e.offsetWidth; e.animate({ '--rp': [`NUMBER%`, '0%'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rp');
+script	try { CSS.registerProperty({ name: '--rc', syntax: '<color>', inherits: true, initialValue: 'red' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rc: rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER)); width: var(--rc)`; getComputedStyle(e).getPropertyValue('--rc'); e.offsetWidth; e.animate({ '--rc': [`rgb(calc(NUMBER) calc(NUMBER) calc(NUMBER))`, 'red'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rc');
+script	try { CSS.registerProperty({ name: '--rc', syntax: '<color>', inherits: true, initialValue: 'red' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rc: rgb(NUMBER NUMBER NUMBER); width: var(--rc)`; getComputedStyle(e).getPropertyValue('--rc'); e.offsetWidth; e.animate({ '--rc': [`rgb(NUMBER NUMBER NUMBER)`, 'red'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rc');
+script	try { CSS.registerProperty({ name: '--rtr', syntax: '<transform-list>', inherits: true, initialValue: 'scale(1)' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rtr: translate(calc(NUMBER * 1px)) rotate(calc(NUMBER * 1deg)) scale(calc(NUMBER)); width: var(--rtr)`; getComputedStyle(e).getPropertyValue('--rtr'); e.offsetWidth; e.animate({ '--rtr': [`translate(calc(NUMBER * 1px)) rotate(calc(NUMBER * 1deg)) scale(calc(NUMBER))`, 'scale(1)'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rtr');
+script	try { CSS.registerProperty({ name: '--rtr', syntax: '<transform-list>', inherits: true, initialValue: 'scale(1)' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rtr: translate(NUMBERpx) rotate(NUMBERdeg) scale(NUMBER); width: var(--rtr)`; getComputedStyle(e).getPropertyValue('--rtr'); e.offsetWidth; e.animate({ '--rtr': [`translate(NUMBERpx) rotate(NUMBERdeg) scale(NUMBER)`, 'scale(1)'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rtr');
+script	try { CSS.registerProperty({ name: '--rimg', syntax: '<image>', inherits: true, initialValue: 'linear-gradient(red, red)' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rimg: linear-gradient(calc(NUMBER * 1deg), red calc(NUMBER * 1%), blue); width: var(--rimg)`; getComputedStyle(e).getPropertyValue('--rimg'); e.offsetWidth; e.animate({ '--rimg': [`linear-gradient(calc(NUMBER * 1deg), red calc(NUMBER * 1%), blue)`, 'linear-gradient(red, red)'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rimg');
+script	try { CSS.registerProperty({ name: '--rimg', syntax: '<image>', inherits: true, initialValue: 'linear-gradient(red, red)' }); } catch {} const e = stage.appendChild(document.createElement('i')); e.style.cssText = `--rimg: linear-gradient(NUMBERdeg, red NUMBER%, blue); width: var(--rimg)`; getComputedStyle(e).getPropertyValue('--rimg'); e.offsetWidth; e.animate({ '--rimg': [`linear-gradient(NUMBERdeg, red NUMBER%, blue)`, 'linear-gradient(red, red)'] }, { duration: 100, iterations: 3, iterationComposite: 'accumulate' }).currentTime = 250; getComputedStyle(e).getPropertyValue('--rimg');
+
+# What is in a drawing.
+svg	<rect x="NUMBER" y="NUMBER" width=10 height=10 />
+svg	<rect width="NUMBER" height="NUMBER" />
+svg	<rect width=30 height=30 rx="NUMBER" ry="NUMBER" />
+svg	<circle r="NUMBER" />
+svg	<circle cx="NUMBER" cy="NUMBER" r=9 />
+svg	<ellipse rx="NUMBER" ry=3 stroke=red stroke-dasharray=1 />
+svg	<line x2="NUMBER" y2="NUMBER" stroke=red />
+svg	<line x2="NUMBER" stroke=red stroke-dasharray="1 2" />
+svg	<polyline points="0,0 NUMBER,NUMBER 9,0" stroke=red />
+svg	<path d="M0 0 L NUMBER NUMBER C NUMBER 0 0 NUMBER 5 5 A NUMBER NUMBER 0 1 1 9 9 Z" />
+svg	<path d="M0 0 A NUMBER NUMBER 30 1 1 9 9" stroke=red />
+svg	<path d="M0 0 Q NUMBER NUMBER 9 9 T NUMBER 0" stroke=red stroke-width=3 />
+svg	<path d="m NUMBER NUMBER l 5 5 h NUMBER v NUMBER" stroke=red />
+svg	<path d="M0 0L30 30L0 30" stroke=red stroke-width="NUMBER" />
+svg	<path d="M0 0L30 30L0 30" stroke=red stroke-dasharray="NUMBER 1" />
+svg	<path d="M0 0L30 30L0 30" stroke=red stroke-dasharray="1 NUMBER" stroke-dashoffset="NUMBER" />
+svg	<path d="M0 0L30 1L0 2" stroke=red stroke-miterlimit="NUMBER" />
+svg	<rect width=9 height=9 pathLength="NUMBER" stroke=red stroke-dasharray=1 />
+svg	<g transform="scale(NUMBER)"><rect width=9 height=9 stroke=red /></g>
+svg	<g transform="translate(NUMBER NUMBER)"><rect width=9 height=9 /></g>
+svg	<g transform="rotate(NUMBER)"><rect width=9 height=9 /></g>
+svg	<g transform="matrix(NUMBER NUMBER NUMBER NUMBER NUMBER NUMBER)"><circle r=9 stroke=red /></g>
+svg	<g transform="skewX(NUMBER)"><circle r=9 stroke=red /></g>
+svg	<svg viewBox="0 0 NUMBER NUMBER"><circle r=9 /></svg>
+svg	<svg viewBox="NUMBER NUMBER 10 10"><circle r=9 /></svg>
+svg	<svg width="NUMBER" height="NUMBER" viewBox="0 0 9 9"><circle r=9 /></svg>
+svg	<svg viewBox="0 0 9 NUMBER" preserveAspectRatio="none"><circle r=9 stroke=red /></svg>
+svg	<text x="NUMBER" y="NUMBER">text</text>
+svg	<text dx="NUMBER" dy=9>text</text>
+svg	<text y=9 rotate="NUMBER">text</text>
+svg	<text y=9 textLength="NUMBER">text</text>
+svg	<text y=9 textLength="NUMBER" lengthAdjust=spacingAndGlyphs>text</text>
+svg	<text y=9 font-size="NUMBER" stroke=red>text</text>
+svg	<text><textPath href="#c" startOffset="NUMBER">text</textPath></text>
+svg	<text y=9 letter-spacing="NUMBER" stroke-width="NUMBER" stroke=red>text</text>
+svg	<image width="NUMBER" height="NUMBER" href="data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA" />
+svg	<image x="NUMBER" width=9 height=9 href="data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA" />
+svg	<image width="NUMBER" height=9 preserveAspectRatio="xMidYMid slice" href="data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA" />
+svg	<use href="#c" x="NUMBER" />
+svg	<foreignObject width="NUMBER" height="NUMBER"><p>in</p></foreignObject>
+svg	<g opacity="NUMBER"><circle r=9 /><circle r=5 /></g>
+svg	<defs><linearGradient id=d x2="NUMBER"><stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><linearGradient id=d x1="NUMBER" x2="NUMBER" gradientUnits=userSpaceOnUse><stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><linearGradient id=d x2="NUMBER" spreadMethod=repeat gradientUnits=userSpaceOnUse><stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><linearGradient id=d x2=.1 spreadMethod=reflect gradientTransform="scale(NUMBER)"><stop stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><radialGradient id=d r="NUMBER"><stop stop-color=red /><stop offset=1 stop-color=blue /></radialGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><radialGradient id=d r="NUMBER" spreadMethod=repeat gradientUnits=userSpaceOnUse><stop stop-color=red /><stop offset=1 stop-color=blue /></radialGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><radialGradient id=d fr="NUMBER"><stop stop-color=red /><stop offset=1 stop-color=blue /></radialGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><radialGradient id=d fx="NUMBER" fy="NUMBER" spreadMethod=repeat><stop stop-color=red /><stop offset=1 stop-color=blue /></radialGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><radialGradient id=d cx="NUMBER" cy="NUMBER" gradientTransform="rotate(NUMBER)"><stop stop-color=red /><stop offset=1 stop-color=blue /></radialGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><linearGradient id=d><stop offset="NUMBER" stop-color=red /><stop offset=1 stop-opacity="NUMBER" /></linearGradient></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><pattern id=d width="NUMBER" height="NUMBER" patternUnits=userSpaceOnUse><circle r=3 /></pattern></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><pattern id=d x="NUMBER" y="NUMBER" width=5 height=5 patternUnits=userSpaceOnUse><circle r=3 /></pattern></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><pattern id=d width=5 height=5 patternUnits=userSpaceOnUse patternTransform="scale(NUMBER)"><circle r=3 /></pattern></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><pattern id=d width=5 height=5 patternUnits=userSpaceOnUse viewBox="0 0 NUMBER NUMBER"><circle r=3 /></pattern></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><pattern id=d width=.1 height="NUMBER"><circle r="NUMBER" /></pattern></defs><rect width=60 height=40 fill=teal stroke=red style="fill:url(#d);stroke:url(#d)" />
+svg	<defs><mask id=d x="NUMBER" y="NUMBER" width="NUMBER" height="NUMBER"><circle r=30 fill=white /></mask></defs><rect width=60 height=40 fill=teal stroke=red style="mask:url(#d)" />
+svg	<defs><clipPath id=d clipPathUnits=objectBoundingBox><circle r="NUMBER" /></clipPath></defs><rect width=60 height=40 fill=teal stroke=red style="clip-path:url(#d)" />
+svg	<defs><clipPath id=d transform="scale(NUMBER)"><circle r=9 /></clipPath></defs><rect width=60 height=40 fill=teal stroke=red style="clip-path:url(#d)" />
+svg	<defs><filter id=d x="NUMBER" y="NUMBER" width="NUMBER" height="NUMBER"><feOffset dx=3 /></filter></defs><rect width=60 height=40 fill=teal stroke=red style="filter:url(#d)" />
+svg	<defs><filter id=d primitiveUnits=objectBoundingBox><feOffset dx="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red style="filter:url(#d)" />
+svg	<defs><marker id=d markerWidth="NUMBER" markerHeight="NUMBER" refX="NUMBER" orient="NUMBER"><circle r=3 /></marker></defs><path d="M0 0L9 9" stroke=red marker-end="url(#d)" />
+svg	<defs><marker id=d markerWidth=5 markerHeight=5 viewBox="0 0 NUMBER NUMBER"><circle r=3 /></marker></defs><path d="M0 0L9 9" stroke=red stroke-width="NUMBER" marker-end="url(#d)" />
+svg	<defs><filter id=d><feGaussianBlur stdDeviation="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feGaussianBlur stdDeviation="NUMBER 0" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feOffset dx="NUMBER" dy="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feTurbulence baseFrequency="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feTurbulence baseFrequency=.1 numOctaves="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feTurbulence baseFrequency=.1 seed="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feTurbulence baseFrequency="NUMBER" numOctaves=5 stitchTiles=stitch /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feMorphology radius="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feMorphology operator=dilate radius="1 NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feConvolveMatrix order="NUMBER" kernelMatrix="1 1 1 1" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feConvolveMatrix order=2 kernelMatrix="NUMBER 1 1 NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feConvolveMatrix order=2 kernelMatrix="1 1 1 1" divisor="NUMBER" bias="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feConvolveMatrix order=2 kernelMatrix="1 1 1 1" targetX="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feConvolveMatrix order=2 kernelMatrix="1 1 1 1" kernelUnitLength="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feDisplacementMap in2=SourceGraphic scale="NUMBER" xChannelSelector=R yChannelSelector=A /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feDropShadow dx="NUMBER" dy="NUMBER" stdDeviation="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feDropShadow stdDeviation="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feSpecularLighting surfaceScale="NUMBER" specularExponent="NUMBER" specularConstant="NUMBER"><fePointLight x=5 y=5 z=5 /></feSpecularLighting></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feDiffuseLighting diffuseConstant="NUMBER"><fePointLight x="NUMBER" y="NUMBER" z="NUMBER" /></feDiffuseLighting></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feDiffuseLighting><feSpotLight x=5 y=5 z=5 pointsAtX="NUMBER" specularExponent="NUMBER" limitingConeAngle="NUMBER" /></feDiffuseLighting></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feDiffuseLighting kernelUnitLength="NUMBER"><feDistantLight azimuth="NUMBER" elevation="NUMBER" /></feDiffuseLighting></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feComponentTransfer><feFuncR type=table tableValues="NUMBER 0 NUMBER" /><feFuncG type=discrete tableValues="0 NUMBER" /></feComponentTransfer></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feComponentTransfer><feFuncR type=linear slope="NUMBER" intercept="NUMBER" /></feComponentTransfer></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feComponentTransfer><feFuncR type=gamma amplitude="NUMBER" exponent="NUMBER" offset="NUMBER" /></feComponentTransfer></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feColorMatrix values="NUMBER 0 0 0 0 0 NUMBER 0 0 NUMBER 0 0 1 0 0 0 0 0 1 0" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feColorMatrix type=saturate values="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feColorMatrix type=hueRotate values="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feFlood flood-opacity="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feFlood width="NUMBER" height="NUMBER" x="NUMBER" /><feTile /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feFlood width=.01 height=.01 flood-color=red /><feTile width="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feImage href="data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA" width="NUMBER" height="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+svg	<defs><filter id=d><feComposite in2=SourceGraphic operator=arithmetic k1="NUMBER" k2="NUMBER" k3="NUMBER" k4="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
+
+# What is drawn on a canvas.
+canvas	c.beginPath();c.fillRect(0,0,(NUMBER),(NUMBER))
+canvas	c.beginPath();c.fillRect((NUMBER),(NUMBER),9,9)
+canvas	c.beginPath();c.clearRect((NUMBER),0,(NUMBER),9)
+canvas	c.beginPath();c.strokeRect(1,1,(NUMBER),(NUMBER))
+canvas	c.beginPath();c.lineWidth=(NUMBER);c.strokeRect(5,5,30,30)
+canvas	c.beginPath();c.setLineDash([(NUMBER),1]);c.strokeRect(5,5,30,30)
+canvas	c.beginPath();c.setLineDash([1,(NUMBER)]);c.lineDashOffset=(NUMBER);c.strokeRect(5,5,30,30)
+canvas	c.beginPath();c.setLineDash([1,1]);c.strokeRect(0,0,(NUMBER),9)
+canvas	c.beginPath();c.miterLimit=(NUMBER);c.moveTo(0,0);c.lineTo(50,1);c.lineTo(0,2);c.stroke()
+canvas	c.beginPath();c.arc(20,20,Math.abs((NUMBER)),0,7);c.fill()
+canvas	c.beginPath();c.arc(20,20,9,(NUMBER),1);c.stroke()
+canvas	c.beginPath();c.arc(20,20,9,0,(NUMBER));c.stroke()
+canvas	c.beginPath();c.arc((NUMBER),(NUMBER),9,0,7);c.fill()
+canvas	c.beginPath();c.ellipse(20,20,Math.abs((NUMBER)),5,(NUMBER),0,7);c.stroke()
+canvas	c.beginPath();c.arcTo((NUMBER),(NUMBER),9,9,Math.abs((NUMBER)));c.lineTo(0,0);c.stroke()
+canvas	c.beginPath();c.moveTo(0,0);c.bezierCurveTo((NUMBER),0,0,(NUMBER),50,50);c.stroke()
+canvas	c.beginPath();c.moveTo(0,0);c.quadraticCurveTo((NUMBER),(NUMBER),50,50);c.fill()
+canvas	c.beginPath();c.roundRect(0,0,(NUMBER),(NUMBER),(NUMBER));c.fill()
+canvas	c.beginPath();c.moveTo(0,0);c.lineTo((NUMBER),(NUMBER));c.lineTo((NUMBER),0);c.fill()
+canvas	c.beginPath();c.moveTo(0,0);c.lineTo((NUMBER),(NUMBER));c.stroke()
+canvas	c.beginPath();c.scale((NUMBER),(NUMBER));c.fillRect(0,0,9,9);c.strokeRect(0,0,9,9)
+canvas	c.beginPath();c.rotate((NUMBER));c.fillRect(0,0,9,9)
+canvas	c.beginPath();c.translate((NUMBER),(NUMBER));c.fillRect(0,0,9,9)
+canvas	c.beginPath();c.setTransform((NUMBER),(NUMBER),1,1,(NUMBER),0);c.fillRect(0,0,9,9);c.arc(9,9,9,0,7);c.stroke()
+canvas	c.beginPath();c.shadowBlur=(NUMBER);c.shadowColor="red";c.fillRect(5,5,20,20)
+canvas	c.beginPath();c.shadowOffsetX=(NUMBER);c.shadowOffsetY=(NUMBER);c.shadowColor="red";c.fillRect(5,5,20,20)
+canvas	c.beginPath();c.shadowBlur=3;c.shadowColor="red";c.fillRect(0,0,(NUMBER),(NUMBER))
+canvas	c.beginPath();c.filter="blur("+(NUMBER)+"px)";c.fillRect(5,5,20,20)
+canvas	c.beginPath();c.globalAlpha=(NUMBER);c.fillRect(0,0,9,9)
+canvas	c.beginPath();c.font=(NUMBER)+"px serif";c.fillText("text",5,30)
+canvas	c.beginPath();c.fillText("text",(NUMBER),(NUMBER))
+canvas	c.beginPath();c.fillText("text",5,30,(NUMBER))
+canvas	c.beginPath();c.strokeText("text",5,30,(NUMBER));c.letterSpacing=(NUMBER)+"px";c.fillText("text",5,30)
+canvas	c.beginPath();let g=c.createLinearGradient(0,0,(NUMBER),(NUMBER));g.addColorStop(0,"red");g.addColorStop(1,"blue");c.fillStyle=g;c.fillRect(0,0,99,99)
+canvas	c.beginPath();let g=c.createRadialGradient(5,5,Math.abs((NUMBER)),(NUMBER),5,9);g.addColorStop(0,"red");c.fillStyle=g;c.fillRect(0,0,99,99)
+canvas	c.beginPath();let g=c.createConicGradient((NUMBER),(NUMBER),5);g.addColorStop(0,"red");c.fillStyle=g;c.fillRect(0,0,99,99)
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); let p=c.createPattern(k,"repeat");p.setTransform({a:(NUMBER),d:(NUMBER)});c.fillStyle=p;c.fillRect(0,0,99,99)
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); let p=c.createPattern(k,"repeat");p.setTransform({e:(NUMBER),f:(NUMBER)});c.fillStyle=p;c.fillRect(0,0,99,99)
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); c.drawImage(k,(NUMBER),(NUMBER))
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); c.drawImage(k,0,0,(NUMBER),(NUMBER))
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); c.drawImage(k,(NUMBER),0,9,9,0,0,9,9)
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); c.drawImage(k,0,0,(NUMBER),(NUMBER),0,0,9,9)
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); c.drawImage(k,0,0,9,9,0,0,9,(NUMBER))
+canvas	c.beginPath();c.putImageData(new ImageData(5,5),(NUMBER),(NUMBER))
+canvas	c.beginPath();c.putImageData(new ImageData(5,5),0,0,(NUMBER),(NUMBER),(NUMBER),(NUMBER))
+canvas	c.beginPath();c.getImageData((NUMBER),(NUMBER),5,5)
+canvas	c.beginPath();c.getImageData(0,0,(NUMBER),5)
+canvas	c.beginPath();c.createImageData((NUMBER),(NUMBER))
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); k.width=(NUMBER);k.getContext("2d").fillRect(0,0,9,9);c.drawImage(k,0,0)
+canvas	c.beginPath();const k = document.createElement('canvas'); k.width = k.height = 9; k.getContext('2d').fillRect(0, 0, 5, 5); k.width=(NUMBER);k.height=(NUMBER);c.drawImage(k,0,0)
+canvas	c.beginPath();c.isPointInPath((NUMBER),(NUMBER));c.rect(0,0,(NUMBER),(NUMBER));c.isPointInStroke((NUMBER),(NUMBER))
+canvas	c.beginPath();c.clip();c.rect(0,0,(NUMBER),(NUMBER));c.clip();c.fillRect(0,0,(NUMBER),(NUMBER))
+canvas	c.beginPath();c.beginLayer?.({name:"gaussianBlur",stdDeviation:(NUMBER)});c.fillRect(0,0,9,9);c.endLayer?.()

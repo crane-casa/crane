@@ -8538,6 +8538,34 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_page_hunt_tests.step);
     b.step("page-hunt-test", "Run tools/page_hunt.zig's tests alone").dependOn(&run_page_hunt_tests.step);
 
+    // Every number that a page can give, made extreme (tools/number_hunt.zig): it starts the crane that it is given. A tool: std, and
+    // the generator's reader of the IDL, by which a new member is asked with no line written for it.
+    const number_hunt_model_module = b.createModule(.{
+        .root_source_file = b.path("tools/number_hunt/model.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "codegen", .module = forHost(b, &host_copies, codegen_mod) }},
+    });
+    const number_hunt_module = b.createModule(.{
+        .root_source_file = b.path("tools/number_hunt.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "codegen", .module = forHost(b, &host_copies, codegen_mod) },
+            .{ .name = "number_hunt_model", .module = number_hunt_model_module },
+        },
+    });
+    const number_hunt_exe = b.addExecutable(.{ .name = "number_hunt", .root_module = number_hunt_module });
+    b.step("number-hunt", "Build the tool that gives a crane extreme numbers in every call, attribute and style (zig-out/bin/number_hunt)").dependOn(&b.addInstallArtifact(number_hunt_exe, .{}).step);
+    const run_number_hunt_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = number_hunt_module }), "tools-number_hunt", null);
+    test_step.dependOn(&run_number_hunt_tests.step);
+    const run_number_hunt_model_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = number_hunt_model_module }), "tools-number_hunt_model", null);
+    test_step.dependOn(&run_number_hunt_model_tests.step);
+    const number_hunt_test_step = b.step("number-hunt-test", "Run the tests of tools/number_hunt.zig and of its reader of the IDL alone");
+    number_hunt_test_step.dependOn(&run_number_hunt_tests.step);
+    number_hunt_test_step.dependOn(&run_number_hunt_model_tests.step);
+
     // tools/build_probe.zig: what the configure would ask the machine, asked
     // at make time.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_probe_module }), "tools-build_probe", null).step);
