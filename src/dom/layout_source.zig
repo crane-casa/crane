@@ -1456,17 +1456,12 @@ fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *co
     };
 }
 
-/// CSS Content 3 1.1: what an element shows whose `content` is one picture, "a replaced element"; null for any other.
-pub fn pictureOf(computed: *const ComputedStyle) ?*const std.meta.Elem(@FieldType(css.style_values.Content, "items")) {
-    comptime checkRead(.content);
-    const value = (Read{ .style = computed }).get(.content);
-    if (value != .content) return null;
-    const items = if (value.content.alternate) |alternate| value.content.items[0..alternate] else value.content.items;
-    return if (items.len == 1 and items[0].kind == .image) &items[0] else null;
-}
-
+/// How large the picture is that `element`, whose style is `computed`, shows in the place of what is in it (CSS Content 3 1.1); null for any other.
 fn contentPicture(id: LayoutNode, element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
-    const item = pictureOf(computed) orelse return null;
+    comptime checkRead(.content);
+    const item = generated_pictures.alone(computed) orelse return null;
+    // (One that is no box has none for a picture.)
+    if (displayOf(computed.display()).box == .contents or !generated_pictures.isTakenBy(element)) return null;
     const base = bridge.getNodeBase(element) orelse return null;
     if (item.image) |image| if (css.image_values.view(image)) |seen| if (seen == .gradient or seen == .solid_color) return .{};
     // One that is not there, or not yet, has no size, and what is in the element is not shown for it either (Chrome 160, Firefox 162 and Safari 27.3).
@@ -2100,6 +2095,7 @@ fn transformsIn(source: *Source, resolved: Resolved, style_values: *const Comput
     };
     if (own) |matrix| out.own = zoomedMatrix(matrix, zoom);
     if (contents) |matrix| out.contents = zoomedMatrix(matrix, zoom);
+    out.of_holder = style_values.get(.offset_path) == .motion_path;
     return own != null or contents != null;
 }
 
@@ -2523,6 +2519,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
+    // (Nor what element it is, which some that have a picture as their `content` show it by.)
+    if (generated_pictures.alone(held.style) != null and !generated_pictures.isTakenBy(element)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
@@ -3014,7 +3012,12 @@ fn embeddedDrawing(container: *Instance) platform.NaturalSize {
         const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return .{}));
         const root = (bridge.getNodeBase(document) orelse return .{}).firstElementChild() orelse return .{};
         const data = element_data.ofNode(root) orelse return .{};
-        return if (data.name.is(.svg, "svg")) drawingsSize(root.registeredInstance() orelse return .{}) else .{};
+        if (!data.name.is(.svg, "svg")) return .{};
+        var size = drawingsSize(root.registeredInstance() orelse return .{});
+        // (A drawing without a size is one all the same: `NaturalSize.width`.)
+        if (!size.has_width) size.width = 300;
+        if (!size.has_height) size.height = 150;
+        return size;
     }
     return .{};
 }
@@ -3772,6 +3775,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.min_height = try calculations.size(computed.get(.min_height));
         out.max_width = try calculations.size(computed.get(.max_width));
         out.max_height = try calculations.size(computed.get(.max_height));
+        // (Across its lines a box is as high as what is in it at the least and at the most, so that no room is a part of `fit-content()`: CSS Sizing 3 5.1.)
+        const across = if (computed.keyword(.writing_mode) == .horizontal_tb) [_]*LayoutLength{ &out.height, &out.min_height, &out.max_height } else [_]*LayoutLength{ &out.width, &out.min_width, &out.max_width };
+        for (across) |length| if (length.says_room) {
+            length.* = .{ .kind = .fit_content };
+        };
     }
     const sides = [4][3]Longhand{ .{ .margin_top, .padding_top, .top }, .{ .margin_right, .padding_right, .right }, .{ .margin_bottom, .padding_bottom, .bottom }, .{ .margin_left, .padding_left, .left } };
     if (computed.hasOwn(.margin_top)) inline for (sides, 0..) |side, i| {
@@ -4713,6 +4721,13 @@ pub const Calculations = struct {
                 else => .{},
             },
             .calculation => |expression| self.calculated(expression.root),
+            // `fit-content()` (CSS Sizing 4 4.3).
+            .sizing_function => |function| fitting: {
+                var said = try self.size(function.argument);
+                said.says_room = said.kind == .length;
+                said.kind = .fit_content;
+                break :fitting said;
+            },
             else => .{},
         };
     }

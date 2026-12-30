@@ -1041,7 +1041,7 @@ const Flex = struct {
         const captions: f64 = above + below;
         item.base = if (self.definiteBase(style, item)) |base| base + captions else switch (basis.kind) {
             .min_content => contents.least,
-            .fit_content => contents.named(.fit_content, room),
+            .fit_content => contents.named(.fit_content, style_mod.roomToFit(style, basis, self.wholeOf(item, &.{basis}), extra, room, room)),
             // (An item of a `-webkit-box` that says nothing begins no wider than there is room for it, and does not shrink where `-webkit-box-flex` does not say so: Chrome 160.)
             else => if (across and tree.get(self.index).style.is_webkit_box) contents.named(.fit_content, room) else contents.most,
         };
@@ -1049,12 +1049,12 @@ const Flex = struct {
         const min = if (across) style.min_width else style.min_height;
         // (Asked how narrow it may be, one that is no wider than its contents is that:
         // Chrome and Firefox.)
-        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) + captions else inf;
+        item.most = if (block.isNamed(max)) contents.named(max.kind, style_mod.roomToFit(style, max, main, extra, if (self.pressed) inf else room, inf)) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) + captions else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
             (if (item.asks) @min((self.specified(box, item) orelse inf) + captions, contents.suggested, item.most) else 0)
-        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) + captions else 0;
+        else if (block.isNamed(min)) contents.named(min.kind, style_mod.roomToFit(style, min, main, extra, room, 0)) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) + captions else 0;
         if (block.isTable(style) or block.holdsTable(tree, item.box)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));

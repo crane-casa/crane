@@ -68,8 +68,10 @@ const Drawing = struct {
     codec: *c.struct_crane_svg,
     width: u32,
     height: u32,
-    /// Less than 0: the file gives a size (platform.ImageMetadata), at -2 its width alone, and at -3 its height. From -4 on downwards one of the two that it gives is 0, and its `viewBox` has the ratio.
+    /// The ratio of the file's `viewBox`, 0 with none, and which of its two sizes it says.
     ratio: f64,
+    has_width: bool,
+    has_height: bool,
 };
 
 /// The file read, its size held to the limits: `decode`'s first step and all of
@@ -78,11 +80,12 @@ fn open(memory: *Memory, bytes: []const u8, limits: platform.ImageLimits) ImageE
     var width: f64 = 0;
     var height: f64 = 0;
     var ratio: f64 = 0;
+    var said: c_int = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(@ptrCast(&memory.styles), @intFromBool(hasSheets(bytes)), bytes.ptr, bytes.len, stepsFor(bytes.len, 0), &width, &height, &ratio, &result) orelse
+    const codec = c.crane_svg_open(@ptrCast(&memory.styles), @intFromBool(hasSheets(bytes)), bytes.ptr, bytes.len, stepsFor(bytes.len, 0), &width, &height, &ratio, &said, &result) orelse
         return if (memory.failed()) error.OutOfMemory else error.Corrupt;
     const size = try pixels(width, height, limits);
-    return .{ .codec = codec, .width = size[0], .height = size[1], .ratio = ratio };
+    return .{ .codec = codec, .width = size[0], .height = size[1], .ratio = ratio, .has_width = said & c.CRANE_SAYS_WIDTH != 0, .has_height = said & c.CRANE_SAYS_HEIGHT != 0 };
 }
 
 /// Whether a style sheet may stand in the file, which is read once more for them:
@@ -113,7 +116,16 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
     memory.begin(std.heap.c_allocator, bytes);
     defer memory.end();
     const drawing = try open(&memory, bytes, limits);
-    return .{ .width = drawing.width, .height = drawing.height, .sizeless = drawing.ratio >= 0, .ratio = if (drawing.ratio < -4) -4 - drawing.ratio else @max(0, drawing.ratio), .lacks = if (drawing.ratio == -2) .height else if (drawing.ratio == -3) .width else .nothing };
+    const sizeless = !drawing.has_width and !drawing.has_height;
+    // (Two sizes have the ratio that they come to, but where one of them is 0: that has none, and the viewBox has. CSS Values 4, "degenerate ratio".)
+    const has_both = drawing.has_width and drawing.has_height and drawing.width != 0 and drawing.height != 0;
+    return .{
+        .width = drawing.width,
+        .height = drawing.height,
+        .sizeless = sizeless,
+        .ratio = if (has_both) 0 else drawing.ratio,
+        .lacks = if (sizeless or drawing.has_width == drawing.has_height) .nothing else if (drawing.has_width) .height else .width,
+    };
 }
 
 /// The pixels are OWNED by `allocator`.

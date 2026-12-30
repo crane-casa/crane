@@ -99,6 +99,8 @@ struct crane_svg {
     /* What the groups have that the library has no room for (`group_start`). */
     NSVGattrib *deeper;
     size_t deep, deep_room;
+    /* What the svg says of its size (image_codecs.h), and its viewBox's ratio. */
+    int said;
     double ratio;
     /* What the XML parser does for each tag because of the document type (`declared`). */
     double tag_steps;
@@ -151,7 +153,8 @@ static int absolute_dimension(const char **attr, const char *name) {
     return 0;
 }
 
-static double root_size(NSVGparser *p, const char **attr) {
+/* Its size, and the ratio of its viewBox: 0 with none. */
+static double root_size(NSVGparser *p, const char **attr, int *said) {
     /* SVG2 8.12 and CSS Images 3 4.3.1-2. The image protocol has no host
      * viewport, so use the default 300 x 150 CSS-pixel object size. */
     int has_width = absolute_dimension(attr, "width");
@@ -172,10 +175,8 @@ static double root_size(NSVGparser *p, const char **attr) {
     /* Percentages in child geometry use the viewport, never shape bounds. */
     if (p->viewWidth <= 0) p->viewWidth = p->image->width;
     if (p->viewHeight <= 0) p->viewHeight = p->image->height;
-    if (has_width != has_height && ratio <= 0) return has_width ? -2 : -3;
-    /* Two sizes one of which is 0 have no ratio, and the viewBox has (CSS Values 4, "degenerate ratio"). */
-    if (has_width && has_height && ratio > 0 && (p->image->width <= 0 || p->image->height <= 0)) return -4 - ratio;
-    return has_width || has_height ? -1 : ratio;
+    *said = (has_width ? CRANE_SAYS_WIDTH : 0) | (has_height ? CRANE_SAYS_HEIGHT : 0);
+    return ratio;
 }
 
 static void stop(struct crane_svg *self, int failure) {
@@ -342,7 +343,7 @@ static void start(void *user, const char *qualified, const char **attr) {
     if (group && self->depth > 1) group_start(self, list);
     else nsvg__startElement(self->svg, name, list);
     if (gradient) nsvg__popAttr(self->svg);
-    if (self->depth == 1) self->ratio = root_size(self->svg, attr);
+    if (self->depth == 1) self->ratio = root_size(self->svg, attr, &self->said);
     if (gradient && strcmp(name, "stop")) ++self->gradients;
 }
 
@@ -401,7 +402,7 @@ static int read_xml(struct crane_svg *self, const unsigned char *data, size_t le
 /* There is nothing to close: whatever this, the library and the parser have is the
  * decode's memory, which goes as a whole. */
 struct crane_svg *crane_svg_open(struct crane_svg_styles *styles, int sheets, const unsigned char *data, size_t length,
-                            double most_steps, double *width, double *height, double *ratio, int *result) {
+                            double most_steps, double *width, double *height, double *ratio, int *said, int *result) {
     *result = CRANE_OOM;
     struct crane_svg *self = crane_codec_malloc(sizeof(*self));
     if (!self) return NULL;
@@ -428,6 +429,7 @@ struct crane_svg *crane_svg_open(struct crane_svg_styles *styles, int sheets, co
     *width = self->svg->image->width;
     *height = self->svg->image->height;
     *ratio = self->ratio;
+    *said = self->said;
     return self;
 }
 

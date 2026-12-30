@@ -50,9 +50,7 @@ pub fn step(l: *Lander, arena: Allocator, o: Options) !Step {
     const last_path = "single/last.json";
     const before = try l.read(arena, Last, last_path);
     var open = (try l.read(arena, Open, open_path)) orelse blk: {
-        var buf: [32]u8 = undefined;
-        const now = change_times.common.easternTime(&buf, l.now, true);
-        const day = try arena.dupe(u8, now[(std.mem.findScalarLast(u8, now, ' ') orelse 0) + 1 ..]);
+        const day = try land.dayOf(arena, l.now);
         if (before) |b| if (std.mem.eql(u8, b.day, day)) return .done;
         if (!try l.mayBegin(arena)) return .held;
         const new: Open = .{ .day = day, .drawn = try draw(l, arena, day, o) };

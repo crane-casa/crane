@@ -20,6 +20,8 @@ pub const Check = struct {
     /// It measures: a landing whose work is speed or memory is measured by itself, so that
     /// what it gains hides no other one's loss.
     apart: bool = false,
+    /// Once a day, on the commit that a nightly would be made from; nothing waits for it.
+    daily: bool = false,
     minutes: u32,
 
     pub const When = union(enum) {
@@ -178,14 +180,18 @@ test "what somebody types who builds Crane from source on a Mac is compiled ther
 
 test "a Crane that has every page in its one process is tested behind main" {
     // iOS and a program that Crane is built into have that one (GitHub #2149), and no lane's own checks do.
-    var found: usize = 0;
+    // On Linux for every landing, on macOS for the commit of each night.
+    var on_linux: usize = 0;
+    var on_macos: usize = 0;
     for (table) |c| if (std.mem.find(u8, c.command, " -Dplatform-without=page_processes ") != null) {
         try testing.expect(std.mem.startsWith(u8, c.command, "zig build test ") and c.stands == .behind and c.when == .always);
         // A test that does not compile there has no name: who is asked again compiles them all.
         try testing.expect(std.mem.startsWith(u8, c.retry.?, "zig build check-tests -Dplatform-without=page_processes "));
-        found += 1;
+        try testing.expectEqual(c.system == .macos, c.daily);
+        (if (c.system == .macos) &on_macos else &on_linux).* += 1;
     };
-    try testing.expectEqual(1, found);
+    try testing.expectEqual(1, on_linux);
+    try testing.expectEqual(1, on_macos);
 }
 
 test "a check is asked where it has something to do" {

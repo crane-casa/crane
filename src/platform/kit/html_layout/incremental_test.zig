@@ -4479,7 +4479,19 @@ const Fuzz = struct {
         self.asColumns(&s);
         if (self.version == 51) self.asTrimmed(&s);
         if (self.version == 55 and (s.column_count != 0 or !std.math.isNan(s.column_width))) self.asRows(&s);
+        if (self.version == 56) self.asFitting(&s);
         return s;
+    }
+
+    /// Sizes along the lines of a box are `fit-content()` of a length or a percentage.
+    fn asFitting(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        const along = if (s.writing_mode == .horizontal_tb) [_]*LayoutLength{ &s.width, &s.min_width, &s.max_width, &s.flex_basis } else [_]*LayoutLength{ &s.height, &s.min_height, &s.max_height, &s.flex_basis };
+        for (along) |length| if (r.uintLessThan(u8, 4) == 0) {
+            length.* = if (r.boolean()) LayoutLength.percentage(@floatFromInt(r.uintLessThan(u32, 150))) else LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 200)));
+            length.kind = .fit_content;
+            length.says_room = true;
+        };
     }
 
     /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
@@ -5430,6 +5442,8 @@ const Model = struct {
     held_back: ?*usize = null,
     /// It is painted after each read (`Painting`).
     paints: bool = false,
+    /// Half of the elements that are transformed are on a path in what contains them (`TestTree.paths`).
+    paths: bool = false,
 };
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -5440,6 +5454,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     defer f.deinit();
     f.marks = model.marks;
     f.tree.draws = version >= 29;
+    f.tree.paths = model.paths;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -7032,6 +7047,11 @@ test "a fuzz round that once differed (version 55): a table with a break in it w
     try fuzzRoundWith(0x5ccef96353e30036, 55, .{ .marks = true, .changes = 40 });
 }
 
+test "fuzz (version 56): widths, limits and flex bases that are fit-content() of a length or a percentage: every box is where the whole layout has it (GitHub #1745)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1745);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 56, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
 test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1602);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 55, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
@@ -7355,4 +7375,11 @@ test "fuzz rounds that once differed (versions 32, 45 and 53): what its contents
     try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = false, .changes = 40 });
     try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = false, .changes = 40 });
     try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz: transformed boxes whose place is one in what contains them, in columns too: they reach as far as in the whole layout (GitHub #2332)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2332);
+    for ([_]u8{ 23, 25, 27, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
+        for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
+    }
 }

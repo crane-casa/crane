@@ -131,18 +131,28 @@ pub fn effectValue(comptime V: type, ops: anytype, keyframes: []const PropertyKe
             const final = view.at(n - 1);
             const final_value = try endpointValue(V, ops, final, options, underlying);
             defer ops.release(final_value);
+            const once = try ops.accumulate(final_value, endpoint_values[made - 1]);
             // Of a matrix one after the other, as the text has it: its parts are
-            // found anew each time, and come out otherwise in another order. So
-            // it alone costs more with each iteration, and stands still after a
-            // million.
-            const is_matrix = ops.isMatrix(final_value);
-            const all = if (is_matrix) ops.retain(final_value) else try timesValue(V, ops, final_value, sample.current_iteration);
-            defer ops.release(all);
-            var left: u32 = if (is_matrix) @trunc(@min(sample.current_iteration, 1e6)) else 1;
-            while (left != 0) : (left -= 1) {
-                const next = try ops.accumulate(all, endpoint_values[made - 1]);
+            // found anew each time, and come out otherwise in another order. (Two
+            // lists of functions that do not go together are one, whatever they
+            // have in them.) So it alone costs more with each iteration, and
+            // stands still after a million.
+            if (ops.isMatrix(final_value) or ops.isMatrix(once)) {
                 ops.release(endpoint_values[made - 1]);
-                endpoint_values[made - 1] = next;
+                endpoint_values[made - 1] = once;
+                var left: u32 = @as(u32, @trunc(@min(sample.current_iteration, 1e6))) - 1;
+                while (left != 0) : (left -= 1) {
+                    const next = try ops.accumulate(final_value, endpoint_values[made - 1]);
+                    ops.release(endpoint_values[made - 1]);
+                    endpoint_values[made - 1] = next;
+                }
+            } else {
+                defer ops.release(once);
+                const all = try timesValue(V, ops, final_value, sample.current_iteration);
+                defer ops.release(all);
+                const sum = try ops.accumulate(all, endpoint_values[made - 1]);
+                ops.release(endpoint_values[made - 1]);
+                endpoint_values[made - 1] = sum;
             }
         }
     }

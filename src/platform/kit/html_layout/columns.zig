@@ -359,6 +359,7 @@ pub const Moves = struct {
             // (What a transform makes of it is of its size.)
             if (tree.moves) |moves| moves.forget(one.box);
         }
+        if (tree.moves) |moves| moves.forgetPlaced(tree);
         var fragments = self.fragments;
         for (self.runs) |*run| {
             const box = tree.get(run.box);

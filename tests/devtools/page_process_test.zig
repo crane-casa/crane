@@ -148,6 +148,19 @@ const Tab = struct {
         return .{ .allocator = allocator, .target = target, .session = try attach(client, allocator, target) };
     }
 
+    /// The tab that the server starts with.
+    fn first(client: *cdp.Client, allocator: std.mem.Allocator) !Tab {
+        const listed = try send(client, "Target.getTargets", "{}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) continue;
+            const target = try allocator.dupe(u8, cdp.stringAt(info, "targetId").?);
+            errdefer allocator.free(target);
+            return .{ .allocator = allocator, .target = target, .session = try attach(client, allocator, target) };
+        }
+        return error.NoTab;
+    }
+
     fn deinit(self: Tab) void {
         self.allocator.free(self.target);
         self.allocator.free(self.session);
@@ -1311,6 +1324,35 @@ test "a frame that comes, loads and goes wakes the browser's process a few times
     try testing.expect(reads <= 9);
 }
 
+/// Whether a process is a copy of another one: it has begun no program since it was made. Linux's word for it: PF_FORKNOEXEC, among
+/// the flags of proc_pid_stat(5), field 9.
+fn isCopy(id: i64) !bool {
+    var path: [64]u8 = undefined;
+    var buffer: [1024]u8 = undefined;
+    const text = try std.Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/stat", .{id}), &buffer);
+    // The second field is a name in parentheses, and may have any byte in it.
+    var fields = std.mem.tokenizeScalar(u8, text[std.mem.lastIndexOfScalar(u8, text, ')').? + 1 ..], ' ');
+    for (3..9) |_| _ = fields.next();
+    return try std.fmt.parseInt(u32, fields.next().?, 10) & 0x40 != 0;
+}
+
+test "a browser begins one program for its pages: the first tab's process is a copy of the one that waits, as the next tab's is (GitHub #2330)" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const first: Tab = try .first(fixture.client, allocator);
+    defer first.deinit();
+    try first.expect(fixture.client, "String(6 * 7)", "42");
+    const waits = try fixture.waitsReady();
+    const next: Tab = try .open(fixture.client, allocator);
+    defer next.deinit();
+    try next.expect(fixture.client, "String(6 * 7)", "42");
+    var programs: u32 = 0;
+    for ([_]i64{ waits, try processOf(fixture.server, first.target), try processOf(fixture.server, next.target) }) |id| programs += @intFromBool(!try isCopy(id));
+    try testing.expectEqual(1, programs);
+}
+
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
@@ -1561,12 +1603,12 @@ test "pages whose processes are copies of one draw different random numbers, hav
     const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
     defer fixture.stop();
     const client = fixture.client;
-    // (The first page's process is none: it was there before that one, and so may the second's be.)
+    // The first is the one that the browser starts with.
     var tabs: [4]Tab = undefined;
     var made: usize = 0;
     defer for (tabs[0..made]) |tab| tab.deinit();
-    for (&tabs) |*tab| {
-        tab.* = try .open(client, allocator);
+    for (&tabs, 0..) |*tab, i| {
+        tab.* = if (i == 0) try .first(client, allocator) else try .open(client, allocator);
         made += 1;
         try tab.navigateIn(client, site, "/");
         try tab.expect(client, loaded ++ "'loaded')", "loaded");
@@ -1610,6 +1652,46 @@ test "pages whose processes are copies of one draw different random numbers, hav
     for ([_]Tab{ tabs[0], tabs[1], tabs[3] }) |tab| try tab.expect(client, "String(6 * 7)", "42");
     try tabs[2].navigateIn(client, site, "/");
     try tabs[2].expect(client, loaded ++ "'again')", "again");
+}
+
+/// The sockets that a process has open, by the numbers that the kernel knows them by (Linux).
+fn socketsOf(buffer: []u64, id: i64) ![]const u64 {
+    var path: [64]u8 = undefined;
+    var dir = try std.Io.Dir.cwd().openDir(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/fd", .{id}), .{ .iterate = true });
+    defer dir.close(testing.io);
+    var found: usize = 0;
+    var files = dir.iterate();
+    while (try files.next(testing.io)) |file| {
+        var target: [256]u8 = undefined;
+        const length = dir.readLink(testing.io, file.name, &target) catch continue;
+        const name = target[0..length];
+        if (!std.mem.startsWith(u8, name, "socket:[")) continue;
+        if (found == buffer.len) return error.TooMany;
+        buffer[found] = try std.fmt.parseInt(u64, name["socket:[".len .. name.len - 1], 10);
+        found += 1;
+    }
+    return buffer[0..found];
+}
+
+test "a page whose process is a copy has no way to the browser but its own: not the one of the process that was copied, nor the one on which copies are asked for" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const first: Tab = try .first(fixture.client, allocator);
+    defer first.deinit();
+    const next: Tab = try .open(fixture.client, allocator);
+    defer next.deinit();
+    for ([_]Tab{ first, next }) |tab| try tab.expect(fixture.client, "String(6 * 7)", "42");
+    var buffers: [3][16]u64 = undefined;
+    const waits = try socketsOf(&buffers[0], try fixture.waitsReady());
+    const firsts = try socketsOf(&buffers[1], try processOf(fixture.server, first.target));
+    const nexts = try socketsOf(&buffers[2], try processOf(fixture.server, next.target));
+    // Its channel, and the other one.
+    try testing.expectEqual(2, waits.len);
+    for ([_][]const u64{ firsts, nexts }) |its| try testing.expectEqual(1, its.len);
+    try testing.expect(firsts[0] != nexts[0]);
+    for (waits) |other| for ([_]u64{ firsts[0], nexts[0] }) |its| try testing.expect(other != its);
 }
 
 /// How many pieces of code V8 has made for the page's functions, its baseline compiler's and its optimizing one's: a heap snapshot lists them.

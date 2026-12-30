@@ -537,3 +537,102 @@ test "a read of a moved box has the boxes that it began with, whatever the sourc
         try expectStood(&f, &page.reads, passes);
     };
 }
+
+/// How far `node` is scrolled down, now and as the page is laid out anew.
+fn expectScrolls(f: *Fixture, node: u64, height: f64) !void {
+    try testing.expectEqual(height, f.layout.layoutBox(TestTree.document, .{ .id = node }).?.scroll_height);
+    try f.expectWhole();
+}
+
+test "a box on a path in its container is where that has it in its column, whatever was read of it before it stood there (Motion Path 1; GitHub #2332)" {
+    for ([_]bool{ false, true }) |on_line| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var columns = sized(200, 0);
+        columns.height = .{};
+        columns.column_count = 2;
+        columns.column_gap = LayoutLength.fixed(0);
+        columns.overflow_x, columns.overflow_y = .{ .hidden, .hidden };
+        const container = try f.tree.element(body, "div", columns);
+        var first = sized(50, 20);
+        first.avoids_break = true;
+        const before = try f.tree.element(container, "div", first);
+        var whole = transformed(sized(50, 100));
+        whole.avoids_break = true;
+        if (on_line) whole.display = .{ .outer = .inline_, .inner = .flow_root };
+        const box = try f.tree.element(container, "div", whole);
+        f.tree.at(box).on_path = true;
+        try f.start();
+        for ([_]f64{ 20, 21, 22, 25, 20 }) |height| {
+            f.tree.at(before).style.height = LayoutLength.fixed(height);
+            f.mutated(before, .style);
+            // The box is alone in the second column, and begins in the middle of the container.
+            const own = f.layout.layoutBox(TestTree.document, .{ .id = container }).?;
+            const at = try f.rect(box);
+            try testing.expectEqual([2]f64{ 100, own.offset.height / 2 }, [2]f64{ at.x, at.y });
+            try testing.expectEqual(at.y + at.height, own.scroll_height);
+            try f.expectWhole();
+        }
+    }
+}
+
+test "a box on a path in what contains it, farther out than its parent, reaches out of that one as far as the path has it, when the parent alone goes elsewhere (Motion Path 1; GitHub #2332)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var holds = sized(200, 200);
+    holds.position = .relative;
+    const container = try f.tree.element(body, "div", holds);
+    const before = try f.tree.element(container, "div", sized(50, 10));
+    var scroller = sized(100, 100);
+    scroller.overflow_x, scroller.overflow_y = .{ .hidden, .hidden };
+    const parent = try f.tree.element(container, "div", scroller);
+    const box = try f.tree.element(parent, "div", transformed(sized(50, 60)));
+    f.tree.at(box).on_path = true;
+    var placed = transformed(sized(50, 60));
+    placed.position = .absolute;
+    const out = try f.tree.element(parent, "div", placed);
+    f.tree.at(out).on_path = true;
+    try f.start();
+    try expectRect(&f, box, 50, 60, 50, 60);
+    try expectRect(&f, out, 100, 100, 50, 60);
+    try expectScrolls(&f, parent, 110);
+    for ([_]f64{ 30, 0, 45 }) |height| {
+        f.tree.at(before).style.height = LayoutLength.fixed(height);
+        f.mutated(before, .style);
+        try expectRect(&f, box, 50, 50 + height, 50, 60);
+        try expectRect(&f, out, 100, 100, 50, 60);
+        try expectScrolls(&f, parent, 110);
+        try expectScrolls(&f, container, 200);
+    }
+    // The container is another size, and nothing in it is.
+    f.tree.at(container).style.height = LayoutLength.fixed(300);
+    f.mutated(container, .style);
+    try expectRect(&f, out, 100, 150, 50, 60);
+    try expectScrolls(&f, container, 300);
+}
+
+test "a box on a path stands on a line among blocks: how far the unnamed block around it reaches hangs on the container's height, though neither is laid out for that (Motion Path 1; GitHub #2332)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var holds = sized(200, 0);
+    holds.height = .{};
+    holds.overflow_x, holds.overflow_y = .{ .hidden, .hidden };
+    const container = try f.tree.element(body, "div", holds);
+    var own = transformed(sized(50, 100));
+    own.display = .{ .outer = .inline_, .inner = .flow_root };
+    const box = try f.tree.element(container, "div", own);
+    f.tree.at(box).on_path = true;
+    const after = try f.tree.element(container, "div", sized(50, 20));
+    try f.start();
+    for ([_]f64{ 20, 40, 10, 90, 20 }) |height| {
+        f.tree.at(after).style.height = LayoutLength.fixed(height);
+        f.mutated(after, .style);
+        const around = f.layout.layoutBox(TestTree.document, .{ .id = container }).?;
+        try testing.expectEqual(around.offset.height / 2 + 100, around.scroll_height);
+        try expectRect(&f, box, 100, around.offset.height / 2, 50, 100);
+        try f.expectWhole();
+    }
+}

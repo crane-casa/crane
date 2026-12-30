@@ -97,7 +97,9 @@ fn laterFont() !void {
         \\document.fonts.delete(face); step('taken away', all(), '60.01px 65.86px 45.89px 55.61px 50px 60.01px');
         // One that a style sheet names.
         \\const rule = document.createElement('style'); const src = 'src: url(data:font/ttf;base64,' + btoa(String.fromCharCode(...ahem)) + ')'; rule.textContent = `@font-face { font-family: ruled; ${src} } @font-face { font-family: half; ${src}; size-adjust: 50% }`; document.head.append(rule);
-        \\const r = make(document.body, 'font: 100px ruled, Arial; width: 1ch'); step('named, and not asked for', getComputedStyle(r).width, '55.61px');
+        // It is at hand, its address being its data, and so it is this length's as it would be a text's (GitHub #2334). Chrome 160, Firefox 162 and Safari 27.3 have Arial's until the script is over,
+        // though a text in the same font has it at once in each of them; and of a file that is kept from before Chrome and Safari have the length at once too.
+        \\const r = make(document.body, 'font: 100px ruled, Arial; width: 1ch'); step('named', getComputedStyle(r).width, '100px'); document.body.offsetWidth; step('named, and a box asked for', getComputedStyle(r).width, '100px');
         \\await document.fonts.load('100px ruled'); step('asked for', getComputedStyle(r).width, '100px'); await document.fonts.load('100px half'); step('half as large', width('font: 100px half; width: 1ch'), '50px'); rule.remove(); step('and its rule gone', getComputedStyle(r).width, '55.61px');
         // A box without a text has the font loaded that a length of it is made of (CSS Fonts 4 5.1).
         \\const bare = document.createElement('style'); bare.textContent = `@font-face { font-family: bare; ${src} } @font-face { font-family: idle; ${src} }`; document.head.append(bare);

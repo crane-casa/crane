@@ -2156,6 +2156,8 @@ pub const max_layout_length: f64 = 1 << 25;
 pub const LayoutLength = extern struct {
     kind: Kind = .auto,
     has_percent: bool = false,
+    /// `fit-content(<length-percentage>)` (CSS Sizing 4 4.3), whose length is this one's, where `kind` is `fit_content`: that is what it has room for, and not what there is.
+    says_room: bool = false,
     first_step: u16 = 0,
     step_count: u16 = 0,
     px: f64 = 0,
@@ -2910,6 +2912,8 @@ pub const LayoutPlacement = extern struct {
 pub const NaturalSize = extern struct {
     has_width: bool = false,
     has_height: bool = false,
+    /// Of a picture that has no width of its own, the one that it has where nothing says any (CSS Images 3 5.1, the "default object size"); and so its height.
+    /// 0: 300 by 150 px, or for an element that shows nothing yet none.
     width: f64 = 0,
     height: f64 = 0,
     ratio: f64 = 0,
@@ -3750,6 +3754,9 @@ pub const BoxTransforms = extern struct {
     /// What the boxes in it are seen through: `perspective` about
     /// `perspective-origin`.
     contents: [16]f64 = in_place,
+    /// It is made of where the box stands in `TransformBox.holder` too, or of how large that is (Motion Path 1). Such a one is asked for again whenever either may be another, with nothing said of the
+    /// box; any other is of the box's own size and its style alone, as `translate` in percent is.
+    of_holder: bool = false,
 
     pub const in_place: [16]f64 = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 };
@@ -4771,9 +4778,9 @@ pub const ImageMetadata = extern struct {
     /// The file gives no size of its own - an SVG with neither a `width` nor a `height` (GitHub #1277) - and the two are the default ones,
     /// 300 by 150 CSS pixels held to `ratio`. A layout makes such a picture as wide as its place (CSS 2 10.3.2), and no density divides it.
     sizeless: bool = false,
-    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG one of whose two sizes is 0, which have none.
+    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG that `lacks` one of the two, or has one that is 0.
     ratio: f64 = 0,
-    /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
+    /// The one of the two that an SVG says nothing of, where it says the other: that here is the default one, or by `ratio`, and in a layout as large as the place of the picture asks for.
     lacks: Lacks = .nothing,
     /// The file may have several frames, one after the other: `ImageLimits.time` says which. (Its header says so, and no more is read.)
     moves: bool = false,

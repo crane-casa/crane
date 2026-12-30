@@ -430,7 +430,7 @@ fn combineRotations(allocator: Allocator, x: Function, y: Function, p: f64, op: 
     const vb = axisOf(py) orelse return null;
     const angle_a = degreesOf(px.arguments[3]) orelse return null;
     const angle_b = degreesOf(py.arguments[3]) orelse return null;
-    const same_axis = va[0] == vb[0] and va[1] == vb[1] and va[2] == vb[2];
+    const same_axis = isOneAxis(va, vb);
     if (!same_axis and angle_a != 0 and angle_b != 0) {
         const ma = box_transform_values.matrixOf(&.{x}) orelse return null;
         const mb = box_transform_values.matrixOf(&.{y}) orelse return null;
@@ -455,6 +455,14 @@ fn combineRotations(allocator: Allocator, x: Function, y: Function, p: f64, op: 
     for (arguments[0..3], axis) |*n, v| n.* = Number.scalar(v);
     arguments[3] = .{ .literal = .{ .value = angle, .unit = .deg } };
     return .{ .allocator = allocator, .kind = .rotate3d, .arguments = arguments, .computed = true };
+}
+
+/// Whether two normalized vectors are one. One that is normalized again, as in each iteration that adds up, is another in the last places, and two rotations about that were a matrix from then
+/// on: at half a turn it turned about another axis (GitHub #2324).
+fn isOneAxis(a: [3]f64, b: [3]f64) bool {
+    return for (a, b) |x, y| {
+        if (@abs(x - y) > 1e-12) break false;
+    } else true;
 }
 
 /// A rotate3d() primitive's normalized direction vector; null for one that
@@ -988,7 +996,7 @@ pub const AxisAngle = struct { axis: [3]f64, angle: f64 };
 pub fn mixAxisAngle(a: AxisAngle, b: AxisAngle, p: f64) ?AxisAngle {
     const na = normalizeAxis(a.axis) orelse return null;
     const nb = normalizeAxis(b.axis) orelse return null;
-    const same = na[0] == nb[0] and na[1] == nb[1] and na[2] == nb[2];
+    const same = isOneAxis(na, nb);
     if (same or a.angle == 0 or b.angle == 0) {
         return .{ .axis = sharedAxis(a, na, nb, same), .angle = lerp(a.angle, b.angle, p) };
     }
@@ -1002,7 +1010,7 @@ pub fn mixAxisAngle(a: AxisAngle, b: AxisAngle, p: f64) ?AxisAngle {
 pub fn addAxisAngle(a: AxisAngle, b: AxisAngle) ?AxisAngle {
     const na = normalizeAxis(a.axis) orelse return null;
     const nb = normalizeAxis(b.axis) orelse return null;
-    const same = na[0] == nb[0] and na[1] == nb[1] and na[2] == nb[2];
+    const same = isOneAxis(na, nb);
     if (same or a.angle == 0 or b.angle == 0) {
         return .{ .axis = sharedAxis(a, na, nb, same), .angle = a.angle + b.angle };
     }

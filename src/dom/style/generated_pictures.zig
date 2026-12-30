@@ -6,14 +6,17 @@
 
 const std = @import("std");
 const css = @import("css");
+const invariant = @import("invariant");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const available_images = @import("available_images.zig");
 const hooks = @import("hooks.zig");
+const element_data = @import("../element_data.zig");
 const image_sources = @import("../image_sources.zig");
 const resource_loading = @import("resource_loading.zig");
 
 const Allocator = std.mem.Allocator;
+const hot = invariant.hot;
 const Instance = runtime.Instance;
 const Value = css.style_values.Value;
 const Item = std.meta.Elem(@FieldType(css.style_values.Content, "items"));
@@ -41,6 +44,38 @@ pub fn ofContent(document: *Instance, item: *const Item, reader: u64) Allocator.
         .picture => |picture| picture.natural(),
         .generated => null,
     };
+}
+
+/// CSS Content 3 1.1: what an element of the computed style `computed` shows whose `content` is one picture, "a replaced element"; null for any other. Its alternative text is no part of it.
+pub fn alone(computed: *const css.computed_style.ComputedStyle) callconv(hot) ?*const Item {
+    const value = computed.at(.content);
+    // (Asked of every style that a layout reads, of which nearly none says any.)
+    return if (value.* == .content) aloneIn(value.content) else null;
+}
+
+noinline fn aloneIn(content: @FieldType(Value, "content")) ?*const Item {
+    const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
+    return if (items.len == 1 and items[0].kind == .image) &items[0] else null;
+}
+
+/// Whether `element` shows the picture that is its `content`. A field to write in, a drawing or a frame shows what it shows without it, in Chrome 160, Firefox 162 and Safari 27.3; what one of the
+/// three replaces is as the text has it, which speaks of every element: a button (Firefox), a box to tick (Chrome), a date (Chrome, Safari), a film (Chrome), an embed (Firefox).
+pub fn isTakenBy(element: *Instance) bool {
+    const data = element_data.of(element) orelse return true;
+    return switch (data.name.namespace) {
+        .svg => false,
+        .html => !keeps_its_own.has(data.name.local_name) and (!std.mem.eql(u8, data.name.local_name, "input") or isTakenByInput(data)),
+        else => true,
+    };
+}
+
+const keeps_its_own = std.StaticStringMap(void).initComptime(.{ .{"canvas"}, .{"audio"}, .{"iframe"}, .{"textarea"}, .{"select"}, .{"fieldset"}, .{"meter"}, .{"progress"} });
+
+fn isTakenByInput(data: element_data.View) bool {
+    const its_type = data.findAttribute(null, "type") orelse return false;
+    return for ([_][]const u8{ "image", "checkbox", "radio", "date", "month", "week", "time", "datetime-local" }) |one| {
+        if (std.ascii.eqlIgnoreCase(its_type.value, one)) break true;
+    } else false;
 }
 
 /// Whether the picture is there that is the shape of a float of `document`; `reader` hears of it when it comes.
