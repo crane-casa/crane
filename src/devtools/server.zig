@@ -348,6 +348,8 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?ipc.Only(remote_renderer.Started) = null,
+    /// How many of them waited for so long that they were let go (`readyRested`).
+    ready_rests: u64 = 0,
     /// With a process for each page: who looks whether they rest (`hasLetGo`). Settled by `start`, before there is a thread of a client's: those
     /// read this, and nothing of `options` that anybody writes while the server runs.
     pages_rest: ?ipc.Channel.AfterRead = null,
@@ -1380,6 +1382,12 @@ pub const Server = struct {
             } else self.ready == null or self.ready.?.first_id != first;
             if (is_free) return first;
         }
+    }
+
+    /// The process that waits has waited for long enough (`Program.ready_stays_ms`): it goes. (A test says so itself.) The devtools thread's.
+    pub fn readyRested(self: *Server) void {
+        // TODO(#2331): it stays.
+        _ = self;
     }
 
     fn endReadyProcess(self: *Server) void {
