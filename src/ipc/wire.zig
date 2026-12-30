@@ -37,6 +37,18 @@ const max_depth = 64;
 /// The most items of one slice, and the longest text.
 const Count = u32;
 
+/// Whether the last that is written of `value` is an empty text: its count, of nothing.
+fn endsWithEmptyText(comptime T: type, value: *const T) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => |pointer| if (comptime pointer.size == .slice and pointer.child == u8) value.len == 0 else false,
+        .@"struct" => |info| if (comptime info.layout == .@"packed" or info.field_types.len == 0) false else endsWithEmptyText(info.field_types[info.field_types.len - 1], &@field(value.*, info.field_names[info.field_names.len - 1])),
+        .@"union" => switch (value.*) {
+            inline else => |*its| endsWithEmptyText(@TypeOf(its.*), its),
+        },
+        else => false,
+    };
+}
+
 pub const Writer = struct {
     allocator: Allocator,
     bytes: std.ArrayList(u8) = .empty,
@@ -52,6 +64,13 @@ pub const Writer = struct {
     pub fn put(self: *Writer, comptime T: type, value: T) Allocator.Error!void {
         comptime refuse(T, @typeName(T));
         try self.write(T, &value);
+    }
+
+    /// Behind `put` of `value`, which ends with an empty text: that is said to be `length` bytes long, and they follow from elsewhere.
+    pub fn endWithText(self: *Writer, comptime T: type, value: *const T, length: usize) void {
+        invariant.assert(endsWithEmptyText(T, value) and length <= std.math.maxInt(Count), @src());
+        const items = self.bytes.items;
+        std.mem.writeInt(Count, items[items.len - @sizeOf(Count) ..][0..@sizeOf(Count)], @intCast(length), .little);
     }
 
     fn raw(self: *Writer, bytes: []const u8) Allocator.Error!void {

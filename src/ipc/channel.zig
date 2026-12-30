@@ -87,11 +87,12 @@ pub const most_said: usize = max_frame - (1 << 20);
 /// How much may wait in the browser for a page's process to read it.
 pub const most_waiting: usize = 512 << 20;
 
-/// What the reading thread reads into, at first and again behind a longer message.
-const usual_buffer: usize = 64 * 1024;
+/// `tellSoon` waits for no more once so much is said.
+const most_soon: usize = 64 * 1024;
+/// What the reading thread reads into, at first and again behind a longer message: 64 KB, which is what a body crosses in, with what a
+/// message has beside them. (Without that room it grew for each such piece, and went back.)
+const usual_buffer: usize = most_soon + 1024;
 
-/// `tellSoon` waits for no more once so much is said: one read of the other end's takes no more.
-const most_soon: usize = usual_buffer;
 /// And so much memory is kept for the next.
 const kept_soon: usize = 16 * 1024;
 
@@ -321,40 +322,53 @@ pub const Channel = struct {
     /// `tell`, which the other end hears once this thread has said `flush`, at the end of its turn,
     /// or before: with whatever is said next, by any thread, or once it is much.
     pub fn tellSoon(self: *Channel, service: Service, comptime T: type, value: T) bool {
+        return self.tellSoonWith(service, T, value, "");
+    }
+
+    /// `tellSoon` of a `value` with `tail` (BORROWED) for its last field, a text that is empty here. Where it is much with what waits already all
+    /// of that goes out at once, and `tail` from where it stands: nobody copies it here.
+    pub fn tellSoonWith(self: *Channel, service: Service, comptime T: type, value: T, tail: []const u8) bool {
         lock(&self.sending);
         if (self.sends_nothing) {
             unlock(&self.sending);
             return false;
         }
-        const at = self.soon.bytes.items.len;
-        const length = self.putSoon(service, T, value) catch {
-            self.soon.bytes.shrinkRetainingCapacity(at);
+        const soon = &self.soon.bytes;
+        const at = soon.items.len;
+        const length = tail.len + (self.putSoon(service, T, value, tail.len) catch {
+            soon.shrinkRetainingCapacity(at);
             unlock(&self.sending);
             return self.cannotSay(service);
-        };
+        });
         if (length > self.longest()) {
-            self.soon.bytes.shrinkRetainingCapacity(at);
+            soon.shrinkRetainingCapacity(at);
             unlock(&self.sending);
             return self.tooLong(.message, service, .none, length);
         }
         _ = self.sent.fetchAdd(1, .monotonic);
-        if (self.soon.bytes.items.len >= most_soon) return self.goOut(self.soon.bytes.items, "");
+        if (soon.items.len + tail.len >= most_soon) return self.goOut(soon.items, tail);
+        // (`putSoon` has made its room.)
+        const room = soon.unusedCapacitySlice();
+        invariant.assert(room.len >= tail.len + @sizeOf(Header), @src());
+        soon.appendSliceAssumeCapacity(tail);
         unlock(&self.sending);
         return true;
     }
 
-    /// `sending` held. How long the message is, which has no header where it is too long for one.
-    fn putSoon(self: *Channel, service: Service, comptime T: type, value: T) Allocator.Error!usize {
+    /// `sending` held. How long the message is without its last `tail` bytes, which are not here yet. It has no header where it is too long
+    /// for one.
+    fn putSoon(self: *Channel, service: Service, comptime T: type, value: T, tail: usize) Allocator.Error!usize {
         const bytes = &self.soon.bytes;
         const at = bytes.items.len;
         try bytes.appendNTimes(self.allocator, 0, @sizeOf(Header));
         try self.soon.put(T, value);
         const length = bytes.items.len - at - @sizeOf(Header);
-        if (length > self.longest()) return length;
-        const header: Header = .of(.message, service, .none, length);
+        if (length + tail > self.longest()) return length;
+        if (tail != 0) self.soon.endWithText(T, &value, tail);
+        const header: Header = .of(.message, service, .none, length + tail);
         @memcpy(bytes.items[at..][0..@sizeOf(Header)], std.mem.asBytes(&header));
-        // For the message that goes out with it (`write`).
-        try bytes.ensureUnusedCapacity(self.allocator, @sizeOf(Header));
+        // For the message that goes out with it (`write`), and for `tail` where it waits here too.
+        try bytes.ensureUnusedCapacity(self.allocator, @sizeOf(Header) + if (bytes.items.len + tail < most_soon) tail else 0);
         return length;
     }
 
@@ -1054,6 +1068,65 @@ test "a body's pieces of 64 KB are read with no memory made for any of them" {
     }
     try testing.expect(!hearer.is_wrong.load(.monotonic));
     try testing.expectEqual(before, memory.hasMade());
+}
+
+test "a long last field goes out from where it stands: no memory is made for any of a body's pieces" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var memory: AsMalloc = .{};
+    defer memory.deinit();
+    var hearer: Pieces = .{};
+    const ends = try platform.newPageChannelPair();
+    const browser: *Channel = try .create(memory.allocator(), ends[0], .browser);
+    defer browser.release();
+    const page: *Channel = try .create(testing.allocator, ends[1], .page);
+    defer page.release();
+    page.listen(.network, .{ .context = &hearer, .heard = Pieces.hear });
+    const reading: std.Thread = try .spawn(.{}, Channel.run, .{page});
+    defer reading.join();
+    defer browser.close();
+    var bytes: [Pieces.length]u8 = undefined;
+    var before: usize = 0;
+    for (0..Pieces.all) |i| {
+        // (Each is heard before the next is said: none waits for the system to take it.)
+        if (i == 1) before = memory.hasMade();
+        @memset(&bytes, @truncate(i));
+        try testing.expect(browser.tellSoonWith(.network, Pieces.Piece, .{ .number = @intCast(i), .is_last = i == Pieces.all - 1, .bytes = "" }, &bytes));
+        hearer.wait(@intCast(i + 1));
+    }
+    try testing.expect(!hearer.is_wrong.load(.monotonic));
+    try testing.expectEqual(before, memory.hasMade());
+}
+
+test "a short last field waits with what is said soon, and a long one takes all of that along, before it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const Said = struct { u8, []const u8 };
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.page.listen(.network, echo.listener());
+    try two.run();
+    defer two.deinit();
+    const long = try testing.allocator.alloc(u8, most_soon);
+    defer testing.allocator.free(long);
+    @memset(long, 'l');
+    try testing.expect(two.browser.tellSoon(.network, Said, .{ 1, "one" }));
+    try testing.expect(two.browser.tellSoonWith(.network, Said, .{ 2, "" }, "two"));
+    try testing.expect(two.browser.tellSoonWith(.network, Said, .{ 3, "" }, ""));
+    try testing.expectEqual(0, two.browser.writes.load(.acquire));
+    try testing.expect(two.browser.tellSoonWith(.network, Said, .{ 4, "" }, long));
+    try testing.expectEqual(1, two.browser.writes.load(.acquire));
+    try testing.expectEqual(4, two.browser.sent.load(.acquire));
+    echo.waitBytes("onetwo".len + long.len + 4 * 5);
+    lock(&echo.mutex);
+    defer unlock(&echo.mutex);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.expectEqual(4, echo.messages.items.len);
+    for (echo.messages.items, [_][]const u8{ "one", "two", "", long }, 1..) |message, text, number| {
+        const said = try wire.decode(message, arena_state.allocator(), Said);
+        try testing.expectEqual(number, said[0]);
+        try testing.expectEqualStrings(text, said[1]);
+    }
 }
 
 test "who asked is told each time that something was read, once its messages were heard" {
