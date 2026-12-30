@@ -540,6 +540,51 @@ test "what a new inset moves is where the whole layout has it, whatever the box 
     };
 }
 
+test "a positioned box is asked whether it is to be placed only where the pass laid out or moved something between it and its containing block (GitHub #2285)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var relative = sized(test_tree.block(), 100, 20);
+    relative.position = .relative;
+    var absolute = sized(test_tree.block(), 10, 10);
+    absolute.position = .absolute;
+    absolute.inset[1] = .fixed(3);
+    const list = try f.tree.element(body, "ul", test_tree.block());
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    var first: u64 = 0;
+    for (0..1000) |i| {
+        const card = try f.tree.element(elsewhere, "div", relative);
+        // (Some of them are deeper in it.)
+        const own = try f.tree.element(if (i % 2 == 0) card else try f.tree.element(card, "p", test_tree.block()), "div", absolute);
+        if (i == 0) first = own;
+    }
+    try f.start();
+    const full = f.layout.full_passes;
+    // A row with a mark of its own, which is the last thing of its page.
+    for (0..3) |_| {
+        const row = try f.tree.create(.{ .kind = .element, .name = "li", .style = relative });
+        try f.tree.insertBefore(list, row, 0);
+        const mark = try f.tree.element(row, "span", absolute);
+        f.mutated(list, .tree);
+        const asked = f.doc().tree.asked;
+        const placed = f.layout.rechecks.placed;
+        _ = try f.rect(mark);
+        try testing.expectEqual(placed + 1, f.layout.rechecks.placed);
+        const more = f.doc().tree.asked - asked;
+        errdefer std.debug.print("{d} asked\n", .{more});
+        try testing.expect(more <= 6);
+        try f.expectWhole();
+    }
+    // What is asked is asked still: its own style, what it is in, and what that is in.
+    f.tree.at(first).style.width = .fixed(12);
+    f.restyled(first);
+    try f.expectWhole();
+    f.tree.at(f.tree.at(first).parent).style.width = .fixed(140);
+    f.restyled(f.tree.at(first).parent);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 test "a layout has the number of the one before it where no box is another one, so that nobody asks for the boxes again because of a colour (GitHub #1396)" {
     var f = try Fixture.init();
     defer f.deinit();

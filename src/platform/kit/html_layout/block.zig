@@ -142,6 +142,11 @@ pub const Placing = struct {
 /// those between it and its containing block (`isDue`).
 pub const Fresh = struct {
     boxes: std.DynamicBitSetUnmanaged,
+    /// Those whose positioned boxes are found: the absolutely positioned ones, and all others.
+    followed: [2]std.DynamicBitSetUnmanaged,
+    /// The positioned boxes that are asked whether they have to be placed: what is on the way to their containing block is among `boxes`, or they are marked themselves.
+    found: std.ArrayList(Index) = .empty,
+    scratch: Allocator,
     /// Since `layoutPositioned` looked at the positioned boxes last, one of
     /// these is new, or one of them is marked to be laid out
     /// (incremental.zig `climb`).
@@ -149,7 +154,40 @@ pub const Fresh = struct {
 
     /// Of a tree whose boxes are all made: a pass makes none while it lays out.
     pub fn init(scratch: Allocator, tree: *const Tree) Allocator.Error!Fresh {
-        return .{ .boxes = try .initEmpty(scratch, tree.boxes.items.len) };
+        const count = tree.boxes.items.len;
+        return .{ .boxes = try .initEmpty(scratch, count), .followed = .{ try .initEmpty(scratch, count), try .initEmpty(scratch, count) }, .scratch = scratch };
+    }
+
+    /// Positioned box `index` is to be laid out, whatever it is in.
+    pub fn marks(self: *Fresh, index: Index) Allocator.Error!void {
+        self.news = true;
+        try self.found.append(self.scratch, index);
+    }
+
+    /// Finds the positioned boxes whose way to their containing block goes by one of `boxes` (box_tree.Ways): from there down, where the way is.
+    fn follow(self: *Fresh, tree: *const Tree) Allocator.Error!void {
+        const At = struct { box: Index, ways: [2]bool };
+        var open: std.ArrayList(At) = .empty;
+        var it = self.boxes.iterator(.{});
+        while (it.next()) |from| {
+            const index: Index = @intCast(from);
+            if (!tree.ways.passes(index)) continue;
+            try open.append(self.scratch, .{ .box = index, .ways = .{ tree.ways.absolute.isSet(index), tree.ways.fixed.isSet(index) } });
+            while (open.pop()) |at| {
+                const absolute = at.ways[0] and !self.followed[0].isSet(at.box);
+                const fixed = at.ways[1] and !self.followed[1].isSet(at.box);
+                if (!absolute and !fixed) continue;
+                if (absolute) self.followed[0].set(at.box);
+                if (fixed) self.followed[1].set(at.box);
+                var children = tree.children(at.box);
+                while (children.next()) |child| {
+                    const box = tree.get(child);
+                    if (box.out_of_flow.isPositioned() and (if (box.out_of_flow == .absolute) absolute else fixed)) try self.found.append(self.scratch, child);
+                    const ways: [2]bool = .{ absolute and tree.ways.absolute.isSet(child) and !box.endsWay(), fixed and tree.ways.fixed.isSet(child) };
+                    if (ways[0] or ways[1]) try open.append(self.scratch, .{ .box = child, .ways = ways });
+                }
+            }
+        }
     }
 
     pub fn note(self: *Fresh, index: Index) void {
@@ -3489,6 +3527,8 @@ pub fn recordStatic(ctx: *Context, box: Index, static: box_tree.Static) Allocato
     // (What it was placed with last is its last layout's.)
     record.value_ptr.room = before.room;
     record.value_ptr.filled = before.filled;
+    // (One that is met for the first time has no place yet, wherever it was met.)
+    if (!record.found_existing) if (ctx.fresh) |fresh| try fresh.marks(box);
 }
 
 /// CSS 2 10.3.7 and 10.6.4: each absolutely positioned box, after the flow is
@@ -3527,8 +3567,15 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
         }
         order.clearRetainingCapacity();
         waiting = false;
-        for (tree.positioned.keys()) |box| {
-            if (!isDue(ctx, box) or placed.contains(box)) continue;
+        if (ctx.fresh) |fresh| try fresh.follow(tree);
+        const all = if (ctx.fresh) |fresh| fresh.found.items else tree.positioned.keys();
+        if (builtin.mode == .debug) if (ctx.fresh) |fresh| for (tree.positioned.keys()) |box| {
+            const asked = tree.asked;
+            defer tree.asked = asked;
+            if (isDue(ctx, box) and !placed.contains(box) and std.mem.indexOfScalar(Index, fresh.found.items, box) == null) std.debug.panic("html_layout: a positioned box is to be placed, and nothing that was laid out led to it", .{});
+        };
+        for (all) |box| {
+            if (placed.contains(box) or !isDue(ctx, box) or !tree.positioned.contains(box)) continue;
             var depth: u32 = 0;
             var ready = true;
             var at = tree.get(box).parent;
@@ -3544,8 +3591,8 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
         }
         // A box under a positioned one no layout met (none: every positioned
         // box is recorded when its parent lays out) is placed as it is.
-        if (order.items.len == 0 and waiting) for (tree.positioned.keys()) |box| {
-            if (!isDue(ctx, box) or placed.contains(box)) continue;
+        if (order.items.len == 0 and waiting) for (all) |box| {
+            if (placed.contains(box) or !isDue(ctx, box) or !tree.positioned.contains(box)) continue;
             var depth: u32 = 0;
             var at = tree.get(box).parent;
             while (at != box_tree.none) : (at = tree.get(at).parent) depth += 1;
@@ -3559,7 +3606,8 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             }
         }.lessThan);
         for (order.items) |entry| {
-            try placed.put(ctx.allocator, entry.box, {});
+            // (One may be found twice: by what it is in, and by itself.)
+            if ((try placed.getOrPut(ctx.allocator, entry.box)).found_existing) continue;
             ctx.placed += 1;
             try placePositioned(ctx, entry.box);
         }
@@ -3580,11 +3628,13 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
 /// the containing block's algorithm, Gecko's AbsoluteContainingBlock::Reflow
 /// (which leaves the clean ones that FrameDependsOnContainer finds to depend on
 /// nothing that changed), WebKit's RenderBlock::layoutOutOfFlowBoxes behind
-/// `outOfFlowChildNeedsLayout`. Here the boxes ask, as they are kept in one
-/// list (GitHub #1227: each pass placed all of them).
+/// `outOfFlowChildNeedsLayout`. Here those are asked that what the pass laid out
+/// leads to (`Fresh.follow`; GitHub #1227: each pass placed all of them, GitHub
+/// #2285: and asked all of them after that).
 fn isDue(ctx: *const Context, index: Index) bool {
     const fresh = ctx.fresh orelse return true;
     const tree = ctx.tree;
+    tree.asked += 1;
     const box = tree.get(index);
     if (box.flags.needs_layout or !box.flags.laid_out) return true;
     const to_viewport = box.out_of_flow == .fixed or box.out_of_flow == .page;
