@@ -135,7 +135,7 @@ pub const WorkerDoor = struct {
     /// worker is held.
     closed: bool = false,
     sink: EventSink,
-    /// The page sessions with Fetch enabled, in the order they enabled it,
+    /// The page sessions with Fetch enabled, as fetch_interception.Asked orders them,
     /// each with its tab and patterns (ruling cdp2-2 (A)): the one copy, read
     /// by the Browser's thread for its pages' requests
     /// (fetch_interception.interceptRequest) and by its dedicated workers'

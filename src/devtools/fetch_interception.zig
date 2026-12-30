@@ -22,11 +22,12 @@
 //! hold is looked up again (the fetch may have gone meanwhile: dropped, as
 //! one waiting for its transfer is).
 //!
-//! Ids are Chrome's: "interception-job-<job>.<hop>", one job per request (the
-//! same id at its request, response and auth stages), its hop counting the
+//! Ids are Chrome's: "interception-job-<job>.<hop>", one job per request and
+//! session that holds it (the same id at its request, response and auth stages), its hop counting the
 //! redirects it followed (InterceptionJob's id_seq_ and redirect_count_).
 //! Holders chain as Chrome's per-session interceptors do: each session whose
-//! patterns take a request holds it in turn, at the request stage.
+//! patterns take a request holds it in turn, and its answer the other way
+//! (`Asked`).
 //!
 //! A page session's Fetch.enable takes its dedicated workers' requests too
 //! (lane cdp2 batch F3c2b, ruling cdp2-2; Chrome for Testing 157, raw-CDP
@@ -149,8 +150,8 @@ pub const Decided = struct {
 pub const Table = struct {
     mutex: std.Io.Mutex = .init,
     paused: std.AutoHashMapUnmanaged(u64, Paused) = .empty,
-    /// continueRequest's interceptResponse, by request id: whether the
-    /// deciding session holds that request's response whatever its
+    /// continueRequest's interceptResponse, by job, which is one session's:
+    /// whether it holds the response of that request whatever its
     /// patterns say (written by the devtools thread, read at the response
     /// stage on the fetch's thread).
     response_overrides: std.AutoHashMapUnmanaged(u64, ResponseOverride) = .empty,
@@ -209,17 +210,15 @@ pub const Table = struct {
     pub fn forget(self: *Table, request_id: u64) void {
         self.lock();
         defer self.unlock();
-        if (self.response_overrides.remove(request_id)) self.response_overrides_guard.noteRemoval(&self.response_overrides);
-    }
-
-    /// continueRequest's interceptResponse for `request_id`, taken (the
-    /// fetch's thread, at the response stage).
-    pub fn takeResponseOverride(self: *Table, request_id: u64) ?ResponseOverride {
-        self.lock();
-        defer self.unlock();
-        const removed = self.response_overrides.fetchRemove(request_id) orelse return null;
-        self.response_overrides_guard.noteRemoval(&self.response_overrides);
-        return removed.value;
+        search: while (self.response_overrides.count() > 0) {
+            var it = self.response_overrides.iterator();
+            while (it.next()) |e| if (e.value_ptr.request_id == request_id) {
+                _ = self.response_overrides.remove(e.key_ptr.*);
+                self.response_overrides_guard.noteRemoval(&self.response_overrides);
+                continue :search;
+            };
+            return;
+        }
     }
 
     /// A held request's fetch ended before its holder decided
@@ -376,7 +375,7 @@ pub const Table = struct {
             // continueRequest's interceptResponse, for this request's response.
             if (intercept_response) |intercept| {
                 self.response_overrides_guard.beforeInsert(&self.response_overrides);
-                self.response_overrides.put(allocator, entry.interception.request_id, .{ .holder = holder, .intercept = intercept }) catch break :refusal fail(.internal_error, "Out of memory");
+                self.response_overrides.put(allocator, id.job, .{ .request_id = entry.interception.request_id, .hop = id.hop, .intercept = intercept }) catch break :refusal fail(.internal_error, "Out of memory");
             }
             if (entry.interception.any_thread) {
                 // The fetch's thread waits for this: decided here, its data
@@ -444,8 +443,8 @@ pub const Table = struct {
 };
 
 pub const ResponseOverride = struct {
-    /// Compared only.
-    holder: *const anyopaque,
+    request_id: u64,
+    hop: u32,
     intercept: bool,
 };
 
@@ -543,6 +542,11 @@ pub fn idText(id: Id, buffer: *[48]u8) []const u8 {
     return std.fmt.bufPrint(buffer, "interception-job-{d}.{d}", .{ id.job, id.hop }) catch "";
 }
 
+/// The id that a request had before the redirect that led to `id`; null for one that no redirect led to.
+pub fn redirectedText(id: Id, buffer: *[48]u8) ?[]const u8 {
+    return if (id.hop == 0) null else idText(.{ .job = id.job, .hop = id.hop - 1 }, buffer);
+}
+
 pub fn parseId(text: []const u8) ?Id {
     const prefix = "interception-job-";
     if (!std.mem.startsWith(u8, text, prefix)) return null;
@@ -565,6 +569,8 @@ pub const PageInterceptor = struct {
     /// session can be freed (`disablePage` runs at its end, on the Browser's
     /// thread, and at its detach, on the devtools thread).
     session: *PageSession,
+    /// When the session was attached (`BrowserFetch.nextPlace`).
+    place: u64,
     /// The session's tab: the requests of its pages and of their dedicated
     /// workers are the ones it takes.
     tab: u64,
@@ -612,7 +618,7 @@ pub fn pageFetchCopy(side: *BrowserSide, session: *PageSession, allocator: Alloc
 
 /// The Browser's thread: `session`'s Fetch.enable - its patterns (taken,
 /// OWNED by the session's allocator) replace any it had; a new entry goes
-/// last (the chain's order is the order the sessions enabled Fetch). A side
+/// before those of the sessions attached before it (`Asked`). A side
 /// with no door (a test's) holds nothing.
 pub fn enablePage(side: *BrowserSide, session: *PageSession, patterns: []fetch_domain.Pattern, handle_auth: bool) void {
     var old: ?[]fetch_domain.Pattern = null;
@@ -629,7 +635,10 @@ pub fn enablePage(side: *BrowserSide, session: *PageSession, patterns: []fetch_d
         door.page_fetch.items[i].handle_auth = handle_auth;
         return;
     }
-    door.page_fetch.append(door.allocator, .{ .session = session, .tab = session.tab, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
+    const at = for (door.page_fetch.items, 0..) |e, i| {
+        if (e.place < session.place) break i;
+    } else door.page_fetch.items.len;
+    door.page_fetch.insert(door.allocator, at, .{ .session = session, .place = session.place, .tab = session.tab, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
         // No memory: none held for it.
         old = patterns;
         return;
@@ -711,6 +720,9 @@ pub const BrowserFetch = struct {
     /// cdp2-9] Q4), so a browser session that spans browser contexts never
     /// sees two holds with one id.
     next_job: std.atomic.Value(u64) = .init(1),
+    /// The place of the next session attached to a page or a worker
+    /// (`nextPlace`).
+    next_place: std.atomic.Value(u64) = .init(1),
     /// How many entries there are, read without the lock: a worker's fetch
     /// takes no lock while no browser session has Fetch enabled.
     count: std.atomic.Value(u32) = .init(0),
@@ -722,8 +734,8 @@ pub const BrowserFetch = struct {
     /// (under this lock) and then a letGo of its holds miss none. Nothing
     /// takes a door's mutex with this one held, nor this one with a table's.
     mutex: std.Io.Mutex = .init,
-    /// The entries, in the order their sessions enabled Fetch (Chrome's
-    /// browser handlers are asked in its list's order).
+    /// The entries, the session that enabled Fetch last before the others
+    /// (`Asked`).
     entries: std.ArrayListUnmanaged(BrowserInterceptor) = .empty,
     /// The clock: an enable takes the tick it reads and moves it on; a relay
     /// notes it as it opens.
@@ -765,6 +777,11 @@ pub const BrowserFetch = struct {
     /// A token no other the server made has (any thread).
     pub fn freshToken(self: *BrowserFetch) ids.Token {
         return ids.fresh(self.token_high, self.token_counter.fetchAdd(1, .monotonic));
+    }
+
+    /// The place of a session that is attached now among those of its target: later than any before it. Any thread.
+    pub fn nextPlace(self: *BrowserFetch) u64 {
+        return self.next_place.fetchAdd(1, .monotonic);
     }
 
     /// The clock now (locked by the caller): what a relay notes as it opens.
@@ -882,7 +899,7 @@ pub const aborted_capacity = 64;
 /// The devtools thread: `session`'s Fetch.enable on the browser target - its
 /// patterns (taken, OWNED by `allocator`) replace any it had, keeping its
 /// serial (Chrome keeps the interceptor and swaps its patterns); a new entry
-/// takes the clock's tick and goes last. `link` is retained by a new entry.
+/// takes the clock's tick and goes first. `link` is retained by a new entry.
 pub fn enableBrowser(fetch_list: *BrowserFetch, session: *const anyopaque, link: *outbound.SessionLink, allocator: Allocator, patterns: []fetch_domain.Pattern, handle_auth: bool) void {
     var old: ?[]fetch_domain.Pattern = null;
     defer if (old) |o| fetch_domain.freePatterns(allocator, o);
@@ -895,7 +912,7 @@ pub fn enableBrowser(fetch_list: *BrowserFetch, session: *const anyopaque, link:
         e.handle_auth = handle_auth;
         return;
     }
-    fetch_list.entries.append(fetch_list.allocator, .{
+    fetch_list.entries.insert(fetch_list.allocator, 0, .{
         .session = session,
         .link = link.retain(),
         .allocator = allocator,
@@ -925,7 +942,8 @@ pub fn browserFetchCopy(fetch_list: *BrowserFetch, session: *const anyopaque, ar
 pub fn browserSessionAt(fetch_list: *BrowserFetch, n: usize) ?*const anyopaque {
     fetch_list.lock();
     defer fetch_list.unlock();
-    return if (n < fetch_list.entries.items.len) fetch_list.entries.items[n].session else null;
+    const all = fetch_list.entries.items;
+    return if (n < all.len) all[all.len - 1 - n].session else null;
 }
 
 /// Whether `session` has Fetch enabled on the browser target (any thread).
@@ -1053,10 +1071,8 @@ pub fn matchedUrl(request: *const InternalRequest) []const u8 {
     return if (std.mem.indexOfScalar(u8, url, '#')) |at| url[0..at] else url;
 }
 
-/// Who holds a page's request, in the order Chrome asks them (devtools_
-/// instrumentation.cc WillCreateURLLoaderFactoryParams::Run: the target's
-/// own handlers, then every browser-level agent host's - "browser proxies
-/// end up nearest the network"): its tab's page sessions with Fetch enabled,
+/// Who holds a page's request, in the order they are asked (`Asked`):
+/// its tab's page sessions with Fetch enabled,
 /// then the browser sessions whose Fetch was enabled before the request's
 /// factory was made (`BrowserInterceptor.reaches` its RequestInfo.
 /// fetch_clock; GH #87 F3c2d, probe10 F1-F7). Each pointer is valid only
@@ -1072,14 +1088,21 @@ const PageHolder = union(enum) {
         };
     }
 
-    fn takes(self: PageHolder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
+    pub fn rank(self: PageHolder) u64 {
+        return switch (self) {
+            .page => |e| Asked.rankOf(.{ .target = e.place }),
+            .browser => |e| Asked.rankOf(.{ .browser = e.serial }),
+        };
+    }
+
+    pub fn takes(self: PageHolder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
         return switch (self) {
             .page => |e| e.takes(url, resource_type, stage),
             .browser => |e| e.takes(url, resource_type, stage),
         };
     }
 
-    fn handlesAuth(self: PageHolder) bool {
+    pub fn handlesAuth(self: PageHolder) bool {
         return switch (self) {
             .page => |e| e.handle_auth,
             .browser => |e| e.handle_auth,
@@ -1087,27 +1110,90 @@ const PageHolder = union(enum) {
     }
 };
 
-/// The request's job for `holder` (assigned at its first hold, from the
-/// server's one counter: ruling cdp2-2 (C), [ruling cdp2-9] Q4) and hop: a
-/// browser session's own - each interceptor in a chain has its own job, as
-/// Chrome's (probe10 F5: the page's job-9, then the browser's job-10) - else
-/// the one its tab's page sessions share.
-fn jobOf(side: *BrowserSide, door: *WorkerDoor, request: *const InternalRequest, holder: PageHolder) ?Id {
-    const info = fetch_observer.requestInfo(side, request.request_id) orelse return null;
-    const counter = &door.browser_fetch.next_job;
-    switch (holder) {
-        .browser => |b| {
-            if (info.browser_job == 0 or info.browser_holder != b.session) {
-                info.browser_job = counter.fetchAdd(1, .monotonic);
-                info.browser_holder = b.session;
-            }
-            return .{ .job = info.browser_job, .hop = info.hop };
-        },
-        .page => {
-            if (info.job == 0) info.job = counter.fetchAdd(1, .monotonic);
-            return .{ .job = info.job, .hop = info.hop };
-        },
+/// The sessions in a row before the network that hold one request, as Chrome's interceptors stand there (devtools_instrumentation.cc
+/// WillCreateURLLoaderFactoryParams::Run puts each before the last; asked of Chrome 160: wpt-results/lanes/cmds1/t62-asked/evidence/
+/// asked.txt, GH #1497). A target's own sessions come first, the one attached last before the others, then the browser's, the one that
+/// enabled Fetch last before the others (Chrome's have no fixed order: it is another one from run to run). The request goes down the
+/// row, each asked about what the one before made of it; what comes back, from the network or from the one that answered, goes up from
+/// there. A password is asked for of the one nearest to the network.
+/// Each has a job of its own for the request, the same at all its stages and redirects.
+pub const Asked = struct {
+    jobs: std.ArrayListUnmanaged(struct { rank: u64, job: u64 }) = .empty,
+    /// The rank of the one asked last.
+    last: u64 = 0,
+
+    pub fn deinit(self: *Asked, allocator: Allocator) void {
+        self.jobs.deinit(allocator);
     }
+
+    /// Where a target's session stands, by its place among them, and where a browser's, by its serial: the first asked is the lowest.
+    pub fn rankOf(of: union(enum) { target: u64, browser: u64 }) u64 {
+        const half = std.math.maxInt(u64) / 2;
+        return switch (of) {
+            .target => |place| half - place,
+            .browser => |serial| half + (half - serial),
+        };
+    }
+
+    fn jobOf(self: *const Asked, rank: u64) ?u64 {
+        for (self.jobs.items) |one| if (one.rank == rank) return one.job;
+        return null;
+    }
+
+    /// The job of the one at `rank`, made at its first hold from the server's one counter ([ruling cdp2-9] Q4).
+    pub fn take(self: *Asked, allocator: Allocator, counter: *std.atomic.Value(u64), rank: u64) ?u64 {
+        self.last = rank;
+        if (self.jobOf(rank)) |job| return job;
+        self.jobs.ensureUnusedCapacity(allocator, 1) catch return null;
+        const job = counter.fetchAdd(1, .monotonic);
+        self.jobs.appendAssumeCapacity(.{ .rank = rank, .job = job });
+        return job;
+    }
+};
+
+/// Which of the row is asked next at a stage (`Asked`): each of `Holder` is shown (`visit`) from the first on, with the table locked.
+pub fn Pick(comptime Holder: type) type {
+    return struct {
+        const Self = @This();
+
+        url: []const u8,
+        resource_type: N.ResourceType,
+        stage: observer.Stage,
+        asked: *const Asked,
+        table: *Table,
+        hop: u32,
+        /// The last asked stands here; it is the turn of the next, down at the request stage and up at the others.
+        from: u64,
+        found: ?Holder = null,
+
+        pub fn init(table: *Table, asked: *const Asked, hop: u32, stage: observer.Stage, chain: u32, url: []const u8, resource_type: N.ResourceType) Self {
+            const from: u64 = if (chain > 0 and stage != .auth) asked.last else if (stage == .request) 0 else std.math.maxInt(u64);
+            return .{ .url = url, .resource_type = resource_type, .stage = stage, .asked = asked, .table = table, .hop = hop, .from = from };
+        }
+
+        /// Whether the search is over.
+        pub fn visit(self: *Self, candidate: Holder) bool {
+            const rank = candidate.rank();
+            if (self.stage == .request) {
+                if (rank <= self.from or !candidate.takes(self.url, self.resource_type, .request)) return false;
+                self.found = candidate;
+                return true;
+            }
+            if (rank >= self.from) return true;
+            const takes = switch (self.stage) {
+                .auth => candidate.handlesAuth() and (candidate.takes(self.url, self.resource_type, .request) or candidate.takes(self.url, self.resource_type, .response)),
+                else => self.asksFor(rank) orelse candidate.takes(self.url, self.resource_type, .response),
+            };
+            if (takes) self.found = candidate;
+            return false;
+        }
+
+        /// continueRequest's interceptResponse for this request.
+        fn asksFor(self: *const Self, rank: u64) ?bool {
+            const its = self.table.response_overrides.get(self.asked.jobOf(rank) orelse return null) orelse return null;
+            return if (its.hop == self.hop) its.intercept else null;
+        }
+    };
 }
 
 /// The resourceType a page's held request pauses with, its patterns match
@@ -1184,81 +1270,39 @@ pub fn remakeFactories(side: *BrowserSide, tab: u64) void {
 /// after the locks; a browser session's went under them).
 const Held = struct { session: ?*PageSession, id: Id };
 
-/// Hold a page's request for the first holder Chrome would ask that takes
-/// it - at the request stage (`answer` and `challenge` null) the
-/// `interception.chain`-th whose request patterns take it (the ones before
-/// let it go already); at the response stage (`answer`) the one
-/// continueRequest's interceptResponse named, else the first whose response
-/// patterns take it; at the auth stage (`challenge`) the first handling
-/// auth whose patterns take it at either stage (Chrome raises authRequired
-/// for a job its interceptor made). Locks: the door's (its page sessions),
-/// then the browser sessions' list, then the table - the hold is put with
-/// both lists locked, so a removal of its holder followed by a letGo of its
-/// holds finds it, and a browser session's Fetch event goes with them held
-/// (its entry is valid only then).
+/// Hold a page's request for the next of the row that takes it (`Asked`,
+/// `Pick`) - at the request stage (`answer` and `challenge` null), at the
+/// response stage (`answer`) or at the auth stage (`challenge`). Locks: the
+/// door's (its page sessions), then the browser sessions' list, then the
+/// table - the hold is put with both lists locked, so a removal of its holder
+/// followed by a letGo of its holds finds it, and a browser session's Fetch
+/// event goes with them held (its entry is valid only then).
 fn holdPage(side: *BrowserSide, request: *const InternalRequest, network_request: ?*const fetch.network.NetworkRequest, interception: observer.Interception, answer: ?observer.NetworkAnswer, challenge: ?*const observer.AuthChallenge) bool {
     const door = interceptingDoor(side) orelse return false;
     const who = fetch_observer.attributed(side, request) orelse fetch_observer.downloadOf(side, request) orelse return false;
-    const fetch_clock: u64 = if (fetch_observer.requestInfo(side, request.request_id)) |info| info.fetch_clock else 0;
+    const info = fetch_observer.requestInfo(side, request.request_id) orelse return false;
     const resource_type = interceptionTypeOf(request);
     const url = matchedUrl(request);
-    const override = if (answer != null) side.interceptions.takeResponseOverride(request.request_id) else null;
-    const Pick = struct {
-        url: []const u8,
-        resource_type: N.ResourceType,
-        stage: enum { request, response, auth },
-        skip: u32,
-        override: ?ResponseOverride,
-        found: ?PageHolder = null,
-
-        fn visit(self: *@This(), candidate: PageHolder) bool {
-            switch (self.stage) {
-                .auth => {
-                    if (!candidate.handlesAuth()) return false;
-                    if (!candidate.takes(self.url, self.resource_type, .request) and !candidate.takes(self.url, self.resource_type, .response)) return false;
-                },
-                .response => {
-                    if (self.override) |o| if (o.holder == candidate.ptr()) {
-                        if (!o.intercept) return false;
-                        self.found = candidate;
-                        return true;
-                    };
-                    if (!candidate.takes(self.url, self.resource_type, .response)) return false;
-                },
-                .request => {
-                    if (!candidate.takes(self.url, self.resource_type, .request)) return false;
-                    if (self.skip > 0) {
-                        self.skip -= 1;
-                        return false;
-                    }
-                },
-            }
-            self.found = candidate;
-            return true;
-        }
-    };
-    var pick: Pick = .{
-        .url = url,
-        .resource_type = resource_type,
-        .stage = if (challenge != null) .auth else if (answer != null) .response else .request,
-        .skip = interception.chain,
-        .override = override,
-    };
     const held: Held = blk: {
         door.lock();
         defer door.unlock();
         const fetch_list = door.browser_fetch;
         fetch_list.lock();
         defer fetch_list.unlock();
-        for (door.page_fetch.items) |*e| {
-            if (e.tab != who.tab) continue;
-            if (pick.visit(.{ .page = e })) break;
-        } else for (fetch_list.entries.items) |*e| {
-            if (!e.reaches(fetch_clock)) continue;
-            if (pick.visit(.{ .browser = e })) break;
+        var pick: Pick(PageHolder) = .init(&side.interceptions, &info.asked, info.hop, if (challenge != null) .auth else if (answer != null) .response else .request, interception.chain, url, resource_type);
+        {
+            side.interceptions.lock();
+            defer side.interceptions.unlock();
+            for (door.page_fetch.items) |*e| {
+                if (e.tab != who.tab) continue;
+                if (pick.visit(.{ .page = e })) break;
+            } else for (fetch_list.entries.items) |*e| {
+                if (!e.reaches(info.fetch_clock)) continue;
+                if (pick.visit(.{ .browser = e })) break;
+            }
         }
         const holder = pick.found orelse return false;
-        const id = jobOf(side, door, request, holder) orelse return false;
+        const id: Id = .{ .job = info.asked.take(side.allocator, &fetch_list.next_job, holder.rank()) orelse return false, .hop = info.hop };
         if (!side.interceptions.put(side.allocator, id.job, .{
             .interception = interception,
             .holder = holder.ptr(),
@@ -1332,9 +1376,11 @@ fn emitBrowserPaused(side: *BrowserSide, entry: *const BrowserInterceptor, who: 
     defer arena_state.deinit();
     var id_buffer: [48]u8 = undefined;
     var network_buffer: [48]u8 = undefined;
+    var from_buffer: [48]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const params = pausedParams(arena_state.allocator(), request, network_request, answer, .{
         .request_id = idText(id, &id_buffer),
+        .redirected_from = redirectedText(id, &from_buffer),
         .frame_id = &frame_buffer,
         .resource_type = interceptionTypeOf(request),
         .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.own_token, request.request_id, &network_buffer) else null,
@@ -1349,9 +1395,11 @@ fn emitPaused(side: *BrowserSide, holder: *PageSession, who: fetch_observer.Attr
     defer arena_state.deinit();
     var id_buffer: [48]u8 = undefined;
     var network_buffer: [48]u8 = undefined;
+    var from_buffer: [48]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const params = pausedParams(arena_state.allocator(), request, network_request, answer, .{
         .request_id = idText(id, &id_buffer),
+        .redirected_from = redirectedText(id, &from_buffer),
         .frame_id = &frame_buffer,
         .resource_type = interceptionTypeOf(request),
         .network_id = fetch_observer.requestIdText(holder, request.request_id, &network_buffer),
@@ -1385,6 +1433,8 @@ pub fn challengeOf(challenge: *const observer.AuthChallenge) F.AuthChallenge {
 /// What names a held request in its Fetch.requestPaused, by holder kind.
 pub const PausedNames = struct {
     request_id: []const u8,
+    /// The id before the redirect that led here (`redirectedText`).
+    redirected_from: ?[]const u8,
     frame_id: []const u8,
     resource_type: N.ResourceType,
     /// Null: none (a browser session's hold of a page's request whose tab
@@ -1403,6 +1453,7 @@ pub fn pausedParams(arena: Allocator, request: *const InternalRequest, network_r
         // No Network event tells of a hyperlink's download, so it names none, as
         // in Chrome 160: Playwright waits for the event of a request that has one.
         .networkId = if (request.initiator == .download) null else names.network_id,
+        .redirectedRequestId = names.redirected_from,
     };
     if (answer) |a| switch (a) {
         .response => |response| {
@@ -1739,16 +1790,22 @@ pub fn reasonPhrase(status: u16) []const u8 {
     };
 }
 
-/// CDP's Network.ErrorReason of a network error.
-pub fn errorReasonOf(err: fetch.network.NetworkError) N.ErrorReason {
+/// CDP's Network.ErrorReason of a request that failed.
+pub fn errorReasonOf(err: fetch.internal.response.NetError) N.ErrorReason {
     return switch (err) {
-        error.DnsResolutionFailed => .NameNotResolved,
-        error.ConnectionRefused => .ConnectionRefused,
-        error.ConnectionTimeout, error.RequestTimeout => .TimedOut,
-        error.ConnectionReset => .ConnectionReset,
-        error.NetworkUnreachable => .InternetDisconnected,
-        error.HostUnreachable => .AddressUnreachable,
-        error.Aborted => .Aborted,
+        .aborted => .Aborted,
+        .timed_out, .connection_timed_out => .TimedOut,
+        .access_denied => .AccessDenied,
+        .connection_closed => .ConnectionClosed,
+        .connection_reset => .ConnectionReset,
+        .connection_refused => .ConnectionRefused,
+        .connection_aborted => .ConnectionAborted,
+        .connection_failed => .ConnectionFailed,
+        .name_not_resolved => .NameNotResolved,
+        .internet_disconnected => .InternetDisconnected,
+        .address_unreachable => .AddressUnreachable,
+        .blocked_by_client => .BlockedByClient,
+        .blocked_by_response => .BlockedByResponse,
         else => .Failed,
     };
 }
