@@ -3281,9 +3281,9 @@ pub const Builder = struct {
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
-            .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .ticked, .fieldset, .legend => {},
+            .other, .root, .body, .table, .cell, .column, .button, .input_button, .alternative, .ticked, .fieldset, .legend => {},
             .list_box => return true,
-            .column, .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
+            .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
         if (style.base_select) return false;
         return style.display.box != .internal or style.display.internal == .table_cell or style.display.internal == .table_caption;
