@@ -964,10 +964,11 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         var drawings: Drawings = .{ .document = document, .x = x, .y = y, .targets = targets, .allocator = allocator };
         defer drawings.deinit();
         for (nodes, 1..) |id, count| {
+            if (targets == .topmost and out.items.len != 0) break;
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
             while (components.getLastOrNull()) |component| : (_ = components.pop()) {
                 if (isIn(found, component)) break;
-                if (targets != .pointer or !inert.isInert(component)) try out.append(allocator, component);
+                if (targets == .all or !inert.isInert(component)) try out.append(allocator, component);
             }
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
@@ -982,14 +983,26 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
             if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
             if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
-            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
+            const is_root = targets != .topmost and count == nodes.len;
+            if (targets != .all and !is_root and inert.isInert(node)) continue;
             try drawings.goTo(found, &out);
             const is_hit = try drawings.tellRest(node, &out);
-            if (is_hit or count == nodes.len) try out.append(allocator, node);
+            if (is_hit or is_root) try out.append(allocator, node);
             if (is_text) try of_texts.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// The first of those that a pointer finds, and nothing asked of the ones below it: what `elementFromPoint()` answers.
+pub fn topmostAt(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) !?*runtime.Instance {
+    // The first box that the layout finds is nearly always the one. (It is none where it is inert, or a drawing whose shapes are elsewhere.)
+    for ([_]platform.HitTargets{ .topmost, .pointer }) |targets| {
+        const hits = try hitTestOf(document, x, y, targets, .child_of, allocator);
+        defer allocator.free(hits);
+        if (hits.len != 0) return hits[0];
+    }
+    return null;
 }
 
 /// Whether `node` is below `component`, in its shadow tree or in a slot of that.
@@ -1093,7 +1106,7 @@ const Drawings = struct {
         // (What it skips is not seen: CSS Contain 2 4.)
         if (dom.style.content_visibility.contentsSkipped(element, held.style)) return one;
         try inside.drawing.elementsAt(self.allocator, self.x, self.y, switch (self.targets) {
-            .pointer => .pointer,
+            .pointer, .topmost => .pointer,
             .all => .all,
         }, &one.found);
         return one;

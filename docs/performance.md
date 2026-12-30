@@ -399,6 +399,8 @@ touched: both its sides run the harness of one tree.
 | `style.geometry-read-toggle-3000` | the same over 3,000 elements: beside the 300 row, a cost that grows with the tree shows as the ratio | |
 | `style.geometry-read-insert-3000` | an empty text node appended to the tree, then `clientHeight` of a card, over 3,000 elements: a child-list change no style reads (until lane stylerecalc1 batch 3 it left the whole document's style to the read). The row's history starts anew on 2026-12-22: each run first empties the element they are appended to, where the warm-up used to leave some 150,000 of them and a full collection fell into the measured part of some launches | |
 | `style.geometry-read-text-3000` | a byline's text changed, then `clientHeight` of a card, over 3,000 elements: no style reads that text (lane stylerecalc1 batch 3) | |
+| `layout.point-top` | `elementFromPoint()` in a page of 3,000 elements that nothing changes, a different point each time (GitHub #2278; workloads/point.html) | |
+| `layout.point-end` | the same with the page scrolled to its end | |
 | `style.geometry-read-prepend-3000` | a card put first in the section and removed again, each followed by `clientHeight`, over 3,000 elements: the first card's `:first-child` state moves twice (lane stylerecalc1 batch 3) | |
 | `style.geometry-read-has-append-100` | under a `:has()` sheet, a row no `:has()` argument names appended to a feed and removed again, each followed by `clientHeight`, over 100 elements: a news page's churn (lane stylerecalc1 batch 4, queue 219; until then every child-list change under a `:has()` sheet left the whole document's style to the read) | |
 | `style.geometry-read-has-append-3000` | the same over 3,000 elements | |

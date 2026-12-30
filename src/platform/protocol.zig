@@ -2118,8 +2118,10 @@ pub const BoxFlags = packed struct(u32) {
 
 /// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
 /// those with `pointer-events: none`, which it passes through (a debugger's
-/// question; GitHub #719).
-pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
+/// question; GitHub #719). `topmost`: of those a pointer finds no more than the
+/// first is wanted, which spares a layout to judge the others at the point; it
+/// may give them all the same (GitHub #2278).
+pub const HitTargets = enum(u8) { pointer = 0, all = 1, topmost = 2 };
 
 /// What a LayoutNode names (LayoutSource.kind): a node of the flat tree, or
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
