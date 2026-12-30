@@ -84,6 +84,16 @@ pub fn combine(allocator: Allocator, a: Value, b: Value, p: f64, op: Op) Allocat
     return try listValue(allocator, items);
 }
 
+/// Whether two of `value` go together as matrices, whose parts are found anew
+/// each time (`combineMatrices`).
+pub fn isMatrix(value: Value) bool {
+    for (listOf(value) orelse return false) |function| switch (function.kind) {
+        .matrix, .matrix3d, .perspective => return true,
+        else => {},
+    };
+    return false;
+}
+
 /// Whether the lists have two functions in one place that go together in no
 /// way but as matrices.
 fn endsInMatrix(a: []const Function, b: []const Function) bool {
