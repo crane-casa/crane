@@ -54,6 +54,8 @@ pub const Options = struct {
     base: ?[]const u8 = null,
     /// Only text: no job, and it lands with the next round.
     rides: bool = false,
+    /// Which web tests ran beside main and what they said, or why none did.
+    web: []const u8 = "",
 };
 
 // What a change needs, from its files alone.
@@ -528,6 +530,8 @@ pub const Paper = struct {
     takes_out: bool = false,
     /// It lands with the next round, and begins none by itself.
     rides: bool = false,
+    /// `Options.web`.
+    web: []const u8 = "",
 };
 
 /// Whether a message is the one of `branch`: its first line says so. Whoever joins the change writes
@@ -937,6 +941,49 @@ test "a failing test whose machine ended it has not been seen to fail, and is as
         var n: usize = 0;
         for (fake.started.items) |a| n += @intFromBool(std.mem.eql(u8, a.name, "red"));
         try testing.expectEqual(times, n);
+    }
+}
+
+test "whoever changes what the web tests reach says which of them ran beside main, and it goes with the change" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const r = &lane.repository;
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcontent-security-policy/,fetch/\twhy\nsrc/cli/**\tnone\twhy\nsrc/print/**\t-\twhy\nsrc/**\t*\twhy\n");
+    _ = try r.commit("the map", 1_700_000_250);
+    const Case = struct { path: []const u8, asks: ?[]const u8 };
+    for ([_]Case{
+        .{ .path = "src/csp/a.zig", .asks = "which web tests ran beside main, and what did they say? src/csp/a.zig reaches content-security-policy/, fetch/: --web='<the directories, and what they said>', or why none ran" },
+        .{ .path = "src/print/a.zig", .asks = "src/print/a.zig reaches no directory of its own, the sample alone: " },
+        .{ .path = "src/x/a.zig", .asks = "src/x/a.zig reaches the whole list: " },
+        .{ .path = "src/cli/a.zig", .asks = null },
+        .{ .path = "tools/x.zig", .asks = null },
+        .{ .path = "src/csp/AGENTS.md", .asks = null },
+    }, 0..) |case, i| {
+        try r.do(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(arena, "lane/w{d}", .{i}), "main" });
+        try lane.write(case.path, "x\n");
+        lane.tip = try r.commit("a change", 1_700_000_300 + @as(i64, @intCast(i)));
+        const message = try lane.message();
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        // Without a message nothing is handed in, and nobody is asked.
+        _ = try lane.prove_(&fake, .{ .no_red = "x" });
+        try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
+        const before = fake.started.items.len;
+        const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message });
+        if (case.asks) |words| {
+            try testing.expectEqual(1, ended);
+            try testing.expectEqual(before, fake.started.items.len);
+            try lane.expectSaid(words);
+            try testing.expectEqual(0, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = "content-security-policy/: nothing lost" }));
+        }
+        const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
+        try testing.expectEqualStrings(if (case.asks != null) "content-security-policy/: nothing lost" else "", (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
     }
 }
 

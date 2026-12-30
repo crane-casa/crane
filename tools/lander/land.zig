@@ -1194,6 +1194,29 @@ test "it can be told to take one change alone, and what takes a change out is al
     try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
 }
 
+test "what a lane says of the web tests beside main is told with its landing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("one", "main", "src/a.zig", "1", 7);
+    const c = d.world.candidates.getLast();
+    const message = try std.fmt.allocPrint(arena, "{s}/one.message", .{d.settings.ready});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/one (Refs #1): x\n" });
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 7, .no_red = "x", .web = "dom/: 12 more, nothing lost" });
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.handIn("two", "main", "docs/b.md", "2", 8);
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded one\nnote one\nlanded two\n", try d.told());
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .note) break e.text;
+    } else unreachable;
+    try testing.expectEqualStrings("its web tests beside main: dom/: 12 more, nothing lost", said);
+}
+
 test "what rides with others begins no round of its own, and lands with the next one" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
