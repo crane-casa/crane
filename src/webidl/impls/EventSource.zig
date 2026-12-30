@@ -54,6 +54,8 @@ pub const InternalState = struct {
     /// The one pending-activity keep is held (while the connection needs it):
     /// the keep is counted, so a sync keeps once and releases once.
     kept_alive: bool = false,
+    /// The fetch is telling of its body (`notify`), from the midst of its own step.
+    in_news: bool = false,
 
     fn syncPendingActivity(self: *InternalState) void {
         const instance = self.instance orelse return;
@@ -73,19 +75,30 @@ pub const InternalState = struct {
         self.connection.close();
         self.retry.cancel();
         self.endFetch();
-        if (self.instance) |instance| {
-            if (liveSources(instance.ctx)) |sources| sources.remove(instance);
-        }
+        self.leaveLiveSources();
         self.syncPendingActivity();
     }
 
+    /// Once its fetch is over too: until then the end of its realm ends that (`closeInRealm`).
+    fn leaveLiveSources(self: *InternalState) void {
+        if (self.active_fetch != null) return;
+        const instance = self.instance orelse return;
+        if (liveSources(instance.ctx)) |sources| sources.remove(instance);
+    }
+
     /// Detach the consumer before terminating its producer or freeing its body.
+    /// The fetch goes on with its own step after the news of its body, so it is not ended from in there: it hears that its client has gone,
+    /// and its agent ends it in the next turn (`gone`).
     fn endFetch(self: *InternalState) void {
         if (self.pipe) |pipe| pipe.consumer = null;
         self.pipe = null;
         if (self.active_fetch) |active| {
-            self.active_fetch = null;
-            active.terminate();
+            if (self.in_news) {
+                active.ownerEnded();
+            } else {
+                self.active_fetch = null;
+                active.terminate();
+            }
         }
         if (self.outcome) |outcome| {
             self.outcome = null;
@@ -158,6 +171,7 @@ pub const InternalState = struct {
     fn finished(context: *anyopaque) void {
         const self: *InternalState = @ptrCast(@alignCast(context));
         self.active_fetch = null;
+        if (self.connection.state == .closed) self.leaveLiveSources();
     }
     fn fetched(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
         const self: *InternalState = @ptrCast(@alignCast(context));
@@ -166,6 +180,8 @@ pub const InternalState = struct {
     }
     fn notify(context: *anyopaque) void {
         const self: *InternalState = @ptrCast(@alignCast(context));
+        self.in_news = true;
+        defer self.in_news = false;
         self.queueRead();
     }
     fn queueRead(self: *InternalState) void {
@@ -178,6 +194,10 @@ pub const InternalState = struct {
     }
 
     /// The ONE remote-event queue, always the relevant realm's live loop.
+    ///
+    /// A loop may drop the task before this returns, and the drop closes the
+    /// source: its fetch has ended then, and the response and its pipe are gone.
+    /// Whoever goes on after it asks first whether the source is closed.
     fn queue(self: *InternalState, kind: Task.Kind) !void {
         const instance = self.instance orelse return error.InvalidStateError;
         if (instance.ctx.getOptionalEventLoop() == null) return error.NotSupportedError;
@@ -245,13 +265,14 @@ pub const InternalState = struct {
             self.origin = origin;
             // Step 15.4: announcement precedes every message in the queue.
             try self.queue(.open);
+            if (self.connection.state == .closed) return; // (`queue`)
             if (response.body) |body| {
                 if (body.pipe) |pipe| {
                     self.pipe = pipe;
                     pipe.consumer = .{ .context = self, .notify = notify };
                 } else {
                     try self.feed(body.getBytes());
-                    self.queueReestablish();
+                    if (self.connection.state != .closed) self.queueReestablish();
                     return;
                 }
             } else {
@@ -261,9 +282,12 @@ pub const InternalState = struct {
         }
         const pipe = self.pipe orelse return;
         if (pipe.hasBytes()) {
+            // The pipe may be gone before its bytes are (BodyPipe.take).
+            const allocator = pipe.allocator;
             const bytes = try pipe.take();
-            defer pipe.allocator.free(bytes);
+            defer allocator.free(bytes);
             try self.feed(bytes);
+            if (self.connection.state == .closed) return;
         }
         // take() may resume the producer and receive another chunk.
         if (pipe.hasBytes()) return self.queueRead();
@@ -301,6 +325,7 @@ pub const InternalState = struct {
             const hold = try engine.retainValue(instance.ctx, .{ .instance = event });
             errdefer hold.release();
             try self.queue(.{ .message = .{ .event = event, .hold = hold } });
+            if (self.connection.state == .closed) return;
         }
     }
     fn retryReady(context: *anyopaque) void {
