@@ -193,7 +193,7 @@ pub const Site = struct {
             }
             if (std.mem.eql(u8, page[1], socket)) {
                 try answerSocket(out, head);
-                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                while (self.isHalved(path) != null) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
                 return;
             }
             if (std.mem.eql(u8, page[2], unchanged) and header(head, "If-None-Match") != null) {
@@ -207,13 +207,15 @@ pub const Site = struct {
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;
+            // Asked before the first byte goes: from there on a client is told of the answer, and the test may let it go at any moment (GitHub #2203).
+            const halved = self.isHalved(path);
             try out.print("HTTP/1.1 {s}\r\n", .{status});
             if (!std.mem.startsWith(u8, page[2], "Content-Type: ")) try out.print("Content-Type: {s}\r\n", .{if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html"});
             try out.print("Content-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ body.len, page[2], body[0..half] });
-            if (self.isHalved(path)) {
+            if (halved) |end| {
                 try out.flush();
-                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
-                if (self.cut) return;
+                while (self.isHalved(path) != null) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                if (end == .cut) return;
             }
             try out.writeAll(body[half..]);
             return out.flush();
@@ -311,10 +313,12 @@ pub const Site = struct {
         self.cut = cut;
     }
 
-    fn isHalved(self: *Site, path: []const u8) bool {
+    /// How an answer for `path` that stops in the middle of its body goes on; null: it does not stop.
+    fn isHalved(self: *Site, path: []const u8) ?enum { rest, cut } {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
-        return std.mem.eql(u8, self.halved orelse return false, path);
+        if (!std.mem.eql(u8, self.halved orelse return null, path)) return null;
+        return if (self.cut) .cut else .rest;
     }
 
     /// Until a request waits for its answer. False when none came.
