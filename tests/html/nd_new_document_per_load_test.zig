@@ -13,6 +13,7 @@ const dom = @import("dom");
 const engine = @import("engine");
 const runtime = @import("runtime");
 const html = @import("html");
+const http = @import("hc1_http_server.zig");
 
 /// Run `body` on a thread of its own: each test starts its own Browser, and a
 /// test directory is one process (AGENTS.md "A test directory is one
@@ -453,27 +454,36 @@ test "a replaced Document nothing holds is the collector's" {
 // ---------------------------------------------------------------------------
 
 fn loadWhileParserWaits() !void {
+    // The style sheet is not answered before the first page is gone: a page that has its answer goes on, for as long as it is the page.
+    const routes = [_]http.Route{.{ .path = "/pending.css", .content_type = "text/css", .cache_control = "no-store", .hold = true }};
+    const server = try http.Server.start(testing.allocator, &routes);
+    defer server.stop();
+    var origin: [64]u8 = undefined;
+    var first_url: [80]u8 = undefined;
+    var second_url: [80]u8 = undefined;
+    const site = try server.proxyUrl(&origin);
     const browser = try startBrowser();
     defer browser.deinit();
     try browser.navigate("about:blank", .window);
     const page = browser.current_context orelse return error.TestUnexpectedResult;
-    // A stylesheet nobody answers blocks the script after it: the parser
+    // The stylesheet blocks the script after it: the parser
     // returns waiting, owned by its document.
     try page.loadHTML(
         \\<!doctype html><head>
-        \\<link rel=stylesheet href="http://127.0.0.1:65533/pending.css">
+        \\<link rel=stylesheet href="/pending.css">
         \\<script>window.name = 'the first page went on';</script>
         \\</head><body><div id=late>late</div></body>
-    , .{ .base_url = "http://127.0.0.1:65533/first" });
+    , .{ .base_url = try std.fmt.bufPrint(&first_url, "{s}/first", .{site}) });
     const first = page.document_instance orelse return error.TestUnexpectedResult;
     if (dom.document_internals.getInternal(first).?.active_parser == null) return error.ParserDidNotWait;
     const held_first = try hold(page, "document");
     defer held_first.release();
-    try page.loadHTML("<!doctype html><body><p id=two>second</p></body>", .{ .base_url = "http://127.0.0.1:65533/second" });
+    try page.loadHTML("<!doctype html><body><p id=two>second</p></body>", .{ .base_url = try std.fmt.bufPrint(&second_url, "{s}/second", .{site}) });
     if (page.document_instance == first) return error.SecondLoadReusedTheDocument;
     // The waiting parser went with its document's abort.
     if (dom.document_internals.getInternal(first).?.active_parser != null) return error.WaitingParserKept;
-    // The stylesheet's failure arrives later, for a document that is gone.
+    // The stylesheet's answer comes later, for a document that is gone.
+    server.release();
     _ = try browser.runEventLoopBlocking(50);
     try expose(page, "firstDoc", held_first);
     try page.runScript(

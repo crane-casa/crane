@@ -42,6 +42,7 @@ pub const Implementation = struct {
     finish_loading: *const fn (document: *runtime.Instance) void,
     load_delay_may_have_ended: *const fn (document: *runtime.Instance) void,
     script_load_delay_may_have_ended: *const fn (document: *runtime.Instance) void,
+    sheet_task_ends: *const fn (document: *runtime.Instance) void,
     script_delivery_discarded: *const fn (document: *runtime.Instance, removed_parser_blocker: bool) void,
     delays_load_event: *const fn (document: *runtime.Instance) bool,
     /// Whether `document`'s own load is under way (`loadUnderWay`).
@@ -207,6 +208,14 @@ pub fn finishLoading(document: *runtime.Instance) void {
 pub fn loadDelayMayHaveEnded(document: *runtime.Instance) void {
     const impl = implementation.get() orelse return;
     impl.load_delay_may_have_ended(document);
+}
+
+/// `loadDelayMayHaveEnded` at the end of the task that fired the event of a style sheet of `document`, and only there: a script that the sheet held up runs in this task, before any that was queued
+/// since the sheet came. By the letter of HTML ("spin the event loop") it runs in a later one, and what the sheet brought about may come between: a frame looks at the texts for their fonts, the page's
+/// policy refuses one, and the event that tells of it is over before the script that listens has run. In Chrome 159, Firefox 162 and Safari 27.3 the script hears of it each time (GitHub #2323).
+pub fn sheetTaskEnds(document: *runtime.Instance) void {
+    const impl = implementation.get() orelse return;
+    impl.sheet_task_ends(document);
 }
 
 /// `loadDelayMayHaveEnded` for a script's delay: the as-soon-as-possible

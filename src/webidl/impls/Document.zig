@@ -411,6 +411,7 @@ pub fn installHooks() void {
         .finish_loading = &lifecycleFinishLoading,
         .load_delay_may_have_ended = &lifecycleLoadDelayMayHaveEnded,
         .script_load_delay_may_have_ended = &lifecycleScriptLoadDelayMayHaveEnded,
+        .sheet_task_ends = &lifecycleSheetTaskEnds,
         .script_delivery_discarded = &lifecycleScriptDeliveryDiscarded,
         .delays_load_event = &lifecycleDelaysLoadEvent,
         .load_under_way = &lifecycleLoadUnderWay,
@@ -5274,6 +5275,18 @@ fn loadDelayMayHaveEndedBy(document: *runtime.Instance, queued: QueuedLoad) void
     @import("dom").content_navigables.loadDelayMayHaveEnded(document);
 }
 
+/// dom.document_lifecycle.sheetTaskEnds: the script that waits goes on here, as the task that `loadDelayMayHaveEndedBy` would queue does. No script is beneath it, for the caller is a task that has
+/// nothing left to do; what its listeners left to the microtasks is done first, as between any two tasks.
+fn lifecycleSheetTaskEnds(document: *runtime.Instance) void {
+    const internal = getInternal(document) orelse return;
+    if (!internal.parsing_end_waiting_on_scripts and !@import("html").script_execution.pendingParserBlockingScriptReady(document)) return lifecycleLoadDelayMayHaveEnded(document);
+    const task = ownTask(&(continuationOf(document, internal, false) orelse return)) orelse return;
+    @import("dom").long_tasks.another(document);
+    endOfParseMicrotaskCheckpoint(document);
+    // (A microtask may have ended the document, or its parser.)
+    runLifecycleTask(task);
+}
+
 /// Task-only parser and deferred-script continuation after a load delay ends.
 fn resumeAfterLoadDelay(document: *runtime.Instance) void {
     // An inline parser script can wait on a style sheet without a script
@@ -5333,24 +5346,13 @@ fn lifecycleScriptDeliveryDiscarded(document: *runtime.Instance, removed_parser_
 
 fn queueScriptDeliveryContinuation(document: *runtime.Instance, removed_parser_blocker: bool) void {
     const internal = getInternal(document) orelse return;
-    const task = LifecycleTask{
-        .allocator = document.ctx.allocator,
-        .target = document,
-        .generation = runtime.SlabAllocator.generationOf(document),
-        .step = .resume_script_delivery,
-        .parser_epoch = internal.parser_epoch,
-        .had_engine = document.ctx.hasEngine(),
-        .removed_parser_blocker = removed_parser_blocker,
-    };
-    if (!canResumeScriptDelivery(&task)) return;
-    if (continuationQueued(&task)) return;
     // No synchronous fallback: this hook can be running inside queueTask's
     // allocation-failure drop. Losing this task to OOM never retries it from
     // drop, nor turns an asynchronous completion into script on that stack.
     const loop = document.ctx.getOptionalEventLoop() orelse return;
-    const queued = task.allocator.create(LifecycleTask) catch return;
-    queued.* = task;
-    queued.ref.take(document, @import("dom").instance_bridge.getNodeBase(@ptrCast(document)));
+    const task = continuationOf(document, internal, removed_parser_blocker) orelse return;
+    if (continuationQueued(&task)) return;
+    const queued = ownTask(&task) orelse return;
     linkLifecycleTask(queued);
     loop.queueTask(.{
         .callback = &runLifecycleTask,
@@ -5360,6 +5362,28 @@ fn queueScriptDeliveryContinuation(document: *runtime.Instance, removed_parser_b
         .document_generation = task.generation,
         .source = .internal,
     });
+}
+
+/// The task that goes on with the parser of `document`, or with the scripts that its end waits for; null where that is not to be.
+fn continuationOf(document: *runtime.Instance, internal: *const InternalState, removed_parser_blocker: bool) ?LifecycleTask {
+    const task = LifecycleTask{
+        .allocator = document.ctx.allocator,
+        .target = document,
+        .generation = runtime.SlabAllocator.generationOf(document),
+        .step = .resume_script_delivery,
+        .parser_epoch = internal.parser_epoch,
+        .had_engine = document.ctx.hasEngine(),
+        .removed_parser_blocker = removed_parser_blocker,
+    };
+    return if (canResumeScriptDelivery(&task)) task else null;
+}
+
+/// `task`, which holds its document from here until it has run or is dropped; null for want of memory.
+fn ownTask(task: *const LifecycleTask) ?*LifecycleTask {
+    const own = task.allocator.create(LifecycleTask) catch return null;
+    own.* = task.*;
+    own.ref.take(own.target, @import("dom").instance_bridge.getNodeBase(@ptrCast(own.target)));
+    return own;
 }
 
 /// Whether a continuation waits for its turn that will do what `task` would: it sees all that has happened when it runs. The load event of each style element
