@@ -267,6 +267,13 @@ pub const Fixture = struct {
             _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
         }
         var message: [512]u8 = undefined;
+        for (fresh.tree.boxes.items) |*box| if (!box.flags.free and box.flags.laid_out and !(std.math.isFinite(box.x) and std.math.isFinite(box.y) and std.math.isFinite(box.width) and std.math.isFinite(box.height))) {
+            self.dump(TestTree.document.id, 0);
+            std.debug.print("WHOLE BOXES\n", .{});
+            dumpBoxes(&fresh.tree, fresh.tree.root, 0);
+            std.debug.print("after: {s}\na box of node {d} has no end, or no place\n", .{ self.log.items, box.node.id });
+            return error.TestUnexpectedResult;
+        };
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
             self.dump(TestTree.document.id, 0);
             std.debug.print("INCREMENTAL BOXES\n", .{});
@@ -7001,6 +7008,10 @@ test "a fuzz round that once differed (version 33): what a moved box with no wid
 test "fuzz (version 4, with lines beside floats): what stands on them reaches down to floats further down, or no more: every box is where the whole layout has it (GitHub #1866)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1866);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 4, .{ .lines = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "a fuzz round that once differed (version 55): a table with a break in it was without an end in columns that wrap in columns (GitHub #2306)" {
+    try fuzzRoundWith(0x5ccef96353e30036, 55, .{ .marks = true, .changes = 40 });
 }
 
 test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {
