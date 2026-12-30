@@ -4347,10 +4347,11 @@ pub const Server = struct {
         return std.mem.eql(u8, worker_origin, page_origin);
     }
 
-    /// Whether the service workers of `page`'s origin run in the renderer `context`: they do in the page's own, and where pages
-    /// have processes in one of their site's workers (GitHub #691).
+    /// Whether the service workers of `page`'s origin may run in the renderer `context`: in any of its browser context, which has one
+    /// of them for all of its tabs. It is in the one that registered it, or, where pages have processes, in one of the site's
+    /// workers (GitHub #691, #2317).
     fn mayRunServiceWorkersOf(context: *targets.Context, page: *const targets.Target) bool {
-        return page.context == context or (context.workers != 0 and page.context.group() == context.group());
+        return page.context.group() == context.group();
     }
 
     /// After `page` committed a document (Chromium's FrameAutoAttacher::
