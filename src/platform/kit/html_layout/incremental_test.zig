@@ -5371,6 +5371,9 @@ test "pages of random rounds that were painted, and laid out in another way than
         try fuzzRoundWith(0x747315e8f2499f2b, 37, .{ .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0xa32d205972eb70dd, 34, .{ .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0xa175a30aedba5d15, 53, .{ .paints = true, .marks = marks, .changes = 3 });
+        // #2311: a box that is moved in each of its columns by itself, on paper.
+        try fuzzRoundWith(0x44972abb56b84545, 31, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 40 });
+        try fuzzRoundWith(0x1364d245c227e13, 47, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0x8111c0317a5b52ce, 31, .{ .paints = true, .marks = marks, .changes = 3 });
     }
 }
