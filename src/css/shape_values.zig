@@ -445,7 +445,8 @@ fn computedExpression(allocator: Allocator, value: Value) Allocator.Error!*math.
     }
     invariant.assert(value == .length and (value.length.unit == .px or value.length.unit == .percent), @src());
     return (try math.dimension(allocator, .{
-        .value = value.length.value,
+        // (A length may be larger than any number once it is in pixels.)
+        .value = std.math.clamp(value.length.value, -std.math.floatMax(f64), std.math.floatMax(f64)),
         .unit = if (value.length.unit == .percent) .percent else .px,
     }, .{ .kind = .length_percentage })).?;
 }
