@@ -344,7 +344,11 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (std.mem.eql(u8, red.?, tip) or !try git.isAncestor(arena, red.?, tip)) return refuse(r, "--red={s} is not a commit before this one", .{rev});
         var red_tests: std.ArrayList([]const u8) = .empty;
         for (try r.lines(&.{ "diff", "--name-only", "--no-renames", "--diff-filter=AMR", base, red.? })) |p| {
-            if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
+            // What came with main after that commit differs there too, and is not this change's.
+            const is_own = for (change.paths) |own| {
+                if (std.mem.eql(u8, own, p)) break true;
+            } else false;
+            if (is_own and reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
         if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
@@ -744,6 +748,39 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     for (1..5) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
     try testing.expectEqual(null, trees.next());
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
+}
+
+test "a change that took main in after its failing test has that test alone to fail, not what came with main" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    // Another change to a test that main has already lands meanwhile. At the failing test's commit that file is another one.
+    const r = &lane.repository;
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tests/html/slow_test.zig", "test \"slow\" {}\n");
+    _ = try r.commit("a test", 1_700_000_250);
+    try r.do(&.{ "switch", "-q", "-c", "lane/late" });
+    try lane.write("tests/csp/a_test.zig", "test \"one\" {}\ntest \"two\" {}\n");
+    lane.red = try r.commit("red", 1_700_000_260);
+    try lane.write("src/csp/a.zig", "// repaired\n");
+    _ = try r.commit("green", 1_700_000_270);
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tests/html/slow_test.zig", "test \"slow\" {}\ntest \"slower\" {}\n");
+    _ = try r.commit("another change", 1_700_000_280);
+    try r.do(&.{ "switch", "-q", "lane/late" });
+    try r.do(&.{ "merge", "-q", "--no-edit", "main" });
+    lane.tip = (try r.git.commit(arena, "HEAD")).?;
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{.{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "") }} };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    const asked = for (fake.started.items) |a| {
+        if (std.mem.eql(u8, a.name, "red")) break a.command;
+    } else return error.NotAsked;
+    try testing.expect(std.mem.find(u8, asked, "-Dverify-files=tests/csp/a_test.zig ") != null);
 }
 
 test "what is not as it must be is refused, each with its reason, and nothing is handed in" {
