@@ -226,11 +226,39 @@ const Asked = struct {
 /// How often a job is given that did not begin: its machine was closed, or the line to it was cut.
 const tries = 3;
 
+/// Whether a job that failed says something of the tree: one that a signal or its machine's limit
+/// ended is asked again by the next call.
+fn isAnswer(arena: Allocator, log: []const u8, code: u8) !bool {
+    if (results.beganAt(log) == null) return false;
+    return code < 124 or (try results.failures(arena, log, code))[0].kind != .unexplained;
+}
+
+/// Ends what an earlier call in this checkout has left at commits that this one does not ask about:
+/// the jobs outlive whoever stops the tool, for the next call to find, and would keep this one's waiting for their places.
+fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !void {
+    const path = try std.fmt.allocPrint(r.arena, "{s}/last/{s}.txt", .{ r.settings.runs, place });
+    const before = Io.Dir.cwd().readFileAlloc(r.io, path, r.arena, .limited(1 << 16)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+    var each = std.mem.tokenizeScalar(u8, before, '\n');
+    while (each.next()) |commit| {
+        const is_ours = for (commits) |c| {
+            if (std.mem.eql(u8, c, commit)) break true;
+        } else false;
+        if (is_ours or !try r.jobs.busy(r.arena, commit)) continue;
+        try r.jobs.end(r.arena, commit);
+        try r.say("lander: ended what an earlier call left at {s}", .{commit[0..@min(9, commit.len)]});
+    }
+    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
+    try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
+}
+
 /// Has every job done that did not pass at this commit before, and waits for all.
 fn finish(r: *const Run, asked: []Asked) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
-            .ended => |code| code == 0 or (a.check.kind == .red and results.beganAt(try r.jobs.log(r.arena, a.ask)) != null),
+            .ended => |code| code == 0 or (a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)),
             .running => true,
             .absent => false,
         };
@@ -377,6 +405,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
+    try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
     // For each commit its own: another command may be under way for the same tree.
     const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
