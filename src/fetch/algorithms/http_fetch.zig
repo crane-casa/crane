@@ -712,7 +712,9 @@ pub fn httpRedirectFetchStart(
 
     // Step 6: If locationURL's scheme is not an HTTP(S) scheme, return a
     // network error.
-    if (!std.mem.startsWith(u8, location_url, "http:") and !std.mem.startsWith(u8, location_url, "https:")) {
+    // (Where a client answers for a file, it may name another one: Chrome 160.)
+    const is_other_file = request.is_held_file and std.mem.startsWith(u8, location_url, "file:");
+    if (!is_other_file and !std.mem.startsWith(u8, location_url, "http:") and !std.mem.startsWith(u8, location_url, "https:")) {
         return .{ .response = try internal_response.networkError(allocator) };
     }
 
@@ -1001,7 +1003,7 @@ pub fn httpNetworkOrCacheFetchStart(
 
     // 24-26: the HTTP cache partition, and in it a stored response - the
     // response, or the validators the request carries to the network.
-    const begun = try http_cache.Transaction.beginWith(allocator, request, .{
+    const begun: http_cache.Transaction.Begin = if (request.is_held_file) .bypass else try http_cache.Transaction.beginWith(allocator, request, .{
         .author = request.header_list.iterator(),
         .added = added.items,
     }, http_cache.clockNow(), .{ .may_wait = options.may_wait_for_cache });
@@ -2047,6 +2049,8 @@ pub fn userAgentOverrideOf(request: *const InternalRequest) UserAgentOverride {
 /// too (`networkConditionsAt`): these rules are what keeps a browser away from
 /// an address (GitHub #1534).
 pub fn networkConditionsOf(allocator: Allocator, request: *const InternalRequest) Allocator.Error!NetworkConditions {
+    // (A file comes over no network.)
+    if (request.is_held_file) return .{};
     return networkConditionsAt(allocator, request, request.currentUrl());
 }
 

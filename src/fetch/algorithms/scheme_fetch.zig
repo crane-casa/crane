@@ -214,14 +214,18 @@ pub fn schemeFetchRequest(allocator: Allocator, request: *const InternalRequest)
     return schemeFetch(allocator, scheme, url);
 }
 
+/// Whether `request`'s client may load local files, or it has none: a page's request names its client's origin (populate request from
+/// client); one still "client" has none.
+pub fn mayHaveFiles(request: *const InternalRequest) bool {
+    return request.local_file_access or request.origin == .client;
+}
+
 /// Scheme fetch, "file" - implementation-defined (Fetch 4.3); Crane answers
 /// as the three browsers do (file_fetch.zig): a request whose client may
 /// load local files, or with no client, gets the file with its extension's
 /// MIME type; any other - a web page's - a network error.
 fn fileFetchRequest(allocator: Allocator, request: *const InternalRequest) SchemeFetchError!SchemeFetchResult {
-    // A page's request names its client's origin (populate request from
-    // client); one still "client" has none.
-    if (!request.local_file_access and request.origin != .client) return .{ .network_error = "Not allowed to load local resource" };
+    if (!mayHaveFiles(request)) return .{ .network_error = "Not allowed to load local resource" };
     const found = file_fetch.read(allocator, request.currentUrl(), file_fetch.max_file_bytes) catch return SchemeFetchError.OutOfMemory;
     const file = switch (found) {
         .file => |f| f,

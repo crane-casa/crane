@@ -212,6 +212,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .intercept_request = fetch_interception.interceptRequest,
+        .may_hold = mayHold,
         .intercept_response = fetch_interception.interceptResponse,
         .intercept_auth = fetch_interception.interceptAuth,
         .interception_dropped = fetch_interception.interceptionDropped,
@@ -585,6 +586,10 @@ fn hearsDetails(context: *anyopaque, request: *const InternalRequest) bool {
 
 /// In a page's process the browser's says the two ExtraInfo events, which has the cookies
 /// (remote_renderer.zig `NetworkTold`): for whom, and of which request.
+fn mayHold(context: *anyopaque, _: *const InternalRequest) bool {
+    return fetch_interception.mayHold(sideOf(context) orelse return false);
+}
+
 fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
     const side = sideOf(context) orelse return null;
     const who = attributed(side, request) orelse return null;

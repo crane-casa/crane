@@ -57,6 +57,7 @@ pub const FetchDispatch = struct {
         .watches = watches,
         .hears_preflight = hearsPreflight,
         .answers_prompts = answersPrompts,
+        .may_hold = mayHold,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -194,6 +195,12 @@ pub const FetchDispatch = struct {
     fn answersPrompts(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
         const call = l.answers_prompts orelse return false;
+        return call(l.context, request);
+    }
+
+    fn mayHold(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.may_hold orelse return false;
         return call(l.context, request);
     }
 
