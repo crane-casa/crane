@@ -39,6 +39,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const Few = @import("few.zig").Few;
+const NodeTable = @import("node_table.zig").NodeTable;
 const block = @import("block.zig");
 const flex = @import("flex.zig");
 const table = @import("table.zig");
@@ -184,15 +185,15 @@ const Pass = struct {
     /// The nodes whose level of boxes this pass has generated from the
     /// source (`regenerateLevel`), for `regenerateOnce`. The pass's own: the
     /// next one starts with none.
-    generated: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    generated: NodeTable(void) = .empty,
     /// A child of the root element came or went by itself (`noteRoot`).
     root_changed: bool = false,
     /// The nodes the batch's reports say may have another style, or other
     /// attributes, of the first `noted` of them (`noteChanges`): the children
     /// of an element whose inherited values moved too. Read only where a box
     /// is made again, for the others of its level.
-    restyled: std.AutoHashMapUnmanaged(u64, void) = .empty,
-    attributed: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    restyled: NodeTable(void) = .empty,
+    attributed: NodeTable(void) = .empty,
     noted: usize = 0,
     /// The nodes whose box was made again for their attributes.
     attributes_read: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -202,7 +203,7 @@ const Pass = struct {
     /// The nodes that have no box, nor has anything in them, as this pass found
     /// out: what hides something, and what it was told of in there; and by which
     /// box, 0 where a `display: none` does it (`isHidden`).
-    hidden: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+    hidden: NodeTable(u64) = .empty,
     /// The nodes whose box is another one now and stands in its level until
     /// that is generated again, which takes them out of here.
     remade: Remade = .{},
@@ -221,8 +222,7 @@ const Pass = struct {
     const Root = struct { depth: u32, box: Index, by_contents: bool };
 
     const Remade = struct {
-        // tombstones: short-lived - one pass's, in its scratch arena.
-        nodes: std.AutoHashMapUnmanaged(u64, void) = .empty,
+        nodes: NodeTable(void) = .empty,
         /// One bit of 64 for each of them, by its id: tells most other boxes
         /// of a level from them.
         some: u64 = 0,

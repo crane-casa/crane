@@ -65,6 +65,7 @@ const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
 const paint = @import("paint.zig");
+const NodeTable = @import("node_table.zig").NodeTable;
 const scratch_arena = @import("scratch_arena.zig");
 pub const verify = @import("verify.zig");
 
@@ -148,7 +149,7 @@ pub const DocumentLayout = struct {
     /// the boxes around them are made with, in a document with size containers: the
     /// source has answered then, and their own reports may be a later round's
     /// (incremental.zig `unboxedMoved`). In `scratch`.
-    unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    unboxed_moved: NodeTable(void) = .empty,
     /// The reports' `alone` are known, for all the rounds of the pass.
     children_planned: bool = false,
     /// Some child list changed, or what a slot is assigned, for all the rounds of the
@@ -885,7 +886,8 @@ pub const Layout = struct {
         anchoring.prepare(&doc.anchors, &doc.tree, frame, document, &doc.positions, was_anchored, src, self.allocator) catch {};
         if (doc.anchors.held.count() == 0) return false;
         if (was.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0) {
-            for (doc.tree.by_node.keys()) |id| anchoring.note(&doc.anchors, &doc.tree, .{ .id = id }, self.allocator) catch break;
+            var nodes = doc.tree.by_node.iterator();
+            while (nodes.next()) |entry| anchoring.note(&doc.anchors, &doc.tree, .{ .id = entry.id }, self.allocator) catch break;
         } else for (doc.reports.items) |*report| anchoring.note(&doc.anchors, &doc.tree, report.node, self.allocator) catch break;
         return was_anchored;
     }
@@ -1882,6 +1884,7 @@ test {
     _ = @import("control_text_test.zig");
     _ = letters;
     _ = @import("few.zig");
+    _ = @import("node_table.zig");
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");
     _ = @import("paint_test.zig");

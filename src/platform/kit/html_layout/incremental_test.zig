@@ -315,7 +315,9 @@ pub const Fixture = struct {
     /// other one.
     fn expectContainersTold(self: *Fixture, tree: *root.box_tree.Tree) !void {
         var count: usize = 0;
-        for (tree.by_node.keys(), tree.by_node.values()) |node, index| {
+        var nodes = tree.by_node.iterator();
+        while (nodes.next()) |entry| {
+            const node, const index = .{ entry.id, entry.value };
             const box = tree.get(index);
             if (!box.isSizeContainer()) continue;
             count += 1;
