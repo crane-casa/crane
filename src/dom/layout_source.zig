@@ -30,6 +30,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const calculation = @import("calculation");
+const script_engine = @import("engine");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const platform = @import("platform");
@@ -221,6 +222,8 @@ pub const Source = struct {
     letters: std.AutoHashMapUnmanaged(u64, LayoutNode) = .empty,
     /// What is asked is asked of a first line (`onFirstLine`).
     line: Line = .{},
+    /// What knows the words of Thai and its kin (`wordsIn`), from the first text in one of these on.
+    words: if (script_engine.capabilities.words_of_languages != .unsupported) ?*script_engine.LanguageWords else ?noreturn = null,
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -293,6 +296,7 @@ pub const Source = struct {
             if (pass.reader) |*reader| reader.deinit();
             pass.numbered.deinit(self.allocator);
         }
+        if (script_engine.capabilities.words_of_languages != .unsupported) if (self.words) |words| script_engine.closeLanguageWords(words);
         self.line.leave();
         self.line.blocks.deinit(self.allocator);
         self.line.layers.deinit(self.allocator);
@@ -536,6 +540,7 @@ pub const Source = struct {
             .foreignObjects = foreignObjects,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .wordsIn = wordsIn,
         };
     }
 };
@@ -2177,6 +2182,18 @@ fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle)
     };
     const size = px(read.get(.font_size)) * zoom;
     out.file_button = .{ @floatCast(edges[above] * zoom), @floatCast(edges[below] * zoom), if (size == out.font_size) 0 else @floatCast(size) };
+}
+
+/// Protocol 6.9 LayoutSource.wordsIn: the engine has dictionaries.
+fn wordsIn(context: ?*anyopaque, data: platform.Str, out: [*]u32, capacity: u32) callconv(.c) u32 {
+    const none = platform.LayoutSource.no_words;
+    if (script_engine.capabilities.words_of_languages == .unsupported) return none;
+    const source = sourceOf(context);
+    const words = source.words orelse opened: {
+        source.words = script_engine.openLanguageWords() orelse return none;
+        break :opened source.words.?;
+    };
+    return script_engine.wordsIn(words, data.slice(), out[0..capacity]) orelse none;
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.

@@ -661,6 +661,11 @@ down the marks, where here the source's read ends them; the `text` of a select, 
 everything in it. In Debug builds the HTML headless renderer asks after each incremental layout, through
 the optional `heldBack`, that no node whose boxes it keeps is marked still.
 
+**Where a line ends in a script without spaces** (GitHub #2239). Thai, Lao, Khmer and Burmese have none between their words,
+and a line ends between two words all the same. The rules of UAX #14 are the renderer's own; the words are not: it asks the
+optional `LayoutSource.wordsIn` for each run of letters of one such script, and Crane asks its engine, which has the
+dictionaries for script. The answer hangs on the text alone. Where nobody knows the words, a line ends between any two letters.
+
 **What a text shows** (GitHub #1512). `text-transform` changes the letters that a page shows, and so how wide a text is
 and where its lines end, while the DOM, a Range and the caret speak of the text as it is in the document. The optional
 `LayoutSource.shownText` answers for a node whose style has a `text_transform` both, the text and what is shown for it:
