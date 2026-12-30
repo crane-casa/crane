@@ -85,6 +85,7 @@ pub fn usageOf(pid: i32) ?Usage {
     return .{
         .pid = pid,
         .cpu_ns = ticksToNs(info.user_time + info.system_time),
+        .ended_children_ns = ticksToNs(info.child_user_time + info.child_system_time),
         .instructions = info.instructions,
         .cycles = info.cycles,
         .footprint = info.phys_footprint,

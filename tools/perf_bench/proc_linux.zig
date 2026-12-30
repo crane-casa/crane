@@ -8,7 +8,8 @@
 //! What the figures are:
 //! - CPU: utime + stime of /proc/<pid>/stat, in clock ticks (sysconf
 //!   CLK_TCK, 100 a second on every Linux Crane runs on: 10 ms steps),
-//!   the whole process's threads, as nanoseconds;
+//!   the whole process's threads, as nanoseconds; cutime + cstime are those of
+//!   the children that it waited for;
 //! - footprint: RssAnon + VmSwap of /proc/<pid>/status - the process's own
 //!   anonymous pages, resident or swapped out. The nearest Linux has to
 //!   macOS's phys_footprint (dirty and compressed anonymous memory): it
@@ -54,6 +55,9 @@ pub const Stat = struct {
     /// Clock ticks in user and in kernel mode, all threads.
     utime: u64,
     stime: u64,
+    /// The same of the children that ended and that it waited for.
+    cutime: u64,
+    cstime: u64,
     /// Clock ticks from boot to the process's start.
     starttime: u64,
 };
@@ -75,9 +79,11 @@ pub fn parseStat(text: []const u8) ?Stat {
         // Fields 10 and 12: at 7 and 9 from the state.
         .minflt = std.fmt.parseInt(u64, fields[7], 10) catch return null,
         .majflt = std.fmt.parseInt(u64, fields[9], 10) catch return null,
-        // Fields 14 and 15, and 22: at 11, 12 and 19 from the state.
+        // Fields 14 to 17, and 22: at 11 to 14 and 19 from the state.
         .utime = std.fmt.parseInt(u64, fields[11], 10) catch return null,
         .stime = std.fmt.parseInt(u64, fields[12], 10) catch return null,
+        .cutime = std.fmt.parseInt(u64, fields[13], 10) catch return null,
+        .cstime = std.fmt.parseInt(u64, fields[14], 10) catch return null,
         .starttime = std.fmt.parseInt(u64, fields[19], 10) catch return null,
     };
 }
@@ -284,6 +290,7 @@ pub fn usageOf(pid: i32) ?Usage {
         .user_ns = ticksToNs(stat.utime, per_second),
         .system_ns = ticksToNs(stat.stime, per_second),
         .page_faults = stat.minflt + stat.majflt,
+        .ended_children_ns = ticksToNs(stat.cutime + stat.cstime, per_second),
         .instructions = 0,
         // Not measured, as instructions (above): the journal leaves it out.
         .cycles = 0,
@@ -474,12 +481,14 @@ test "a stat line: the fields are counted from the last parenthesis, whatever th
     try testing.expectEqual(@as(u64, 219), s.stime);
     try testing.expectEqual(@as(u64, 88123456), s.starttime);
     // A name with spaces and parentheses of its own: the same fields.
-    const odd = "4711 (a) b (c) R 1 4711 4700 0 -1 4194304 52981 0 12 0 7 3 0 0 20 0 23 0 5 1291845632 31402\n";
+    const odd = "4711 (a) b (c) R 1 4711 4700 0 -1 4194304 52981 0 12 0 7 3 91 17 20 0 23 0 5 1291845632 31402\n";
     const o = parseStat(odd).?;
     try testing.expectEqual(@as(u8, 'R'), o.state);
     try testing.expectEqual(@as(i32, 1), o.ppid);
     try testing.expectEqual(@as(u64, 7), o.utime);
     try testing.expectEqual(@as(u64, 3), o.stime);
+    try testing.expectEqual(@as(u64, 91), o.cutime);
+    try testing.expectEqual(@as(u64, 17), o.cstime);
     try testing.expectEqual(@as(u64, 5), o.starttime);
     // A line cut short, and text that is no stat line.
     try testing.expectEqual(@as(?Stat, null), parseStat("4711 (crane) S 4700 4711"));
