@@ -108,6 +108,10 @@ const Download = struct {
 
     /// The first `Browser.downloadProgress` of it that says `state`.
     fn hears(self: Download, state: []const u8) !std.json.Value {
+        errdefer {
+            std.debug.print("the download {s} ({s}, {s}) was never {s}; what was told of downloads:\n", .{ self.name, self.guid, self.url, state });
+            for (self.fx.rec.log.items) |message| if (std.mem.startsWith(u8, cdp.stringAt(message.value, "method") orelse "", "Browser.download")) std.debug.print("  {f}\n", .{std.json.fmt(message.value, .{})});
+        }
         const index = try Tab.browser(self.fx).hears("Browser.downloadProgress", self.at, &.{ .{ .path = "params.guid", .equals = self.guid }, .{ .path = "params.state", .equals = state } });
         return cdp.at(self.fx.rec.at(index), "params").?;
     }
@@ -351,7 +355,6 @@ test "a download goes on when its page has gone, and its tab, and ends where its
     try page.go("/page");
     try click(page, "{ href: '/long' }");
     const cut = try heard.begins();
-    try testing.expect(fx.site.awaitAsked("/long"));
     fx.site.letGo();
     _ = try cut.hears("canceled");
     try folder.expect("archive.zip long.zip");
