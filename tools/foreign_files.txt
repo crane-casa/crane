@@ -922,6 +922,7 @@ hash-table.h node:open v8:open
 hash_table.h chromium:closed
 hb-ot-shape-fallback.cc gecko:open
 hb-ot-shape-normalize.cc harfbuzz:open
+hb-ot-shape.cc harfbuzz:open
 hb-ot-shaper-arabic.cc harfbuzz:open
 hb-ot-shaper-indic.cc harfbuzz:open
 hb-ot-shaper-khmer.cc harfbuzz:open

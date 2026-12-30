@@ -5227,7 +5227,7 @@ pub const FontAdvances = struct {
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
     joins: FontJoins = .{},
-    /// Of a face that has rules for the letters of a script of India.
+    /// Of a face that has rules for the letters of a script of India, or of one whose letters are joined.
     syllables: ?FontSyllables = null,
 
     /// In a page: the face does not have the character.
@@ -5242,7 +5242,7 @@ pub const FontAdvances = struct {
     }
 };
 
-/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig).
+/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig), and the letters of a word of Arabic or its kin (arabic.zig there).
 pub const FontSyllables = struct {
     context: *anyopaque,
     /// How far each syllable of `characters`, a word of one script, takes the line on, in 1/2048 em, into `each`, which has room for as many as there are characters: how many they are; 0 where the face has no

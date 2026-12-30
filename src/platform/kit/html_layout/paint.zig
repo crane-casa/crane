@@ -1869,7 +1869,7 @@ pub const Painter = struct {
             self.text.beside = self.lettersBeside(index, text.text.shown);
             text.beside = self.text.beside;
         }
-        defer self.text.beside = .{ 0, 0 };
+        defer self.text.beside = .{ 0, 0, 0 };
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)
@@ -2017,11 +2017,11 @@ pub const Painter = struct {
 
     /// The letters of other elements that stand right before `shown`, the text of box `index`, and right behind it, where one at that end of it may be joined to them: the layout has them joined
     /// (inline.zig `Collector.letter`, `emitEdge`).
-    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [2]u21 {
-        if (shown.len == 0) return .{ 0, 0 };
-        var out: [2]u21 = .{ 0, 0 };
-        for (&out, [_]bool{ false, true }) |*letter, is_behind| {
-            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind);
+    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [3]u21 {
+        if (shown.len == 0) return .{ 0, 0, 0 };
+        var out: [3]u21 = .{ 0, 0, 0 };
+        for (out[0..2], [_]bool{ false, true }) |*letter, is_behind| {
+            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind, &out[2]);
         }
         return out;
     }
@@ -2047,7 +2047,8 @@ pub const Painter = struct {
         return 0;
     }
 
-    fn letterBeside(self: *const Painter, index: Index, is_behind: bool) u21 {
+    /// `farther` is told what stands before the letter, where that is a lam before the text (letters.zig `Letters.beside`).
+    fn letterBeside(self: *const Painter, index: Index, is_behind: bool, farther: ?*u21) u21 {
         const tree = self.tree;
         const font = tree.fontOf(index);
         var at = index;
@@ -2069,7 +2070,14 @@ pub const Painter = struct {
             const other = tree.fontOf(next);
             if (other.face != font.face or other.size != font.size) return 0;
             const text = box_tree.shownOf(tree, self.reader, next);
-            if (text.shown.len != 0) return endOf(text.shown, !is_behind);
+            if (text.shown.len != 0) {
+                const letter = endOf(text.shown, !is_behind);
+                if (farther) |its| if (letter == joining.lam and !is_behind) {
+                    const before = endOf(text.shown[0..std.mem.lastIndexOf(u8, text.shown, "\u{644}").?], true);
+                    its.* = if (before != 0) before else self.letterBeside(next, false, null);
+                };
+                return letter;
+            }
             at = next;
         }
     }

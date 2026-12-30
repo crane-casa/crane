@@ -5,6 +5,9 @@
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
+const html = @import("html");
+const interfaces = @import("interfaces");
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const a = testing.allocator;
@@ -125,4 +128,46 @@ fn within() !void {
 
 test "each letter of a word of Arabic, and each element that is in it, has its part of the word" {
     try helpers.onFreshThread(within);
+}
+
+/// Words whose first letter is as wide by itself as it is in none of them.
+const drawn_words = [_][]const u8{ "لله", "عليكم", "محمد", "بسم", "سلام", "كتاب" };
+
+fn drawn() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const area: platform.Rect = .{ .width = 500, .height = 300 };
+    const columns: usize = 500;
+    var failed: usize = 0;
+    // (The others are cut to their widths, and have nothing to see: tests/platform/fixtures/fonts/README.md.)
+    for (fonts[0..1], 0..) |*font, i| {
+        try bring(page, i);
+        for (drawn_words) |word| {
+            const wide = try widthOf(page, "(() => {{ document.body.innerHTML = `<p dir=rtl style=\"margin: 0; position: absolute; left: 100px; top: 50px; font: 100px/200px f{d}; white-space: nowrap\">{s}</p>`; return document.querySelector('p').getBoundingClientRect().width; }})()", .{ i, word });
+            try page.settle();
+            const document = try interfaces.Window.get_document(page.browser.traversableWindow(page.browser.hostTraversableId() orelse return error.NoPage) orelse return error.NoPage);
+            var picture = (try html.page_picture.of(document, area, a)) orelse return error.NoPicture;
+            defer picture.deinit();
+            const seen = try html.page_picture.pixels(&picture, area, 1, .white, a);
+            defer a.free(seen);
+            var left: usize = columns;
+            var right: usize = 0;
+            for (0..seen.len / 4) |at| if (seen[4 * at] < 128) {
+                left = @min(left, at % columns);
+                right = @max(right, at % columns);
+            };
+            // (A letter may reach a little over its edge, or begin a little within it.)
+            const from = @as(f64, @floatFromInt(left)) - 100;
+            const over = @as(f64, @floatFromInt(right)) + 1 - 100 - wide;
+            if (left < right and @abs(from) <= 9 and @abs(over) <= 9) continue;
+            failed += 1;
+            std.debug.print("{s}: {s} is seen from {d:.1} to {d:.1} of its {d:.1}\n", .{ font.name, word, from, wide + over, wide });
+        }
+    }
+    try testing.expectEqual(0, failed);
+}
+
+test "a word of Arabic is drawn where the layout has it, however wide its first letter is by itself" {
+    try helpers.onFreshThread(drawn);
 }
