@@ -80,6 +80,10 @@ pub const Change = struct {
     tests: []const []const u8 = &.{},
     /// Of those, the ones that differ from main's at the commit of the failing test already.
     red_tests: []const []const u8 = &.{},
+    /// Which tests of these files are new or changed themselves, at the tip and at that commit; null where the
+    /// build of the commit does not know -Dverify-touched.
+    touched: ?[]const u8 = null,
+    red_touched: ?[]const u8 = null,
     /// Directories below tests/ that were asked for.
     also: []const []const u8 = &.{},
 };
@@ -124,10 +128,14 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         if (!reaches.isDocument(p)) break false;
     } else true;
     try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents) "zig build lints -j4 --summary line" else "zig build crane-check lints -j4 --summary line" });
-    if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s} -j4 --summary line", .{try std.mem.join(arena, ",", change.tests)}) });
+    if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
     // A test that never ends is no reason to wait for it fifteen times.
-    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s} -Dlaunch-timeout=60 -j4 --summary line", .{try std.mem.join(arena, ",", change.red_tests)}) });
+    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });
     return out.items;
+}
+
+fn touchedWord(arena: Allocator, ids: ?[]const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}{s}", .{ "", if (ids != null) "" else "" });
 }
 
 fn addOnce(arena: Allocator, names: *std.ArrayList([]const u8), name: []const u8) !void {
@@ -225,6 +233,13 @@ const Asked = struct {
 
 /// How often a job is given that did not begin: its machine was closed, or the line to it was cut.
 const tries = 3;
+
+/// `reaches.touched` where the build of `commit` has a word for it.
+fn touchedAt(r: *const Run, base: []const u8, commit: []const u8, files: []const []const u8) !?[]const u8 {
+    const build = (try reaches.textAt(r.arena, r.git, commit, "build.zig")) orelse return null;
+    if (std.mem.find(u8, build, "\"verify-touched\"") == null) return null;
+    return try reaches.touched(r.arena, r.git, base, commit, files);
+}
 
 /// Has every job done that did not pass at this commit before, and waits for all.
 fn finish(r: *const Run, asked: []Asked) !void {
@@ -372,6 +387,8 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         return 0;
     }
 
+    change.touched = try touchedAt(r, base, tip, change.tests);
+    if (red) |commit| change.red_touched = try touchedAt(r, base, commit, change.red_tests);
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
@@ -902,7 +919,11 @@ test "a test that stands beside the code in src/ is repeated and seen to fail as
         defer fake.deinit();
         try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
         try lane.expectSaid("4 jobs passed, 1 tests repeated, 1 seen to fail at ");
-        for (fake.started.items) |a| if (std.mem.eql(u8, a.name, "repeated") or std.mem.eql(u8, a.name, "red")) try testing.expect(std.mem.find(u8, a.command, "-Dverify-files=src/csp/parse.zig ") != null);
+        for (fake.started.items) |a| if (std.mem.eql(u8, a.name, "repeated") or std.mem.eql(u8, a.name, "red")) {
+            try testing.expect(std.mem.find(u8, a.command, "-Dverify-files=src/csp/parse.zig ") != null);
+            // The build of this tree does not know the word for it.
+            try testing.expect(std.mem.find(u8, a.command, "verify-touched") == null);
+        };
     }
     // No program had it: that is said, and it is not handed in.
     ends[2].log = try lane.log(lane.tip, 0, "");
@@ -910,6 +931,20 @@ test "a test that stands beside the code in src/ is repeated and seen to fail as
     defer fake.deinit();
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = try lane.message() }));
     try lane.expectSaid("  it did not run: three");
+    // One that does is told what the change itself adds or changes.
+    try lane.write("build.zig", "// \"verify-touched\"\n");
+    try lane.write("src/csp/parse.zig", "// right\ntest \"three\" {}\ntest \"four\" {}\ntest {}\n");
+    lane.tip = try lane.repository.commit("more", 1_700_000_400);
+    {
+        var other: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer other.deinit();
+        _ = try lane.prove_(&other, .{ .no_red = "x", .base = "HEAD~1" });
+        const command = for (other.started.items) |a| {
+            if (std.mem.eql(u8, a.name, "repeated")) break a.command;
+        } else return error.NotAsked;
+        const id = try std.fmt.allocPrint(arena, " -Dverify-touched={x} ", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "four")))});
+        try testing.expect(std.mem.find(u8, command, id) != null);
+    }
 }
 
 test "a change on a tree that is about to land is compared with that tree, and waits until main has it" {

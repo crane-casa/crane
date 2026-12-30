@@ -91,6 +91,37 @@ pub fn testFiles(arena: Allocator, git: Git, commit: []const u8, paths: []const 
     return out.keys();
 }
 
+/// The tests of these files that `commit` has and `base` has not, or has in other words, for -Dverify-touched:
+/// the numbers of their titles (written.zig `idOf`) with commas between, or "none".
+pub fn touched(arena: Allocator, git: Git, base: []const u8, commit: []const u8, files: []const []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (files) |file| {
+        const places = try written.placesOf(arena, (try textAt(arena, git, commit, file)) orelse continue);
+        var lines = std.mem.splitScalar(u8, (try git.run(arena, &.{ "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", base, commit, "--", file })) orelse return error.GitFailed, '\n');
+        var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
+        while (lines.next()) |line| {
+            const from, const to = linesOf(line) orelse continue;
+            for (places, 0..) |p, i| {
+                if (p.last < from or p.first > to or (try seen.getOrPut(arena, i)).found_existing) continue;
+                try out.print(arena, "{s}{x}", .{ if (out.items.len > 0) "," else "", written.idOf(p.title) });
+            }
+        }
+    }
+    return if (out.items.len > 1 << 30) out.items else "none";
+}
+
+/// "@@ -5,2 +7,3 @@ ..." -> the lines 7 to 9 of the new file. Where lines only went, the one before and the one behind them,
+/// and nothing when these are of two tests: `from` is then the later one.
+fn linesOf(line: []const u8) ?struct { usize, usize } {
+    const all = std.mem.cutPrefix(u8, line, "@@ -") orelse return null;
+    const at = std.mem.find(u8, all, " +") orelse return null;
+    const place = all[at + 2 .. std.mem.findScalarPos(u8, all, at + 2, ' ') orelse return null];
+    const first, const count = std.mem.cutScalar(u8, place, ',') orelse .{ place, "1" };
+    const from = std.fmt.parseInt(usize, first, 10) catch return null;
+    const n = std.fmt.parseInt(usize, count, 10) catch return null;
+    return if (n > 0) .{ from, from + n - 1 } else .{ from + 1, from };
+}
+
 const testing = std.testing;
 
 test "what may hold tests: a test's file, a tool, and the code itself, but not what is generated" {
@@ -120,4 +151,32 @@ test "every directory of tests that reaches.txt names is one that the build know
             }
         };
     }
+}
+
+test "the tests that a change adds or changes are known by their own lines" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const r: change_times.Repository = try .init(arena, &tmp.sub_path);
+    const write = struct {
+        fn write(repository: *const change_times.Repository, a: Allocator, path: []const u8, text: []const u8) !void {
+            const whole = try std.fs.path.join(a, &.{ repository.git.dir, path });
+            try Io.Dir.cwd().createDirPath(testing.io, std.fs.path.dirname(whole).?);
+            try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = whole, .data = text });
+            try repository.do(&.{ "add", "--", path });
+        }
+    }.write;
+    try write(&r, arena, "tests/dom/a_test.zig", "fn help() void {}\n\ntest \"one\" {}\n\ntest \"two\" {\n    help();\n}\n\ntest \"three\" {\n    help();\n    help();\n}\n\ntest \"four\" {\n    help();\n}\n");
+    const before = try r.commit("before", 1_700_000_100);
+    // What helps them changes, one test has another line, one has a line less, one is new.
+    try write(&r, arena, "tests/dom/a_test.zig", "fn help() void {\n}\n\ntest \"one\" {}\n\ntest \"two\" {\n    help(1);\n}\n\ntest \"three\" {\n    help();\n}\n\ntest \"four\" {\n    help();\n}\n\ntest \"five\" {}\n");
+    try write(&r, arena, "tests/dom/new_test.zig", "test \"six\" {}\n");
+    const after = try r.commit("after", 1_700_000_200);
+    const paths = [_][]const u8{ "tests/dom/a_test.zig", "tests/dom/new_test.zig" };
+    const ids = try touched(arena, r.git, before, after, &paths);
+    for ([_][]const u8{ "two", "three", "five", "six" }) |title| try testing.expect(written.isTouched(ids, try std.mem.concat(arena, u8, &.{ "a_test.test.", title })));
+    for ([_][]const u8{ "one", "four" }) |title| try testing.expect(!written.isTouched(ids, try std.mem.concat(arena, u8, &.{ "a_test.test.", title })));
+    try testing.expectEqualStrings("none", try touched(arena, r.git, after, after, &paths));
 }

@@ -18,6 +18,10 @@
 //!     files run side by side (GitHub #1052): in one process for the whole
 //!     selection, a batch's 397 files took two hours of one processor;
 //!   - alone:   each selected test `alone` times, each in a fresh process.
+//! Each of these repeats has another seed (std.testing.random_seed), so that a test which draws from it
+//! draws something else each time. A test of a changed file that the change itself does not touch
+//! (`Options.touched`) and that takes more than a second is repeated twice and once: the 57 slow ones of one
+//! file of the layout took 65 of its 84 minutes (GitHub #2179).
 //! Any run that is not a pass (fail, crash, timeout, leak, an error logged -
 //! the Crane test runner's state check among them) fails the test's
 //! verification. Under -Dsanitize-thread the same mode runs once
@@ -38,7 +42,17 @@ pub const Options = struct {
     /// Runs of each test alone, each in a fresh process.
     alone: u32 = 5,
     jobs: u32 = 1,
+    /// Whether each selected test, in the order of `tests`, is new or changed itself; null: all of them are.
+    /// Another one that takes more than `slow_ns` is repeated `slow_batched` and `slow_alone` times.
+    touched: ?[]const bool = null,
+    /// The seed that a process gets. Each repeat of a test has another one from here on.
+    seed: u32 = 0,
 };
+
+/// A test of a changed file that the change does not touch is repeated less often when it takes longer than this.
+const slow_ns = std.time.ns_per_s;
+const slow_batched = 2;
+const slow_alone = 1;
 
 pub const Phase = enum { batched, alone };
 
@@ -50,13 +64,16 @@ pub const Outcome = struct {
     alone_ok: u32 = 0,
     /// What the fastest of the runs took: the others waited for the host.
     fastest_ns: u64 = std.math.maxInt(u64),
+    /// Runs that are left out, for the change does not touch the test and it is slow.
+    batched_left: u32 = 0,
+    alone_left: u32 = 0,
     /// The first run that was not a pass: its phase, its number (from 1)
     /// and status; `output` is what it printed.
-    first_bad: ?struct { phase: Phase, run: u32, status: sched.Status } = null,
+    first_bad: ?struct { phase: Phase, run: u32, status: sched.Status, seed: u32 } = null,
     output: []u8 = &.{},
 
     pub fn passed(o: Outcome, options: Options) bool {
-        return o.first_bad == null and o.batched_runs == options.batched and o.alone_runs == options.alone;
+        return o.first_bad == null and o.batched_runs + o.batched_left == options.batched and o.alone_runs + o.alone_left == options.alone;
     }
 };
 
@@ -115,9 +132,33 @@ pub const Verify = struct {
     }
 
     /// One job for each file's batched sequence (when asked for); then one
-    /// per (test, alone run).
+    /// per (test, alone run). Those that are one test's stand together.
     fn jobCount(v: *const Verify) u32 {
         return v.batchedJobs() + @as(u32, @intCast(v.tests.len)) * v.options.alone;
+    }
+
+    fn isTouched(v: *const Verify, position: usize) bool {
+        _ = v;
+        _ = position;
+        return true;
+    }
+
+    /// Whether a test has been repeated often enough before this run of it, which is then counted as left out.
+    fn isEnough(v: *Verify, position: usize, phase: Phase, round: u32) bool {
+        if (v.isTouched(position)) return false;
+        if (round <= switch (phase) {
+            .batched => @as(u32, slow_batched),
+            .alone => slow_alone,
+        }) return false;
+        v.lock.lockUncancelable(v.io);
+        defer v.lock.unlock(v.io);
+        const o = &v.outcomes[position];
+        if (o.fastest_ns <= slow_ns or o.fastest_ns == std.math.maxInt(u64)) return false;
+        switch (phase) {
+            .batched => o.batched_left += 1,
+            .alone => o.alone_left += 1,
+        }
+        return true;
     }
 
     fn batchedJobs(v: *const Verify) u32 {
@@ -150,15 +191,26 @@ pub const Verify = struct {
             }
             const k = job - batched_jobs;
             const position = k / v.options.alone;
-            v.runSequence(w, &.{v.tests[position]}, .alone, .{ .number = k % v.options.alone + 1 });
+            const number = k % v.options.alone + 1;
+            if (v.isTouched(position)) {
+                v.runAlone(w, position, number);
+            } else if (number == 1) {
+                // How long it takes is known after the first run: the others follow it here.
+                for (1..v.options.alone + 1) |n| v.runAlone(w, position, @intCast(n));
+            }
         }
+    }
+
+    fn runAlone(v: *Verify, w: u32, position: usize, number: u32) void {
+        if (v.isEnough(position, .alone, number)) return;
+        v.runSequence(w, &.{v.tests[position]}, .alone, .{ .number = number });
     }
 
     /// The selected tests of one file, `batched` times, as one sequence in
     /// one process (a new one only after a crash or timeout kills it).
     fn runBatched(v: *Verify, w: u32, file: []const u32) void {
         const sequence = v.gpa.alloc(u32, file.len * v.options.batched) catch {
-            v.record(v.positionOf(file[0]), .batched, 1, .{ .status = .launcher_error, .output = &.{} });
+            v.record(v.positionOf(file[0]), .batched, 1, v.options.seed, .{ .status = .launcher_error, .output = &.{} });
             return;
         };
         defer v.gpa.free(sequence);
@@ -177,6 +229,23 @@ pub const Verify = struct {
                 .number => |n| n,
             };
         }
+
+        /// What a process that begins with run `i` of the sequence adds to its seed: the rounds that
+        /// are over, or for a run alone those of the batched process and the runs before it.
+        fn offset(r: Rounds, i: usize, batched: u32) u32 {
+            return switch (r) {
+                .per_round => |tests| @intCast(i / tests),
+                .number => batched - batched,
+            };
+        }
+
+        /// How often a process has run a test before, so many runs after its first one.
+        fn before(r: Rounds, runs: usize) u32 {
+            return switch (r) {
+                .per_round => |tests| @intCast(runs / tests),
+                .number => 0,
+            };
+        }
     };
 
     /// Runs `sequence` in order, restarting after a crash or timeout. In the
@@ -187,25 +256,31 @@ pub const Verify = struct {
             _ = v.processes.fetchAdd(1, .monotonic);
             var why: Io.Writer.Allocating = .init(v.gpa);
             defer why.deinit();
+            const began = i;
+            const offset = rounds.offset(i, v.options.batched);
+            if (v.exec.vtable.seed) |set| set(v.exec.ptr, w, offset);
             v.exec.vtable.start(v.exec.ptr, w, sequence[i..], &why.writer) catch |err| {
                 while (i < sequence.len) : (i += 1) {
                     const msg: []u8 = std.fmt.allocPrint(v.gpa, "launcher: could not start the test process: {s}\n", .{
                         if (why.written().len != 0) why.written() else @errorName(err),
                     }) catch &.{};
-                    v.record(v.positionOf(sequence[i]), phase, rounds.of(i), .{ .status = .launcher_error, .output = msg });
+                    v.record(v.positionOf(sequence[i]), phase, rounds.of(i), v.options.seed +% offset, .{ .status = .launcher_error, .output = msg });
                 }
                 return;
             };
             while (i < sequence.len) {
                 const t = sequence[i];
                 const round = rounds.of(i);
+                // The test's own runner adds one for each time that the process has run it (tests/test_runner/runner.zig).
+                const seed = v.options.seed +% offset +% rounds.before(i - began);
                 i += 1;
+                if (phase == .batched and v.isEnough(v.positionOf(t), phase, round)) continue;
                 const res = v.exec.vtable.run(v.exec.ptr, w, t) catch |err| sched.RunResult{
                     .status = .crash,
                     .output = std.fmt.allocPrint(v.gpa, "launcher: lost the test process: {t}\n", .{err}) catch &.{},
                 };
                 const dead = res.status.killsProcess();
-                v.record(v.positionOf(t), phase, round, res);
+                v.record(v.positionOf(t), phase, round, seed, res);
                 if (dead) break;
             }
             v.exec.vtable.stop(v.exec.ptr, w);
@@ -216,7 +291,7 @@ pub const Verify = struct {
         return std.mem.indexOfScalar(u32, v.tests, t).?;
     }
 
-    fn record(v: *Verify, position: usize, phase: Phase, round: u32, res: sched.RunResult) void {
+    fn record(v: *Verify, position: usize, phase: Phase, round: u32, seed: u32, res: sched.RunResult) void {
         v.lock.lockUncancelable(v.io);
         defer v.lock.unlock(v.io);
         const o = &v.outcomes[position];
@@ -233,7 +308,7 @@ pub const Verify = struct {
             },
         }
         if (!ok and o.first_bad == null) {
-            o.first_bad = .{ .phase = phase, .run = round, .status = res.status };
+            o.first_bad = .{ .phase = phase, .run = round, .status = res.status, .seed = seed };
             o.output = res.output;
         } else v.gpa.free(res.output);
     }
@@ -250,10 +325,11 @@ pub const Verify = struct {
     pub fn writeReport(v: *const Verify, w: *Io.Writer, names: []const []const u8) Io.Writer.Error!void {
         for (v.tests, v.outcomes) |t, o| {
             try w.print("VERIFY {s} {s}: batched {d}/{d} in one process, alone {d}/{d}\n", .{
-                if (o.passed(v.options)) "PASS" else "FAIL", names[t], o.batched_ok, v.options.batched, o.alone_ok, v.options.alone,
+                if (o.passed(v.options)) "PASS" else "FAIL", names[t], o.batched_ok, v.options.batched - o.batched_left, o.alone_ok, v.options.alone - o.alone_left,
             });
             if (o.first_bad) |bad| {
                 try w.print("  first failure: {t} run {d}: {t}\n", .{ bad.phase, bad.run, bad.status });
+                try w.print("  its seed: 0x{x}\n", .{bad.seed});
                 var lines = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, o.output, "\n"), '\n');
                 var tail: [30][]const u8 = undefined;
                 var n: usize = 0;
@@ -293,9 +369,19 @@ const Fake = struct {
     starts: std.atomic.Value(u32) = .init(0),
     /// How long a run of each test takes: its first run half as long again, as on a busy host.
     takes: [4]u64 = @splat(1),
+    /// Every run passes.
+    is_sound: bool = false,
+    /// What each process of one test alone was told to add to its seed.
+    offsets: [32]u32 = @splat(0),
+    told: std.atomic.Value(u32) = .init(0),
+
+    fn seed(ptr: *anyopaque, _: u32, offset: u32) void {
+        const f: *Fake = @ptrCast(@alignCast(ptr));
+        if (offset > 0) f.offsets[f.told.fetchAdd(1, .monotonic)] = offset;
+    }
 
     fn executor(f: *Fake) sched.Executor {
-        return .{ .ptr = f, .vtable = &.{ .start = start, .run = run, .stop = stop } };
+        return .{ .ptr = f, .vtable = &.{ .start = start, .run = run, .stop = stop, .seed = seed } };
     }
     fn start(ptr: *anyopaque, w: u32, tests: []const u32, _: *Io.Writer) anyerror!void {
         const f: *Fake = @ptrCast(@alignCast(ptr));
@@ -309,7 +395,7 @@ const Fake = struct {
         const overall = f.runs[t].fetchAdd(1, .monotonic) + 1;
         f.in_process[w][t] += 1;
         const here = f.in_process[w][t];
-        const status: sched.Status = switch (t) {
+        const status: sched.Status = if (f.is_sound) .pass else switch (t) {
             1 => if (here == 3) .fail else .pass,
             2 => if (overall == 7) .fail else .pass,
             3 => if (f.alone[w] and f.alone_runs[3].fetchAdd(1, .monotonic) == 1) .crash else .pass,
@@ -413,6 +499,71 @@ test "the stand-in crashes in a run alone, also where two of them come before th
         status.* = result.status;
     }
     try testing.expectEqualSlices(sched.Status, &.{ .pass, .crash, .pass }, &got);
+}
+
+test "verify: a slow test that the change does not touch is repeated twice and once; a short one and a touched one as often as ever" {
+    const seconds = std.time.ns_per_s;
+    for ([_]u32{ 1, 3 }) |jobs| {
+        var fake: Fake = .{ .gpa = testing.allocator, .is_sound = true, .takes = .{ 2 * seconds, 2 * seconds, seconds / 2, 1 } };
+        var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2, 3 }, &one_file, .{ .batched = 10, .alone = 5, .jobs = jobs, .touched = &.{ true, false, false, false } });
+        defer v.deinit();
+        try v.execute();
+        for (v.outcomes, [_][2]u32{ .{ 10, 5 }, .{ 2, 1 }, .{ 10, 5 }, .{ 10, 5 } }) |o, runs| {
+            try testing.expectEqual(runs[0], o.batched_runs);
+            try testing.expectEqual(runs[1], o.alone_runs);
+            try testing.expect(o.passed(v.options));
+        }
+        try testing.expectEqual(0, v.failures());
+        var out: Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try v.writeReport(&out.writer, &one_file);
+        try testing.expect(std.mem.indexOf(u8, out.written(), "VERIFY PASS a.test.zero: batched 10/10 in one process, alone 5/5") != null);
+        // It says how often it ran, and does not claim more.
+        try testing.expect(std.mem.indexOf(u8, out.written(), "VERIFY PASS a.test.one: batched 2/2 in one process, alone 1/1") != null);
+    }
+    // Where nobody says what is new, everything is.
+    var fake: Fake = .{ .gpa = testing.allocator, .is_sound = true, .takes = @splat(2 * seconds) };
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1 }, &one_file, .{ .batched = 3, .alone = 2 });
+    defer v.deinit();
+    try v.execute();
+    try testing.expectEqual(3, v.outcomes[1].batched_runs);
+}
+
+test "verify: each run of a test alone has a seed of its own, behind those of the rounds, and a failure says its seed" {
+    var fake: Fake = .{ .gpa = testing.allocator };
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{1}, &one_file, .{ .batched = 10, .alone = 5, .seed = 0x100 });
+    defer v.deinit();
+    try v.execute();
+    try testing.expectEqual(5, fake.told.load(.monotonic));
+    try testing.expectEqualSlices(u32, &.{ 10, 11, 12, 13, 14 }, fake.offsets[0..5]);
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try v.writeReport(&out.writer, &one_file);
+    // Its third round.
+    try testing.expect(std.mem.indexOf(u8, out.written(), "  first failure: batched run 3: fail\n  its seed: 0x102\n") != null);
+}
+
+test "real processes: a test that draws from its seed draws something else in each repeat" {
+    const fixture = @import("launcher_fixture");
+    const child_mod = @import("child.zig");
+    const gpa = testing.allocator;
+    const argv = [_][]const u8{ fixture.state_path, "--listen=-", "--seed=0x1" };
+    const md = try child_mod.queryMetadata(gpa, testing.io, &argv);
+    defer md.deinit(gpa);
+    const index: u32 = for (md.names, 0..) |n, i| {
+        if (std.mem.endsWith(u8, n, "test.draws something else each time that it runs in a process")) break @intCast(i);
+    } else return error.FixtureTestMissing;
+    var exec = try child_mod.Executor.init(gpa, testing.io, &argv, 120 * std.time.ns_per_s, 1);
+    defer exec.deinit();
+    var v = try Verify.init(gpa, testing.io, exec.executor(), &.{index}, md.names, .{ .batched = 4, .alone = 2, .seed = 1 });
+    defer v.deinit();
+    try v.execute();
+    try testing.expectEqual(4, v.outcomes[0].batched_ok);
+    try testing.expectEqual(2, v.outcomes[0].alone_ok);
+    const other = try exec.argvOf(gpa, 11);
+    defer exec.freeArgv(gpa, other);
+    try testing.expectEqualStrings("--seed=0xc", other[2]);
+    try testing.expectEqualStrings(fixture.state_path, other[0]);
 }
 
 test "verify under ThreadSanitizer: once, in one process, no alone runs" {

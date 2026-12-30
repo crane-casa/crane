@@ -615,6 +615,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         },
         .about = .{ .paths = paths.items, .tests = try reaches.testFiles(arena, d.git, round.head(), paths.items), .commit = "{commit}", .base = round.main },
     };
+    j.about.touched = try reaches.touched(arena, d.git, round.main, round.head(), j.about.tests);
     defer asked.certain = j.certain;
     var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
     for (checks) |c| {
