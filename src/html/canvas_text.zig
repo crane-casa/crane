@@ -171,7 +171,7 @@ fn isRightToLeft(context: *Instance, state: *const Context2D) bool {
     // "If sourceObject is a canvas element, then let direction be sourceObject's directionality": what `dir` says. Chrome and Firefox take the computed
     // `direction`, which that sets and a style sheet may set too, and a text of the page around the canvas goes that way: so it is here, where the canvas has a
     // style (docs/deviations.md).
-    if (dom.style.engine.computedStyle(canvas, null) catch null) |held| {
+    if (dom.style.engine.repeatedStyle(canvas) catch null) |held| {
         defer held.release();
         return held.style.keyword(.direction) == .rtl;
     }
