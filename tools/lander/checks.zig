@@ -170,6 +170,22 @@ test "the tests of the tools stand in front of a change of theirs, and behind ma
     try testing.expectEqual(11, behind);
 }
 
+test "the list of the web tests is held against the fork's commit where a change moves one of them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "worklist")) break c;
+    } else return error.NoCheck;
+    try testing.expectEqual(.front, c.stands);
+    const programs = [_]settings.Program{.{ .name = "worklist", .command = "lists of {commit}" }};
+    // The fork's commit with a new test in it, the list, what makes the list.
+    for ([_][]const u8{ "tests/wpt", "tests/wpt_0_1_worklist.txt", "tests/wpt_0_1_crashtests.txt", "tools/wpt_subset.py" }) |path| {
+        try testing.expectEqualStrings("lists of 1234", (try commandOf(arena, c, &programs, .{ .paths = &.{path}, .tests = &.{}, .commit = "1234", .base = "0" })).?);
+    }
+    try testing.expectEqual(null, try commandOf(arena, c, &programs, .{ .paths = &.{ "src/dom/node.zig", "tests/wpt_runner/main.zig" }, .tests = &.{}, .commit = "1234", .base = "0" }));
+}
+
 test "what somebody types who builds Crane from source on a Mac is compiled there" {
     // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185).
     for (table) |c| {
