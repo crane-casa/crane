@@ -407,6 +407,10 @@ pub const Server = struct {
         if (started) |process| {
             started = null;
             try self.prepareOne(process);
+        } else if (comptime remote_renderer.has_copies) {
+            // The first page is a copy as the later ones are, whoever starts the server. (Where there is no process to copy, the page's own is
+            // started, or its record hears why not.)
+            if (options.page_processes) |_| if (self.options.page_processes.?.keeps_one_ready) self.prepareOne(self.options.page_processes.?.startFirst()) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
         }
         // The default context: the embedder's Browser, installed before a
         // connection can come, with its tabs announced

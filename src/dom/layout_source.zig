@@ -1456,17 +1456,12 @@ fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *co
     };
 }
 
-/// CSS Content 3 1.1: what an element shows whose `content` is one picture, "a replaced element"; null for any other.
-pub fn pictureOf(computed: *const ComputedStyle) ?*const std.meta.Elem(@FieldType(css.style_values.Content, "items")) {
-    comptime checkRead(.content);
-    const value = (Read{ .style = computed }).get(.content);
-    if (value != .content) return null;
-    const items = if (value.content.alternate) |alternate| value.content.items[0..alternate] else value.content.items;
-    return if (items.len == 1 and items[0].kind == .image) &items[0] else null;
-}
-
+/// How large the picture is that `element`, whose style is `computed`, shows in the place of what is in it (CSS Content 3 1.1); null for any other.
 fn contentPicture(id: LayoutNode, element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
-    const item = pictureOf(computed) orelse return null;
+    comptime checkRead(.content);
+    const item = generated_pictures.alone(computed) orelse return null;
+    // (One that is no box has none for a picture.)
+    if (displayOf(computed.display()).box == .contents or !generated_pictures.isTakenBy(element)) return null;
     const base = bridge.getNodeBase(element) orelse return null;
     if (item.image) |image| if (css.image_values.view(image)) |seen| if (seen == .gradient or seen == .solid_color) return .{};
     // One that is not there, or not yet, has no size, and what is in the element is not shown for it either (Chrome 160, Firefox 162 and Safari 27.3).
@@ -2523,6 +2518,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
+    // (Nor what element it is, which some that have a picture as their `content` show it by.)
+    if (generated_pictures.alone(held.style) != null and !generated_pictures.isTakenBy(element)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;

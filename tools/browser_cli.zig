@@ -2238,6 +2238,12 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     return code;
 }
 
+/// How the pages' processes of this run are started, with the first of them if that is there. A process is kept ready for the next tab
+/// but in a run that prints pages and ends.
+pub fn pageProgram(options: *const Options) devtools.remote_renderer.Program {
+    return .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = !options.dumping(), .started = options.page_process };
+}
+
 /// The first window that the devtools server opens where every page has a process of its own.
 pub fn firstWindow(options: *const Options) devtools.ServerOptions.Window {
     return .{ .url = options.url, .size = if (options.viewport) |v| .{ .width = v.width, .height = v.height } else null };
@@ -2252,7 +2258,7 @@ fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const server = devtools.Server.start(allocator, .{
-        .page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .started = options.page_process },
+        .page_processes = pageProgram(&options),
         .context_config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile),
         .default_profile = default_profile,
         .renderer_limit = options.renderer_process_limit,
@@ -2604,7 +2610,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
         .default_host = own_host,
-        .page_processes = if (comptime !page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
+        .page_processes = if (comptime !page_processes_built_in) null else if (processes) pageProgram(&options) else null,
         .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,

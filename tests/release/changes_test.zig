@@ -1572,3 +1572,36 @@ test "what was taken out again is not told, and what landed again is told once" 
     // Nothing else goes by a name that looks like it.
     try testing.expectEqual(2, (try changes.parseLog(a, landing ++ "2222222222222222222222222222222222222222\x1fMerge lane/take-out-menu 1234567 (Fixes #1): x\x1f\x1e\n")).len);
 }
+
+test "a message with something left to fill in, or with a path of ours, is no message for main" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const note = "\n\nFixes #2329\nRelease-note-category: Performance\nRelease-note: **Large DevTools messages** (#2329) take much less memory.\n";
+    // As it landed on December 30, 2026.
+    const landed = "Merge lane/cmds1-2329 @TIP@ (Fixes #2329): a large DevTools message takes no more memory than its command needs\n\nThe same messages on one x86-64 Linux host, release builds{s}. Firefox and Safari have no such protocol.\n\n**What it costs:** {s}\n\nChecked: `lander prove` on x86-64 Linux, {s}. No web test reaches it." ++ note;
+    const whole = [_][]const u8{ "", "nothing for a small one", "8 jobs" };
+    inline for (.{
+        .{ 0, ", by wpt-results/lanes/cmds1/t65-client/evidence/arr.py", "wpt-results/lanes/cmds1/t65-client/evidence/arr.py" },
+        .{ 0, " (tmp/probes/a.txt)", "tmp/probes/a.txt" },
+        .{ 1, "@@COST@@", "@@COST@@" },
+        .{ 2, "@@JOBS@@", "@@JOBS@@" },
+        .{ 2, "@JOBS@", "@JOBS@" },
+        .{ 1, "TODO", "TODO" },
+        .{ 1, "XXX: the pair", "XXX" },
+    }) |c| {
+        var parts = whole;
+        parts[c[0]] = c[1];
+        const bad = (try changes.checkMessage(a, try std.fmt.allocPrint(a, landed, .{ parts[0], parts[1], parts[2] }))) orelse {
+            std.debug.print("passed with {s}\n", .{c[1]});
+            return error.Passed;
+        };
+        try testing.expect(std.mem.find(u8, bad.reason, "\"" ++ c[2] ++ "\"") != null);
+    }
+    // The place of the change's own commit in the first line is filled in by who joins it, and nowhere else.
+    try testing.expectEqual(null, try changes.checkMessage(a, try std.fmt.allocPrint(a, landed, .{ whole[0], whole[1], whole[2] })));
+    try testing.expect(try changes.checkMessage(a, "Merge lane/x @TIP@ (Fixes #1): y\n\nat @TIP@ it is right" ++ note) != null);
+    // Words of real messages that look like it.
+    for ([_][]const u8{ "macOS can answer with CFStringTokenizer (a TODO at the adapter)", "<div>XX XXX XX XX</div>", "TodoMVC", "`@media` and `@font-face`, a@b.c", "/tmp/x of a page, src/tmp/y.zig", "an `@A` rule and an `@B` rule" }) |words|
+        try testing.expectEqual(null, try changes.checkMessage(a, try std.mem.concat(a, u8, &.{ "Merge lane/x @TIP@ (Fixes #1): y\n\n", words, note })));
+}
