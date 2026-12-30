@@ -470,6 +470,125 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try testing.expectEqual(layouts, f.doc().tree.layouts);
 }
 
+/// How many texts the layout reads for what was told.
+fn readsFor(f: *Fixture) !u64 {
+    const texts = f.doc().contexts.texts;
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    const read = f.doc().contexts.texts - texts;
+    try f.expectWhole();
+    return read;
+}
+
+test "a text is read once for how wide it wants to be and for its lines, in a flex item and in the cells of a table (GitHub #2287)" {
+    // ("deep": a block in the item, whose lines are made before the item is asked.)
+    for ([_][]const u8{ "flex", "deep", "table", "float", "absolute" }) |kind| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, null);
+        var style = test_tree.block();
+        if (std.mem.eql(u8, kind, "flex") or std.mem.eql(u8, kind, "deep")) around.display.inner = .flex;
+        if (std.mem.eql(u8, kind, "float")) style.float = .left;
+        if (std.mem.eql(u8, kind, "absolute")) style.position = .absolute;
+        var box = try f.tree.element(body, "div", around);
+        if (std.mem.eql(u8, kind, "table")) {
+            var table = test_tree.block();
+            table.display.inner = .table;
+            box = try f.tree.element(box, "table", table);
+            style.display = .{ .box = .internal, .internal = .table_cell };
+        }
+        var item = try f.tree.element(box, "div", style);
+        if (std.mem.eql(u8, kind, "deep")) item = try f.tree.element(item, "p", test_tree.block());
+        const text = try f.tree.text(item, "XXXX XX XXXXX XX XXXX XX XXXXX XX XXXX XX XXXXX XX ");
+        const mark = try f.tree.element(item, "b", test_tree.inlineBox());
+        const marked = try f.tree.text(mark, "XX XXX");
+        _ = try f.tree.text(item, "XXX XX XXXX XX XXXXX XX XXXX XX XXXXX");
+        try f.start();
+        errdefer std.debug.print("in a {s}\n", .{kind});
+        // Three texts, in one block.
+        try testing.expectEqual(3, f.doc().contexts.texts);
+        const full = f.layout.full_passes;
+        f.tree.at(text).text = "XXXX XX XXXXX XX XXXX XX XXXXX XX XXXX XX XXXX XXX ";
+        f.mutated(text, .text);
+        try testing.expectEqual(3, try readsFor(&f));
+        f.tree.at(marked).text = "XX XXX XXXXXXXXXXXXXX XX";
+        f.mutated(marked, .text);
+        try testing.expectEqual(3, try readsFor(&f));
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
+test "nothing is kept of a text that is read for its lines alone, whatever else is on the page (GitHub #2287)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const text = try f.tree.text(try f.tree.element(body, "p", test_tree.block()), "XX XXX XXXX XX XXX");
+    try f.start();
+    const contexts = &f.doc().contexts;
+    f.tree.at(text).text = "XX XXX XXXX XX";
+    f.mutated(text, .text);
+    try testing.expectEqual(1, try readsFor(&f));
+    // (No memory was asked for.)
+    try testing.expect(contexts.readings.memory == null and contexts.readings.of.capacity() == 0);
+    // A text in a flex item changes in the same pass, and its pieces are the only ones that are kept.
+    var around = test_tree.block();
+    around.display.inner = .flex;
+    const other = try f.tree.text(try f.tree.element(try f.tree.element(try f.tree.element(body, "div", around), "div", test_tree.block()), "p", test_tree.block()), "XX XX");
+    f.inserted(body, f.tree.at(body).children.items[1]);
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    for ([_]u64{ text, other }) |one| {
+        f.tree.at(one).text = "XX XXXX XX XX";
+        f.mutated(one, .text);
+    }
+    const kept = contexts.kept;
+    try testing.expectEqual(2, try readsFor(&f));
+    try testing.expectEqual(1, contexts.kept - kept);
+}
+
+test "what was read of the texts for their widths is gone when the pass ends, by an error too, and is four megabytes at the most (GitHub #2287)" {
+    const Readings = root.inline_layout.Readings;
+    const words: [2][200][12]u8 = .{ @splat("XX XXX XXXX ".*), @splat("XX XXXX XXX ".*) };
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        errdefer std.debug.print("allocation {d} of the pass\n", .{at});
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.layout.allocator = failing.allocator();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, null);
+        around.display.inner = .flex;
+        const text = try f.tree.text(try f.tree.element(try f.tree.element(body, "div", around), "p", test_tree.block()), std.mem.asBytes(&words[0]));
+        try f.start();
+        f.tree.at(text).text = std.mem.asBytes(&words[1]);
+        f.mutated(text, .text);
+        // (What the pass works in comes from the allocator, and not from what the first one left it.)
+        const contexts = &f.doc().contexts;
+        contexts.trim(0);
+        failing.fail_index = failing.alloc_index + at;
+        _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        failing.fail_index = std.math.maxInt(usize);
+        const readings = &contexts.readings;
+        try testing.expectEqual(0, readings.of.count() + readings.bytes);
+        if (readings.memory) |*memory| try testing.expect(memory.queryCapacity() <= 8 * 1024);
+        try f.expectWhole();
+        if (!failing.has_induced_failure) break;
+    }
+    try testing.expect(at > 3);
+
+    var readings: Readings = .{};
+    defer readings.deinit(testing.allocator);
+    var pieces: [1000]@import("inline.zig").Piece = @splat(.{ .kind = .word, .box = 1 });
+    const collector: @import("inline.zig").Collector = .{ .ctx = undefined, .allocator = undefined, .available = .{ .width = 0, .height = null }, .container_width = 0, .pieces = .initBuffer(&pieces) };
+    var full = collector;
+    full.pieces.items.len = pieces.len;
+    for (0..500) |index| {
+        try readings.keep(testing.allocator, @intCast(index), &full);
+        try testing.expect(readings.of.contains(@intCast(index)));
+        try testing.expect(readings.bytes <= Readings.most and readings.memory.?.queryCapacity() <= 2 * Readings.most);
+    }
+}
+
 test "a new inset lays nothing out where the box is not positioned, and nothing in one that is and has the room it had (GitHub #2282)" {
     for ([_]platform.LayoutStyle.Position{ .static, .relative, .absolute, .fixed, .sticky }) |position| {
         var f = try Fixture.init();

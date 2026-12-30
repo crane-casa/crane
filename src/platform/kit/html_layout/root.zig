@@ -1696,6 +1696,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: *const platform.Layou
     reader.boxesMade(document);
     _ = try table_borders.resolveAll(&doc.tree, allocator, reader.scratch);
     doc.tree.passes +%= 1;
+    doc.contexts.begin();
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
 }
