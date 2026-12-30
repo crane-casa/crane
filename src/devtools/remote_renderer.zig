@@ -162,6 +162,10 @@ pub const has_copies = platform.capabilities.page_process_copies != .unsupported
 /// heap of their own each. Firefox 162's fork server copies a process that has loaded the
 /// program and no more, with the same in common. Safari 27.3 has no such thing: its system starts each process, and gives all of them the
 /// places of its libraries. Whoever has taken over one page's process knows more of the next one's here than there, and has still to get in.
+///
+/// An engine made after the copy would give each page a seed and a heap of its own, and costs 1.7 MB for each page - a hundred small ones about 400 MB of
+/// their own and not 232 - and each new tab 0.6 to 0.9 ms, counted on x86-64 Linux on December 30, 2026. So the engine is copied (GitHub
+/// #2337). The sandbox for a page's process is the time to ask again: what one page knows of another is worth most once it is held.
 pub const Copier = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(1),
