@@ -638,10 +638,11 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
 ///
 /// What the page changes from then on starts its transitions from what it had
 /// until then (GitHub #1378). CSS Transitions 1, 3, "does not define when a
-/// style change event occurs". Firefox 162 has one before the load event
-/// (nsDocumentViewer::LoadComplete flushes the layout "so it's up-to-date by
-/// the time onload is called"); Blink and WebKit as the parser ends
-/// (Document::FinishedParsing, Document::finishedParsing). Both here: a timer of
+/// style change event occurs". Asked of a page before its first frame (December
+/// 29, 2026): what a load listener changes has a transition in Chrome 160,
+/// Firefox 162 and Safari 27.3; what a timer changes that comes behind
+/// DOMContentLoaded has one in Chrome and Safari; and what a script or
+/// DOMContentLoaded itself changes has none anywhere. Both here: a timer of
 /// the page may come before a load that waits for a picture. The first frame
 /// finds the styles as they are and makes none of them again. As in step 16,
 /// where nothing of the document may start a transition or an animation nobody
@@ -649,9 +650,7 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
 ///
 /// The images and the fonts that the styles use are part of the page: its load
 /// event waits for them (GitHub #1418), as in all three browsers, which start
-/// those loads where they make a style. Gecko makes the styles for that very
-/// reason when a document has nothing else to wait for, and asks again whether
-/// it has (nsDocLoader::DocLoaderIsEmpty). So the styles of a document that
+/// those loads where they make a style. So the styles of a document that
 /// names an image or a font are made here as well (dom.style resource_loading,
 /// `updateForSelection`).
 ///

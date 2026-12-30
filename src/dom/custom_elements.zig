@@ -374,15 +374,6 @@ pub const RegistryAssociation = struct {
 ///   the node document's - in the element's rare data, as a
 ///   RegistryAssociation (traced from the element: nothing else keeps it).
 ///
-/// Blink infers the registry from the tree scope unless NodeRareData holds
-/// one (kCustomElementRegistry = 36, core/dom/node_rare_data.h);
-/// Element::SetCustomElementRegistry clears that field when the registry is
-/// the tree scope's ("we typically can clear the registry field in rare
-/// data and have the registry implicitly inferred to save memory",
-/// core/dom/element.cc). WebKit keeps two node flags,
-/// UsesNullCustomElementRegistry and UsesScopedCustomElementRegistryMap
-/// (dom/Node.h), and CustomElementRegistry::registryForElement reads null,
-/// a side map, or the tree scope's registry (dom/CustomElementRegistry.h).
 /// Crane infers from the node document rather than the tree scope because
 /// that is the association DOM defines: a shadow root's registry is the
 /// shadow root's own, and an element inside it keeps its own.

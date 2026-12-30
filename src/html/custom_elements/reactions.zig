@@ -136,9 +136,12 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         ///
         /// Stated deviation from HTML's order, which pops the queue first and
         /// invokes what is in it then (whatwg/html#13263 asks HTML to say it
-        /// the other way round, filed 2026-11-14). All three browsers keep it
-        /// the current one meanwhile, as a page sees by the order of its
-        /// callbacks: a reaction the invocation enqueues - an
+        /// the other way round, filed 2026-11-14). Chrome 160, Firefox 162 and
+        /// Safari 27.3 keep it the current one meanwhile: a connectedCallback
+        /// that clicks a form's reset button has the formResetCallback of an
+        /// element in that form run before append() returns, and not in a
+        /// microtask (asked December 29, 2026). So a reaction the invocation
+        /// enqueues - an
         /// upgrade's connectedCallback - joins this queue and runs before the
         /// scope returns; popped first, it went to the backup element queue,
         /// whose stale entry then ran ahead of later reactions
