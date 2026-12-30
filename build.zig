@@ -9588,6 +9588,7 @@ pub fn build(b: *std.Build) void {
     const lint_foreign_comments_check = b.addRunArtifact(lint_foreign_comments_exe);
     lint_foreign_comments_check.has_side_effects = true;
     lint_foreign_comments_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_foreign_comments_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_foreign_comments_module }), "tools-lint_foreign_comments", null).step);
 
     // ========================================================================

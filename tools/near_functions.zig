@@ -471,8 +471,7 @@ const Search = struct {
             others = @max(others, families.get(family));
         };
         near.margin = near.score * near.ratio / others;
-        // TODO (GitHub #2220): not said yet.
-        return if (near.margin >= Bar.margin) null else null;
+        return if (near.margin >= Bar.margin) near else null;
     }
 
     /// The weight of the longest row of words that both have in the same order.

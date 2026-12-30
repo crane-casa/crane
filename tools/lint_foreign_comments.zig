@@ -456,9 +456,7 @@ fn placesIn(arena: Allocator, text: []const u8, index: *const Index, free: *cons
             s.since = std.math.maxInt(usize);
         }
     } = .{ .arena = arena, .index = index, .free = free };
-    // TODO (GitHub #2220): not looked at yet.
-    _ = text;
-    _ = &sink;
+    try commentWords(text, &sink);
     return sink.out.items;
 }
 
