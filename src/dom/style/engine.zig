@@ -40,6 +40,7 @@
 
 const std = @import("std");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const hot = invariant.hot;
@@ -672,7 +673,7 @@ const SheetChanges = struct {
         self.all = false;
         self.document_tree = false;
         self.contents = false;
-        if (self.trees.count() > 64) self.trees.clearAndFree(allocator) else self.trees.clearRetainingCapacity();
+        if (self.trees.count() > 64) self.trees.clearAndFree(allocator) else dropping.all(&self.trees);
     }
 };
 
@@ -2628,7 +2629,7 @@ pub const StyleEngine = struct {
         var watched: Watches = .{};
         defer watched.deinit(allocator);
         if (changed.document_tree) {
-            owners.clearRetainingCapacity();
+            dropping.all(&owners);
             for (self.owners.items) |owner| if (owner.root.node_type == NodeBase.DOCUMENT_NODE and owner.connected() != null) try owners.append(allocator, owner);
             try self.buildTree(document, document, &active.media, owners.items, &sheets, &watched);
         }
@@ -3105,7 +3106,7 @@ pub const StyleEngine = struct {
         active.own_reported = sheetsReportHere(document, active.sheets.items, &active.watched);
 
         // A sheet in a shadow tree is that tree's, not the document's.
-        owners.clearRetainingCapacity();
+        dropping.all(&owners);
         try self.ownersOfShadowTrees(null, &owners);
         var at: usize = 0;
         while (at < owners.items.len) {
@@ -3244,7 +3245,7 @@ pub const StyleEngine = struct {
             });
             self.countUse(&out.items[out.items.len - 1]);
         }
-        pending.clearRetainingCapacity();
+        dropping.all(&pending);
     }
 
     /// `sheet` is among one more tree's active sheets.
@@ -4373,7 +4374,7 @@ const LoneRun = struct {
     /// (`Known`).
     fn readerAt(self: *LoneRun, engine: *StyleEngine, now: *const ProofStamp, looks: bool) ?*TreeStyleReader {
         if (!self.inputs.sameInputs(now.*)) {
-            self.reader.lineage.clearRetainingCapacity();
+            dropping.all(&self.reader.lineage);
             self.reader.pointed = null;
             self.inputs = now.*;
             self.resolved = 0;
@@ -4915,7 +4916,7 @@ pub const TreeStyleReader = struct {
     /// it.
     pub fn reset(self: *TreeStyleReader) void {
         self.prepared = null;
-        self.lineage.clearRetainingCapacity();
+        dropping.all(&self.lineage);
         self.filter.deinit();
         self.filter = .{ .allocator = self.allocator };
         self.root = .{};
@@ -5509,7 +5510,7 @@ pub fn layoutSaid(document: *runtime.Instance, element: *runtime.Instance, id: u
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (moved and node.is_connected) if (try invalidation.containerSized(engine.allocator, node, instance_bridge.getNodeBase(document) orelse return)) {
         // Styles that the reader found valid on its way are not.
-        if (rare.tree_reader) |reader| reader.lineage.clearRetainingCapacity();
+        if (rare.tree_reader) |reader| dropping.all(&reader.lineage);
         engine.stateChangeHandled(document);
     };
     reportWaiting(document, containers);
@@ -5561,7 +5562,7 @@ pub fn layoutEnded(document: *runtime.Instance) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     const containers = rare.containers orelse return;
-    containers.waiting.clearRetainingCapacity();
+    dropping.all(&containers.waiting);
     containers.last = false;
     containers.outdated = false;
 }
@@ -5761,7 +5762,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             r.filter.deinit();
             r.filter = .{ .allocator = r.allocator };
         }
-        r.lineage.clearRetainingCapacity();
+        dropping.all(&r.lineage);
         r.restyles_entered = false;
         r.pointed = null;
         engine.beginPaths(p.active.quirks);
@@ -8860,7 +8861,7 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     if (animation_block == null and transition_block == null) return null;
     @import("../work_counts.zig").add(.animated_styles);
     const restore = res.matched.items.len;
-    defer res.matched.shrinkRetainingCapacity(restore);
+    defer dropping.from(&res.matched, restore);
     if (animation_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .animation } });
     if (transition_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .transition } });
     return try cascadeRecorded(res, ctx, res.matched.items);
@@ -9317,7 +9318,7 @@ pub fn inspectMatchedRules(allocator: Allocator, element: *runtime.Instance) Err
         pseudos.deinit(allocator);
     }
     for (inspected_pseudos) |pseudo_name| {
-        res.matched.clearRetainingCapacity();
+        dropping.all(&res.matched);
         collector.reset();
         try collectMatched(&res, element, node, state, pseudo_name, &reads);
         if (collector.raw.items.len > 0) {
@@ -10081,7 +10082,7 @@ noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const sel
         break :made made;
     };
     kept.node = null;
-    kept.matched.clearRetainingCapacity();
+    dropping.all(&kept.matched);
     kept.matched.appendSlice(res.engine.allocator, rules) catch return;
     kept.own = own.source;
     kept.generated = res.generated;
@@ -12540,7 +12541,7 @@ const UpdateWalk = struct {
         // The pseudo-element styles already cached, by name: resolving one
         // may replace the list's entries.
         for (self.names.items) |n| allocator.free(n);
-        self.names.clearRetainingCapacity();
+        dropping.all(&self.names);
         for (state.pseudo.items) |p| {
             // A ::before, ::after or ::marker no rule makes has no box and
             // no animation: its style is resolved when read (pseudoMayGenerate).
@@ -13199,7 +13200,7 @@ pub const ResourceSelection = struct {
 /// node's answer is its own display's and then its flat parent's,
 /// so every node a walk passes gets the answer the walk ends with.
 fn sharedOrigin(selection: *ResourceSelection, node: *NodeBase) Error!bool {
-    selection.chain.clearRetainingCapacity();
+    dropping.all(&selection.chain);
     var current = node;
     const answer = while (true) {
         if (selection.origin.get(current)) |known| break known;
@@ -13225,7 +13226,7 @@ fn sharedOrigin(selection: *ResourceSelection, node: *NodeBase) Error!bool {
 /// answer is its flat parent's cached style's and then the parent's own
 /// answer, so every node a walk passes gets the answer the walk ends with.
 fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
-    selection.chain.clearRetainingCapacity();
+    dropping.all(&selection.chain);
     var current = node;
     const answer = while (true) {
         if (selection.lineage.get(current)) |known| break known;
@@ -13253,7 +13254,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
 /// fontStyleForText's textarea check from `start` up the DOM parents,
 /// sharing answers: a node is in a textarea when it or any ancestor is one.
 fn sharedInTextarea(selection: *ResourceSelection, start: ?*NodeBase) Error!bool {
-    selection.chain.clearRetainingCapacity();
+    dropping.all(&selection.chain);
     var ancestor = start;
     const answer = while (ancestor) |current| : (ancestor = current.parent_node) {
         if (selection.in_textarea.get(current)) |known| break known;

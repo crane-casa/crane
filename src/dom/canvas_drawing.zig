@@ -15,6 +15,7 @@ const dl = @import("display_list");
 const raster = @import("raster");
 const enums = @import("enums");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const glyphs = @import("glyphs");
 const box_picture = @import("box_picture");
 const platform = @import("platform");
@@ -243,7 +244,7 @@ pub const Drawing = struct {
             self.allocator.destroy(list);
         }
         self.is_clean = true;
-        inline for (.{ "ops", "looks", "lines", "paths", "verbs", "numbers", "gradients", "stops", "patterns", "texts", "images", "letters", "filters", "filtered", "lists" }) |name| @field(self, name).clearRetainingCapacity();
+        inline for (.{ "ops", "looks", "lines", "paths", "verbs", "numbers", "gradients", "stops", "patterns", "texts", "images", "letters", "filters", "filtered", "lists" }) |name| dropping.all(&@field(self, name));
         self.last = @splat(null);
         self.round +%= 1;
     }
@@ -430,7 +431,7 @@ pub const Drawing = struct {
         };
         const start: u32 = @intCast(self.filters.items.len);
         try self.filters.appendSlice(self.allocator, dl.some(builder.tables.filters.items, made));
-        self.filtered.clearRetainingCapacity();
+        dropping.all(&self.filtered);
         try self.filtered.appendSlice(self.allocator, text);
         try self.filtered.appendSlice(self.allocator, font);
         self.last_filters = .{ .start = start, .len = made.len };
@@ -487,7 +488,7 @@ pub const Drawing = struct {
             var same = own;
             same.stops = last.stops;
             if (std.meta.eql(same, last) and std.mem.eql(u8, std.mem.sliceAsBytes(dl.some(self.stops.items, last.stops)), std.mem.sliceAsBytes(self.stops.items[start..]))) {
-                self.stops.shrinkRetainingCapacity(start);
+                dropping.from(&self.stops, start);
                 return @intCast(self.gradients.items.len - 1);
             }
         }

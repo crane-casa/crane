@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const css = @import("css");
 const infra = @import("infra");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
@@ -50,8 +51,8 @@ pub const Shown = struct {
     }
 
     fn make(self: *Shown, allocator: Allocator, own: []const u8, transform: TextTransform, narrows: bool, language: []const u8, word: WordState) Allocator.Error!void {
-        self.text.clearRetainingCapacity();
-        self.starts.clearRetainingCapacity();
+        dropping.all(&self.text);
+        dropping.all(&self.starts);
         try self.text.ensureTotalCapacity(allocator, own.len);
         const simple = !narrows and !transform.full_width and !transform.full_size_kana;
         if (simple and (transform.case == .uppercase or transform.case == .lowercase)) {
@@ -64,7 +65,7 @@ pub const Shown = struct {
                 return;
             }
         }
-        self.points.clearRetainingCapacity();
+        dropping.all(&self.points);
         try self.points.ensureTotalCapacity(allocator, own.len);
         var codepoints = infra.wtf8.codePoints(own);
         while (codepoints.next()) |cp| self.points.appendAssumeCapacity(cp);
@@ -101,8 +102,8 @@ pub const Shown = struct {
     pub fn ofLines(self: *Shown, allocator: Allocator, own: []const u8, transform: TextTransform, language: []const u8) Allocator.Error!void {
         var one: Shown = .{};
         defer one.deinit(allocator);
-        self.text.clearRetainingCapacity();
-        self.starts.clearRetainingCapacity();
+        dropping.all(&self.text);
+        dropping.all(&self.starts);
         // (Nobody asks for a place in a label.)
         var lines = std.mem.splitScalar(u8, own, '\n');
         while (lines.next()) |line| {

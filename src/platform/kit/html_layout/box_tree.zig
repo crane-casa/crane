@@ -59,6 +59,7 @@
 //! from the source when laid out, never copied.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const hot = @import("invariant").hot;
 const platform = @import("platform");
 const source_mod = @import("source.zig");
@@ -1790,9 +1791,9 @@ pub const Tree = struct {
         self.forgetPlaces(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
-        self.top_order.clearRetainingCapacity();
-        self.animated.clearRetainingCapacity();
-        self.animated_boxes.clearRetainingCapacity();
+        dropping.all(&self.top_order);
+        dropping.all(&self.animated);
+        dropping.all(&self.animated_boxes);
     }
 
     /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.

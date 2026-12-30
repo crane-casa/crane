@@ -70,6 +70,7 @@
 //! start and what it leaves for the next token).
 
 const std = @import("std");
+const dropping = @import("dropping");
 const Allocator = std.mem.Allocator;
 const tag_name_intern = @import("tag_name_intern.zig");
 const entities = @import("html_entities");
@@ -447,9 +448,9 @@ pub const Parser = struct {
             self.bytes.capacity = small_input;
             return;
         }
-        self.nodes.clearRetainingCapacity();
-        self.attributes.clearRetainingCapacity();
-        self.bytes.clearRetainingCapacity();
+        dropping.all(&self.nodes);
+        dropping.all(&self.attributes);
+        dropping.all(&self.bytes);
         // The lists sized once for a small input, in the caller's scratch (scratch_bytes); a large
         // input grows them as it goes.
         try self.makeRoom(Node, &self.nodes, @min(input_len / 8 + 4, 512));
@@ -640,8 +641,8 @@ pub const Parser = struct {
         } else true;
         if (extent == .whole) return if (complete) .{ .end = at } else null;
         if (complete) return .{ .end = at, .open = if (depth == 0) Node.top_level else stack[depth - 1].node, .frameset_ok = frameset_ok };
-        self.nodes.shrinkRetainingCapacity(taken_nodes);
-        self.attributes.shrinkRetainingCapacity(taken_attributes);
+        dropping.from(&self.nodes, taken_nodes);
+        dropping.from(&self.attributes, taken_attributes);
         return taken;
     }
 

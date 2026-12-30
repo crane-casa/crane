@@ -73,6 +73,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const hot = invariant.hot;
 const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
@@ -630,7 +631,7 @@ fn StorageOf(comptime Kind: type) type {
             }
             self.dead.deinit(self.allocator);
             self.dead = all;
-            self.runs.clearRetainingCapacity();
+            dropping.all(&self.runs);
             for (0..runs) |run| self.runs.appendAssumeCapacity(@intCast(run));
             self.newest = runs * run_length;
             self.left = 0;
@@ -801,10 +802,10 @@ fn StorageOf(comptime Kind: type) type {
             for (self.runs.items) |run| self.freeAll(self.dead.items[run * run_length ..][0..run_length]);
             if (self.has_next) self.freeAll(self.next[0..run_length]);
             self.freeAll(self.now[0..self.left]);
-            self.runs.clearRetainingCapacity();
+            dropping.all(&self.runs);
             self.has_next = false;
             self.left = 0;
-            self.dead.clearRetainingCapacity();
+            dropping.all(&self.dead);
             self.newest = 0;
             self.room_after = 0;
         }

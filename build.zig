@@ -5192,6 +5192,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "invariant", .module = testing_graph.invariant },
             .{ .name = "sorting", .module = testing_graph.sorting },
             .{ .name = "calculation", .module = testing_graph.calculation },
+            .{ .name = "dropping", .module = testing_graph.dropping },
             .{ .name = "invariant_fixtures", .module = invariant_fixtures.createModule() },
         };
         addTestFilesFromDir(b, test_step, "tests/infra", target, &infra_imports, false, test_selection) catch |err| {
@@ -6151,6 +6152,7 @@ pub fn build(b: *std.Build) void {
         // the testing graph's, which its clock and host already import.
         importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
         importInEveryModule(b, &.{old_platform}, "calculation", testing_graph.calculation);
+        importInEveryModule(b, &.{old_platform}, "dropping", testing_graph.dropping);
         importPicture(b, &.{old_platform}, &testing_graph);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
@@ -6185,11 +6187,13 @@ pub fn build(b: *std.Build) void {
             // own, which its clock, host and mimesniff already import.
             importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
             importInEveryModule(b, &.{bound.facade}, "calculation", testing_graph.calculation);
+            importInEveryModule(b, &.{bound.facade}, "dropping", testing_graph.dropping);
             importPicture(b, &.{bound.facade}, &testing_graph);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
             for (bound.kit_tested) |part| {
                 importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
                 importInEveryModule(b, &.{part.module}, "calculation", testing_graph.calculation);
+                importInEveryModule(b, &.{part.module}, "dropping", testing_graph.dropping);
                 importPicture(b, &.{part.module}, &testing_graph);
                 importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
             }
@@ -9902,6 +9906,34 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_inline_module }), "tools-lint_inline", null).step);
 
     // ========================================================================
+    // LINT: a list lets go of its items through src/base/dropping.zig
+    // ========================================================================
+    // std's clearRetainingCapacity and shrinkRetainingCapacity fill what they
+    // drop, and call memset for a list that is empty too (GitHub #1124).
+    // tools/lint_dropping.zig refuses them in the files where a count of
+    // cycles found such calls, and counts them in the rest of src/ against
+    // tools/dropping_baseline.txt, which only goes down (`-- --update`;
+    // `-- --list` prints every one).
+    const lint_dropping_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_dropping.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_dropping_exe = b.addExecutable(.{ .name = "lint_dropping", .root_module = lint_dropping_module });
+    const lint_dropping = b.addRunArtifact(lint_dropping_exe);
+    // It reads src/ and the baseline, which the build graph does not track.
+    lint_dropping.has_side_effects = true;
+    lint_dropping.setCwd(b.path("."));
+    lint_dropping.addPassthruArgs();
+    b.step("lint-dropping", "Fail when a file of src/ calls std's clearRetainingCapacity or shrinkRetainingCapacity more often than its baseline: use src/base/dropping.zig (-- --update after changing some, -- --list to see them)").dependOn(&lint_dropping.step);
+    const lint_dropping_check = b.addRunArtifact(lint_dropping_exe);
+    lint_dropping_check.has_side_effects = true;
+    lint_dropping_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_dropping_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_dropping_module }), "tools-lint_dropping", null).step);
+
+    // ========================================================================
     // LINT: a construction that fails frees its object whole
     // ========================================================================
     // WebIDL 3.7.1 makes the object, then runs the constructor steps with it
@@ -11158,6 +11190,8 @@ const CraneModules = struct {
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
     /// values and the layout both work out (GitHub #1047).
     calculation: *std.Build.Module,
+    /// src/base/dropping.zig: a list lets go of items and keeps its room (GitHub #1124).
+    dropping: *std.Build.Module,
     infra: *std.Build.Module,
     webidl: *std.Build.Module,
     storage: *std.Build.Module,
@@ -11853,6 +11887,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // of the graph imports it, as `invariant`, its one import.
     const sorting_mod = graphModule(b, public, "sorting", .{
         .root_source_file = b.path("src/base/sorting.zig"),
+        .target = target,
+    });
+
+    // How a list lets go of items and keeps its room (src/base/dropping.zig,
+    // GitHub #1124): std's way, and nothing where there is nothing to drop.
+    // Every module of the graph imports it, as the one above.
+    const dropping_mod = graphModule(b, public, "dropping", .{
+        .root_source_file = b.path("src/base/dropping.zig"),
         .target = target,
     });
 
@@ -13353,6 +13395,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "dropping", dropping_mod);
     importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
@@ -13370,6 +13413,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .invariant = invariant_mod,
         .sorting = sorting_mod,
         .calculation = calculation_mod,
+        .dropping = dropping_mod,
         .display_list = display_list_mod,
         .glyphs = glyphs_mod,
         .plain = plain_mod,
@@ -13446,6 +13490,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
     importInEveryModule(b, &roots, "sorting", sorting_mod);
     importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importInEveryModule(b, &roots, "dropping", dropping_mod);
     importPicture(b, &roots, &result);
     importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {

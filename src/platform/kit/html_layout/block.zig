@@ -31,6 +31,7 @@ const std = @import("std");
 const hot = @import("invariant").hot;
 const builtin = @import("builtin");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
@@ -576,7 +577,7 @@ pub const FloatContext = struct {
         }
 
         fn copyFrom(self: *Edge, allocator: Allocator, other: *const Edge) Allocator.Error!void {
-            self.stretches.clearRetainingCapacity();
+            dropping.all(&self.stretches);
             try self.stretches.appendSlice(allocator, other.stretches.items);
             self.bottom = other.bottom;
         }
@@ -627,7 +628,7 @@ pub const FloatContext = struct {
             const none = shapes.before_waiting.count == 0;
             try shapes.left.copyFrom(allocator, if (none) &self.left else &shapes.before_waiting.left);
             try shapes.right.copyFrom(allocator, if (none) &self.right else &shapes.before_waiting.right);
-            shapes.list.shrinkRetainingCapacity(shapes.before_waiting.count);
+            dropping.from(&shapes.list, shapes.before_waiting.count);
         }
         self.waiting_at = top_edge;
         for (self.waiting.items) |float| {
@@ -640,7 +641,7 @@ pub const FloatContext = struct {
 
     /// No margin moves the top any more: what comes next in the flow is there.
     pub fn settle(self: *FloatContext) void {
-        self.waiting.clearRetainingCapacity();
+        dropping.all(&self.waiting);
     }
 
     /// The room between the floats beside [y0, y1), within [left, right), but for
@@ -2513,7 +2514,7 @@ const Children = struct {
             const no_floats = if (available.floats) |floats| floats.count == 0 else true;
             if (self.unchanged) |offered| if (no_floats and !self.stack.at_top and !self.stack.trimming_start and !self.stack.across) {
                 const at = passUnchanged(tree, self.it.at, offered, &self.stack);
-                if (at != self.it.at) self.trailing_through.clearRetainingCapacity();
+                if (at != self.it.at) dropping.all(&self.trailing_through);
                 self.it.at = at;
             };
             self.child = self.it.next() orelse return .none;
@@ -2576,7 +2577,7 @@ const Children = struct {
         // Whether it is cut off is asked again whenever its parent is laid out.
         if (available.clamp != null) ctx.tree.get(self.child).flags.beside_floats = true;
         if (!self.stack.last_collapsed) {
-            if (self.trailing_through.items.len != 0) self.trailing_through.clearRetainingCapacity();
+            if (self.trailing_through.items.len != 0) dropping.all(&self.trailing_through);
         } else if (ctx.tree.get(index).style.margin_trim_block_end) try self.trailing_through.append(ctx.allocator, self.child);
     }
 
@@ -3397,7 +3398,7 @@ fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Allocator.Er
     const tree = ctx.tree;
     if (tree.itemOf(index)) |item| if (tree.get(index).replaced == .no) {
         if (!item.widths_hold) if (tree.keptAnswers(index)) |kept| {
-            kept.widths.clearRetainingCapacity();
+            dropping.all(&kept.widths);
         };
         if (item.widths_by_height) {
             const heights = heightsOf(ctx, index);
@@ -3577,7 +3578,7 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             }
             fresh.news = false;
         }
-        order.clearRetainingCapacity();
+        dropping.all(&order);
         waiting = false;
         if (ctx.fresh) |fresh| try fresh.follow(tree);
         const all = if (ctx.fresh) |fresh| fresh.found.items else tree.positioned.keys();
