@@ -2180,8 +2180,8 @@ fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle)
         .sideways_lr => .{ 3, 1 },
         else => .{ 1, 3 },
     };
-    const size = px(read.get(.font_size)) * zoom;
-    out.file_button = .{ @floatCast(edges[above] * zoom), @floatCast(edges[below] * zoom), if (size == out.font_size) 0 else @floatCast(size) };
+    const size = bounded(px(read.get(.font_size)) * zoom);
+    out.file_button = .{ @floatCast(bounded(edges[above] * zoom)), @floatCast(bounded(edges[below] * zoom)), if (size == out.font_size) 0 else @floatCast(size) };
 }
 
 /// Protocol 6.9 LayoutSource.wordsIn: the engine has dictionaries.
@@ -3780,7 +3780,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     const edges = [4][2]Longhand{ .{ .border_top_width, .border_top_style }, .{ .border_right_width, .border_right_style }, .{ .border_bottom_width, .border_bottom_style }, .{ .border_left_width, .border_left_style } };
     if (computed.hasOwn(.border_top_width)) inline for (edges, 0..) |edge, i| {
         // Backgrounds 3 3.3: a none or hidden side has a used width of 0.
-        out.border[i] = if (computed.undrawnBorderWidth(edge[0])) 0 else px(computed.get(edge[0])) * calculations.zoom;
+        out.border[i] = if (computed.undrawnBorderWidth(edge[0])) 0 else bounded(px(computed.get(edge[0])) * calculations.zoom);
         if (computed.keyword(edge[1]) == .hidden) out.border_hidden |= @as(u8, 1) << i;
     };
     out.overflow_x = overflow(computed.keyword(.overflow_x));
@@ -3870,7 +3870,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.layout_containment = containment.layout or out.content_visibility_hidden;
     if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) {
         clipEdge(computed.get(.overflow_clip_margin), out);
-        if (calculations.zoom != 1) out.overflow_clip_margin *= @floatCast(calculations.zoom);
+        if (calculations.zoom != 1) out.overflow_clip_margin = @floatCast(bounded(out.overflow_clip_margin * calculations.zoom));
     }
     inline for (.{ "letter_spacing", "word_spacing" }) |between| {
         const value = computed.get(@field(Longhand, between));
@@ -3963,15 +3963,15 @@ noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculatio
     out.caption_bottom = computed.keyword(.caption_side) == .bottom;
     const spacing = computed.get(.border_spacing);
     if (spacing == .corner_radius) for (&out.border_spacing, spacing.corner_radius.axes()) |*side, length| {
-        side.* = px(length) * calculations.zoom;
+        side.* = bounded(px(length) * calculations.zoom);
     };
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     out.autospace = autospaceOf(computed.get(.text_autospace));
     switch (computed.get(.tab_size)) {
-        .number => |spaces| out.tab_size = @floatCast(spaces),
+        .number => |spaces| out.tab_size = @floatCast(bounded(spaces)),
         else => |length| {
-            out.tab_size = @floatCast(px(length) * calculations.zoom);
+            out.tab_size = @floatCast(bounded(px(length) * calculations.zoom));
             out.tab_in_px = true;
         },
     }
@@ -4041,7 +4041,7 @@ noinline fn fillRareOwn(computed: RareRead(false), calculations: Calculations, o
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
     if (calculations.zoom != 1) for ([_]*f64{ &out.contain_intrinsic_width, &out.contain_intrinsic_height }) |size| if (size.* > 0) {
-        size.* *= calculations.zoom;
+        size.* = bounded(size.* * calculations.zoom);
     };
     // margin-trim computes to none, block (both sides), block-start or
     // block-end (CSS Box 4 3.3).
@@ -4132,9 +4132,9 @@ fn inColumns(computed: RareRead(false), calculations: Calculations, out: *Layout
         const count = computed.get(.column_count);
         if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
         const width = computed.get(.column_width);
-        if (width != .keyword) out.column_width = @max(0, px(width) * calculations.zoom);
+        if (width != .keyword) out.column_width = @max(0, bounded(px(width) * calculations.zoom));
         const height = computed.get(.column_height);
-        if (height != .keyword) out.column_height = @max(0, px(height) * calculations.zoom);
+        if (height != .keyword) out.column_height = @max(0, bounded(px(height) * calculations.zoom));
         const wrap = computed.keyword(.column_wrap);
         out.columns_wrap = wrap == .wrap or (wrap == .auto and height != .keyword);
         // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
