@@ -85,6 +85,8 @@ pub const Counts = struct {
     post_connection_walks: u64 = 0,
     /// Changes of a document, and elements of what came or went, that its query lists looked at (query_index.zig `mayLook`).
     query_looks: u64 = 0,
+    /// Styles that the looks for pictures and fonts read (style/resource_loading.zig `State.last_selection_reads`).
+    picture_styles: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };
@@ -118,6 +120,12 @@ pub const Aside = struct {
 
 /// One more of `what`, where a test counts.
 pub inline fn add(comptime what: @TypeOf(.enum_literal)) void {
+    addSome(what, 1);
+}
+
+/// `number` more of `what`.
+// inline: `what` is known when Crane is compiled, and no build but a test's has anything of it.
+pub inline fn addSome(comptime what: @TypeOf(.enum_literal), number: u64) void {
     if (comptime !builtin.is_test) return;
-    if (test_build.owned.get()) |counts| @field(counts, @tagName(what)) += 1;
+    if (test_build.owned.get()) |counts| @field(counts, @tagName(what)) += number;
 }
