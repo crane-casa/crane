@@ -67,6 +67,8 @@ pub const mcp = @import("mcp/root.zig");
 pub const crane_webdriver = @import("domains/crane_webdriver.zig");
 /// A message as `std.json.Value`.
 pub const json_reader = @import("json_reader.zig");
+/// A long one, of which nobody makes more than its command takes.
+pub const large_message = @import("large_message.zig");
 /// Host C ABI MCP exports (`crane_browser_start_mcp`, `crane_browser_stop_mcp`,
 /// `crane_mcp_info_free`; include/crane.h).
 pub const capi = mcp.http.capi;

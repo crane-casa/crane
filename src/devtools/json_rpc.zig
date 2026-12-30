@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const json_reader = @import("json_reader.zig");
+const large_message = @import("large_message.zig");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const json = std.json;
@@ -66,6 +67,11 @@ pub fn parseValue(arena: Allocator, raw: []const u8) !json.Value {
         if (err == error.OutOfMemory) return err;
         return (try parseLoneSurrogates(arena, raw)) orelse err;
     };
+}
+
+/// A client's message `raw` as a value: of a long one, what its command takes (large_message.zig).
+pub fn messageValue(arena: Allocator, raw: []const u8) !json.Value {
+    return if (raw.len > large_message.more_than) large_message.parse(arena, raw) else parseValue(arena, raw);
 }
 
 /// `raw` read with U+FFFD in the place of each lone surrogate, and each of them
@@ -136,7 +142,7 @@ fn putBack(value: json.Value, units: *[]const u16) void {
 
 /// Parse one message (crdtp Dispatchable's checks, in its order).
 pub fn parse(arena: Allocator, raw: []const u8) Allocator.Error!Parsed {
-    const root = parseValue(arena, raw) catch |err| switch (err) {
+    const root = messageValue(arena, raw) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .failure = .{ .code = .parse_error, .message = "Message must be a valid JSON" } },
     };
