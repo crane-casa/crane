@@ -23,8 +23,8 @@ pub fn inside(comptime Host: type, host: ?*Host) error{SkipZigTest}!*Host {
 
 /// What a server is given for its pages to have a process each (`page_processes` of its options): `given` where they do, and null
 /// where `each` is false. In a Crane that is built with one process for every page there is nothing to give (GitHub #2149). Where the
-/// platform copies processes each is a copy of one that waits, as every tab of `crane` but its first is there: that one is started
-/// here, and is the server's.
+/// platform copies processes each is a copy of one that waits, as every tab of `crane` is there: that one is started here, and is the
+/// server's.
 pub fn program(each: bool, given: @import("devtools").remote_renderer.Program) @FieldType(@import("devtools").ServerOptions, "page_processes") {
     if (comptime platform.capabilities.page_processes == .unsupported) return null;
     if (!each) return null;
