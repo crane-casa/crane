@@ -9484,6 +9484,29 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
 
     // ========================================================================
+    // LINT: no float is held to one more than an integer has
+    // ========================================================================
+    // The f64 of the largest i64 is 2^63 (GitHub #2321): tools/lint_last_numbers.zig
+    // fails on any in src/. No baseline and no marker.
+    const lint_last_numbers_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_last_numbers.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_last_numbers_exe = b.addExecutable(.{
+        .name = "lint_last_numbers",
+        .root_module = lint_last_numbers_module,
+    });
+    const lint_last_numbers_step = b.step("lint-last-numbers", "Fail on a float in src/ that is held to the float of the largest i64, u64 or usize, which is one more than it: use std.math.lossyCast");
+    const lint_last_numbers = b.addRunArtifact(lint_last_numbers_exe);
+    // It reads src/, which the build graph does not track.
+    lint_last_numbers.has_side_effects = true;
+    lint_last_numbers.setCwd(b.path("."));
+    lint_last_numbers_step.dependOn(&lint_last_numbers.step);
+    lints_step.dependOn(&lint_last_numbers.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_last_numbers_module }), "tools-lint_last_numbers", null).step);
+
+    // ========================================================================
     // LINT: the lists that every change adds a line to
     // ========================================================================
     // Git takes the lines of both sides where two changes add to one of them
