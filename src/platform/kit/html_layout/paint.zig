@@ -75,6 +75,8 @@ pub const Painter = struct {
     cuts: page_text.Cuts,
     /// Which of them is painted now, of what is painted more than once (sheets.zig `Copies`).
     copy: ?sheets_mod.Copies.One = null,
+    /// Of one of several columns: what is seen of the page then, before the matrix (`areaOfPiece`).
+    copy_area: Rect = .{},
     /// The letters that come cut out what is under them (`cutOut`): all are in one ink, those at the end of a line that is cut off too.
     is_mask: bool = false,
     /// The document's layout, for the text of a control, and who has the memory of that.
@@ -310,6 +312,7 @@ pub const Painter = struct {
         for (0..many.count) |n| {
             ends.* = of_all;
             self.copy = copies.one(many.*, @intCast(n));
+            if (many.in_pieces) self.copy_area = try self.areaOfPiece(many.box, n);
             for (at..end) |k| try self.oneOf(order, k, ends);
             if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
             if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
@@ -767,6 +770,7 @@ pub const Painter = struct {
         const has_shapes = box.replaced == .svg and box.kind != .text;
         if (box.style.visibility != .visible and !is_group and !has_shapes) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
+        if (self.isElsewhere(index)) return;
         try self.open(try self.under(index));
         if (self.tree.has_first_lines and (box.kind == .text or box.kind == .inline_box)) try self.firstLine(index);
         if (box.kind == .atomic_inline) try self.cutLines(index);
@@ -1081,6 +1085,7 @@ pub const Painter = struct {
             if (!on_lines) before += piece.height;
             if (i >= shown or behind.len != 0 and (behind[i] < wanted[0] or behind[i] >= wanted[1])) continue;
             if (self.row) |*own| if (on_lines and !own.has(piece.y + piece.height / 2)) continue;
+            if (self.isFar(space.rect(piece))) continue;
             // (Of a row of them on the page the left one begins it, and of a column the upper one.)
             const goes_back = if (on_lines != space.crosses) space.from_right else space.from_below;
             // (On the first line of a block it may look otherwise.)
@@ -1467,6 +1472,31 @@ pub const Painter = struct {
     /// APPROXIMATION: that is all between the middles of the gaps beside the piece. So what stands out of its column into the next one is cut off there.
     noinline fn addPiece(self: *Painter, index: Index, n: usize) Error!u32 {
         if (self.matrices().ofPiece(index, n)) |matrix| try self.addMatrix(&matrix) else try self.to.add(.transform, .{});
+        const area = &self.copy_area;
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(number(area.x), number(area.y), number(area.width), number(area.height)) } });
+        return 2;
+    }
+
+    /// Whether nothing of box `index` stands near the column that is painted now, of a box that is moved in each of its columns.
+    fn isElsewhere(self: *const Painter, index: Index) bool {
+        const copy = self.copy orelse return false;
+        return copy.in_pieces and !fragments.standsIn(self.tree, self.frame, index, self.nearArea());
+    }
+
+    fn isFar(self: *const Painter, place: Rect) bool {
+        const copy = self.copy orelse return false;
+        return copy.in_pieces and !fragments.meet(place, self.nearArea());
+    }
+
+    /// APPROXIMATION: what reaches farther than this out of its own place, a shadow or a letter, is not seen in the columns there.
+    fn nearArea(self: *const Painter) Rect {
+        const reach = 200;
+        const area = &self.copy_area;
+        return .{ .x = area.x - reach, .y = area.y - reach, .width = area.width + 2 * reach, .height = area.height + 2 * reach };
+    }
+
+    /// From the middle of the gap on one side of piece `n` of box `index` to that on the other.
+    fn areaOfPiece(self: *Painter, index: Index, n: usize) Allocator.Error!Rect {
         const places = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
         const own = places[n];
         const hair = 1e-6;
@@ -1482,8 +1512,8 @@ pub const Painter = struct {
                 from.y = @max(from.y, (other.y + other.height + own.y) / 2);
             } else if (own.y + own.height <= other.y + hair) to.y = @min(to.y, (own.y + own.height + other.y) / 2);
         }
-        try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(number(from.x), number(from.y), number(to.x - from.x), number(to.y - from.y)) } });
-        return 2;
+        // (Of a piece that has no height there may be a hair less than nothing.)
+        return .{ .x = from.x, .y = from.y, .width = @max(0, to.x - from.x), .height = @max(0, to.y - from.y) };
     }
 
     fn addMatrix(self: *Painter, matrix: *const [16]f64) Error!void {
