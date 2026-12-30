@@ -30,6 +30,7 @@ const builtin = @import("builtin");
 const instruction_count = @import("instruction_count");
 const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
+const TimerWaits = @import("timer_waits.zig").TimerWaits;
 
 fn openPage() !*browser_mod.Browser {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
@@ -139,45 +140,13 @@ test "a worker's reply reaches an idle window without waiting for its next timer
 /// The bound the caller gives the one long run of `timerFiresAtItsDeadline`.
 const timer_run_bound_ms = 10_000;
 
-/// Every wait the loop is about to make (EventLoop.before_wait, on its
-/// thread), held against its next timer: a wait longer than the time to the
-/// next timer - plus the millisecond whole-millisecond rounding gives - ends
-/// at the caller's bound, not at the timer's deadline.
-const TimerWaits = struct {
-    loop: @FieldType(browser_mod.Browser, "event_loop") = null,
-    waits: u32 = 0,
-    past_timer: u32 = 0,
-    worst_ns: u64 = 0,
-    /// Have the thread stand still behind a wait's reckoning, once: a busy
-    /// machine takes the processor away there as anywhere.
-    stands_still: bool = false,
-
-    fn run(context: *anyopaque, wait_ns: u64) void {
-        const self: *TimerWaits = @ptrCast(@alignCast(context));
-        const loop = self.loop orelse return;
-        const mgr = loop.timer_manager orelse return;
-        if (self.stands_still and wait_ns >= 10 * std.time.ns_per_ms) {
-            self.stands_still = false;
-            std.testing.io.sleep(.fromMilliseconds(48), .awake) catch {};
-        }
-        const due_ms = mgr.getNextTimerDeadline() orelse return;
-        self.waits += 1;
-        if (wait_ns > (due_ms + 1) * std.time.ns_per_ms) {
-            self.past_timer += 1;
-            self.worst_ns = @max(self.worst_ns, wait_ns);
-        }
-    }
-};
-
 fn timerFiresAtItsDeadline(stands_still: bool) !void {
     const browser = try openPage();
     defer browser.deinit();
     const page = browser.current_context orelse return error.NoPage;
-    var timer_waits: TimerWaits = .{ .loop = browser.event_loop, .stands_still = stands_still };
-    if (browser.event_loop) |loop| loop.before_wait = .{ .context = &timer_waits, .run = TimerWaits.run };
-    defer if (browser.event_loop) |loop| {
-        loop.before_wait = null;
-    };
+    var timer_waits: TimerWaits = .{ .stands_still_ms = if (stands_still) 48 else 0 };
+    timer_waits.install(browser);
+    defer TimerWaits.uninstall(browser);
     // Nothing is posted: only a timer's deadline can end the loop's wait
     // before the caller's bound does. Ten 20 ms timers, one after the other;
     // then three armed latest first, which are due earliest first.
@@ -216,8 +185,9 @@ fn timerFiresAtItsDeadline(stands_still: bool) !void {
     //   first: 20, 40, 60;
     // - a timer fires at its deadline and not at the caller's bound: no
     //   wait the loop made while a timer was armed was longer than the time
-    //   to that timer - checked at each wait, a count (lane count1; was the
-    //   worst lateness under half the ten seconds between the two).
+    //   to that timer - checked at each wait (timer_waits.zig), a count (lane
+    //   count1; was the worst lateness under half the ten seconds between the
+    //   two).
     //
     // The last was `worst < 5` (ms), which measured how soon the host ran a
     // thread it had just woken, not the loop. It failed three gates in one
@@ -237,8 +207,10 @@ fn timerFiresAtItsDeadline(stands_still: bool) !void {
     // how long a 1 ms wait is belongs to the host: no bound in milliseconds
     // holds on all of them.
     try testing.expectEqualStrings("20,40,60", order);
-    if (!(earliest >= -0.1) or timer_waits.past_timer != 0) {
-        std.log.warn("timer lateness: earliest {d:.3} ms, worst {d:.3} ms; {d} of {d} waits past the next timer, the longest {d} ms", .{ earliest, worst, timer_waits.past_timer, timer_waits.waits, timer_waits.worst_ns / std.time.ns_per_ms });
+    try testing.expectEqual(@as(u32, 0), timer_waits.stands_still_ms);
+    const past_timer = timer_waits.past_timer.load(.monotonic);
+    if (!(earliest >= -0.1) or past_timer != 0) {
+        std.log.warn("timer lateness: earliest {d:.3} ms, worst {d:.3} ms; {d} of {d} waits past the next timer, the longest {d} ms", .{ earliest, worst, past_timer, timer_waits.waits.load(.monotonic), timer_waits.worst_ns.load(.monotonic) / std.time.ns_per_ms });
         return error.TimerNotAtItsDeadline;
     }
 }
