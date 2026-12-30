@@ -746,6 +746,39 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
 }
 
+test "a change that took main in after its failing test has that test alone to fail, not what came with main" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    // Another change to a test that main has already lands meanwhile. At the failing test's commit that file is another one.
+    const r = &lane.repository;
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tests/html/slow_test.zig", "test \"slow\" {}\n");
+    _ = try r.commit("a test", 1_700_000_250);
+    try r.do(&.{ "switch", "-q", "-c", "lane/late" });
+    try lane.write("tests/csp/a_test.zig", "test \"one\" {}\ntest \"two\" {}\n");
+    lane.red = try r.commit("red", 1_700_000_260);
+    try lane.write("src/csp/a.zig", "// repaired\n");
+    _ = try r.commit("green", 1_700_000_270);
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tests/html/slow_test.zig", "test \"slow\" {}\ntest \"slower\" {}\n");
+    _ = try r.commit("another change", 1_700_000_280);
+    try r.do(&.{ "switch", "-q", "lane/late" });
+    try r.do(&.{ "merge", "-q", "--no-edit", "main" });
+    lane.tip = (try r.git.commit(arena, "HEAD")).?;
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{.{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "") }} };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    const asked = for (fake.started.items) |a| {
+        if (std.mem.eql(u8, a.name, "red")) break a.command;
+    } else return error.NotAsked;
+    try testing.expect(std.mem.find(u8, asked, "-Dverify-files=tests/csp/a_test.zig ") != null);
+}
+
 test "what is not as it must be is refused, each with its reason, and nothing is handed in" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
