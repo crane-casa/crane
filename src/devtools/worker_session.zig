@@ -50,6 +50,8 @@ pub const WorkerSession = struct {
     /// this one is the browser's then, and never attached. 0: none.
     line: u64 = 0,
     id: ids.Token,
+    /// Its place among the worker's sessions in the order they were attached (fetch_interception.Asked).
+    place: u64,
     /// The worker's thread only: attached there (its attach task ran, its
     /// detach has not).
     attached: bool = false,
@@ -64,7 +66,7 @@ pub const WorkerSession = struct {
     /// attached; the caller's reference. `link` and `relay` are retained.
     pub fn allocate(allocator: Allocator, link: *outbound.SessionLink, relay: *WorkerRelay, id: ids.Token) Allocator.Error!*WorkerSession {
         const self = try allocator.create(WorkerSession);
-        self.* = .{ .allocator = allocator, .link = link.retain(), .relay = relay.retain(), .id = id };
+        self.* = .{ .allocator = allocator, .link = link.retain(), .relay = relay.retain(), .id = id, .place = relay.door.browser_fetch.nextPlace() };
         return self;
     }
 

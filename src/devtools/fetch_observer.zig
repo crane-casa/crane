@@ -97,13 +97,8 @@ pub const KeptAttribution = struct { tab: u64 = 0, frame: u64 = 0, loader: u64 =
 
 /// What the observer keeps of one request while it is in flight.
 pub const RequestInfo = struct {
-    /// Its interception job (fetch_interception.zig), 0 until first held.
-    job: u64 = 0,
-    /// A browser session's own job for it, and that session (compared): each
-    /// interceptor in a chain has its own job, as Chrome's (probe10 F5) - the
-    /// same at that session's response and auth stages.
-    browser_job: u64 = 0,
-    browser_holder: ?*const anyopaque = null,
+    /// The sessions that hold it, and its interception job for each.
+    asked: fetch_interception.Asked = .{},
     /// The browser sessions' clock its factory noted (fetch_interception.
     /// BrowserFetch): a navigation's as it started, a subresource's its
     /// document's (`State.clocks`). The browser sessions enabled before it
@@ -136,6 +131,7 @@ pub const RequestInfo = struct {
     fn deinit(self: *RequestInfo, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.asked.deinit(allocator);
         self.answered.forget(allocator);
     }
 };

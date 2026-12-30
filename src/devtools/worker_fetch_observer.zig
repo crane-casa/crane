@@ -116,22 +116,18 @@ const Info = struct {
     /// responseReceived went; bytes before it are announced with it.
     response_seen: bool = false,
     pending_data: u64 = 0,
-    /// Its interception job (assigned at its first hold, under the holds'
-    /// lock) and the redirects it followed: "interception-job-<job>.<hop>".
-    job: u64 = 0,
+    /// The sessions that hold it, and its interception job for each
+    /// ([ruling cdp2-9] Q3).
+    asked: fetch_interception.Asked = .{},
+    /// The redirects it followed: "interception-job-<job>.<hop>".
     hop: u32 = 0,
-    /// A browser session's own job for it, and that session (compared):
-    /// each interceptor in a chain has its own job, as Chrome's (probe9 step
-    /// 9: the page's job-5.0, then the browser's job-6.0; [ruling cdp2-9] Q3)
-    /// - the same at the browser session's response stage.
-    browser_job: u64 = 0,
-    browser_holder: ?*const anyopaque = null,
     /// A session's blocked URLs refused it (`refusesRequest`).
     refused: bool = false,
 
     fn deinit(self: *Info, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.asked.deinit(allocator);
         self.answered.forget(allocator);
     }
 };
@@ -1049,8 +1045,8 @@ const PageExtraInfo = struct {
 pub const Holds = struct {
     /// Its held requests, and the lock.
     table: fetch_interception.Table = .{},
-    /// The sessions with Fetch enabled, in the order they enabled it, each
-    /// with its patterns. The list is the relay's allocator's.
+    /// The sessions with Fetch enabled, the one attached last before the
+    /// others (fetch_interception.Asked), each with its patterns. The list is the relay's allocator's.
     sessions: std.ArrayListUnmanaged(Enabled) = .empty,
     /// Nothing more is held: the worker was terminated or is ending.
     closed: bool = false,
@@ -1108,7 +1104,10 @@ pub fn enable(session: *WorkerSession, patterns: []fetch_domain.Pattern, handle_
         old = patterns;
         return;
     }
-    holds.sessions.append(relay.allocator, .{ .session = session, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
+    const at = for (holds.sessions.items, 0..) |e, i| {
+        if (e.session.place < session.place) break i;
+    } else holds.sessions.items.len;
+    holds.sessions.insert(relay.allocator, at, .{ .session = session, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
         old = patterns;
     };
 }
@@ -1274,9 +1273,8 @@ fn holding(relay: *WorkerRelay) bool {
     return link.runsTasks();
 }
 
-/// Who holds a worker's request, in the order Chrome asks them (devtools_
-/// instrumentation.cc WillCreateURLLoaderFactoryParams::Run: the target's
-/// FetchHandlers, then the browser sessions'): a service worker's own
+/// Who holds a worker's request, in the order they are asked
+/// (fetch_interception.Asked): a service worker's own
 /// sessions (F3c2a) or a dedicated worker's page sessions (F3c2b), then the
 /// browser sessions (F3c2c). Each borrows what its list holds: read under
 /// that list's lock.
@@ -1302,7 +1300,15 @@ const Holder = union(enum) {
         };
     }
 
-    fn handlesAuth(self: Holder) bool {
+    pub fn rank(self: Holder) u64 {
+        return fetch_interception.Asked.rankOf(switch (self) {
+            .own => |e| .{ .target = e.session.place },
+            .page => |e| .{ .target = e.place },
+            .browser => |e| .{ .browser = e.serial },
+        });
+    }
+
+    pub fn handlesAuth(self: Holder) bool {
         return switch (self) {
             .own => |e| e.handle_auth,
             .page => |e| e.handle_auth,
@@ -1310,7 +1316,7 @@ const Holder = union(enum) {
         };
     }
 
-    fn takes(self: Holder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
+    pub fn takes(self: Holder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
         return switch (self) {
             .own => |e| e.takes(url, resource_type, stage),
             .page => |e| e.takes(url, resource_type, stage),
@@ -1319,7 +1325,7 @@ const Holder = union(enum) {
     }
 };
 
-/// Every holder of `relay`'s requests in Chrome's order, `visit`ed until it
+/// Every holder of `relay`'s requests in the order of their row, `visit`ed until it
 /// answers true (each list locked by the caller).
 fn eachHolder(relay: *WorkerRelay, with_own: bool, with_pages: bool, with_browser: bool, context: anytype, comptime visit: fn (@TypeOf(context), Holder) bool) void {
     if (with_own) {
@@ -1336,28 +1342,6 @@ fn eachHolder(relay: *WorkerRelay, with_own: bool, with_pages: bool, with_browse
             if (!e.reaches(relay.fetch_clock)) continue;
             if (visit(context, .{ .browser = e })) return;
         }
-    }
-}
-
-/// The request's job for `holder` (assigned at its first hold) and hop:
-/// a browser session's own, else the one the targets' sessions share. The
-/// worker's thread.
-fn jobOf(relay: *WorkerRelay, request: *const InternalRequest, holder: Holder) ?fetch_interception.Id {
-    const info = relay.net.requests.getPtr(request.request_id) orelse return null;
-    // The server's one counter ([ruling cdp2-9] Q4).
-    const counter = &relay.door.browser_fetch.next_job;
-    switch (holder) {
-        .browser => |b| {
-            if (info.browser_job == 0 or info.browser_holder != b.session) {
-                info.browser_job = counter.fetchAdd(1, .monotonic);
-                info.browser_holder = b.session;
-            }
-            return .{ .job = info.browser_job, .hop = info.hop };
-        },
-        .own, .page => {
-            if (info.job == 0) info.job = counter.fetchAdd(1, .monotonic);
-            return .{ .job = info.job, .hop = info.hop };
-        },
     }
 }
 
@@ -1393,7 +1377,8 @@ const At = union(enum) {
 /// holders' lists and the table locked - the event goes before a disable's
 /// answer that lets it go.
 fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, interception: observer.Interception, at: At, url: []const u8, resource_type: N.ResourceType) bool {
-    const id = jobOf(relay, request, holder) orelse return false;
+    const info = relay.net.requests.getPtr(request.request_id) orelse return false;
+    const id: fetch_interception.Id = .{ .job = info.asked.take(relay.allocator, &relay.door.browser_fetch.next_job, holder.rank()) orelse return false, .hop = info.hop };
     if (!relay.holds.table.putLocked(relay.allocator, id.job, .{
         .interception = interception,
         .holder = holder.ptr(),
@@ -1407,6 +1392,7 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, in
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
     var id_buffer: [48]u8 = undefined;
+    var from_buffer: [48]u8 = undefined;
     var network_buffer: [48]u8 = undefined;
     var frame_buffer: [32]u8 = undefined;
     const network_request, const answer: ?observer.NetworkAnswer = switch (at) {
@@ -1425,6 +1411,7 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, in
     };
     const params = fetch_interception.pausedParams(arena_state.allocator(), request, network_request, answer, .{
         .request_id = fetch_interception.idText(id, &id_buffer),
+        .redirected_from = fetch_interception.redirectedText(id, &from_buffer),
         .frame_id = frameIdOf(relay, request, &frame_buffer),
         .resource_type = resource_type,
         .network_id = networkIdOf(relay, request, isMainScript(relay, request), &network_buffer),
@@ -1451,16 +1438,13 @@ fn heldBy(relay: *WorkerRelay) struct { pages: bool, browser: bool } {
     };
 }
 
-/// A worker's request at its request stage or its response stage, held for
-/// the first holder in Chrome's order whose patterns take it (a request
-/// stage's `interception.chain`-th: the ones before let it go already; a
-/// response stage's, continueRequest's interceptResponse first); at the auth
-/// stage for the first that gives passwords and whose patterns take it at
-/// either. `interception` null: whether there is one, and nothing is held.
+/// A worker's request at its request, response or auth stage, held for the
+/// next of the row that takes it (fetch_interception.Asked, Pick).
+/// `interception` null: whether there is one, and nothing is held.
 /// Lock order: the door's (its page sessions), the browser sessions' list,
 /// the relay's table - each taken only when its list may hold for this
 /// relay, so a worker no session watches takes none.
-fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, stage: std.meta.Tag(At), at: ?At, interception: ?observer.Interception) bool {
+fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, stage: observer.Stage, at: ?At, interception: ?observer.Interception) bool {
     const door = relay.door;
     const reach = heldBy(relay);
     const with_own = isHeldByItsOwn(relay, request);
@@ -1472,8 +1456,7 @@ fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, stage: std.
     };
     const resource_type = interceptionTypeOf(request);
     const url = fetch_interception.matchedUrl(request);
-    // continueRequest's interceptResponse, for the response stage.
-    const override = if (stage == .response) relay.holds.table.takeResponseOverride(request.request_id) else null;
+    const info = relay.net.requests.getPtr(request.request_id) orelse return false;
     if (reach.pages) door.lock();
     defer if (reach.pages) door.unlock();
     if (reach.browser) door.browser_fetch.lock();
@@ -1481,42 +1464,8 @@ fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, stage: std.
     relay.holds.table.lock();
     defer relay.holds.table.unlock();
     if (!holding(relay)) return false;
-    const Pick = struct {
-        url: []const u8,
-        resource_type: N.ResourceType,
-        stage: std.meta.Tag(At),
-        skip: u32,
-        override: ?fetch_interception.ResponseOverride,
-        found: ?Holder = null,
-
-        fn visit(self: *@This(), candidate: Holder) bool {
-            switch (self.stage) {
-                .auth => {
-                    if (!candidate.handlesAuth()) return false;
-                    if (!candidate.takes(self.url, self.resource_type, .request) and !candidate.takes(self.url, self.resource_type, .response)) return false;
-                },
-                .response => {
-                    if (self.override) |o| if (o.holder == candidate.ptr()) {
-                        if (!o.intercept) return false;
-                        self.found = candidate;
-                        return true;
-                    };
-                    if (!candidate.takes(self.url, self.resource_type, .response)) return false;
-                },
-                .request => {
-                    if (!candidate.takes(self.url, self.resource_type, .request)) return false;
-                    if (self.skip > 0) {
-                        self.skip -= 1;
-                        return false;
-                    }
-                },
-            }
-            self.found = candidate;
-            return true;
-        }
-    };
-    var pick: Pick = .{ .url = url, .resource_type = resource_type, .stage = stage, .skip = if (interception) |its| its.chain else 0, .override = override };
-    eachHolder(relay, with_own, reach.pages, reach.browser, &pick, Pick.visit);
+    var pick: fetch_interception.Pick(Holder) = .init(&relay.holds.table, &info.asked, info.hop, stage, if (interception) |its| its.chain else 0, url, resource_type);
+    eachHolder(relay, with_own, reach.pages, reach.browser, &pick, fetch_interception.Pick(Holder).visit);
     const holder = pick.found orelse return false;
     return hold(relay, holder, request, interception orelse return true, at.?, url, resource_type);
 }
