@@ -2938,3 +2938,24 @@ kind = user-ruling
 why = 1 -> 0 in generation 286 (main cf0d2cc5d), and no fault of the test: since #2256 (main 3d9301797) the report of a font that the frame's policy blocks is lost in 6 of 60 runs of the file alone, and in none of 60 at ce8634e6e and 529ccbeff. Crane's own, GitHub #2323, in work since the day it was seen.
 date = 2026-12-30
 decision = main's ruling train-246 (tmp/plans/held-files.md): it is repaired, not accepted; the line goes with #2323
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 287
+kind = user-ruling
+why = 19 -> 18 in generation 287 (main 53c7a3bdf), as in generations 271, 282 and 284: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs and in one of ten of the file alone: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2026-12-30
+decision = main's ruling train-247 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/css-text/white-space/trailing-space-before-block-in-inline-001.html]
+generation = 287
+kind = user-ruling
+why = 4 -> 2 in generation 287 (main 53c7a3bdf), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
+date = 2026-12-30
+decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-245 in tmp/plans/held-files.md)
+
+[css/CSS2/visudet/inline-block-baseline-with-block-in-inline-001.html]
+generation = 287
+kind = user-ruling
+why = 3 -> 2 in generation 287 (main 53c7a3bdf), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
+date = 2026-12-30
+decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-245 in tmp/plans/held-files.md)
