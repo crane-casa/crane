@@ -79,8 +79,8 @@ pub const Program = struct {
     /// Firefox's preallocated processes and Safari's prewarmed one are the same.) For a browser
     /// that somebody opens tabs in, not for one that prints a page and ends.
     keeps_one_ready: bool = false,
-    /// The first page's process, which the program has started before all else, so that the two
-    /// processes start beside each other. The server's from its start on, whatever becomes of that.
+    /// `startFirst`'s, which the program has started before all else, so that the two processes start
+    /// beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
     /// The file of this very program, where that is started: the server holds it for as long as it runs.
     own: platform.OwnProgram = .{},
@@ -116,6 +116,19 @@ pub const Program = struct {
             .is_copied = is_copied,
         });
         return if (self.between) |between| between.stand(between.context, process) else process;
+    }
+
+    /// Start the first process that a server with this program needs.
+    ///
+    /// Where one is kept ready and the system copies processes, that is the one which is copied, and the first page has a copy of
+    /// it as every later one has (GitHub #2330): a browser then begins one program for its pages and not two, and what the
+    /// engine and a Browser make at their start is in its memory once. The page waits for the copy, which takes less than what the
+    /// second program took of the machine beside it. Else it is the first page's own.
+    ///
+    /// So no page's process is the one that the system started. What all copies of a browser's life have in common, and what
+    /// not, stands at `Copier`.
+    pub fn startFirst(self: Program) platform.Error!platform.PageProcess {
+        return if (comptime has_copies) (if (self.keeps_one_ready) self.startCopied() else self.startProcess()) else self.startProcess();
     }
 
     /// End one that no renderer has.
