@@ -297,29 +297,39 @@ test "G12: what is held never passes the cap, with small and large blocks mixed,
         }
     };
     const sizes = [_]usize{ 112, 1040, 5000 / 8 * 8, 40 * 1024, 100 * 1024, 200 * 1024 };
-    var random = std.Random.DefaultPrng.init(3);
-    engine.beginTask();
-    var most: usize = 0;
-    for (0..600) |_| {
-        const pick = random.random().uintLessThan(usize, 4 * sizes.len);
-        const which = if (pick < sizes.len) pick else pick % 3;
-        const address: *const anyopaque = switch (which) {
-            inline 0...sizes.len - 1 => |k| made: {
-                const T = Sized.Of(sizes[k]);
-                const block = try scope.arena.create(T);
-                scope.arena.destroy(T, block);
-                break :made block;
-            },
-            else => unreachable,
-        };
-        try testing.expect(engine.isQuarantined(address));
-        const held = engine.stats().quarantine_bytes;
-        try testing.expect(held <= cap);
-        most = @max(most, held);
+    // Tasks with other sizes, and with other draws of the heap (which blocks leave at a pass).
+    const tasks = 16;
+    var full: usize = 0;
+    for (0..tasks) |seed| {
+        errdefer std.debug.print("the task of seed {d}\n", .{seed});
+        engine.prng = std.Random.DefaultPrng.init(seed);
+        var random = std.Random.DefaultPrng.init(seed);
+        engine.beginTask();
+        var most: usize = 0;
+        for (0..600) |_| {
+            const pick = random.random().uintLessThan(usize, 4 * sizes.len);
+            const which = if (pick < sizes.len) pick else pick % 3;
+            const address: *const anyopaque = switch (which) {
+                inline 0...sizes.len - 1 => |k| made: {
+                    const T = Sized.Of(sizes[k]);
+                    const block = try scope.arena.create(T);
+                    scope.arena.destroy(T, block);
+                    break :made block;
+                },
+                else => unreachable,
+            };
+            try testing.expect(engine.isQuarantined(address));
+            const held = engine.stats().quarantine_bytes;
+            try testing.expect(held <= cap);
+            most = @max(most, held);
+        }
+        engine.endTask();
+        // And the cap is used: nothing leaves before more than three quarters of it are held, whatever is drawn.
+        try testing.expect(most > cap - cap / 4);
+        full += @intFromBool(most > cap - cap / 8);
     }
-    // And the cap is used.
-    try testing.expect(most > cap - cap / 8);
-    engine.endTask();
+    // How much further it goes is the draws' and the sizes': past seven eighths in 14 tasks of 15 (of 1,500), so not in each (GitHub #2305).
+    try testing.expect(full >= tasks * 3 / 4);
     // Larger than three quarters of it: free at once.
     engine.beginTask();
     const Large = Sized.Of(cap - cap / 4 + 16);
