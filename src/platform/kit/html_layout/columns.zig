@@ -1183,7 +1183,7 @@ pub const Filling = struct {
         const flow = &self.list.flows.items[unit.link];
         self.list.units.items[flow.first].appeal = if (has_above) .perfect else .last_resort;
         const stuck = runner.stuck.items.len;
-        const out = try runner.runAcross(unit.link, here, rooms);
+        const out = try runner.runAcross(unit.link, here, rooms, self.around.?.endless -| self.here.column);
         // The first thing in it has no room, and nothing is above: all of it is better off in the next column of the other container.
         if (!has_above and here.column == 0) for (runner.stuck.items[stuck..]) |one| if (runner.places[one].column == 0 and runner.places[one].y <= here.y + column_units.tiny) {
             self.is_empty = true;
