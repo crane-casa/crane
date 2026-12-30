@@ -349,7 +349,13 @@ fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: r
     var message: Io.Writer.Allocating = .init(arena);
     const w = &message.writer;
     try w.print("Merge {s} ({s}): {s} is taken out again, {s} fails with it\n\n", .{ name, try refs(arena, numbers.items), m.change, c.name });
-    try results.write(w, &.{out.failure});
+    var said: Io.Writer.Allocating = .init(arena);
+    try results.write(&said.writer, &.{out.failure});
+    var lines = std.mem.splitScalar(u8, said.written(), '\n');
+    // What a message on main may not have (tools/release/changes.zig `checkMessage`) is no loss here: the log has all of it.
+    while (lines.next()) |line| if (line.len > 0 and for ([_][]const u8{ "tmp/", "wpt-results/", "/home/", "/Users/", "TODO", "XXX", "@" }) |word| {
+        if (std.mem.find(u8, line, word) != null) break false;
+    } else true) try w.print("{s}\n", .{line});
     // The notes of a nightly leave that landing out (tools/release/changes.zig).
     try w.print("\nTakes-out: {s}\n{s}\nRelease-note-category: Internal\n", .{ m.merge, try refs(arena, numbers.items) });
     try l.handIn(arena, name, commit, message.written(), true);
