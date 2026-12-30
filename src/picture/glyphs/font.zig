@@ -168,7 +168,8 @@ pub const Font = struct {
     pub fn advanceOf(self: *const Font, glyph: u16) f32 {
         if (self.metrics == 0) return 0;
         const units = bytes.u16At(self.hmtx, 4 * @as(usize, @min(glyph, self.metrics - 1))) catch return 0;
-        return @max(0, @as(f32, @floatFromInt(units)) + @round(self.widthDelta(glyph) catch 0)) / self.units_per_em;
+        // (What an axis adds may be 32 bits wide, and there are several: no letter is wider than its table can say.)
+        return std.math.clamp(@as(f32, @floatFromInt(units)) + @round(self.widthDelta(glyph) catch 0), 0, 0xFFFF) / self.units_per_em;
     }
 
     fn widthDelta(self: *const Font, glyph: u16) !f32 {

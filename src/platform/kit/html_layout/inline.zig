@@ -30,6 +30,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const invariant = @import("invariant");
 const hot = invariant.hot;
 const platform = @import("platform");
@@ -201,7 +202,7 @@ pub const Readings = struct {
     /// The pass ends, or another begins: nothing is known of its texts. It keeps `limit` bytes of memory at the most.
     pub fn forget(self: *Readings, allocator: Allocator, limit: usize) void {
         if (self.memory == null) return;
-        if (self.of.capacity() * @sizeOf(Reading) > limit) self.of.clearAndFree(allocator) else self.of.clearRetainingCapacity();
+        if (self.of.capacity() * @sizeOf(Reading) > limit) self.of.clearAndFree(allocator) else dropping.all(&self.of);
         if (self.memory) |*memory| _ = memory.reset(.{ .retain_with_limit = limit });
         self.bytes = 0;
     }
@@ -2320,7 +2321,7 @@ const Breaker = struct {
             p.rare.may_stretch = false;
         }
         self.lines.items.len = before.line;
-        self.open.clearRetainingCapacity();
+        dropping.all(&self.open);
         try self.open.appendSlice(self.allocator, before.open);
         self.result = before.result;
         self.stack = before.stack;
@@ -3239,7 +3240,7 @@ const Breaker = struct {
 
     /// The inline boxes that are open at the start of the line are `open` again.
     fn reopen(self: *Breaker, open: []const Index) void {
-        self.open.clearRetainingCapacity();
+        dropping.all(&self.open);
         self.open.appendSliceAssumeCapacity(open);
     }
 
@@ -3571,7 +3572,7 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     } else false;
     for (lines, 0..) |*line, li| {
         // Boxes open from before continue on this line.
-        open.clearRetainingCapacity();
+        dropping.all(&open);
         for (open_boxes.items) |b| {
             try spans.append(scratch, .{ .box = b, .line = li, .x0 = std.math.inf(f64), .x1 = -std.math.inf(f64) });
             try open.append(scratch, spans.items.len - 1);

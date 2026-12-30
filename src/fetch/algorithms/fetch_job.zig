@@ -1138,6 +1138,11 @@ pub const FetchJob = struct {
         return reason.networkError();
     }
 
+    /// `err`, by the reason that a client gave for it if one did (`failedByClient`).
+    pub fn failureOf(self: *const FetchJob, err: NetworkError) internal_response.NetError {
+        return self.client_failure orelse .fromNetwork(err);
+    }
+
     /// Carry on from the network's answer to the request the last `.network`
     /// step asked for.
     pub fn resumeNetwork(self: *FetchJob, result: NetworkError!NetworkResponse) FetchError!Step {
@@ -1404,9 +1409,23 @@ pub const FetchJob = struct {
     /// (InternalRequest.is_held_file.)
     fn isHeldFile(self: *const FetchJob) bool {
         if (!std.ascii.startsWithIgnoreCase(self.request.currentUrl(), "file:")) return false;
+        return self.mayBeHeld() and scheme_fetch.mayHaveFiles(self.request);
+    }
+
+    /// Whether somebody holds requests now, who may answer this one without a network (Observer.may_hold).
+    fn mayBeHeld(self: *const FetchJob) bool {
         const o = self.observer() orelse return false;
         const holds = o.may_hold orelse return false;
-        return holds(o.context, self.request) and scheme_fetch.mayHaveFiles(self.request);
+        return holds(o.context, self.request);
+    }
+
+    /// Whether `request`, let go by whoever held it, has no network to go to (emulated: NetworkRequest.offline): it has failed then, as
+    /// off line. (A page's process sends it on, and the browser's says so, whose HTTP cache may have the answer.)
+    pub fn isOffLine(self: *FetchJob, request: *const NetworkRequest) bool {
+        if (!request.offline) return false;
+        if (self.request.network) |context| if (context.channel != null) return false;
+        self.client_failure = .internet_disconnected;
+        return true;
     }
 
     /// The network's answer to the waiting request of a held file: the file that its URL names, which a client may have changed. (With a
@@ -1701,7 +1720,7 @@ pub const FetchJob = struct {
         const needed = http_fetch.corsPreflightNeeded(allocator, self.request) catch return FetchError.OutOfMemory;
         if (!needed) return self.httpNetworkOrCacheFetch();
         const conditions = http_fetch.networkConditionsOf(allocator, self.request) catch return FetchError.OutOfMemory;
-        if (conditions.offline) {
+        if (conditions.offline and !self.mayBeHeld()) {
             const failed = internal_response.networkErrorWith(allocator, .internet_disconnected) catch return FetchError.OutOfMemory;
             return self.mainFetchFetched(failed);
         }
@@ -1758,6 +1777,7 @@ pub const FetchJob = struct {
             .is_new_connection_fetch = self.is_new_connection_fetch,
             .prompted = if (self.prompted) |c| c.borrowed() else null,
             .may_wait_for_cache = self.can_wait_for_http_cache and !self.cache_wait_given_up,
+            .may_be_held = self.mayBeHeld(),
         };
     }
 
@@ -2341,7 +2361,7 @@ pub const FetchJob = struct {
 
     fn transportFailed(self: *FetchJob, err: NetworkError) FetchError!Step {
         const response = try networkError(self.allocator);
-        response.net_error = self.client_failure orelse .fromNetwork(err);
+        response.net_error = self.failureOf(err);
         self.client_failure = null;
         if (self.network_request_is_preflight) {
             self.observePreflightEnd(.{ .failed = .{ .text = response.net_error.text() } });

@@ -273,6 +273,22 @@ test "a variable font's TrueType points stand where its axis does, and those bet
         try testing.expectEqualStrings("m 0 0 l 0 1024 l 1099 1024 l 1099 -30 z", try said(arena, &font, 1));
         try testing.expectEqual((1024.0 + 150.0) / 1024.0, font.advanceOf(1));
     }
+    // Numbers of 32 bits, which more than fill one when they are added: a letter is no wider than its table can say.
+    for ([_]struct { i32, i32 }{ .{ std.math.maxInt(i32), 0xFFFF }, .{ std.math.minInt(i32), 0 } }) |row| {
+        const by, const wide = row;
+        var hvar: made.Bytes = .{ .arena = arena };
+        try hvar.int(u16, &.{ 1, 0 });
+        try hvar.int(u32, &.{ 20, 0, 0, 0 });
+        try hvar.int(u16, &.{1});
+        try hvar.int(u32, &.{12});
+        try hvar.int(u16, &.{1});
+        try hvar.int(u32, &.{22});
+        try hvar.int(u16, &.{ 1, 1, 0, 16384, 16384, 2, 0x8001, 1, 0 });
+        try hvar.int(i32, &.{ 0, by });
+        var font: glyphs.Font = try .open(testing.allocator, try made.with(arena, &.{ axis, variation, .{ "HVAR", hvar.all.items } }), 0, at_end);
+        defer font.deinit(testing.allocator);
+        try testing.expectEqual(wide, (glyphs.words.Reader{ .font = &font }).advanceOf(1));
+    }
     {
         var font: glyphs.Font = try .open(testing.allocator, try made.with(arena, &.{ axis, variation }), 0, &.{});
         defer font.deinit(testing.allocator);
