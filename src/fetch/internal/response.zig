@@ -295,12 +295,10 @@ pub const InternalResponse = struct {
     /// Spec: https://fetch.spec.whatwg.org/#concept-filtered-response
     pub fn applyFilter(self: *Self) void {
         switch (self.response_type) {
-            // A basic filtered response's header list excludes any headers
-            // whose name is a forbidden response-header name.
+            // Basic: without the headers that no page may read (Set-Cookie).
             .basic => self.keepHeaders(.basic),
-            // A CORS filtered response's header list excludes any headers
-            // whose name is not a CORS-safelisted response-header name,
-            // given its CORS-exposed header-name list.
+            // CORS: with the safelisted headers alone, and those that the
+            // server exposes.
             .cors => self.keepHeaders(.cors),
             // An opaque filtered response: type "opaque", URL list empty,
             // status 0, status message the empty byte sequence, header list

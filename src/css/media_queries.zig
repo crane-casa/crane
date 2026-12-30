@@ -1327,8 +1327,8 @@ const Parser = struct {
         };
     }
 
-    /// <mf-comparison> = <mf-lt> | <mf-gt> | <mf-eq>: "No whitespace is
-    /// allowed between the < or > <delim-token>s and the following =."
+    /// A comparison of a range (Media Queries 5): `<`, `>`, `=`, `<=` or `>=`,
+    /// the last two without a space in them.
     fn parseOp(p: *const Parser, i: *usize, end: usize) ?Op {
         if (i.* >= end) return null;
         if (p.isDelim(i.*, '=')) {

@@ -477,13 +477,10 @@ fn reloadNavigableWithNavigationApiState(window: *runtime.Instance, bc: *Browsin
     apply_history_step.giveWay(bc, asker);
     const history = ensureEntries(bc) catch return;
     const entry = history.currentEntry(bc.id) orelse return;
-    // "Reload" step 1: "If userInvolvement is not "browser UI"": "Let
-    // continue be the result of firing a push/replace/reload navigate event
-    // at navigation with navigationType set to "reload", isSameDocument set
-    // to false, userInvolvement set to userInvolvement, destinationURL set to
-    // navigable's active session history entry's URL, and navigationAPIState
-    // set to destinationNavigationAPIState ... If continue is false, then
-    // return." The browser's own reload (its reload button, the console's
+    // "Reload" step 1: a navigate event of the type "reload" goes to the page
+    // before a reload that it, or a client, asked for. It has the address and
+    // the state of the entry that is reloaded, and it can call the reload
+    // off. The browser's own (its reload button, the console's
     // `.reload`) skips it: the page can neither see nor cancel it - as in
     // Gecko (nsDocShell::Reload calls ReloadNavigable with
     // UserNavigationInvolvement::BrowserUI, which fires

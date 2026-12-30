@@ -183,12 +183,10 @@ pub fn firstElementWithId(root: *Instance, id: []const u8) ?*Instance {
 /// The element's form owner, by "reset the form owner" steps 4-5 (see the
 /// stated deviation at the top of this file):
 ///
-/// 4. If element has a form content attribute and element is connected,
-///    then: if the first element in element's tree, in tree order, to have
-///    an ID that is identical to element's form content attribute's value,
-///    is a form element, then associate the element with that form element.
-/// 5. Otherwise, if element has an ancestor form element, then associate
-///    element with the nearest such ancestor form element.
+/// 4. A connected element with a form attribute belongs to the form that the
+///    attribute names: to the first element of its tree with that ID, if it
+///    is a form, and else to none.
+/// 5. Any other belongs to the nearest form that it is in.
 pub fn formOwner(element: *Instance) ?*Instance {
     const owner = resolveFormOwner(@import("dom").instance_bridge.getNodeBase(element) orelse return null, false) orelse return null;
     return owner.instance();
@@ -342,12 +340,9 @@ fn isInclusiveDescendant(node: *Instance, ancestor: *Instance) bool {
     return false;
 }
 
-/// "A form control is disabled if any of the following are true: the element
-/// is a button, input, select, textarea, or form-associated custom element,
-/// and the disabled attribute is specified on this element; the element is a
-/// descendant of a fieldset element whose disabled attribute is specified,
-/// and is not a descendant of that fieldset element's first legend element
-/// child, if any."
+/// Whether the control is disabled (HTML 4.10.19.5): by its own attribute, or
+/// by that of a fieldset that it is in, unless it is in that fieldset's
+/// first legend.
 ///
 /// Every click() of a control asks it, twice for a button, and :disabled of
 /// each control it meets: an ancestor is asked for its kind alone, and only a
@@ -652,9 +647,8 @@ fn dirState(element: *Instance) DirState {
     return .undefined;
 }
 
-/// "The auto-directionality form-associated elements": input elements in
-/// the Hidden, Text, Search, Telephone, URL, Email, Password, Submit Button,
-/// Reset Button or Button state, and textarea elements.
+/// Whether `dir=auto` goes by the control's value (HTML 3.2.6.4): that of a
+/// textarea, and of an input of the types below, which hold or show a text.
 pub fn isAutoDirectionalityFormAssociated(element: *Instance) bool {
     if (isTextArea(element)) return true;
     if (!isInput(element)) return false;

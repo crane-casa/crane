@@ -3772,11 +3772,9 @@ pub fn call_showOpenFilePicker(instance: *runtime.Instance, options: webidl.Opt(
 }
 
 /// Operation: scrollBy(options)
-/// CSSOM View: "2. Normalize non-finite values for the left and top
-/// dictionary members of options. 3. Add the value of scrollX to the left
-/// dictionary member. 4. Add the value of scrollY to the top dictionary
-/// member. 5. Act as if the scroll() method was invoked with options as the
-/// only argument, and return the resulting promise." An absent member is 0
+/// CSSOM View 4: steps 2 to 4 make the two members finite and add the
+/// viewport's place to them, and step 5 is scroll() with what came of it,
+/// and its promise. An absent member is 0
 /// by then: the WebIDL default of neither is given, and adding the current
 /// position to it scrolls nowhere on that axis.
 pub fn call_scrollBy(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {

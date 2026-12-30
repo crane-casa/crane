@@ -360,10 +360,10 @@ const Point = @FieldType(Endpoint, "point");
 const Control = @typeInfo(@FieldType(Command, "controls")).array.child;
 const Arc = @typeInfo(@FieldType(Command, "arc")).optional.child;
 
-/// Two shape() command lists "of the same length [with] the same commands,
-/// in order": "commands are 'the same' if they use the same command keyword,
-/// and use the same <by-to> keyword. For curve and smooth, they also must
-/// have the same number of control points." The `from` positions and every
+/// Two shape() command lists of one length whose commands are alike, one
+/// after the other (CSS Shapes 2): by their keyword and by whether they say
+/// `by` or `to`, and a curve and a smooth one by their number of
+/// control points too. The `from` positions and every
 /// numeric component combine; an arc's differing <arc-sweep> is cw, and
 /// differing <arc-size> large, "for any progress value between 0 and 1"
 /// (outside it the nearer endpoint's). OWNED; null for lists that differ.

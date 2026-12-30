@@ -778,8 +778,7 @@ pub const Pointer = struct {
     /// Where the device was before: what its next move goes on from.
     previous_point: ?pointer_point.Point = null,
     /// How far the move whose events are fired now was: 0 for every other
-    /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
-    /// except mousemove and pointermove").
+    /// event, as Pointer Lock 2 has it.
     movement: [2]f64 = .{ 0, 0 },
     /// It is where its embedder put it until it is `pointerGone`, which the
     /// embedder says: a page that moves under it hears of what comes there
@@ -3067,19 +3066,9 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // with no form too (GitHub #516). HTML 4.10.5.5 leaves which
         // actions commit to the user agent ("any time the user commits the
         // change"), and says to queue an element task on the user
-        // interaction task source that fires change; all three engines fire
-        // it synchronously here instead, ahead of the submission, so a page
-        // that takes the value from change has it when submit comes:
-        // - Blink HTMLInputElement::DefaultEventHandler: ShouldSubmitImplicitly
-        //   -> DispatchFormControlChangeEvent, then SubmitImplicitly
-        //   ("Form submission finishes editing, just as loss of focus does")
-        //   (chromium 143fb619b5, html_input_element.cc);
-        // - Gecko HTMLInputElement::PostHandleEvent, eKeyPress NS_VK_RETURN
-        //   in a single-line text control: FireChangeEventIfNeeded, then
-        //   MaybeSubmitForm (firefox 2df59a304f, HTMLInputElement.cpp);
-        // - WebKit HTMLInputElement::defaultEventHandler: shouldSubmitImplicitly
-        //   -> dispatchFormControlChangeEvent, then submitImplicitly
-        //   (WebKit 6644b0afb7, HTMLInputElement.cpp).
+        // interaction task source that fires change; all three browsers fire
+        // it here instead, before the submission begins, so a page
+        // that takes the value from change has it when submit comes.
         // A queued task would fire change after submit, with the form's
         // navigation already planned (TodoMVC AngularDart's ng-model read
         // nothing; javascript-es5/-es6 added no todo). docs/deviations.md,
@@ -3130,9 +3119,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         }
         // HTML 4.10.22.2 implicit submission, from the controls that
         // `submitsByEnter` names. The form owner is read after the change: a listener may
-        // have taken the field out of its form (Blink and WebKit: "Form may
-        // never have been present, or may have been destroyed by code
-        // responding to the change event").
+        // have taken the field out of its form, and then nothing is submitted.
         if (implicitSubmission(target, modifiers)) return;
     }
     // Undo and redo, wherever the focus is: the platform's bindings - Meta+Z and
@@ -3690,9 +3677,9 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
 }
 
 /// PageDown (`down`) and PageUp in the text area `target`: its caret goes on by as many lines as a page
-/// of it has, in its column - the start of the first line, and the end of the last - from the end of
-/// the selection that the key goes to, or, with Shift, from the one that moves. Chrome 160's
-/// (wpt-results/lanes/str652/fields-evidence/pagekeys.txt; Blink's ModifySelectionWithPageGranularity).
+/// of it has, and keeps its column; past the first line it goes to that line's start, and past the last
+/// to its end. It goes on from the selection's end on the key's side, and with Shift from the end that
+/// moves. As Chrome 160 does it (wpt-results/lanes/str652/fields-evidence/pagekeys.txt).
 /// False when it is there already.
 fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, extend: bool) bool {
     const selection = dom.form_controls.editorSelection(target) orelse return false;

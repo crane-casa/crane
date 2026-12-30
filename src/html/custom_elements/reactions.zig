@@ -134,16 +134,11 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         /// [CEReactions] step 3, even on abrupt completion: invoke the custom
         /// element reactions in the current element queue, then pop it.
         ///
-        /// Stated deviation from HTML's order ("Pop the element queue from the
-        /// custom element reactions stack, and invoke custom element reactions
-        /// in that queue"), golden rule 2 with all three engines agreeing: Blink
-        /// CustomElementReactionStack::PopInvokingReactions (InvokeReactions,
-        /// then stack_.pop_back()), WebKit ~CustomElementReactionStack
-        /// (processQueue while s_currentProcessingStack is still this one) and
-        /// Gecko CustomElementReactionsStack::PopAndInvokeElementQueue
-        /// (InvokeReactions, then RemoveLastElement) invoke the queue while it
-        /// is still the current one (whatwg/html#13263 asks HTML to say so,
-        /// filed 2026-11-14). A reaction the invocation enqueues - an
+        /// Stated deviation from HTML's order, which pops the queue first and
+        /// invokes what is in it then (whatwg/html#13263 asks HTML to say it
+        /// the other way round, filed 2026-11-14). All three browsers keep it
+        /// the current one meanwhile, as a page sees by the order of its
+        /// callbacks: a reaction the invocation enqueues - an
         /// upgrade's connectedCallback - joins this queue and runs before the
         /// scope returns; popped first, it went to the backup element queue,
         /// whose stale entry then ran ahead of later reactions

@@ -371,10 +371,9 @@ fn asyncFromSyncContinuation(at: anytype, record: *Record, result: *ffi.Value, c
     // 6. Let valueWrapper be Completion(PromiseResolve(%Promise%, value)).
     const value_wrapper = switch (try support.promiseResolve(at, value)) {
         .thrown => |thrown| {
-            // 7. If valueWrapper is an abrupt completion, done is false, and
-            //    closeOnRejection is true, then set valueWrapper to
-            //    Completion(IteratorClose(syncIteratorRecord, valueWrapper)) -
-            //    which is valueWrapper again: IteratorClose returns a throw
+            // 7. An iterator that is not done is closed for it, where its
+            //    caller wants that. What was thrown stays what is thrown:
+            //    IteratorClose returns a throw
             //    completion it is given, whatever `return` does.
             if (!done and close_on_rejection) closeQuietly(at, record.iterator);
             // 8. IfAbruptRejectPromise(valueWrapper, promiseCapability).
@@ -383,9 +382,8 @@ fn asyncFromSyncContinuation(at: anytype, record: *Record, result: *ffi.Value, c
         .normal => |wrapper| wrapper,
     };
     defer ffi.v8_Global_Dispose(value_wrapper);
-    // 9. Let unwrap be a new Abstract Closure with parameters (v) that
-    //    captures done: return CreateIteratorResultObject(v, done).
-    // 10. Let onFulfilled be CreateBuiltinFunction(unwrap, 1, "", « »).
+    // 9, 10. What the value is fulfilled with goes into a result object with
+    //    `done` as it is now: a function of one argument, without a name.
     const done_data = ffi.v8_Boolean_New(at.isolate, done) orelse return error.OperationFailed;
     defer ffi.v8_Value_Dispose(done_data);
     const on_fulfilled = try support.newClosure(at, unwrapSteps, done_data, 1);

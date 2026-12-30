@@ -1124,7 +1124,7 @@ pub const ALL_ENCODINGS = [_]*const Encoding{
 /// requiring UTF-8 ↔ UTF-16 conversion (infra operates on UTF-16 strings).
 pub fn getEncoding(label: []const u8) ?*const Encoding {
     // Step 1: Remove leading and trailing ASCII whitespace
-    // ASCII whitespace per WHATWG Infra §2.3: U+0009 TAB, U+000A LF, U+000C FF, U+000D CR, U+0020 SPACE
+    // (Infra 4.6: the tab, the line feed, the form feed, the carriage return and the space.)
     const whitespace = [_]u8{ 0x09, 0x0A, 0x0C, 0x0D, 0x20 };
     const trimmed = std.mem.trim(u8, label, &whitespace);
 

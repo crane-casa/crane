@@ -250,16 +250,13 @@ pub fn call_createDocument(instance: *runtime.Instance, namespace: ?runtime.DOMS
 /// Spec: https://dom.spec.whatwg.org/#dom-domimplementation-createhtmldocument
 ///
 /// Spec algorithm:
-/// 1. Let doc be a new document that is an HTML document.
-/// 2. Set doc's content type to "text/html".
-/// 3. Append a new doctype, with "html" as its name and with its node document set to doc, to doc.
-/// 4. Append the result of creating an element given doc, "html", and the HTML namespace, to doc.
-/// 5. Append the result of creating an element given doc, "head", and the HTML namespace, to the html element created earlier.
-/// 6. If title is given:
-///    1. Append the result of creating an element given doc, "title", and the HTML namespace, to the head element created earlier.
-///    2. Append a new Text node, with its data set to title (which could be the empty string) and its node document set to doc, to the title element created earlier.
-/// 7. Append the result of creating an element given doc, "body", and the HTML namespace, to the html element created earlier.
-/// 8. doc's origin is this's associated document's origin.
+/// 1, 2. An HTML document of the type "text/html".
+/// 3. In it a doctype of the name "html",
+/// 4. and an html element,
+/// 5. with a head in it,
+/// 6. which has a title with the text that was given, the empty one too; without a text there is no title,
+/// 7. and with a body behind the head.
+/// 8. Its origin is that of the document that this belongs to.
 /// 9. Return doc.
 pub fn call_createHTMLDocument(instance: *runtime.Instance, title: webidl.Opt(runtime.DOMString)) anyerror!*runtime.Instance {
     const internal = getInternal(instance);

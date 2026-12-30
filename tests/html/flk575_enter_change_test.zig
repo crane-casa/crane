@@ -148,9 +148,7 @@ fn changeListenerThatRemovesTheFieldStopsTheSubmission() !void {
     try insertText(page, "Write it");
     try pressEnter(page);
     // The change ran first; its listener left the field with no form owner
-    // (a form attribute naming no form), so nothing is submitted (Blink and
-    // WebKit: "Form may never have been present, or may have been destroyed
-    // by code responding to the change event").
+    // (a form attribute naming no form), so nothing is submitted.
     try expectScript(page, "events.join(',')", "beforeinput(insertText):,input(insertText):Write it,keydown:Write it,keypress:Write it,beforeinput(insertLineBreak):Write it,change:Write it,keyup:Write it");
 }
 

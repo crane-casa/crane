@@ -541,11 +541,10 @@ fn createsStyleSheetLink(element: *runtime.Instance) bool {
 }
 
 /// dom.style's `link_sheet_arrived`: the stylesheet link type's "process
-/// the linked resource" steps 2-4 for a resource that succeeded. "If el no
-/// longer creates an external resource link that contributes to the
-/// styling processing model ... return. If el has an associated CSS style
-/// sheet, remove the CSS style sheet. If success is true, then: create a
-/// CSS style sheet" - type text/css, location the response's URL, owner
+/// the linked resource" steps 2-4 for a resource that succeeded. Nothing is
+/// done where the element is no style sheet's link any more. Else the sheet
+/// that it had goes, and it gets a new
+/// one - type text/css, location the response's URL, owner
 /// node el, media its media attribute, title its title attribute (in a
 /// document tree), the alternate flag for an alternative style sheet that
 /// is not explicitly enabled, the origin-clean flag for a CORS-same-origin

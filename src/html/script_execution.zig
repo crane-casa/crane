@@ -298,10 +298,9 @@ fn prepareScriptElementFor(
     // - Nonce matching (nonce attribute)
     // - Hash matching (computed from source text)
     if (!hasSrcAttribute(script_element)) {
-        // This is an inline script: "if el does not have a src content
-        // attribute, and the Should element's inline behavior be blocked by
-        // Content Security Policy? algorithm returns "Blocked" when given
-        // el, "script", and source text, then return" (CSP 4.2.3; nonces,
+        // This is an inline script, which has no src: the page's policies are
+        // asked about its text, and it is not run where one blocks it (CSP
+        // 4.2.3; nonces,
         // hashes and 'strict-dynamic' are csp.inline_check's).
         if (node_document != null) {
             // CSP 6.7.3.1 "Is element nonceable?": one with a nonce

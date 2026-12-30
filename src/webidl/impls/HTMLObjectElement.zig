@@ -113,8 +113,8 @@ pub fn installHooks() void {
     dom.embedded_rendering.install(.{ .represents_nested_content = &representsNestedContent, .shows_nested_content = &showsNestedContent });
     dom.image_sources.installEmbedded(.object_picture, &pictureOf);
     embedded_content.installDocumentAbort();
-    // "The element is popped off the stack of open elements of an HTML
-    // parser": its children - the fallback content - are parsed.
+    // The parser takes it off its stack: its children - the fallback
+    // content - are parsed (HTML 4.8.7).
     dom.finish_parsing_children.install("object", .{ .created = &createdByParser, .finished = &finishedParsingChildren });
     // "Its data attribute is set, changed, or removed", and its type.
     dom.attribute_change_steps.install("object", InternalState.node_steps.attribute_changed.?);

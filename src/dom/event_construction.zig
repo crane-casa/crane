@@ -86,7 +86,7 @@ pub fn mouseUIEventInitFrom(dictionary: anytype, button: i16) UIEventInit {
     return init;
 }
 
-/// UI Events 7.1.1, `which`: "For MouseEvents, this contains a value equal to the value stored in button+1". 1, 2 and 3 are the left, the middle and the
+/// `which` of a mouse's event (UI Events 7.1.1) is one more than its `button`. 1, 2 and 3 are the left, the middle and the
 /// right button, and 0 is none: by it, and not by `button`, jQuery UI's mouse plugin and many a router know a click of the left one (GitHub #1673).
 pub inline fn whichOf(button: i16) u32 {
     return @bitCast(@as(i32, button) + 1);
