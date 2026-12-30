@@ -2156,6 +2156,8 @@ pub const max_layout_length: f64 = 1 << 25;
 pub const LayoutLength = extern struct {
     kind: Kind = .auto,
     has_percent: bool = false,
+    /// `fit-content(<length-percentage>)` (CSS Sizing 4 4.3), whose length is this one's, where `kind` is `fit_content`: that is what it has room for, and not what there is.
+    says_room: bool = false,
     first_step: u16 = 0,
     step_count: u16 = 0,
     px: f64 = 0,

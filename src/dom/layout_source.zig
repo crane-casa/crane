@@ -3777,6 +3777,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.min_height = try calculations.size(computed.get(.min_height));
         out.max_width = try calculations.size(computed.get(.max_width));
         out.max_height = try calculations.size(computed.get(.max_height));
+        // (Across its lines a box is as high as what is in it at the least and at the most, so that no room is a part of `fit-content()`: CSS Sizing 3 5.1.)
+        const across = if (computed.keyword(.writing_mode) == .horizontal_tb) [_]*LayoutLength{ &out.height, &out.min_height, &out.max_height } else [_]*LayoutLength{ &out.width, &out.min_width, &out.max_width };
+        for (across) |length| if (length.says_room) {
+            length.* = .{ .kind = .fit_content };
+        };
     }
     const sides = [4][3]Longhand{ .{ .margin_top, .padding_top, .top }, .{ .margin_right, .padding_right, .right }, .{ .margin_bottom, .padding_bottom, .bottom }, .{ .margin_left, .padding_left, .left } };
     if (computed.hasOwn(.margin_top)) inline for (sides, 0..) |side, i| {
@@ -4718,6 +4723,13 @@ pub const Calculations = struct {
                 else => .{},
             },
             .calculation => |expression| self.calculated(expression.root),
+            // `fit-content()` (CSS Sizing 4 4.3).
+            .sizing_function => |function| fitting: {
+                var said = try self.size(function.argument);
+                said.says_room = said.kind == .length;
+                said.kind = .fit_content;
+                break :fitting said;
+            },
             else => .{},
         };
     }

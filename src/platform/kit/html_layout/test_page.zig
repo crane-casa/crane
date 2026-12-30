@@ -744,6 +744,12 @@ pub const Style = struct {
         };
         for (known) |entry| if (std.mem.eql(u8, entry[0], value)) return .{ .kind = entry[1] };
         if (std.mem.startsWith(u8, value, "calc(")) return calculation(value["calc(".len .. value.len - 1]);
+        if (std.mem.startsWith(u8, value, "fit-content(")) {
+            var said = try length(value["fit-content(".len .. value.len - 1]);
+            said.kind = .fit_content;
+            said.says_room = true;
+            return said;
+        }
         if (std.mem.endsWith(u8, value, "%")) return LayoutLength.percentage(try std.fmt.parseFloat(f64, value[0 .. value.len - 1]));
         return LayoutLength.fixed(try pixels(value));
     }
