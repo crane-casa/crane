@@ -323,7 +323,7 @@ pub const Fixture = struct {
             const size = root.Layout.contentSize(tree, index, sizeOf);
             const told = self.tree.told.get(node) orelse platform.Size{ .width = -1, .height = -1 };
             if (@abs(told.width - size.width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - size.height) < 1.0 / 64.0 + 1e-6) continue;
-            if (self.doc().unsettled) continue;
+            if (self.doc().unsettled.contains(node)) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
@@ -3501,7 +3501,7 @@ test "a size container that is as wide as its cell, whose line goes by what is a
         // what is in the container goes by the size that was said last, in the whole layout too.
         const now = try f.rect(container);
         const settles = percent == 60;
-        try testing.expectEqual(!settles, f.doc().unsettled);
+        try testing.expectEqual(@intFromBool(!settles), f.doc().unsettled.count());
         if (settles) try testing.expectApproxEqAbs(@as(f64, 230), now.width, 1.0 / 32.0) else try testing.expect(now.width > 1000 and now.width < 92.0 / 0.03);
         try testing.expect(f.tree.times_told < 24);
         f.inserted(cell, try f.tree.element(cell, "span", inline_block));

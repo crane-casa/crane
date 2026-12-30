@@ -166,8 +166,9 @@ pub const DocumentLayout = struct {
     /// Those of them that were laid out in the open pass, which the source knows the sizes of. A document that is made as a whole once more in that pass, as one with a ::first-letter is for each
     /// change, reads what is in them at once: else it would wait for the same sizes, be told of, and be made again.
     said: std.AutoHashMapUnmanaged(u64, void) = .empty,
-    /// The last pass was at the limit of its rounds, and a container is not as large as the source was told (`tooMany`).
-    unsettled: bool = false,
+    /// Those of `containers` that are not as large as the source was told, by their nodes: the pass that laid them out last was at the limit of its rounds (`tooMany`). They stay so until they are laid
+    /// out again: a pass that leaves them alone has nothing new to say of them.
+    unsettled: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -245,6 +246,7 @@ pub const DocumentLayout = struct {
         self.postponed.deinit(allocator);
         self.containers.deinit(allocator);
         self.said.deinit(allocator);
+        self.unsettled.deinit(allocator);
         self.moves.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
@@ -777,7 +779,6 @@ pub const Layout = struct {
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
-        doc.unsettled = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -918,11 +919,13 @@ pub const Layout = struct {
         const tree = &doc.tree;
         for (tree.sized.items) |node| {
             const index = tree.of(node) orelse {
+                _ = doc.unsettled.swapRemove(node.id);
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
             };
             const box = tree.get(index);
             box.more.sized = false;
+            _ = doc.unsettled.swapRemove(node.id);
             if (!box.isSizeContainer()) {
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
@@ -936,7 +939,7 @@ pub const Layout = struct {
                 if (@abs(was.width - size.width) < 1.0 / 64.0 and @abs(was.height - size.height) < 1.0 / 64.0) continue;
                 // After the last round nothing is laid out by it any more: what is in there goes by the size that it has.
                 if (!tree.defers) {
-                    doc.unsettled = true;
+                    try doc.unsettled.put(self.allocator, node.id, {});
                     continue;
                 }
             }
@@ -952,6 +955,7 @@ pub const Layout = struct {
             const node: LayoutNode = .{ .id = doc.containers.keys()[i] };
             if (tree.of(node)) |index| if (tree.get(index).isSizeContainer()) continue;
             doc.containers.swapRemoveAt(i);
+            _ = doc.unsettled.swapRemove(node.id);
             tell(src.context, document, node, false, 0, 0);
         }
         return doc.reports.items.len != 0 or doc.reports_overflowed;
