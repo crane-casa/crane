@@ -689,12 +689,28 @@ test "a program's finding is his whose files reach it, or it is asked for alone 
     // No map: whoever changed code. The layout and the DOM are asked for, and the first one has it.
     const lost = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6");
     const name = try std.fmt.allocPrint(arena, "again-web-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "css/a.html")))});
-    const found = (try t.verdict(arena, &.{ lost, try t.end(arena, name, "network", 1, "lander: web css/a.html 7 passed, now 6") })).red;
+    const again = try t.end(arena, name, "words", 1, "lander: web css/a.html 7 passed, now 6");
+    const found = (try t.verdict(arena, &.{ lost, again, try t.end(arena, name, "network", 1, "lander: web css/a.html 7 passed, now 6") })).red;
     try testing.expectEqual(1, found.out[0].member);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@layout {s}@network", .{ name, name }), try t.started(arena));
-    const asked = t.fake.started.items[1];
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words {s}@layout {s}@network", .{ name, name, name }), try t.started(arena));
+    const asked = t.fake.started.items[2];
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "file css/a.html {s} on {s}", .{ t.round.members[0].merge, t.round.main }), asked.command);
     try testing.expect(asked.here);
+    // What it does not lose when it is asked for alone, at the same tree, nobody took from it.
+    const once = (try t.verdict(arena, &.{lost})).green;
+    try testing.expectEqual(.chance, once[0].kind);
+    try testing.expectEqualStrings("css/a.html", once[0].failure.names[0]);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words", .{name}), try t.started(arena));
+    try testing.expect(!t.asked.certain);
+    // A crash is no chance, and a question that says nothing is no answer.
+    try testing.expectEqualStrings("css/a.html does not come again when it is asked for alone, and it is no chance: ", (try t.verdict(arena, &.{try t.end(arena, "web", "words", 1, "lander: web css/a.html crashed")})).stuck[0..84]);
+    try testing.expect(std.mem.find(u8, (try t.verdict(arena, &.{ lost, try t.end(arena, name, "words", 1, "no room on the disk") })).stuck, " says nothing plain at ") != null);
+    // One of two comes again: that one is looked for, under both names, for they were asked for together.
+    const two = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6\nlander: web css/b.html 9 passed, now 3");
+    const both = try std.fmt.allocPrint(arena, "again-web-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "css/a.html,css/b.html")))});
+    const of_two = (try t.verdict(arena, &.{ two, try t.end(arena, both, "words", 1, "lander: web css/b.html 9 passed, now 3"), try t.end(arena, both, "network", 1, "lander: web css/b.html 9 passed, now 3") })).red;
+    try testing.expectEqual(1, of_two.out[0].member);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"css/b.html"}), of_two.out[0].failure.names);
     // Nothing asks for a row alone: the integrator decides.
     t.checks = &.{.{ .name = "web", .program = "web", .minutes = 9 }};
     try testing.expect(std.mem.startsWith(u8, (try t.verdict(arena, &.{lost})).stuck, "web: css/a.html is one of 3 changes'"));

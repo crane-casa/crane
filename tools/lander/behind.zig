@@ -1023,7 +1023,7 @@ test "no check takes a commit that has what was taken out again, and what measur
     try d.handIn("fast", "main", "src/a.zig", "1", 7);
     try d.work();
     const slow = try d.at("main");
-    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }});
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{ .{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }, .{ .name = try std.fmt.allocPrint(arena, "again-pair-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "dom.many")))}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" } });
     // What lands with the revert is of speed too, and so is the revert, by the issue that it names.
     try d.handIn("other", "main", "src/c.zig", "3", 9);
     try t.work(arena);
