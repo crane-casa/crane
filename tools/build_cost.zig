@@ -102,6 +102,8 @@ pub const Record = struct {
     tests_memory: u64 = 0,
     largest_test: []const u8 = "",
     largest_test_memory: u64 = 0,
+    /// The share of the CPU time that the processes that were seen took.
+    seen: f64 = 1,
 };
 
 pub const system_name = @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag);
@@ -368,6 +370,15 @@ const Watch = struct {
     fn cpuNs(self: *const Watch) u64 {
         var sum: u64 = 0;
         for (self.processes.items) |p| sum += p.cpu_ns;
+        return sum;
+    }
+
+    /// The CPU time of the tests, with the test launcher's.
+    fn testsNs(self: *const Watch) u64 {
+        var sum: u64 = 0;
+        for (self.processes.items) |p| if (p.is_test) {
+            sum += p.cpu_ns;
+        };
         return sum;
     }
 
@@ -658,10 +669,82 @@ test "faults: the limit is reached at the limit; growth is held against the last
     record.memory = default_limit;
     try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, .figures)).len);
     try testing.expectEqual(@as(usize, 0), (try faults(arena, record, 0, null, .figures)).len);
-    // Figures that miss a tenth of the build are none.
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, 0, null, .of(89 * std.time.ns_per_s, 100 * std.time.ns_per_s))).len);
     record.build = "another";
     try testing.expectEqual(@as(?Record, null), lastOf(arena, history, record));
+}
+
+test "a run fails for what was seen of it, and not for what was not seen; its record says how much that was (GitHub #2325)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const s = std.time.ns_per_s;
+    var record: Record = .{ .system = "x86_64-linux", .build = "test", .jobs = 2, .memory = 6_000_000_000, .seen = 0.89 };
+    const missed: Known = .of(89 * s, 100 * s);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, missed)).len);
+    // It held at least that.
+    record.memory = default_limit;
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, missed)).len);
+    // Nothing is held against a figure that may be too small.
+    const history =
+        \\{"commit":"aaa","system":"x86_64-linux","build":"test","jobs":2,"memory":6000000000}
+        \\{"commit":"bbb","system":"x86_64-linux","build":"test","jobs":2,"memory":7000000000,"seen":0.93}
+        \\{"commit":"ccc","system":"x86_64-linux","build":"test","jobs":2,"memory":2000000000,"seen":0.89}
+        \\
+    ;
+    try testing.expectEqualStrings("bbb", lastOf(arena, history, record).?.commit);
+}
+
+test "what the tests took is the system's own count, with those that began and ended between two looks (GitHub #2325)" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const launcher = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/test_launcher", .{&tmp.sub_path});
+    try Io.Dir.cwd().copyFile(fixture.path, Io.Dir.cwd(), launcher, testing.io, .{});
+    const burnt_ms = 300;
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ launcher, "after", std.fmt.comptimePrint("{d}", .{burnt_ms}) }, .stdin = .pipe, .stdout = .pipe });
+    var watch: Watch = .{ .arena = arena, .io = testing.io, .root = child.id.? };
+    var said: [1]u8 = undefined;
+    const got = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
+    // The one that took the time has ended, and the launcher has waited for it.
+    const looked = watch.look();
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    try testing.expectEqual(@as(usize, 1), got);
+    try looked;
+    try testing.expectEqual(@as(usize, 1), watch.processes.items.len);
+    // Some systems count in hundredths of a second, user and system time apart.
+    try testing.expect(watch.testsNs() >= (burnt_ms - 20) * std.time.ns_per_ms);
+    // Later looks count nothing twice.
+    const first = watch.testsNs();
+    try watch.look();
+    try testing.expectEqual(first, watch.testsNs());
+}
+
+test "a process that has ended keeps the name that it had" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ fixture.path, "hold", "4096" }, .stdin = .pipe, .stdout = .pipe });
+    var watch: Watch = .{ .arena = arena_state.allocator(), .io = testing.io, .root = child.id.? };
+    var said: [1]u8 = undefined;
+    const got = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
+    const looked = watch.look();
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    // Its output is closed once its memory is given back, and nobody has waited for it yet.
+    const ended = child.stdout.?.readStreaming(testing.io, &.{&said});
+    const looked_again = watch.look();
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    try testing.expectEqual(@as(usize, 1), got);
+    try testing.expectError(error.EndOfStream, ended);
+    try looked;
+    try looked_again;
+    try testing.expectEqual(@as(usize, 1), watch.processes.items.len);
+    try testing.expectEqualStrings("build_cost_fixture", watch.processes.items[0].name);
 }
 
 test "shareSeen: a build of seconds may miss one of them, a longer one a tenth" {
@@ -685,8 +768,6 @@ test "a run that finds nearly everything made fails for nothing that was not see
     const known: Known = .of(s, 4 * s);
     try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, known)).len);
     try testing.expect(known != .figures);
-    // A minute of work is a compile, and one that was not seen may have held anything.
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, .of(20 * s, 60 * s))).len);
     try testing.expect(Known.of(60 * s, 60 * s) == .figures);
 }
 
