@@ -65,6 +65,7 @@ const N = protocol.Network;
 
 // The event builders pages and workers share (network_events.zig).
 const events = @import("network_events.zig");
+const initiators = @import("initiators.zig");
 const Head = events.Head;
 const protocolOf = events.protocolOf;
 const isStaticData = events.isStaticData;
@@ -531,6 +532,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const document_url = documentUrlOf(arena, who, request);
     const page_encoding = pageEncodingOf(request);
+    const initiator = initiators.ofPage(side, arena, who, request, document_url, redirect != null);
     while (sessions.next()) |s| {
         // The session keeps the request's record (its post data) for
         // getRequestPostData and its body to come.
@@ -543,7 +545,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .request = n_request,
             .timestamp = monotonicSeconds(),
             .wallTime = wallSeconds(),
-            .initiator = .{ .type = if (request.mode == .navigate or request.is_favicon) .other else if (request.parser_metadata == .parser_inserted) .parser else .script },
+            .initiator = initiator,
             .redirectHasExtraInfo = redirect_extra_info,
             .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = resourceTypeOf(request),

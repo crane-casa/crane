@@ -233,6 +233,7 @@ pub const Speculation = struct {
         const resources = dom.document_resources.ensure(document) orelse return;
         if (!resources.beginSpeculativeFetch(url, request)) return;
         request.speculative_preload = true;
+        if (std.math.cast(u32, self.origin + self.scanner.tokenizer.nextInputPosition())) |offset| request.asked_at = .{ .offset = offset };
         const client = try Detached.create(allocator, document.ctx);
         // A classic script, or what a link preloads for one: that link's element takes this over, with the entry.
         const is_script = found.kind == .classic_script or found.kind == .preload and found.destination == .script;
