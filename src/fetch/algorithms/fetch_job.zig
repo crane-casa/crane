@@ -186,6 +186,9 @@ pub const FetchJob = struct {
     /// Why the client that held the waiting request, or its answer, failed it
     /// (`failedByClient`), until the failure is read.
     client_failure: ?internal_response.NetError = null,
+    /// What the HTTP cache has for the waiting request, which somebody may
+    /// hold first (`takeCachedAnswer`). OWNED.
+    cached_answer: ?*InternalResponse = null,
     /// HTTP-network-or-cache fetch's use of the HTTP cache while the network
     /// answers `network_request` (steps 11.3-11.5 run on the answer).
     cache_transaction: ?cache_transaction.Transaction = null,
@@ -542,6 +545,7 @@ pub const FetchJob = struct {
         if (self.early_answer) |a| a.deinit(allocator);
         if (self.network_request) |request| http_fetch.freeNetworkRequest(allocator, request);
         if (self.cache_transaction) |*transaction| transaction.deinit();
+        self.dropCachedAnswer();
         // The opaque-response-safelist check never answered: its response
         // is not stored, and its body goes - stopping its transfer.
         self.releaseHeldStore(false);
@@ -732,6 +736,7 @@ pub const FetchJob = struct {
             .network => |needed| {
                 var its = needed;
                 if (its.cache) |*transaction| transaction.deinit();
+                if (its.stored) |stored| stored.deinit();
                 return its.request;
             },
             .response => |response| response.deinit(),
@@ -755,6 +760,8 @@ pub const FetchJob = struct {
     pub fn overrideNetworkRequest(self: *FetchJob, overrides: network.observer.Overrides) Allocator.Error!void {
         const request = &(self.network_request orelse return);
         const allocator = self.allocator;
+        // Another request than the one that the HTTP cache was asked about: the network's, whatever is stored for it.
+        if (overrides.url != null or overrides.method != null or overrides.body != null or overrides.headers != null) self.dropCachedAnswer();
         var owned: std.ArrayList([]const u8) = .empty;
         defer owned.deinit(allocator);
         errdefer for (owned.items) |v| allocator.free(v);
@@ -1419,6 +1426,33 @@ pub const FetchJob = struct {
         return holds(o.context, self.request);
     }
 
+    fn dropCachedAnswer(self: *FetchJob) void {
+        if (self.cached_answer) |stored| stored.deinit();
+        self.cached_answer = null;
+    }
+
+    /// The HTTP cache's answer to the waiting request, let go by whoever held it (GitHub #2318), as the network's: its next holder may
+    /// be asked about it, and Fetch has it as the browser's process gives one to a page's (relay_cache.zig). Null: there is none.
+    pub fn takeCachedAnswer(self: *FetchJob) ?(NetworkError!NetworkResponse) {
+        const stored = self.cached_answer orelse return null;
+        defer self.dropCachedAnswer();
+        const allocator = self.allocator;
+        const headers = allocator.alloc(NetworkResponse.Header, stored.header_list.len()) catch return NetworkError.OutOfMemory;
+        defer allocator.free(headers);
+        for (stored.header_list.iterator(), headers) |its, *header| header.* = .{ .name = its.name, .value = its.value };
+        var answer = network.observer.fulfilledResponse(allocator, self.request.currentUrl(), .{
+            .status = stored.status,
+            .status_message = stored.status_message,
+            .headers = headers,
+            .body = if (stored.body) |body| body.data.items else null,
+        }) catch return NetworkError.OutOfMemory;
+        answer.is_clients = false;
+        answer.address_space = stored.address_space;
+        answer.cache_state = .local;
+        answer.encoded_body_size = stored.body_info.encoded_size;
+        return answer;
+    }
+
     /// Whether `request`, let go by whoever held it, has no network to go to (emulated: NetworkRequest.offline): it has failed then, as
     /// off line. (A page's process sends it on, and the browser's says so, whose HTTP cache may have the answer.)
     pub fn isOffLine(self: *FetchJob, request: *const NetworkRequest) bool {
@@ -1799,6 +1833,8 @@ pub const FetchJob = struct {
                 self.retrying = false;
                 self.empty_response_retried = false;
                 self.cache_transaction = needed.cache;
+                self.dropCachedAnswer();
+                self.cached_answer = needed.stored;
                 try self.giveProxyPassword();
                 self.network_start_time = http_fetch.getCurrentTimeMs();
                 return .{ .network = .{ .request = &self.network_request.? } };

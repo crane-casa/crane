@@ -818,6 +818,14 @@ pub const AsyncFetch = struct {
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
     fn startTransfer(self: *AsyncFetch, request: *const network.NetworkRequest) NetworkError!void {
+        if (self.job.takeCachedAnswer()) |answer| {
+            self.held_answer = try answer;
+            self.hold_chain = 0;
+            if (self.holdResponse(.{ .response = &self.held_answer.? })) return;
+            const whole = self.held_answer.?;
+            self.held_answer = null;
+            return self.advance(self.job.resumeNetwork(whole));
+        }
         if (self.job.isOffLine(request)) {
             self.hold_chain = 0;
             if (!self.holdResponse(.{ .failed = self.job.failureOf(NetworkError.NetworkUnreachable) })) return NetworkError.NetworkUnreachable;
