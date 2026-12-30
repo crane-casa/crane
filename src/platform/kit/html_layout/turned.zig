@@ -194,7 +194,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     }
     if (is_current and question.tracks != 0) {
         // (Where the tracks are that it shares with the grid around is not known while that asks: it is laid out once it is.)
-        @import("flex.zig").layOutAfter(ctx, own);
+        try @import("flex.zig").layOutAfter(ctx, own);
     } else if (is_current) {
         // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
         ctx.measuring = false;
@@ -378,7 +378,7 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
     const is_current = !tree.get(own).flags.needs_layout;
     var out = try wantedAround(ctx, index, own);
     // (Its items are as they were measured for that, if it has some: so what is around it is laid out again too.)
-    if (is_current and tree.get(own).flags.needs_layout) flex.layOutAfter(ctx, index);
+    if (is_current and tree.get(own).flags.needs_layout) try flex.layOutAfter(ctx, index);
     for ([_]*f64{ &out.min, &out.max }) |line| line.* = block.heldByRatio(box.style, line.*, false, measured.available_width, style_mod.sizingExtra(box.style, pad, box.style.border, true), style_mod.sizingExtra(box.style, pad, box.style.border, false));
     return out;
 }
