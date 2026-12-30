@@ -578,6 +578,10 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = try Trial.log(arena, "src/b.zig") }});
     _ = try step(&d.lander, arena);
     _ = try step(&d.lander, arena);
+    // It is decided, and what fails is said with it. The issue is as it was until the revert is on main: somebody may still hold that.
+    try testing.expect(std.mem.find(u8, (try d.lander.journal(arena))[(try d.lander.journal(arena)).len - 1].text, "web failed its_file, src/b.zig: ") != null);
+    const issues = try std.fmt.allocPrint(arena, "{s}/closed", .{here});
+    try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, issues, arena, .unlimited), "reopen") == null);
     // One waits since long before the revert.
     try d.handIn("later", "main", "src/c.zig", "3", 9);
     try t.work(arena);
@@ -600,7 +604,7 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     try testing.expect(std.mem.find(u8, words, "This reverts") != null);
     // The notes of a nightly leave out what it names.
     try testing.expect(std.mem.find(u8, message, try std.fmt.allocPrint(arena, "\nTakes-out: {s}\n", .{landed})) != null);
-    try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/closed", .{here}), arena, .unlimited), "reopen 8\n") != null);
+    try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, issues, arena, .unlimited), "reopen 8\n") != null);
     // The times say it too, and the checks have passed what main is now.
     const events = (try change_times.parse(arena, try Io.Dir.cwd().readFileAlloc(testing.io, d.settings.events, arena, .unlimited))).records;
     const out = for (events) |e| {
@@ -762,18 +766,11 @@ test "a check behind main that fails for a reason outside of the tree takes nobo
     try t.work(arena);
     try testing.expectEqualStrings(second, try d.at("main"));
     try testing.expect(std.mem.endsWith(u8, try d.told(), "stuck\n"));
-    try testing.expect(std.mem.find(u8, (try d.lander.journal(arena))[(try d.lander.journal(arena)).len - 1].text, "web behind main: web fails at ") != null);
+    try testing.expect(std.mem.find(u8, (try d.lander.journal(arena))[(try d.lander.journal(arena)).len - 1].text, "web behind main: web failed twice and names nothing that failed: ") != null);
     try testing.expect(!std.mem.eql(u8, second, (try good(&d.lander, arena)).?));
     try testing.expect(!std.mem.eql(u8, base, (try good(&d.lander, arena)).?));
 
-    // Where it passes on what was there before, it is the change's, and it is taken out.
-    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
-        .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{second[0..12]}), .exit = 1, .log = said },
-        .{ .name = try std.fmt.allocPrint(arena, "whole-web@{s}", .{second[0..12]}), .exit = 1, .log = said },
-    });
-    try t.work(arena);
-    try testing.expect(std.mem.find(u8, try d.told(), "takes_out two") != null);
-    try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/b.zig" }));
+    try testing.expect(std.mem.find(u8, try d.told(), "takes_out") == null);
 }
 
 test "the search goes on after main went back, and whoever it does not name comes again" {
@@ -877,6 +874,85 @@ test "the checkout of a commit stays as long as a job of it runs, whichever roun
     try d.handIn("three", "main", "src/c.zig", "3", 9);
     try d.work();
     try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, checkout.dir, .{}));
+}
+
+test "an end that names nothing takes nobody out and touches no issue, wherever it passes; behind what somebody took out himself the check goes on" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The two of December 30, 2026: the landing changed a test alone, so the programs of both commits were one, and what
+    // compares them has nothing to compare. On the commit before it, it had. And a linker's words, which name no file.
+    for ([_][]const u8{
+        "INPUT CHECK FAILED: the tip and the base are one binary (sha256 0b5c)\nSTOP: no verdict",
+        "INPUT CHECK FAILED: the base and the tip are one runner (sha256 9d11)\nSTOP: no comparison",
+        "test\n+- compile exe x debug native 1 errors\nerror: undefined symbol: _x\nfailed command: x",
+        "it is wrong\ntest\n+- run exe x failure\nfailed command: x",
+    }) |said| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var t: Trial = .{};
+        try t.init(arena, &tmp.sub_path);
+        const d = &t.d;
+        const here = std.fs.path.dirname(d.settings.state).?;
+        d.settings.reopen = try arena.dupe([]const u8, &.{ "sh", "-c", try std.fmt.allocPrint(arena, "echo reopen $1 >> {s}/closed", .{here}), "sh", "{issues}" });
+        try d.handIn("one", "main", "src/a.zig", "1", 7);
+        try d.handIn("two", "main", "src/b.zig", "2", 8);
+        try d.work();
+        const landed = try d.at("main");
+        const log = try std.fmt.allocPrint(arena, "crane-remote: tree {{commit}} clean\n{s}\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n", .{said});
+        d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
+            .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = log },
+            .{ .name = try std.fmt.allocPrint(arena, "whole-web@{s}", .{landed[0..12]}), .exit = 1, .log = log },
+        });
+        try t.work(arena);
+        d.lander.now += 2 * 60 * 60;
+        try t.work(arena);
+        try testing.expectEqualStrings(landed, try d.at("main"));
+        try testing.expectEqualStrings("", try d.at("ready/take-out-two-"));
+        try testing.expect(std.mem.endsWith(u8, try d.told(), "stuck\n"));
+        try testing.expect(std.mem.find(u8, try d.told(), "takes_out") == null);
+        try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/closed", .{here}), arena, .unlimited), "reopen") == null);
+
+        // Somebody looked, and it is that landing after all.
+        const git = d.world.repository.git;
+        try d.world.repository.do(&.{ "switch", "-q", "-c", "lane/undo", "main" });
+        try d.world.repository.do(&.{ "revert", "--no-edit", "-m", "1", landed });
+        const c: join.Candidate = .{ .change = "undo", .branch = "lane/undo", .commit = (try git.commit(arena, "HEAD")).?, .handed_in = 9, .message = "" };
+        try d.world.repository.do(&.{ "switch", "-q", "main" });
+        try d.paper(c, "Merge lane/undo: two comes out (Refs #8)\n", 9);
+        try t.work(arena);
+        try testing.expectEqual(null, try git.run(arena, &.{ "show", "main:src/b.zig" }));
+        try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+    }
+}
+
+test "no check takes a commit that has what was taken out again, and what measures does not stop there" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &.{ Trial.table[0], .{ .name = "pair", .command = "pair {base} {commit}", .stands = .behind, .within = 5, .apart = true, .minutes = 9 } };
+    d.settings.labels = &.{ "sh", "-c", "[ $1 = 7 ] || [ $1 = 8 ] || [ $1 = 9 ] || exit 0; echo perf", "sh", "{issue}" };
+    _ = try step(&d.lander, arena);
+    const before = try d.at("main");
+    try d.handIn("fast", "main", "src/a.zig", "1", 7);
+    try d.work();
+    const slow = try d.at("main");
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }});
+    // What lands with the revert is of speed too, and so is the revert, by the issue that it names.
+    try d.handIn("other", "main", "src/c.zig", "3", 9);
+    try t.work(arena);
+    try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/a.zig" }));
+    try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+    var asked: std.ArrayList(u8) = .empty;
+    for (d.fake.started.items) |a| if (std.mem.eql(u8, a.name, "pair")) try asked.print(arena, "{s}\n", .{a.command});
+    try testing.expect(std.mem.startsWith(u8, asked.items, try std.fmt.allocPrint(arena, "pair {s} {s}\n", .{ before, slow })));
+    // Once on that landing, and then from the commit that it passed to one that has the revert.
+    try testing.expectEqual(1, std.mem.count(u8, asked.items, try std.fmt.allocPrint(arena, " {s}\n", .{slow})));
 }
 
 test "what measures takes a landing of speed by itself, by its category or its issue's label, and one of which nobody says it" {

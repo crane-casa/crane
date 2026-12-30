@@ -1043,6 +1043,13 @@ test "a check that failed and named nothing is asked again at the same tree, and
     try testing.expectEqual(0, found.out[0].member);
     try testing.expectEqualStrings("web@words whole-web@words whole-web@main whole-web@layout whole-web@network", try t.started(arena));
 
+    // Behind main it would take a landing out of it: for that something has to be named, and somebody looks.
+    t.checks = &.{.{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .minutes = 9 }};
+    const unnamed = (try t.verdict(arena, &.{ once, twice })).stuck;
+    try testing.expect(std.mem.startsWith(u8, unnamed, "web failed twice and names nothing that failed: "));
+    try testing.expectEqualStrings("web@words whole-web@words", try t.started(arena));
+    try testing.expect(!t.asked.certain);
+
     // What asks about less than the whole check may not see it: then that says nothing.
     t.checks = &Trial.table;
     t.behind = true;
