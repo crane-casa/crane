@@ -178,6 +178,15 @@ test "what somebody types who builds Crane from source on a Mac is compiled ther
     return error.NobodyBuildsIt;
 }
 
+test "the library is made and linked for both kinds of Mac before the nightly does it" {
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "library-mac")) break c;
+    } else return error.NoCheck;
+    // Two builds in one piece, an hour of a machine: once a day, and nothing waits for it.
+    try testing.expect(c.stands == .behind and c.daily and c.system == .macos and c.when == .always);
+    try testing.expect(std.mem.endsWith(u8, c.command, "crane_release library-check --targets=macos-arm64,macos-x86_64"));
+}
+
 test "a Crane that has every page in its one process is tested behind main" {
     // iOS and a program that Crane is built into have that one (GitHub #2149), and no lane's own checks do.
     // On Linux for every landing, on macOS for the commit of each night.
