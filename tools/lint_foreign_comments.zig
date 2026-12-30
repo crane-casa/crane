@@ -137,10 +137,11 @@ fn hashOf(word: []const u8) u64 {
     return std.hash.Wyhash.hash(0, std.ascii.lowerString(&lower, word[0..@min(word.len, lower.len)]));
 }
 
-/// The words of a standard, in Markdown or HTML: without its tags, the targets of its links and the names of its places.
-fn standardWords(arena: Allocator, text: []const u8, sink: anytype) !void {
+/// The words of the standard at `path`, in Markdown, HTML or JSON: without its tags, the targets of its links and the names of its places.
+fn standardWords(arena: Allocator, path: []const u8, text: []const u8, sink: anytype) !void {
     const plain = try arena.dupe(u8, text);
     defer arena.free(plain);
+    _ = path; // (Not looked at yet.)
     var i: usize = 0;
     while (i < plain.len) : (i += 1) {
         const closer: u8 = switch (plain[i]) {
@@ -437,9 +438,9 @@ const Standard = struct {
     to: *Gathered,
     gpa: Allocator,
 
-    pub fn file(self: *const Standard, _: []const u8, text: []const u8) !void {
+    pub fn file(self: *const Standard, path: []const u8, text: []const u8) !void {
         var free = self.to.free();
-        try standardWords(self.gpa, text, &free);
+        try standardWords(self.gpa, path, text, &free);
     }
 };
 
@@ -539,8 +540,8 @@ const InStandards = struct {
     found: *std.AutoHashMapUnmanaged(u64, void),
     grams: Grams = .{},
 
-    pub fn file(self: *InStandards, _: []const u8, text: []const u8) !void {
-        try standardWords(self.gpa, text, self);
+    pub fn file(self: *InStandards, path: []const u8, text: []const u8) !void {
+        try standardWords(self.gpa, path, text, self);
     }
     pub fn word(self: *InStandards, hash: u64, _: usize) !void {
         const gram = self.grams.push(hash) orelse return;
@@ -739,6 +740,30 @@ test "what a permissive file or a standard says too is nobody's own" {
         \\the pot itself, before the water is poured over them in a thin and {#steady}steady stream.
     });
     try testing.expectEqual(@as(usize, 0), index.keys.len);
+}
+
+/// What `sink` is told of the standard `text`, its words in a row.
+fn expectWords(path: []const u8, text: []const u8, words: []const []const u8) !void {
+    var sink: struct {
+        words: []const []const u8,
+        n: usize = 0,
+        pub fn word(s: *@This(), hash: u64, _: usize) !void {
+            if (s.n >= s.words.len or hash != hashOf(s.words[s.n])) std.debug.print("word {d} is not \"{s}\"\n", .{ s.n, if (s.n < s.words.len) s.words[s.n] else "" });
+            try testing.expect(s.n < s.words.len);
+            try testing.expectEqual(hashOf(s.words[s.n]), hash);
+            s.n += 1;
+        }
+        pub fn gap(_: *@This()) !void {}
+    } = .{ .words = words };
+    try standardWords(testing.allocator, path, text, &sink);
+    try testing.expectEqual(words.len, sink.n);
+}
+
+test "a standard is read as it is shown, in each way that specs/ has one written" {
+    try expectWords("a.md",
+        \\3. If the \[=range/start node=\] of the {{Pot/lid|lid}} is a [kettle](#k "a kettle"){x-internal="kettle"}, set {{Pot/height}} to `null`{.idl}.
+    , &.{ "if", "the", "start", "node", "of", "the", "lid", "is", "a", "kettle", "set", "height", "to", "null" });
+    try expectWords("a.json", "{\"html\": \"<p>If the lid\\u2019s\\nplace is <a href=\\\"#p\\\">hot</a>,\\n\\tthen wait.\"}", &.{ "html", "if", "the", "lid", "s", "place", "is", "hot", "then", "wait" });
 }
 
 test "an index is read as it was written, and a damaged one is refused" {
