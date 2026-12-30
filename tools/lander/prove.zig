@@ -27,13 +27,17 @@
 //! hands in documents and the lists of the web tests' runs without a job of their own: they
 //! land with the next round, and begin none.
 //!
+//! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), --web= says which of them ran beside
+//! main and what they said, or why none did: the whole comparison runs only when it has landed.
+//!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
 //! Exit status: 0 all passed; 1 something failed or is not as it must be; 2 a usage error.
 
 const std = @import("std");
 const change_times = @import("change_times");
-const cost_rows = @import("ab_dirs").cost_rows;
+const ab_dirs = @import("ab_dirs");
+const cost_rows = ab_dirs.cost_rows;
 const jobs_ = @import("jobs.zig");
 const reaches = @import("reaches.zig");
 const results = @import("results.zig");
@@ -54,6 +58,8 @@ pub const Options = struct {
     base: ?[]const u8 = null,
     /// Only text: no job, and it lands with the next round.
     rides: bool = false,
+    /// Which web tests ran beside main and what they said, or why none did.
+    web: []const u8 = "",
 };
 
 // What a change needs, from its files alone.
@@ -241,11 +247,58 @@ fn touchedAt(r: *const Run, base: []const u8, commit: []const u8, files: []const
     return try reaches.touched(r.arena, r.git, base, commit, files);
 }
 
+/// What the files of a change below src/ reach of the web tests, by the map that main has
+/// (tools/merge_gate_ab_dirs.txt), in the words of a proposal, or null when that is nothing.
+fn webReached(r: *const Run, base: []const u8, paths: []const []const u8) !?[]const u8 {
+    const text = (try r.git.run(r.arena, &.{ "show", try std.fmt.allocPrint(r.arena, "{s}:tools/merge_gate_ab_dirs.txt", .{base}) })) orelse return null;
+    var problem: ab_dirs.Problem = undefined;
+    const map = try ab_dirs.parseMap(r.arena, text, &problem);
+    var code: std.ArrayList([]const u8) = .empty;
+    for (paths) |p| if (std.mem.startsWith(u8, p, "src/") and !std.mem.endsWith(u8, p, ".md") and !std.mem.endsWith(u8, p, "_test.zig")) try code.append(r.arena, p);
+    const plan_ = try ab_dirs.plan(r.arena, map, code.items, null);
+    if (!plan_.required()) return null;
+    // The first file that says so stands for the others.
+    const hit = for (plan_.hits) |h| {
+        if (if (plan_.wide) h.reach == .wide else if (plan_.dirs.len > 0) h.reach == .dirs else h.reach == .sample) break h.path;
+    } else unreachable;
+    const others = if (code.items.len > 1) " and what changed with it" else "";
+    const reach = if (plan_.wide) "reaches the whole list" else if (plan_.dirs.len > 0) try std.fmt.allocPrint(r.arena, "reaches {s}", .{try std.mem.join(r.arena, ", ", plan_.dirs)}) else "reaches no directory of its own, the sample alone";
+    return try std.mem.concat(r.arena, u8, &.{ hit, others, " ", reach });
+}
+
+/// Whether a job that failed says something of the tree: one that a signal or its machine's limit
+/// ended is asked again by the next call.
+fn isAnswer(arena: Allocator, log: []const u8, code: u8) !bool {
+    if (results.beganAt(log) == null) return false;
+    return code < 124 or (try results.failures(arena, log, code))[0].kind != .unexplained;
+}
+
+/// Ends what an earlier call in this checkout has left at commits that this one does not ask about:
+/// the jobs outlive whoever stops the tool, for the next call to find, and would keep this one's waiting for their places.
+fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !void {
+    const path = try std.fmt.allocPrint(r.arena, "{s}/last/{s}.txt", .{ r.settings.runs, place });
+    const before = Io.Dir.cwd().readFileAlloc(r.io, path, r.arena, .limited(1 << 16)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+    var each = std.mem.tokenizeScalar(u8, before, '\n');
+    while (each.next()) |commit| {
+        const is_ours = for (commits) |c| {
+            if (std.mem.eql(u8, c, commit)) break true;
+        } else false;
+        if (is_ours or !try r.jobs.busy(r.arena, commit)) continue;
+        try r.jobs.end(r.arena, commit);
+        try r.say("lander: ended what an earlier call left at {s}", .{commit[0..@min(9, commit.len)]});
+    }
+    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
+    try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
+}
+
 /// Has every job done that did not pass at this commit before, and waits for all.
 fn finish(r: *const Run, asked: []Asked) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
-            .ended => |code| code == 0 or (a.check.kind == .red and results.beganAt(try r.jobs.log(r.arena, a.ask)) != null),
+            .ended => |code| code == 0 or (a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)),
             .running => true,
             .absent => false,
         };
@@ -375,7 +428,13 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         const argv = try settings_.fill(arena, r.settings.message_check, &.{.{ "{file}", file }});
         const checked = try std.process.run(arena, r.io, .{ .argv = argv });
         if (!checked.term.success()) return refuse(r, "the message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr });
+        const text = try Io.Dir.cwd().readFileAlloc(r.io, file, arena, .limited(1 << 20));
+        if (!isMessageOf(branch, text)) return refuse(r, "the message is another change's: this one's begins with \"Merge {s} \": {s}", .{ branch, file });
     }
+
+    if (options.message != null and options.web.len == 0) if (try webReached(r, base, change.paths)) |reached| {
+        return refuse(r, "which web tests ran beside main, and what did they say? {s}: --web='<the directories, and what they said>', or why none ran", .{reached});
+    };
 
     if (options.rides) {
         const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
@@ -392,6 +451,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
+    try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
     // For each commit its own: another command may be under way for the same tree.
     const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
@@ -514,7 +574,16 @@ pub const Paper = struct {
     takes_out: bool = false,
     /// It lands with the next round, and begins none by itself.
     rides: bool = false,
+    /// `Options.web`.
+    web: []const u8 = "",
 };
+
+/// Whether a message is the one of `branch`: its first line says so. Whoever joins the change writes
+/// the branch and the commit into that line, so another change's words would land under its name.
+pub fn isMessageOf(branch: []const u8, message: []const u8) bool {
+    const first = message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len];
+    return std.mem.eql(u8, change_times.mergedBranch(first) orelse return false, branch);
+}
 
 /// The change's paper, and its branch, by which whoever lands it finds it.
 pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings, paper: Paper) !void {
@@ -527,7 +596,7 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
 
 fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides, .web = options.web };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {
@@ -551,6 +620,12 @@ fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8
     if (green) |at| try times.append(arena, .{ .change = change, .commit = tip, .event = .green, .at = at, .from = "the last job" });
     try times.append(arena, .{ .change = change, .commit = tip, .event = .@"handed-in", .at = now });
 
+    // Its message as it is now: a lane writes the next change's into the same file, before this one has landed.
+    try Io.Dir.cwd().createDirPath(r.io, r.settings.ready);
+    paper.message = try std.fmt.allocPrint(arena, "{s}/{s}.message.txt", .{ r.settings.ready, change });
+    const beside = try std.mem.concat(arena, u8, &.{ paper.message, ".new" });
+    try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = beside, .data = try Io.Dir.cwd().readFileAlloc(r.io, message, arena, .limited(1 << 20)) });
+    try Io.Dir.rename(.cwd(), beside, .cwd(), paper.message, r.io);
     try writePaper(arena, r.io, r.git, r.settings, paper);
     _ = try change_times.append(arena, r.io, r.settings.events, times.items);
 }
@@ -702,7 +777,8 @@ const Lane = struct {
     fn message(self: *Lane) ![]const u8 {
         const path = try std.fmt.allocPrint(self.arena, "{s}/message.txt", .{std.fs.path.dirname(self.settings.events).?});
         try Io.Dir.cwd().createDirPath(testing.io, std.fs.path.dirname(path).?);
-        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = "Merge lane/x: a change\n" });
+        const branch = (try self.repository.git.run(self.arena, &.{ "branch", "--show-current" })).?;
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = try std.fmt.allocPrint(self.arena, "Merge {s}: a change\n", .{branch}) });
         return path;
     }
 
@@ -747,7 +823,9 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     const paper = try std.json.parseFromSliceLeaky(Paper, arena, text, .{});
     try testing.expectEqualStrings("lane/x", paper.branch);
     try testing.expectEqualStrings(lane.tip, paper.commit);
-    try testing.expectEqualStrings(message, paper.message);
+    // The message as it was handed in: what is written into the lane's file later is the next change's.
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/next: another change\n" });
+    try testing.expectEqualStrings("Merge lane/x: a change\n", try Io.Dir.cwd().readFileAlloc(testing.io, paper.message, arena, .unlimited));
     try testing.expectEqualStrings(lane.red, paper.red.?.commit);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"a_test.test.one"}), paper.red.?.tests);
     try testing.expectEqual(3, paper.logs.len);
@@ -849,6 +927,134 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     try testing.expectEqual(null, try git.commit(arena, "ready/x"));
 }
 
+test "a call ends what an earlier one left at another commit of the same checkout, and nothing that it needs itself" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const first = lane.tip;
+    {
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{ first, lane.red } };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        try testing.expectEqual(0, fake.ended.items.len);
+        // The same once more: it finds them, and waits for them.
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        try testing.expectEqual(0, fake.ended.items.len);
+    }
+    // Somebody stopped it, and put something right: nobody waits for the first one's jobs any more, and they have the places of the next.
+    try lane.write("src/csp/a.zig", "// better\n");
+    lane.tip = try lane.repository.commit("better", 1_700_000_400);
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{ first, lane.red } };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try testing.expectEqual(1, fake.ended.items.len);
+    try testing.expectEqualStrings(first, fake.ended.items[0]);
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "ended what an earlier call left at {s}", .{first[0..9]}));
+    // What has ended by itself is not told of.
+    fake.running = &.{};
+    try lane.write("src/csp/a.zig", "// best\n");
+    lane.tip = try lane.repository.commit("best", 1_700_000_500);
+    _ = try lane.prove_(&fake, .{ .no_red = "x" });
+    try testing.expectEqual(1, fake.ended.items.len);
+}
+
+test "a failing test whose machine ended it has not been seen to fail, and is asked again" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    for ([_]struct { u8, []const u8, usize }{
+        // A signal, and a machine that took too long: whatever stood in the log until then.
+        .{ 130, "test_launcher: tests-csp: verify 2 tests\ncrane-remote: a signal ended the job (status 130)", 2 },
+        .{ 124, "WALL LIMIT", 2 },
+        .{ 1, one_fails, 1 },
+    }) |case| {
+        const exit, const said, const times = case;
+        const ends = [_]jobs_.Fake.End{.{ .name = "red", .exit = exit, .log = try lane.log(lane.red, exit, said) }};
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &ends };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        var n: usize = 0;
+        for (fake.started.items) |a| n += @intFromBool(std.mem.eql(u8, a.name, "red"));
+        try testing.expectEqual(times, n);
+    }
+}
+
+test "whoever changes what the web tests reach says which of them ran beside main, and it goes with the change" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const r = &lane.repository;
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcontent-security-policy/,fetch/\twhy\nsrc/cli/**\tnone\twhy\nsrc/print/**\t-\twhy\nsrc/**\t*\twhy\n");
+    _ = try r.commit("the map", 1_700_000_250);
+    const Case = struct { path: []const u8, asks: ?[]const u8 };
+    for ([_]Case{
+        .{ .path = "src/csp/a.zig", .asks = "which web tests ran beside main, and what did they say? src/csp/a.zig reaches content-security-policy, fetch: --web='<the directories, and what they said>', or why none ran" },
+        .{ .path = "src/print/a.zig", .asks = "src/print/a.zig reaches no directory of its own, the sample alone: " },
+        .{ .path = "src/x/a.zig", .asks = "src/x/a.zig reaches the whole list: " },
+        .{ .path = "src/cli/a.zig", .asks = null },
+        .{ .path = "tools/x.zig", .asks = null },
+        .{ .path = "src/csp/AGENTS.md", .asks = null },
+    }, 0..) |case, i| {
+        try r.do(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(arena, "lane/w{d}", .{i}), "main" });
+        try lane.write(case.path, "x\n");
+        lane.tip = try r.commit("a change", 1_700_000_300 + @as(i64, @intCast(i)));
+        const message = try lane.message();
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        // Without a message nothing is handed in, and nobody is asked.
+        _ = try lane.prove_(&fake, .{ .no_red = "x" });
+        try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
+        const before = fake.started.items.len;
+        const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message });
+        if (case.asks) |words| {
+            try testing.expectEqual(1, ended);
+            try testing.expectEqual(before, fake.started.items.len);
+            try lane.expectSaid(words);
+            try testing.expectEqual(0, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = "content-security-policy/: nothing lost" }));
+        } else {
+            try lane.expectSaid(" is handed in");
+            try testing.expectEqual(0, ended);
+        }
+        const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
+        try testing.expectEqualStrings(if (case.asks != null) "content-security-policy/: nothing lost" else "", (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
+    }
+}
+
+test "a message that is another change's is refused, whichever branch it names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const message = try lane.message();
+    for ([_][]const u8{ "Merge lane/y @TIP@ (Fixes #1): y\n", "Merge lane/xy: y\n", "a change\n", "" }) |text| {
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = text });
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = message }));
+        // Before any job begins, for the lane's message is the first thing to be put right.
+        try testing.expectEqual(0, fake.started.items.len);
+        if (text.len > 0) try lane.expectSaid("the message is another change's: this one's begins with \"Merge lane/x \"");
+        try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
+    }
+}
+
 test "text and the lists of the web tests can ride with the next round, without a job of their own; code cannot" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -868,7 +1074,7 @@ test "text and the lists of the web tests can ride with the next round, without 
     const tip = try lane.repository.commit("a line", 1_700_000_400);
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .rides = true }));
     try lane.expectSaid("--rides hands in: it needs --message=");
-    try testing.expectEqual(0, try lane.prove_(&fake, .{ .rides = true, .message = message }));
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .rides = true, .message = try lane.message() }));
     try lane.expectSaid("lands with the next round");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqualStrings(tip, (try lane.repository.git.commit(arena, "ready/list")).?);

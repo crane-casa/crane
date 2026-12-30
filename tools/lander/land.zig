@@ -413,6 +413,11 @@ pub const Lander = struct {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
                 continue;
             }
+            const message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20));
+            if (!prove.isMessageOf(paper.branch, message)) {
+                try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is another change's: it begins with \"{s}\", and the branch is {s}: {s}\n", .{ message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len], paper.branch, paper.message }));
+                continue;
+            }
             if (!hasLine(fine, commit)) {
                 if (try self.redProblem(arena, paper)) |why| {
                     try self.sendBack(arena, 0, change, commit, why);
@@ -426,9 +431,10 @@ pub const Lander = struct {
                 .change = change,
                 .branch = paper.branch,
                 .commit = commit,
-                .message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20)),
+                .message = message,
                 .handed_in = paper.at,
                 .rides = paper.rides,
+                .web = paper.web,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
@@ -538,6 +544,9 @@ pub const Lander = struct {
         }
         for (state.round.members) |m| {
             try self.tell(arena, .{ .at = self.now, .what = if (self.moves_main) .landed else .would_land, .round = state.number, .change = m.change, .commit = m.commit, .text = m.merge });
+            for (state.candidates) |c| if (c.web.len > 0 and std.mem.eql(u8, c.change, m.change)) {
+                try self.tell(arena, .{ .at = self.now, .what = .note, .round = state.number, .change = m.change, .commit = m.commit, .text = try std.fmt.allocPrint(arena, "its web tests beside main: {s}", .{c.web}) });
+            };
             if (!self.moves_main) continue;
             const ref = try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{m.change});
             // Another hand-in may have come meanwhile.
@@ -938,12 +947,16 @@ test "a conflict with main goes back, one with another change waits for the next
     try d.handIn("second", "main", "a", "second\n2\n3\n", 2);
     try d.handIn("silent", "main", "b", "x\n2\n3\n", 3);
     try d.paper(d.world.candidates.items[2], "no issue", 3);
+    // One that was handed in with the message of the change before it.
+    try d.handIn("mistaken", "main", "b", "y\n2\n3\n", 4);
+    try d.paper(d.world.candidates.items[3], "Merge lane/silent @TIP@ (Fixes #3): silent\n\nFixes #3\n", 4);
     try testing.expectEqual(.again, try d.lander.step(arena));
     // The second one meets the first as a part of main.
     try d.work();
-    try testing.expectEqualStrings("back silent\nbegan\nround_green\nlanded first\nback second\n", try d.told());
+    try testing.expectEqualStrings("back mistaken\nback silent\nbegan\nround_green\nlanded first\nback second\n", try d.told());
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/second.txt")).?, "both changed a") != null);
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/silent.txt")).?, "its message is not ready") != null);
+    try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/mistaken.txt")).?, "its message is another change's: it begins with \"Merge lane/silent @TIP@ (Fixes #3): silent\", and the branch is lane/mistaken") != null);
 }
 
 test "a failing test that did not fail, or not before the repair, is none" {
@@ -1175,7 +1188,7 @@ test "it can be told to take one change alone, and what takes a change out is al
     try d.world.change("take-out-small-1234567", "main", "src/b.zig", "3", 9);
     const c = d.world.candidates.getLast();
     const message = try std.fmt.allocPrint(arena, "{s}/out.message", .{d.settings.ready});
-    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge x (Refs #1): y\n" });
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/take-out-small-1234567 (Refs #1): y\n" });
     try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 9, .no_red = "x", .takes_out = true });
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
@@ -1183,6 +1196,29 @@ test "it can be told to take one change alone, and what takes a change out is al
     d.lander.only = null;
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+}
+
+test "what a lane says of the web tests beside main is told with its landing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("one", "main", "src/a.zig", "1", 7);
+    const c = d.world.candidates.getLast();
+    const message = try std.fmt.allocPrint(arena, "{s}/one.message", .{d.settings.ready});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/one (Refs #1): x\n" });
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 7, .no_red = "x", .web = "dom/: 12 more, nothing lost" });
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.handIn("two", "main", "docs/b.md", "2", 8);
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded one\nnote one\nlanded two\n", try d.told());
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .note) break e.text;
+    } else unreachable;
+    try testing.expectEqualStrings("its web tests beside main: dom/: 12 more, nothing lost", said);
 }
 
 test "what rides with others begins no round of its own, and lands with the next one" {
@@ -1196,7 +1232,7 @@ test "what rides with others begins no round of its own, and lands with the next
     try d.world.change("list", "main", "tools/wpt_generation_hosts.txt", "a line", 7);
     const c = d.world.candidates.getLast();
     const message = try std.fmt.allocPrint(arena, "{s}/list.message", .{d.settings.ready});
-    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge list (Refs #1): x\n" });
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/list (Refs #1): x\n" });
     try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 7, .no_red = "x", .rides = true });
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
