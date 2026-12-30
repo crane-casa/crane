@@ -255,19 +255,8 @@ pub const Matrices = struct {
         }
     };
 
-    /// `Place` of every box, by box, and null in a tree with nothing transformed
-    /// in it.
-    pub fn underAll(self: Matrices, point: Point, allocator: Allocator) Allocator.Error!?[]Place {
-        if (!self.tree.any_moved or self.tree.root == box_tree.none) return null;
-        const out = try allocator.alloc(Place, self.tree.boxes.items.len);
-        self.visit(self.tree.root, point, .{ .point = point, .pixel = pixelAt(point) }, out);
-        return out;
-    }
-
-    const nowhere: Point = .{ .x = std.math.nan(f64), .y = std.math.nan(f64) };
-
-    /// `outer`: what the box that `index` is in has.
-    fn visit(self: Matrices, index: Index, point: Point, outer: Place, out: []Place) void {
+    /// Where a point of the viewport is for box `index`, which is in one for which it is at `outer`.
+    pub fn placeIn(self: Matrices, index: Index, point: Point, outer: *const Place) Place {
         const box = self.tree.get(index);
         const top_layer = box.isTopLayer();
         const in_space = !top_layer and self.isInSpace(index);
@@ -284,10 +273,16 @@ pub const Matrices = struct {
             place.space = outer.space;
             place.depth = outer.depth;
         }
-        out[index] = place;
-        var it = self.tree.children(index);
-        while (it.next()) |child| self.visit(child, point, place, out);
+        return place;
     }
+
+    /// Whether `placeIn` may have another answer for `index` than for the box that it is in, whatever the point is.
+    pub fn hasPlaceOfItsOwn(self: Matrices, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.isTopLayer() or box.isTransformed() or (box.isTransformable() and (box.style.preserves_3d or box.style.hides_back)) or self.isInSpace(index);
+    }
+
+    const nowhere: Point = .{ .x = std.math.nan(f64), .y = std.math.nan(f64) };
 
     const Seen = struct { Point, Rect };
 

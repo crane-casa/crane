@@ -1316,6 +1316,8 @@ pub const Tree = struct {
     /// Painting order (hit_test.zig), made on the first hit test after the
     /// tree's structure or a box's stacking changed; null until then.
     paint_order: ?[]Index = null,
+    /// The same with where they are (hit_map.zig), for the boxes that it names.
+    hit_map: ?*@import("hit_map.zig").Map = null,
     /// Whether contents that `content-visibility: hidden` skips have boxes too (CSS Contain 2 4). Script asked for the geometry of
     /// some, and is given what they would have: they are laid out with the document from then on, take no room in it, and nothing
     /// but such a read sees them. Of the document, not of one pass: `clear` keeps it.
@@ -1398,12 +1400,14 @@ pub const Tree = struct {
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
+        self.forgetPlaces(allocator);
         self.* = .{};
     }
 
     /// Empties the tree for a whole-document layout, keeping the lists'
     /// memory.
     pub fn clear(self: *Tree, allocator: Allocator) void {
+        self.forgetPlaces(allocator);
         for (self.boxes.items) |*box| {
             if (box.flags.free) continue;
             self.styles.release(allocator, box.style);
@@ -1771,7 +1775,17 @@ pub const Tree = struct {
         for (self.boxes.items) |*box| box.flags.overflow_valid = false;
     }
 
+    /// Boxes are elsewhere than `hit_map` has them.
+    pub fn forgetPlaces(self: *Tree, allocator: Allocator) void {
+        if (self.hit_map) |map| {
+            map.deinit(allocator);
+            allocator.destroy(map);
+        }
+        self.hit_map = null;
+    }
+
     pub fn invalidatePaintOrder(self: *Tree, allocator: Allocator) void {
+        self.forgetPlaces(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
         self.top_order.clearRetainingCapacity();
