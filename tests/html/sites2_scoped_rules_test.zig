@@ -134,7 +134,7 @@ const random_pages =
     \\      if (is !== should) throw new Error(`page ${seed}, ${when}: ${e.cloneNode(false).outerHTML}${pseudo} has ${is}, not ${should}\n${sheet}\n${document.body.outerHTML}`);
     \\    }
     \\  };
-    \\  globalThis.change = () => { const all = document.body.querySelectorAll('*'), e = all[r(all.length)]; if (r(5)) e.classList.toggle(pick(['a', 'b', 'c'])); else if (r(2)) e.toggleAttribute('title'); else if (all.length > 20) e.remove(); else grow(e, 1); };
+    \\  globalThis.change = () => { const all = document.body.querySelectorAll('*'), e = all[r(all.length)]; if (!e) grow(document.body, 3); else if (r(5)) e.classList.toggle(pick(['a', 'b', 'c'])); else if (r(2)) e.toggleAttribute('title'); else if (all.length > 20) e.remove(); else grow(e, 1); };
     \\};
 ;
 
@@ -143,9 +143,10 @@ fn random() !void {
     defer page.close();
     try page.run(random_pages);
     var numbers = std.Random.DefaultPrng.init(testing.random_seed);
-    for (0..12) |_| {
+    // (The first loses its 21 elements at once, all of them in one.)
+    for (0..13) |n| {
         var buffer: [160]u8 = undefined;
-        try page.run(try std.fmt.bufPrint(&buffer, "page({d}); check('at first'); for (let i = 0; i < 4; i++) {{ change(); check('change ' + i); }}", .{numbers.random().int(u31)}));
+        try page.run(try std.fmt.bufPrint(&buffer, "page({d}); check('at first'); for (let i = 0; i < 4; i++) {{ change(); check('change ' + i); }}", .{if (n == 0) 687250344 else numbers.random().int(u31)}));
     }
 }
 
