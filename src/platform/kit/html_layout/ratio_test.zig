@@ -949,3 +949,30 @@ test "a width that the contents hold holds the height that an aspect ratio makes
         },
     });
 }
+
+test "a drawing whose ratio makes it higher or wider than a layout has is as high or as wide as that is, whichever of its limits the size comes from (GitHub #2340)" {
+    // Crane's own longest length, 2^25 px. (Of a ratio that is 0 as a number of 32 bits nobody tells the layout: dom.layout_source `ratioOf`.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "by the style, a largest width",
+            .page =
+            \\<svg t=e style="display:block;aspect-ratio:0.000000000000000000000000000001;max-width:107px"></svg>
+            ,
+            .browser = "e=0,0,107,33554432",
+        },
+        .{
+            .what = "by the viewBox, a largest width",
+            .page =
+            \\<svg t=e viewBox="0 0 1e-15 1e15" style="display:block;max-width:107px"></svg>
+            ,
+            .browser = "e=0,0,107,33554432",
+        },
+        .{
+            .what = "by the viewBox, a largest height",
+            .page =
+            \\<svg t=e viewBox="0 0 1e15 1e-15" style="display:block;min-height:50px"></svg>
+            ,
+            .browser = "e=0,0,33554432,50",
+        },
+    });
+}
