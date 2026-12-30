@@ -520,10 +520,14 @@ pub const Runner = struct {
         }
     }
 
-    /// How far down row `unit` goes in each column from that of `here` to the one before that of `end`: to the end of the column, or as far as an item in it does.
+    /// How far down row `unit` goes in each column from that of `here` to the one before that of `end`: to the end of the column, or as far as an item in it does. (One without an end, in what a box
+    /// clips, has nothing but these.)
     fn lowsOf(self: *const Runner, unit: *const Unit, here: Place, end: Place) Allocator.Error![]f64 {
         const out = try self.list.scratch.alloc(f64, end.column - here.column);
-        for (out, here.column..) |*low, column| low.* = self.heightAt(.{ .column = @intCast(column) });
+        for (out, here.column..) |*low, column| {
+            const height = self.heightAt(.{ .column = @intCast(column) });
+            low.* = if (height != inf) height else if (column == here.column) here.y else 0;
+        }
         for (self.list.flows.items[unit.link..][0..unit.count]) |*flow| {
             for (flow.breaks.items) |*one| if (one.to.column <= end.column) {
                 const low = &out[one.to.column - 1 - here.column];
