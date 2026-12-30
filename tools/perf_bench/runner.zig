@@ -1558,6 +1558,7 @@ pub const Runner = struct {
         }
         try self.writeRecords(records);
         std.debug.print("perf_bench: {s} {s} run {d}: {d} records ({s})\n", .{ @tagName(pin.name), page.page, run_index, records.len, @tagName(ending) });
+        if (try collector_mod.uncounted(arena, records)) |text| std.debug.print("perf_bench: {s} {s} run {d}: {s}\n", .{ @tagName(pin.name), page.page, run_index, text });
         // Its text before the arenas go (the guard's line reads it).
         self.noteEnd(page, run_index, ending);
         return LaunchEnd.of(ending);
