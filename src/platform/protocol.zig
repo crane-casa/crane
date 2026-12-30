@@ -2909,6 +2909,8 @@ pub const LayoutPlacement = extern struct {
 pub const NaturalSize = extern struct {
     has_width: bool = false,
     has_height: bool = false,
+    /// Of a picture that has no width of its own, the one that it has where nothing says any (CSS Images 3 5.1, the "default object size"); and so its height.
+    /// 0: 300 by 150 px, or for an element that shows nothing yet none.
     width: f64 = 0,
     height: f64 = 0,
     ratio: f64 = 0,
@@ -4770,9 +4772,9 @@ pub const ImageMetadata = extern struct {
     /// The file gives no size of its own - an SVG with neither a `width` nor a `height` (GitHub #1277) - and the two are the default ones,
     /// 300 by 150 CSS pixels held to `ratio`. A layout makes such a picture as wide as its place (CSS 2 10.3.2), and no density divides it.
     sizeless: bool = false,
-    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG one of whose two sizes is 0, which have none.
+    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG that `lacks` one of the two, or has one that is 0.
     ratio: f64 = 0,
-    /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
+    /// The one of the two that an SVG says nothing of, where it says the other: that here is the default one, or by `ratio`, and in a layout as large as the place of the picture asks for.
     lacks: Lacks = .nothing,
     /// The file may have several frames, one after the other: `ImageLimits.time` says which. (Its header says so, and no more is read.)
     moves: bool = false,

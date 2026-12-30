@@ -386,14 +386,19 @@ pub const Picture = struct {
         return .{ .width = width, .height = height, .sizeless = its.sizeless, .ratio = its.ratio, .lacks = its.lacks, .is_sideways = its.is_sideways };
     }
 
-    /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
+    /// ... as a layout asks for it: each of its width, its height and its ratio that it has of its own (CSS Images 3 5.1), and in the place of a size that it has not the default one.
     pub fn natural(self: Picture) platform.NaturalSize {
-        if (!self.sizeless) return switch (self.lacks) {
-            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio, .is_sideways = self.is_sideways },
-            .width => .{ .has_height = true, .height = self.height },
-            .height => .{ .has_width = true, .width = self.width },
+        const has_width = !self.sizeless and self.lacks != .width;
+        const has_height = !self.sizeless and self.lacks != .height;
+        const has_both = has_width and has_height and self.width > 0 and self.height > 0;
+        return .{
+            .has_width = has_width,
+            .has_height = has_height,
+            .width = if (has_width) self.width else 300,
+            .height = if (has_height) self.height else 150,
+            .ratio = if (has_both) 0 else self.ratio,
+            .is_sideways = self.is_sideways,
         };
-        return if (self.ratio > 0) .{ .ratio = self.ratio } else .{ .has_width = true, .width = self.width };
     }
 };
 

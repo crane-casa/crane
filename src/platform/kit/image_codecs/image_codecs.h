@@ -29,9 +29,10 @@ void crane_jpeg_close(struct crane_jpeg *);
 /* A drawing, whose memory is that of the decode which runs on this thread (codec_memory.h), and goes with it. */
 struct crane_svg;
 struct crane_svg_styles;
-/* Read with its styles (svg_styles.h), of which there may be sheets, and in no more than so many steps. The size, and the ratio of a drawing that gives none: 0 with
- * no viewBox, and less than 0 for one that gives a size (svg.zig `Drawing.ratio`). */
-struct crane_svg *crane_svg_open(struct crane_svg_styles *, int, const unsigned char *, size_t, double, double *, double *, double *, int *);
+/* Read with its styles (svg_styles.h), of which there may be sheets, and in no more than so many steps. The size, the ratio of
+ * its viewBox, 0 with none, and which of the two sizes the file says: the other is by that ratio, or the default one (CSS Images 3 5.1). */
+enum { CRANE_SAYS_WIDTH = 1, CRANE_SAYS_HEIGHT = 2 };
+struct crane_svg *crane_svg_open(struct crane_svg_styles *, int, const unsigned char *, size_t, double, double *, double *, double *, int *, int *);
 /* Onto width x height x 4 bytes that are 0, and in no more than so many steps, those of the reading among them. What is there is no picture unless the answer is
  * CRANE_COMPLETE. */
 int crane_svg_render(struct crane_svg *, unsigned char *, int, int, double);
