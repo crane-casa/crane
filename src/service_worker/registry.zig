@@ -2728,11 +2728,12 @@ pub const Registry = struct {
         invariant.assert(state != .parsed, @src());
         // 2. Set worker's state.
         worker.state = state;
-        // Fetch events waiting for "activated" go on, or fail.
-        if (state == .activated or state == .redundant) self.releaseActivationWaiters(worker);
         // 3-4. Every settings object of the script url's origin: set its
         // ServiceWorker object's state and fire statechange.
         self.notifySameOrigin(worker.script_url, .{ .worker_state = .{ .worker = worker.id, .state = state } });
+        // Fetch events waiting for "activated" go on, or fail: behind the tasks of 3-4, since a worker may answer at once, and a page
+        // that has the answer has the state too (GH #2308).
+        if (state == .activated or state == .redundant) self.releaseActivationWaiters(worker);
     }
 
     /// Post `message` to `environment`'s realm - none for a reserved client,
