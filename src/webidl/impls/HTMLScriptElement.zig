@@ -372,8 +372,7 @@ fn changesQuietly(instance: *runtime.Instance, name: Stepped) bool {
 /// "1. If namespace is not null, then return.
 ///  2. If localName is src and element is connected, then run the script HTML
 ///     element post-connection steps, given element."
-/// "When an async attribute is added to a script element el, the user agent
-///  must set el's force async to false."
+/// And an async attribute that is added ends the element's "force async".
 ///
 /// Only when src is SET: removing it prepares nothing. The spec text reads
 /// "src" with no condition on the value, but the review of whatwg/html PR

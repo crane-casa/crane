@@ -200,9 +200,8 @@ fn forgetPort(instance: *runtime.Instance) void {
     instance.ctx.forgetObject(.message_ports, instance);
 }
 
-/// HTML "destroy a document" steps 4-5: "Let ports be the list of
-/// MessagePorts whose relevant global object's associated Document is
-/// document. For each port in ports, disentangle port." - for the ports of
+/// HTML "destroy a document" steps 4 and 5: every port of the document is
+/// disentangled - those of
 /// `realm`, whose document is destroyed. Each port's end is unbound too: a
 /// task already queued for it then finds a later epoch and runs nothing -
 /// HTML "destroy a document" step 6.2 removes the document's tasks from

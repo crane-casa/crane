@@ -202,8 +202,8 @@ fn createdByParser(element: *runtime.Instance, start: ?dom_module.style_sheet_ow
     internal.parser_document_generation = if (internal.parser_document) |document| runtime.SlabAllocator.generationOf(document) else 0;
 }
 
-/// dom.style_sheet_owners: "The element is popped off the stack of open
-/// elements of an HTML parser".
+/// dom.style_sheet_owners: the parser has the element whole and takes it off
+/// its stack (HTML 4.2.6, "update a style block").
 fn poppedByParser(element: *runtime.Instance) void {
     const internal = getInternal(element) orelse return;
     internal.parser_inserting = false;

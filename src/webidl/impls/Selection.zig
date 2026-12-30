@@ -662,8 +662,8 @@ pub fn call_empty(instance: *runtime.Instance) anyerror!void {
 }
 
 /// Selection API - collapse(node, offset)
-/// Collapses the selection to a single point at the specified position.
-/// If node is null, collapses to no selection.
+/// The selection is a caret at that place afterwards, and without a node
+/// there is none.
 pub fn call_collapse(instance: *runtime.Instance, node: ?*runtime.Instance, offset: webidl.Opt(u32)) anyerror!void {
     // Steps 1-3: null clears; doctype and length errors precede the document check.
     const target = node orelse return call_removeAllRanges(instance);
