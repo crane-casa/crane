@@ -54,6 +54,8 @@ pub const InternalState = struct {
     /// The one pending-activity keep is held (while the connection needs it):
     /// the keep is counted, so a sync keeps once and releases once.
     kept_alive: bool = false,
+    /// The fetch is telling of its body (`notify`), from the midst of its own step.
+    in_news: bool = false,
 
     fn syncPendingActivity(self: *InternalState) void {
         const instance = self.instance orelse return;
@@ -73,19 +75,30 @@ pub const InternalState = struct {
         self.connection.close();
         self.retry.cancel();
         self.endFetch();
-        if (self.instance) |instance| {
-            if (liveSources(instance.ctx)) |sources| sources.remove(instance);
-        }
+        self.leaveLiveSources();
         self.syncPendingActivity();
     }
 
+    /// Once its fetch is over too: until then the end of its realm ends that (`closeInRealm`).
+    fn leaveLiveSources(self: *InternalState) void {
+        if (self.active_fetch != null) return;
+        const instance = self.instance orelse return;
+        if (liveSources(instance.ctx)) |sources| sources.remove(instance);
+    }
+
     /// Detach the consumer before terminating its producer or freeing its body.
+    /// The fetch goes on with its own step after the news of its body, so it is not ended from in there: it hears that its client has gone,
+    /// and its agent ends it in the next turn (`gone`).
     fn endFetch(self: *InternalState) void {
         if (self.pipe) |pipe| pipe.consumer = null;
         self.pipe = null;
         if (self.active_fetch) |active| {
-            self.active_fetch = null;
-            active.terminate();
+            if (self.in_news) {
+                active.ownerEnded();
+            } else {
+                self.active_fetch = null;
+                active.terminate();
+            }
         }
         if (self.outcome) |outcome| {
             self.outcome = null;
@@ -158,6 +171,7 @@ pub const InternalState = struct {
     fn finished(context: *anyopaque) void {
         const self: *InternalState = @ptrCast(@alignCast(context));
         self.active_fetch = null;
+        if (self.connection.state == .closed) self.leaveLiveSources();
     }
     fn fetched(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
         const self: *InternalState = @ptrCast(@alignCast(context));
@@ -166,6 +180,8 @@ pub const InternalState = struct {
     }
     fn notify(context: *anyopaque) void {
         const self: *InternalState = @ptrCast(@alignCast(context));
+        self.in_news = true;
+        defer self.in_news = false;
         self.queueRead();
     }
     fn queueRead(self: *InternalState) void {
