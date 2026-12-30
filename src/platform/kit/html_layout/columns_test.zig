@@ -9198,6 +9198,27 @@ test "how large a box in columns says that it is, and how far it can be scrolled
             .wanted = "m=300,40,300,40,0,0,300,40 | a=100,0,100,0,0,0,100,0 | h=300,40,300,40,0,0,300,40",
         },
         .{
+            .what = "an inline box around a block, whose lines are the container's own: that is no higher for how high they were in one column (all three)",
+            .page =
+            \\<div t=m style="columns:2;column-fill:auto;height:60px;width:200px;column-gap:0"><span>A<div t=b style="height:60px"></div>A</span></div>
+            ,
+            .wanted = "m=200,60,200,60,0,0,200,60 | b=100,60,100,60,0,20,200,60",
+        },
+        .{
+            .what = "... and it scrolls",
+            .page =
+            \\<div t=m style="columns:2;column-fill:auto;height:60px;width:200px;column-gap:0;overflow:auto"><span>A<div t=b style="height:60px"></div>A</span></div>
+            ,
+            .wanted = "m=200,60,200,60,0,0,200,60",
+        },
+        .{
+            .what = "... with a margin at the end",
+            .page =
+            \\<div t=m style="columns:2;column-fill:auto;height:60px;width:200px;column-gap:0;overflow:auto"><span>A<div t=b style="height:40px"></div>A</span><div style="height:10px;margin-bottom:90px"></div></div>
+            ,
+            .wanted = "m=200,60,200,60,0,0,200,60",
+        },
+        .{
             .what = "the last column is short of a line: the container is scrolled over all of it (all three)",
             .page =
             \\<div t=m style="columns:2;column-fill:auto;height:20px;width:220px;column-gap:20px;orphans:1;widows:1">A<br>A<br>A</div>
