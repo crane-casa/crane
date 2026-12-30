@@ -53,13 +53,7 @@
 2 src/html/user_activation.zig
 5 src/html/user_input.zig
 1 src/html/worker_host.zig
-3 src/infra/unicode_case.zig
-3 src/infra/unicode_identifiers.zig
-1 src/picture/glyphs/joining.zig
-1 src/picture/glyphs/syllable_letters.zig
-1 src/picture/glyphs/universal.zig
 2 src/platform/kit/html_layout/block.zig
-1 src/platform/kit/html_layout/conjuncts.zig
 1 src/platform/kit/html_layout/flex.zig
 1 src/referrer_policy/determine_referrer.zig
 1 src/runtime/engines/v8/page_realm.zig
@@ -67,8 +61,6 @@
 1 src/selector/parser.zig
 1 src/service_worker/registry.zig
 4 src/storage/indexeddb/cursor.zig
-3 src/url/idna/unicode_data.zig
-2 src/url/public_suffix_data.zig
 1 src/webidl/codegen/special_operations.zig
 1 src/webidl/impls/CSSRuleList.zig
 3 src/webidl/impls/DOMImplementation.zig

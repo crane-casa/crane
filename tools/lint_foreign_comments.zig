@@ -14,7 +14,9 @@
 //! pool host, on "main"'s word). It wants specs/whatwg there, which git does not have.
 //!
 //! What a comment says is said anew, from what the browser does. If the words are a standard's
-//! that specs/ has not, its copy comes first (specs/AGENTS.md), and the lint finds them there.
+//! that specs/ has not, its copy comes first (specs/AGENTS.md), and the lint finds them there. The
+//! lines of a notice (copyright, trademarks) are no words of a comment, and the licences in
+//! THIRD_PARTY_NOTICES.md are free.
 //!
 //! A ratchet: what stood there before is in tools/foreign_comments_baseline.txt, by Crane's file,
 //! and only goes down (`-- --update`). `-- --list` prints every place.
@@ -26,6 +28,7 @@ const trees = @import("foreign_trees.zig");
 
 const index_path = "tools/foreign_comments.index";
 const baseline_path = "tools/foreign_comments_baseline.txt";
+const notices_path = "THIRD_PARTY_NOTICES.md";
 const baseline_header =
     \\# Places in Crane's comments with ten words or more of a comment that stands in a file which Crane may not open, by
     \\# Crane's file (tools/lint_foreign_comments.zig, GitHub #2220). A ratchet: never edit it by hand. After saying some
@@ -90,9 +93,22 @@ fn commentWords(text: []const u8, sink: anytype) !void {
 fn wordsOf(text: []const u8, first_line: usize, sink: anytype) !usize {
     var line = first_line;
     var i: usize = 0;
+    var line_begins = true;
     while (i < text.len) {
+        if (line_begins) {
+            line_begins = false;
+            const end = std.mem.findScalarPos(u8, text, i, '\n') orelse text.len;
+            if (isNotice(text[i..end])) {
+                try sink.gap();
+                i = end;
+                continue;
+            }
+        }
         if (!std.ascii.isAlphanumeric(text[i])) {
-            if (text[i] == '\n') line += 1;
+            if (text[i] == '\n') {
+                line += 1;
+                line_begins = true;
+            }
             i += 1;
             continue;
         }
@@ -107,6 +123,13 @@ fn wordsOf(text: []const u8, first_line: usize, sink: anytype) !usize {
         try sink.word(hashOf(text[start..i]), line);
     }
     return line;
+}
+
+/// Whether a line is of a notice: whose something is, or whose name. Such a line of a permissive project stands in every file that follows it, and nobody has written
+/// it for the one that Crane may not open.
+fn isNotice(line: []const u8) bool {
+    for ([_][]const u8{ "copyright (c)", "copyright \u{a9}", "registered trademark" }) |one| if (std.ascii.findIgnoreCase(line, one) != null) return true;
+    return false;
 }
 
 fn hashOf(word: []const u8) u64 {
@@ -370,6 +393,7 @@ fn makeIndex(gpa: Allocator, arena: Allocator, io: Io, work: []const u8, w: *Io.
     var specs = try cwd.openDir(io, "specs", .{ .iterate = true });
     defer specs.close(io);
     try trees.eachFile(gpa, io, specs, most_of_a_standard, &texts, &Standard{ .to = &gathered, .gpa = gpa });
+    try (Standard{ .to = &gathered, .gpa = gpa }).file(notices_path, try cwd.readFileAlloc(io, notices_path, arena, .limited(most_of_a_standard)));
     const keys = try gathered.keys(arena);
     const bytes = try writeIndex(arena, about.items, keys);
     try cwd.writeFile(io, .{ .sub_path = index_path, .data = bytes });
@@ -571,6 +595,10 @@ pub fn main(init: std.process.Init) !u8 {
         defer specs.close(io);
         var look: InStandards = .{ .gpa = gpa, .arena = arena, .wanted = &wanted, .found = &free };
         try trees.eachFile(gpa, io, specs, most_of_a_standard, &texts, &look);
+        // And in the licences that Crane passes on.
+        const notices = try cwd.readFileAlloc(io, notices_path, gpa, .limited(most_of_a_standard));
+        defer gpa.free(notices);
+        try look.file(notices_path, notices);
     }
 
     var now: Counts = .empty;
