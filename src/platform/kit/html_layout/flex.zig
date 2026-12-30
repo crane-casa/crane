@@ -1169,11 +1169,17 @@ const Flex = struct {
     fn stretchedAcross(self: *const Flex, item: *const Item, room: f64) f64 {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
-        const own = @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
+        const own = self.filledAcross(item, room) - item.crossFrame(self.axes);
         // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
         if ((if (self.axes.across) style.min_height.kind else style.min_width.kind) == .stretch) return own + item.crossFrame(self.axes);
         if (self.axes.across) return item.frame_height + block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, item.main));
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
+    }
+
+    /// The same before anything holds it.
+    fn filledAcross(self: *const Flex, item: *const Item, room: f64) f64 {
+        const frame = item.crossFrame(self.axes);
+        return frame + @max(0, room - self.axes.crossOf(&item.margin) - frame);
     }
 
     /// The border box across its line of an item that is not stretched, where its least or its
@@ -1452,7 +1458,8 @@ const Flex = struct {
             if (!self.wraps and level.ratio_height == null) self.line_cross = self.height;
         } else {
             // A height that its container gives, if no definite one.
-            const given = if (self.ctx.tree.itemOf(self.index)) |record| !std.math.isNan(record.offered.height) else false;
+            // (One that its contents hold asks them for that, once they are on lines.)
+            const given = if (self.ctx.tree.itemOf(self.index)) |record| !std.math.isNan(record.offered.height) and !record.offered.held else false;
             const own = if (given) level.usedHeight(self.ctx, self.index, available, 0) else self.height orelse self.largestHeight(available.height) orelse inf;
             try self.breakLines(own);
             self.main = level.usedHeight(self.ctx, self.index, available, self.longest());
@@ -1817,7 +1824,10 @@ const Flex = struct {
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
     /// was, and where it is of its width (cases 1 and 2); and where it is how long its lines are.
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
-        self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
+        const record = self.ctx.tree.itemOf(item.box).?;
+        const is_held = item.stretches and self.axes.across and block.isHeldInside(self.ctx.tree, item.box);
+        record.offered = self.givenTo(item, if (is_held) self.filledAcross(item, line.cross) else if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
+        record.offered.held = is_held;
         self.offer.baseline = self.baselineAsked(item);
     }
 

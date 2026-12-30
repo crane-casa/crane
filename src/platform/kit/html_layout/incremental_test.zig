@@ -6572,12 +6572,12 @@ test "an item of a grid that is aligned by its baseline, and no less high than i
     half.height = LayoutLength.percentage(50);
     _ = try f.tree.element(item, "div", half);
     try f.start();
-    // It says first how high its contents are, of which the second is half of nothing that is known (Firefox 162 the same; in Chrome 160 that is half of the row, 10).
-    try testing.expectEqual(@as(f64, 100), (try f.rect(item)).height);
+    // Its contents are laid out in the row, of which the second is a half, 10, and hold it (Chrome 160. Firefox 162 has 100 and 30, half of nothing that is known, and in Safari 27.3 it is as high as the row: GitHub #1601).
+    try testing.expectEqual(@as(f64, 110), (try f.rect(item)).height);
     f.tree.at(high).style.height = LayoutLength.fixed(30);
     f.restyled(high);
     try f.expectWhole();
-    try testing.expectEqual(@as(f64, 30), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 40), (try f.rect(item)).height);
 }
 
 test "fuzz rounds that once differed (version 33): a caption in a table of nobody's, whose direction is another one with that of the inline box it is in; a table left what is around it to be laid out; an item that is aligned by its baseline was first given a height of what had been in it (GitHub #512)" {
@@ -7347,4 +7347,12 @@ test "a page that is seen in a mirror is laid out as the page is: vertical lines
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51431);
     for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .vertical_lr, .vertical_rl }, .{ .from_right = true });
     for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
+}
+
+test "fuzz rounds that once differed (versions 32, 45 and 53): what its contents hold in an area is laid out in the height of that whatever was in it before, and a box that is turned in one that is turned as before (GitHub #1601)" {
+    try fuzzRoundWith(0xfab026248fd82883, 32, .{ .subgrids = true, .marks = true, .changes = 3 });
+    try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = true, .changes = 40 });
 }
