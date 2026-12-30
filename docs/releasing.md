@@ -39,6 +39,7 @@ By hand, before and after: the release's own counted profile, the measurements a
 - **The page hunt ends clean on the checked build of `<sha>`** (tools/page_hunt.zig): on a Linux host, `zig build crane page-hunt -j2` - a Debug crane, which fills freed memory and checks its own rules -, then `./zig-out/bin/page_hunt --crane=./zig-out/bin/crane --out=tmp/page-hunt --runs=360 --jobs=6 --seed=<the date, as 20261226>`. What one run in a hundred meets, 360 runs meet 97 times of 100. Start it the day before: 0.2.0 waited two hours for what it found that morning. Nine pages whose handlers do again what they have just heard of are opened, and left in nine ways: tabs closed at work, ten at once, contexts thrown away, the browser ended. `tmp/page-hunt/report.txt` has each cause once, and how to have it again. A cause without an issue gets one before the tag; one that a release build has too holds the release up.
 - **The refused keys are Chromium's newest** ([how](#the-refused-keys)).
 - **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
+- **What follows another project has been read** by somebody who wrote none of it, and each piece has its notice or is written anew ([how](#what-follows-another-project)).
 - **What is open against each library has been read** since the last release, and nothing in it that a page can reach is left as it is ([the lists](#what-is-open-against-each-library)).
 - **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
 - **Random pages stand where the browsers that agree have them** (GitHub #1540): `zig build random-pages -j2`, then for each `--parts` of 1 to 5 `random_pages --chrome=<binary> --firefox=<binary> --safari=<program> --crane=<the release crane> --font=tests/wpt/fonts/Ahem.ttf --out=<dir> --cases=5000 --seed=<n>`, some seconds each. It ends with 1 where Chrome, Firefox and Safari agree on the boxes of a page and Crane has others, and its report has the smallest page of each kind: each of those has its issue before the release. (`--safari` names a program that shows the page whose path it is given in the WebKit of a Mac, and prints the text of `#said`: the head of tools/random_pages.zig. Without it the check is of the other two alone, and the release notes say so.)
@@ -134,7 +135,15 @@ f=net/cert/cert_verify_proc_blocklist.inc; ours=src/platform/kit/curl/boringssl/
 
 Where the two differ, the new file takes the place of the old one from its fifth line on, and its commit and date go into the first four lines, into the table above and into THIRD_PARTY_NOTICES.md. What the browsers fetch while they run is longer, and Crane has none of it (#188).
 
-## Branches and tags
+### What follows another project
+
+Crane is under the MIT licence, and may follow a file under BSD, MIT, Apache-2.0 or a licence of that kind, with its notice. One under the LGPL, MPL, GPL or AGPL, or without a licence, nobody opens (AGENTS.md, rule 6). The lints of a landing hold what a comment says of its source (`lint-foreign-files`, `lint-foreign-comments`, `lint-notices`; [tools/AGENTS.md](../tools/AGENTS.md)). A function that says nothing of it they do not see, so before each release somebody reads who wrote none of what is new since the last one (GitHub #2220). In this order, by what was found on December 29, 2026:
+
+1. **The functions whose comments name a file of another project**, new since the last release: `git diff v<the last release> -- src tools | grep -E '^\+.*\.(cc|cpp|mm|rs|tq)\b'`. Sixteen of sixteen places had one.
+2. **The functions that stand near one of theirs**: on a pool host, on main's word, `zig build near-functions -j2 -- v<the last release> <a directory that is not there yet> tmp/near-functions.txt`. It fetches the sources, some minutes and 8 GB, and deletes them. Two of sixteen; of the 7,022 functions that were new a day after 0.2.0 it names 191, nearly all for nothing.
+3. **What was written in the days after a file was opened**: `tmp/foreign-sources/opened.tsv` of the main checkout, which `foreign_source` writes.
+
+Each pair is read side by side, and whoever has read a closed file writes nothing of the piece that takes the place of ours. The release's issue has a line for each step: who read it, how many pairs, and what came of them.
 
 ### Which V8, and how old
 
