@@ -3014,7 +3014,12 @@ fn embeddedDrawing(container: *Instance) platform.NaturalSize {
         const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return .{}));
         const root = (bridge.getNodeBase(document) orelse return .{}).firstElementChild() orelse return .{};
         const data = element_data.ofNode(root) orelse return .{};
-        return if (data.name.is(.svg, "svg")) drawingsSize(root.registeredInstance() orelse return .{}) else .{};
+        if (!data.name.is(.svg, "svg")) return .{};
+        var size = drawingsSize(root.registeredInstance() orelse return .{});
+        // (A drawing without a size is one all the same: `NaturalSize.width`.)
+        if (!size.has_width) size.width = 300;
+        if (!size.has_height) size.height = 150;
+        return size;
     }
     return .{};
 }
