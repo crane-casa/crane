@@ -2188,6 +2188,7 @@ crane/cf-iframe-onload-write-close-once.html
 crane/cf-navigation-cost.html
 crane/cf-nonce-acceptance.html
 crane/cf-required-header.html
+crane/cf-required-history-cached.html
 crane/cf-required-history.html
 crane/cf-required-local-cascade.html
 crane/cf-required-local-history.html
