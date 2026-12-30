@@ -18,8 +18,8 @@ const Recorder = struct {
     terminated: std.ArrayListUnmanaged(u64) = .empty,
     lifecycle: std.ArrayListUnmanaged(struct { worker: u64, event: reg.LifecycleEvent, op: u64 }) = .empty,
     idled: std.ArrayListUnmanaged(u64) = .empty,
-    /// Each `other` waiter's answer: (worker, waiter, ok).
-    answered: std.ArrayListUnmanaged(struct { worker: u64, waiter: u64, ok: bool }) = .empty,
+    /// Each `other` waiter's answer: (worker, waiter, ok), and how many lines `log` had then.
+    answered: std.ArrayListUnmanaged(struct { worker: u64, waiter: u64, ok: bool, told: usize }) = .empty,
     now: i64 = 1_000_000,
 
     fn deinit(self: *Recorder) void {
@@ -93,7 +93,7 @@ const Recorder = struct {
     }
 
     fn startAnswered(ctx: *anyopaque, worker: *reg.Worker, waiter: u64, ok: bool) void {
-        of(ctx).answered.append(of(ctx).allocator, .{ .worker = worker.id, .waiter = waiter, .ok = ok }) catch {};
+        of(ctx).answered.append(of(ctx).allocator, .{ .worker = worker.id, .waiter = waiter, .ok = ok, .told = of(ctx).log.items.len }) catch {};
     }
     fn freeNothing(_: *anyopaque, _: *anyopaque) void {}
 
@@ -1484,6 +1484,36 @@ test "a fetch for an activating worker waits until it is activated; one whose wo
     registry.updateWorkerState(second, .redundant);
     try testing.expectEqual(@as(usize, 3), recorder.answered.items.len);
     try testing.expect(!recorder.answered.items[2].ok);
+}
+
+test "every page hears that a worker is activated, or redundant, before a fetch that waited for it goes on (GH #2308)" {
+    for ([_]reg.WorkerState{ .activated, .redundant }) |state| {
+        var recorder: Recorder = .{ .allocator = testing.allocator };
+        defer recorder.deinit();
+        var registry = Registry.init(testing.allocator, recorder.effects(), 35);
+        defer registry.deinit();
+        const page = try addWindow(&registry, "https://example.com/page.html");
+        const other = try addWindow(&registry, "https://example.com/other.html");
+        try registerJob(&registry, page, "https://example.com/sw.js", "https://example.com/", 1);
+        var plan = (try recorder.runQueuedJobs(&registry)).?;
+        try answerFetch(&registry, &plan, "v1", true);
+        const worker_id = recorder.started.items[0];
+        try registry.workerEvaluated(worker_id, true, true);
+        try registry.lifecycleEventDone(recorder.lifecycle.items[0].op, false);
+        const worker = registry.findWorker(worker_id).?;
+        try testing.expectEqual(reg.WorkerState.activating, worker.state);
+
+        // The worker may answer as soon as it has the event, and the page would have that while it knows the worker as activating.
+        try registry.runServiceWorkerForFetch(worker, .{ .other = 43 });
+        dropLog(&recorder);
+        registry.updateWorkerState(worker, state);
+        for ([_]*reg.Environment{ page, other }) |environment| {
+            const line = try std.fmt.allocPrint(testing.allocator, "{d}: worker {d} {s}", .{ environment.id, worker_id, @tagName(state) });
+            defer testing.allocator.free(line);
+            try testing.expect(indexOfLine(&recorder, line).? < recorder.answered.items[0].told);
+        }
+        try testing.expectEqual(state == .activated, recorder.answered.items[0].ok);
+    }
 }
 
 // ----------------------------------------------------------------------
