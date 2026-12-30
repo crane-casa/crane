@@ -240,10 +240,12 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
 /// The items of `index` are as they were measured for the widths of its contents:
 /// it is laid out again, and what is between it and the box that asks for those with
 /// that box itself, whatever they answered before.
-pub fn layOutAfter(ctx: *block.Context, index: Index) void {
+pub fn layOutAfter(ctx: *block.Context, index: Index) Allocator.Error!void {
     var at = index;
     while (at != box_tree.none) : (at = ctx.tree.get(at).parent) {
-        ctx.tree.get(at).flags.needs_layout = true;
+        const box = ctx.tree.get(at);
+        box.flags.needs_layout = true;
+        if (box.out_of_flow.isPositioned()) if (ctx.fresh) |fresh| try fresh.marks(at);
         if (at == ctx.known.box) return;
     }
 }
@@ -488,7 +490,7 @@ const Widths = struct {
     noinline fn finish(self: *Widths) Allocator.Error!block.Intrinsic {
         if (self.highest) |highest| {
             try self.ofColumns(highest);
-            layOutAfter(self.flex.ctx, self.flex.index);
+            try layOutAfter(self.flex.ctx, self.flex.index);
         }
         if (self.flex.axes.across and self.flex.isBalanced()) self.most = self.flex.narrowestOf(self.each.items);
         return .{ .min = @max(0, self.least), .max = @max(0, self.least, self.most) };

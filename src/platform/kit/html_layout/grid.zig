@@ -1206,7 +1206,7 @@ pub const Grid = struct {
                 return;
             }
             self.widths.max = @max(self.widths.min, long);
-            if (self.step == .across_again) flex.layOutAfter(self.ctx, self.index);
+            if (self.step == .across_again) try flex.layOutAfter(self.ctx, self.index);
             self.step = .done;
             return;
         };
@@ -1246,7 +1246,7 @@ pub const Grid = struct {
         if (self.constraint == .most) {
             self.widths.max = @max(self.widths.min, width);
             self.step = .done;
-            flex.layOutAfter(self.ctx, self.index);
+            try flex.layOutAfter(self.ctx, self.index);
             return;
         }
         self.widths.min = width;

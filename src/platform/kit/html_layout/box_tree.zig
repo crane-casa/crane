@@ -352,6 +352,36 @@ pub const AskedBaseline = enum(u2) {
     last_line,
 };
 
+/// Which boxes are between a positioned box and its containing block, that one among them: what is laid out or moved there has it placed again (block.layoutPositioned), and
+/// the boxes that a pass comes by are few, where the positioned ones of a page may be thousands. A bit for each box. One may stay that is on no way any more: then nothing is found
+/// where it is followed.
+pub const Ways = struct {
+    absolute: std.DynamicBitSetUnmanaged = .{},
+    /// Of those that are fixed, or in the top layer.
+    fixed: std.DynamicBitSetUnmanaged = .{},
+
+    fn deinit(self: *Ways, allocator: Allocator) void {
+        self.absolute.deinit(allocator);
+        self.fixed.deinit(allocator);
+    }
+
+    fn makeRoom(self: *Ways, allocator: Allocator, count: usize) Allocator.Error!void {
+        if (count <= self.fixed.bit_length) return;
+        const room = @max(256, 2 * self.fixed.bit_length, count);
+        try self.absolute.resize(allocator, room, false);
+        try self.fixed.resize(allocator, room, false);
+    }
+
+    fn forget(self: *Ways, index: Index) void {
+        self.absolute.unset(index);
+        self.fixed.unset(index);
+    }
+
+    pub fn passes(self: *const Ways, index: Index) bool {
+        return self.absolute.isSet(index) or self.fixed.isSet(index);
+    }
+};
+
 pub const Box = struct {
     /// The element, Text node or pseudo-element box this is; `.none` for an
     /// anonymous box and a pseudo-element's generated text. Its element for
@@ -499,6 +529,11 @@ pub const Box = struct {
     /// `holdsFixed`.
     pub fn holdsPositioned(self: *const Box) bool {
         return self.style.position != .static or self.style.holds == .absolute or self.holdsFixed();
+    }
+
+    /// Whether it is where the way of an absolutely positioned box in it ends (`Tree.ways`): at its containing block, and at the block that one is in the lines of.
+    pub fn endsWay(self: *const Box) bool {
+        return self.kind != .inline_box and self.holdsPositioned();
     }
 
     /// Whether it is the containing block of the fixed positioned boxes in it: it has layout or paint containment (CSS Contain 2 3.3,
@@ -1242,6 +1277,8 @@ pub const Tree = struct {
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
+    /// The boxes on the way from one of those up to its containing block.
+    ways: Ways = .{},
     /// Whether a box in the flow was as high as there is room for it (block.zig `asksAround`).
     stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
@@ -1343,6 +1380,7 @@ pub const Tree = struct {
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
+        self.ways.deinit(allocator);
         self.sticky.deinit(allocator);
         self.markers.deinit(allocator);
         self.drawings.deinit(allocator);
@@ -1698,6 +1736,7 @@ pub const Tree = struct {
     pub fn add(self: *Tree, allocator: Allocator, box: Box) Allocator.Error!Index {
         if (self.free.pop()) |index| {
             self.boxes.items[index] = box;
+            self.ways.forget(index);
             return index;
         }
         const index: Index = @intCast(self.boxes.items.len);
@@ -1706,7 +1745,9 @@ pub const Tree = struct {
         try self.free.ensureTotalCapacity(allocator, self.boxes.items.len + 1);
         if (self.keeps_lefts) try self.lefts.resize(allocator, self.boxes.items.len + 1);
         if (self.keeps_tops) try self.tops.resize(allocator, self.boxes.items.len + 1);
+        try self.ways.makeRoom(allocator, self.boxes.items.len + 1);
         try self.boxes.append(allocator, box);
+        self.ways.forget(index);
         return index;
     }
 
@@ -1756,6 +1797,23 @@ pub const Tree = struct {
             self.get(p.last_child).next_sibling = child;
         }
         p.last_child = child;
+        if (c.out_of_flow.isPositioned() or self.ways.passes(child)) self.tellWay(parent, child);
+    }
+
+    /// Box `child`, which is positioned or on the way of one that is, is in `parent` now: the boxes further up are on that way too, to the one that holds it.
+    pub noinline fn tellWay(self: *Tree, parent: Index, child: Index) void {
+        const own = self.get(child);
+        var absolute = own.out_of_flow == .absolute or (self.ways.absolute.isSet(child) and !own.endsWay());
+        // (Few are fixed: what holds one is asked of it, and it is looked for in all that it is in.)
+        const fixed = (own.out_of_flow.isPositioned() and own.out_of_flow != .absolute) or self.ways.fixed.isSet(child);
+        var at = parent;
+        while (at != none and (absolute or fixed)) : (at = self.get(at).parent) {
+            // (What is on one already has told those around it.)
+            if ((!absolute or self.ways.absolute.isSet(at)) and (!fixed or self.ways.fixed.isSet(at))) return;
+            if (absolute) self.ways.absolute.set(at);
+            if (fixed) self.ways.fixed.set(at);
+            if (self.get(at).endsWay()) absolute = false;
+        }
     }
 
     /// Link `child` (unlinked) under `parent` right after `anchor`, one of
@@ -1764,6 +1822,7 @@ pub const Tree = struct {
         const p = self.get(parent);
         const c = self.get(child);
         c.parent = parent;
+        defer if (c.out_of_flow.isPositioned() or self.ways.passes(child)) self.tellWay(parent, child);
         if (anchor == none) {
             c.next_sibling = p.first_child;
             p.first_child = child;

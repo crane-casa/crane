@@ -134,6 +134,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
     var fresh: block.Fresh = try .init(scratch, pass.tree);
+    for (pass.marked.items) |index| try fresh.marks(index);
     pass.ctx.fresh = &fresh;
     try pass.markBodies();
     try pass.markAcross();
@@ -173,6 +174,8 @@ const Pass = struct {
     /// Some box may be another one than before, or elsewhere: something was laid out or
     /// made, or the pass was told of more than a style, or of one that is another to it.
     is_another: bool = false,
+    /// The positioned boxes that were marked before the pass lays out (`marks`).
+    marked: std.ArrayList(Index) = .empty,
     /// What is around a box whose lines go down says another room for these than it did, or may: its style is another one, or it is another box (`markRooms`).
     rooms_moved: bool = false,
     /// How many size containers what this call reads is in (`relayout`).
@@ -372,6 +375,13 @@ const Pass = struct {
     // Marks
     // ------------------------------------------------------------------
 
+    /// `Tree.mark`, and a positioned box is found for that when they are placed, whatever is laid out around it (block.Fresh).
+    fn marks(self: *Pass, index: Index) Error!void {
+        self.tree.mark(index);
+        if (!self.tree.get(index).out_of_flow.isPositioned()) return;
+        if (self.ctx.fresh) |fresh| try fresh.marks(index) else try self.marked.append(self.scratch, index);
+    }
+
     /// Lay out `index` again - or, for inline flow content, the block
     /// container whose lines it is in.
     fn markLayout(self: *Pass, index: Index) Error!void {
@@ -390,7 +400,7 @@ const Pass = struct {
         // BuildSortedList). Blink and WebKit keep no list, but bits on the
         // object and all its containers (LayoutObject::MarkContainerChainForLayout,
         // RenderObject::markContainingBlocksForLayout), and lay out from the top.
-        tree.mark(at);
+        try self.marks(at);
         if (try self.rooted.add(self.scratch, at)) try self.roots.append(self.scratch, at);
     }
 
@@ -1923,6 +1933,8 @@ const Pass = struct {
         tree.get(index).style = new;
         try self.restyledPart(index, old, new);
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
+        // (What it holds no more has its way further up.)
+        if (old.holds != new.holds and tree.ways.passes(index) and tree.get(index).parent != none) tree.tellWay(tree.get(index).parent, index);
         const is_moved = isMovedAlone(old, new);
         // (An inset says nothing of a box that is not positioned: CSS Position 3 3.1.)
         const moves_only = if (is_moved) new.position == .static else isLaidOutAs(old, new);
@@ -1974,7 +1986,7 @@ const Pass = struct {
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
-            if (c.isWrapper()) self.layOutBlocksOf(child) else if (aligns_anew and c.isFrame()) tree.mark(child);
+            if (c.isWrapper()) try self.layOutBlocksOf(child) else if (aligns_anew and c.isFrame()) try self.marks(child);
         }
     }
 
@@ -1994,13 +2006,13 @@ const Pass = struct {
 
     /// The boxes that `index`'s contents are laid out in read its style: each
     /// lays out again, one in an inline box too.
-    fn layOutBlocksOf(self: *Pass, index: Index) void {
+    fn layOutBlocksOf(self: *Pass, index: Index) Error!void {
         const tree = self.tree;
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
-            if (c.isFrame()) tree.mark(child);
-            if (c.kind == .inline_box or c.isWrapper()) self.layOutBlocksOf(child);
+            if (c.isFrame()) try self.marks(child);
+            if (c.kind == .inline_box or c.isWrapper()) try self.layOutBlocksOf(child);
         }
     }
 
@@ -2029,7 +2041,7 @@ const Pass = struct {
                     try self.restyledPart(child, was, anonymous);
                     tree.styles.release(self.allocator, was);
                 }
-                if (lays_out) tree.mark(child);
+                if (lays_out) try self.marks(child);
                 try self.restyleLevel(child, old, new, lays_out);
             }
         }
@@ -2336,9 +2348,12 @@ const Pass = struct {
             const linked = tree.get(entry.box);
             const moved = linked.parent != entry.parent or
                 entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
-            if (moved) tree.putElsewhere(self.allocator, entry.box);
+            if (moved) {
+                tree.putElsewhere(self.allocator, entry.box);
+                try self.marks(entry.box);
+            }
             if (tree.node_styles.count() != 0 and linked.part().isInTable()) tree.parts_moved = true;
-            if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
+            if (linked.kind == .inline_box and (moved or entry.parent != index)) try self.layOutBlocksOf(entry.box);
         }
         tree.collapseAgain(index);
         try self.markLayout(index);
@@ -2436,15 +2451,15 @@ const Pass = struct {
                 // (Around one that is marked they are too, or will be: it waits itself.)
                 if (at == none or tree.get(at).flags.needs_layout) break;
                 if (tree.get(at).out_of_flow.isPositioned() and (!tree.has_columns or columns.containerAround(tree, at) == none)) break;
-                tree.mark(at);
+                try self.marks(at);
                 try self.around.put(self.scratch, at, {});
             }
         }
     }
 
     /// A climb marks box `index`: where it is not laid out before this ends, that is still to come.
-    fn markClimbed(self: *Pass, index: Index) void {
-        self.tree.mark(index);
+    fn markClimbed(self: *Pass, index: Index) Error!void {
+        try self.marks(index);
         if (self.around.count() != 0) _ = self.around.swapRemove(index);
     }
 
@@ -2549,13 +2564,10 @@ const Pass = struct {
                 try self.markAround(waiting);
             }
             const box = tree.get(x);
-            self.markClimbed(x);
+            try self.markClimbed(x);
             // Positioned: laid out where it is placed (block.layoutPositioned);
             // its size moves nothing in the flow.
-            if (box.out_of_flow.isPositioned()) {
-                self.ctx.fresh.?.news = true;
-                return;
-            }
+            if (box.out_of_flow.isPositioned()) return;
             if (x == tree.root) {
                 try block.layoutRoot(&self.ctx);
                 return;
@@ -2658,7 +2670,7 @@ const Pass = struct {
         const tree = self.tree;
         var at = from;
         while (at != none) : (at = tree.get(at).parent) {
-            self.markClimbed(at);
+            try self.markClimbed(at);
             if (at == to) return to;
         }
         return error.Whole;
