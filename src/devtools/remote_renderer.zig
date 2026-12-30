@@ -160,7 +160,7 @@ pub const has_copies = platform.capabilities.page_process_copies != .unsupported
 /// numbers ...", "... has no way to the browser but its own".)
 ///
 /// Chrome's zygote copies itself before there is an isolate: its renderers have the program's places in common, and a seed and a
-/// heap of their own each (chromium 160, content/zygote/zygote_linux.cc). Firefox 162's fork server copies a process that has loaded the
+/// heap of their own each. Firefox 162's fork server copies a process that has loaded the
 /// program and no more, with the same in common. Safari 27.3 has no such thing: its system starts each process, and gives all of them the
 /// places of its libraries. Whoever has taken over one page's process knows more of the next one's here than there, and has still to get in.
 pub const Copier = struct {
