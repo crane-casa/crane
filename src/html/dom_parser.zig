@@ -268,8 +268,7 @@ pub fn parseHTML(
     var associations: PendingAssociations = .empty;
     defer associations.deinit(allocator);
     // The document's parse: its elements share attribute blocks through the
-    // document's cache, which lives 10 s past this run (dom.
-    // attribute_block_cache).
+    // document's cache (dom.attribute_block_cache).
     var attribute_run = dom.element_attributes.ParserRun.begin(document, .document);
     defer attribute_run.end();
     try convertTreeNodeToDom(allocator, ctx, tree_builder.document, document, document, .{ .associations = &associations, .attribute_run = &attribute_run });
@@ -295,7 +294,7 @@ fn parseHTMLThroughSite(allocator: Allocator, ctx: runtime.Context, tree_builder
     document_internals.setScriptingEnabled(document, options.scripting_enabled);
     document_internals.setAllowDeclarativeShadowRoots(document, options.allow_declarative_shadow_roots);
     // The document's parse: its elements share attribute blocks through the
-    // document's cache, which lives 10 s past this run (dom.attribute_block_cache).
+    // document's cache (dom.attribute_block_cache).
     var attribute_run = dom.element_attributes.ParserRun.begin(document, .document);
     defer attribute_run.end();
     var site: construction.Site = .{
@@ -555,11 +554,9 @@ pub fn parseFragmentWith(
     else
         .default;
     // The fragment's elements share attribute blocks through the cache of
-    // the context element's node document (dom.attribute_block_cache: Blink's
-    // Element::ParserSetAttributes reads GetDocument().GetElementDataCache()
-    // for a fragment parser's elements too) - a template's contents and an
-    // inert build's nodes, made in that document's template contents owner
-    // document, included.
+    // the context element's node document (dom.attribute_block_cache)
+    // - a template's contents and an inert build's nodes, made in that
+    // document's template contents owner document, included.
     const context_document: ?*runtime.Instance = if (context_element) |elem| interfaces.Node.get_ownerDocument(elem) catch null else null;
     var attribute_run = dom.element_attributes.ParserRun.begin(context_document, .fragment);
     defer attribute_run.end();

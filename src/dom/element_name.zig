@@ -647,9 +647,8 @@ pub const Table = struct {
     }
 
     /// The map after a removal: emptied, it lets its storage go (above
-    /// `kept_capacity`) or clears it; mostly empty, it shrinks - WTF's
-    /// HashTable shrinks below a sixth full (HashTable::ShrinkIfNeeded,
-    /// kMinLoad 6), and Blink's QualifiedNameCache is one; else the removal
+    /// `kept_capacity`) or clears it; mostly empty, it shrinks, so that a
+    /// page's many names do not cost their places after them; else the removal
     /// is counted, and the next insert drops the tombstones once they could
     /// take half the unused slots (`tombstones`).
     fn afterRemove(self: *Table) void {
