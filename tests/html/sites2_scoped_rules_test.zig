@@ -143,9 +143,10 @@ fn random() !void {
     defer page.close();
     try page.run(random_pages);
     var numbers = std.Random.DefaultPrng.init(testing.random_seed);
-    for (0..12) |_| {
+    // (The first loses its 21 elements at once, all of them in one.)
+    for (0..13) |n| {
         var buffer: [160]u8 = undefined;
-        try page.run(try std.fmt.bufPrint(&buffer, "page({d}); check('at first'); for (let i = 0; i < 4; i++) {{ change(); check('change ' + i); }}", .{numbers.random().int(u31)}));
+        try page.run(try std.fmt.bufPrint(&buffer, "page({d}); check('at first'); for (let i = 0; i < 4; i++) {{ change(); check('change ' + i); }}", .{if (n == 0) 687250344 else numbers.random().int(u31)}));
     }
 }
 
