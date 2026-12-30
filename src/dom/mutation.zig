@@ -1405,6 +1405,8 @@ fn insertWithBuffer(
     var linked: usize = 0;
     // (The children of a fragment that has a frame in it which is still to leave: `leavingBelow`.)
     var held: []const *NodeBase = &.{};
+    // The fragment whose children go straight to `parent` in step 7 (refcount.passChild).
+    var passing: ?*NodeBase = null;
     defer for (held) |n| refcount.holderDeref(n);
     errdefer for (nodes[linked..nodes_count]) |n| {
         // A fragment's child step 4.1 took out and no step 7.3 linked is out
@@ -1424,7 +1426,12 @@ fn insertWithBuffer(
         // (forgetUnnotifiedChildren; GitHub #677).
         const fragment: *NodeBase = @ptrCast(node);
         if (fragment.fragmentBits().holds_unnotified_children) {
-            forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
+            const into: Around = .of(parent_node);
+            if (!inspector_probes.active() and into.isNamedBy(fragment) and into.shared() != null) {
+                assertUnseenFragment(fragment);
+                fragment.fragmentBits().holds_unnotified_children = false;
+                passing = fragment;
+            } else forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
         } else if (leavingBelow(fragment)) {
             // Its handlers run as the children go, and may take some of them out before their turn.
             held = nodes[0..nodes_count];
@@ -1494,7 +1501,8 @@ fn insertWithBuffer(
         // A clone's copy appended to its parent's copy has no parent and is in that document
         // already (appendClonedChild): adopt does nothing. Nor does it to any other node with no
         // parent that names the document already, and most nodes inserted are such.
-        if (!steps.cloned() and (n.parent_node != null or !around.isNamedBy(n))) {
+        const passes = if (passing) |fragment| refcount.passesOn(n, fragment) and around.isNamedBy(n) and around.counts != null else false;
+        if (!steps.cloned() and !passes and (n.parent_node != null or !around.isNamedBy(n))) {
             const unheard: Unheard = .begin(parent_node);
             defer unheard.end();
             if (around.document) |doc| {
@@ -1509,7 +1517,7 @@ fn insertWithBuffer(
         }
 
         // Step 7.2-3: Insert node into parent's children, before child or after the last child.
-        linkInserted(n, parent_node, child, &around, if (styles) |*list| list else null);
+        linkInserted(n, parent_node, child, &around, if (styles) |*list| list else null, if (passes) passing else null);
         linked += 1;
         // A node is connected if its shadow-including root is a Document:
         // the parent is a Document, or its flag says so - exact in shadow
@@ -1572,13 +1580,15 @@ fn insertWithBuffer(
 
 /// "Insert" steps 7.2 and 7.3 for `node`, a root: it is `parent`'s child, before `child` or, for
 /// null, after the last one. The links are the children (NodeBase.children), so this cannot fail.
-/// `styles`: `parent`'s, where several children come in one change (`stylesOf`).
-inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around, styles: ?*const style_engine.ChildList) void {
+/// `styles`: `parent`'s, where several children come in one change (`stylesOf`). `from`: the fragment that `node` is still in, where it goes from there in one
+/// step (refcount.passChild).
+inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around, styles: ?*const style_engine.ChildList, from: ?*NodeBase) void {
+    if (from) |fragment| fragment.unlinkChild(node);
     parent.linkChildBefore(node, child);
     // The parent write, and the holds it moves (refcount, step 3) - its
     // remover's hold ends here; a wrapped root joins its new tree's
     // opaque root (step 4).
-    if (around.shared()) |document| refcount.linkChildIn(node, parent, document) else refcount.linkChild(node, parent);
+    if (from != null) refcount.passChild(node, parent, around.shared().?) else if (around.shared()) |document| refcount.linkChildIn(node, parent, document) else refcount.linkChild(node, parent);
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
     // was ever read.
@@ -1975,27 +1985,28 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
     const children = node_steps.childrenChangedTelling(parent, around.seen);
     if (children == .telling or iteratesBelow(document.node, parent, around.seen) or frameBelow(document.node, parent)) return false;
 
-    if (around.seen.live_ranges_seen) rangesLeaveChildren(parent);
     const connected = parent.is_connected;
     const agents = inspector_probes.active();
     var dropped: refcount_teardown.Dropped = .{};
     defer dropped.end();
     // What the children that go unseen have in common is asked before the first of them, and again before the next one after a
-    // child that went by "remove", whose steps may have acted. A list of rows that somebody holds each never asks it.
+    // child that went by "remove" and whose steps acted. A list of rows that somebody holds each never asks it.
     var asks: Unseen = undefined;
-    var styles: ?style_engine.ChildList = null;
+    // What is asked for all of them alike: null once a step has acted.
+    var common: ?Common = null;
     var asked = false;
     var acted = false;
     while (parent.firstChild()) |child| {
-        if (child.subtree_holds == 0) {
+        if (common == null) {
             // What was seen of the document stands until a step has acted.
-            if (acted and !asked) around = .of(parent);
-            listsHoldEachOnce(child, &around);
+            if (acted) around = .of(parent);
+            if (around.seen.live_ranges_seen) rangesLeaveChildren(parent);
+            common = .{ .styles = stylesOf(parent, &around) };
         }
+        if (child.subtree_holds == 0) listsHoldEachOnce(child, &around);
         const held = child.subtree_holds != 0;
         if (!held and !asked) {
             asks = .of(parent, connected, around.seen);
-            styles = stylesOf(parent, &around);
             asked = true;
             if (builtin.is_test) drops_asked.ran();
         }
@@ -2003,8 +2014,9 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             {
                 const unheard: Unheard = .begin(parent);
                 defer unheard.end();
-                try removeHeldMoving(child, true, .ended);
+                if (!try removeOneOf(child, true, .ended, &common.?)) continue;
             }
+            common = null;
             asked = false;
             acted = true;
             continue;
@@ -2016,7 +2028,7 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             inspector_probes.willRemoveDOMNode(child);
             markConnected(child, null, false);
         }
-        unlinkRemoved(child, parent, &around, if (styles) |*list| list else null, .dropped);
+        unlinkRemoved(child, parent, &around, if (common.?.styles) |*list| list else null, .dropped);
         if (asks.keyed) leaveMaps(child, parent);
         if (node_steps.auditingNow()) auditDropped(child, parent, connected, children == .quiet, &around);
         dropped.take(child, weight, document.counts);
@@ -2465,8 +2477,20 @@ fn inTreeOf(node: ?*runtime.Instance, root: *NodeBase) bool {
 fn removeHeldMoving(
     node: anytype,
     suppress_observers: bool,
-    comptime hold: enum { kept, ended },
+    comptime hold: RemoverHold,
 ) (DOMException || error{OutOfMemory})!void {
+    _ = try removeOneOf(node, suppress_observers, hold, null);
+}
+
+const RemoverHold = enum { kept, ended };
+
+/// What `dropChildren` has asked or done once for all of a parent's children, for one that goes by "remove" because somebody holds it: its styles
+/// (`stylesOf`), step 3 (`rangesLeaveChildren`: no live range has an end in a child, or behind the first), and that step 17 tells nobody or is run
+/// once, after the last. It stands until a step has acted.
+const Common = struct { styles: ?style_engine.ChildList };
+
+/// `removeHeldMoving`; `common`: of all the children that go with it, where they were asked together. Whether a step may have acted.
+fn removeOneOf(node: anytype, suppress_observers: bool, comptime hold: RemoverHold, common: ?*const Common) (DOMException || error{OutOfMemory})!bool {
     // Step 1: Let parent be node's parent
     const parent = node.parent_node orelse {
         // Step 2: Assert parent is non-null
@@ -2487,7 +2511,7 @@ fn removeHeldMoving(
     listsHoldEach(removed, &around);
 
     // Step 3: Run the live range pre-remove steps
-    if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
+    if (common == null and around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
 
     // Step 4: For each NodeIterator, run pre-remove steps
     if (around.seen.node_iterators_seen) runNodeIteratorPreRemoveSteps(node);
@@ -2500,7 +2524,7 @@ fn removeHeldMoving(
 
     // Step 7: Remove node from its parent's children, with the remover's
     // hold (removeHeld).
-    unlinkRemoved(removed, parent_node, &around, null, .remover);
+    unlinkRemoved(removed, parent_node, &around, if (common) |those| if (those.styles) |*list| list else null else null, .remover);
     errdefer refcount.endRemovalHold(removed);
 
     // Step 11: "Let isParentConnected be parent's connected" - read before
@@ -2510,7 +2534,8 @@ fn removeHeldMoving(
     // The subtree leaves its old tree - its flags, its tree scope's maps, the form owners it
     // carried out, steps 8-10's slots - and then steps 12-14, the removing steps of node and of
     // each shadow-including descendant. A step that acted may have changed what is around.
-    if (removedFrom(removed, parent_node, parent_connected, &around)) around = .of(parent_node);
+    var acted = removedFrom(removed, parent_node, parent_connected, &around);
+    if (acted) around = .of(parent_node);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
@@ -2534,7 +2559,12 @@ fn removeHeldMoving(
     }
 
     // Step 17: Run the children changed steps for parent
-    if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) around = .of(parent_node) else around.stands(false);
+    if (common != null and !acted) {
+        around.stands(true);
+    } else if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) {
+        acted = true;
+        around = .of(parent_node);
+    } else around.stands(false);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
@@ -2546,6 +2576,7 @@ fn removeHeldMoving(
         // (A handler may have had another document adopt it.)
         if (if (around.isNamedBy(removed)) around.shared() else null) |document| refcount.endRemovalHoldIn(removed, document) else refcount.endRemovalHold(removed);
     }
+    return acted;
 }
 
 /// "Remove" step 7 for `node`, `parent`'s child: unlink it (the links are the children,
@@ -2683,7 +2714,7 @@ const Coming = struct {
         const parent = self.parent;
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
         if (self.old_document) |old| adoptPlainTree(node, old, around);
-        linkInserted(node, parent, self.child, around, null);
+        linkInserted(node, parent, self.child, around, null, null);
         if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected, around);
         // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
         if (slotsMayHear(node, parent, self.slots, around)) insertionSlotSteps(node, parent, around);
@@ -3197,7 +3228,7 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
     var styles: ?style_engine.ChildList = if (nodes.len > 1) stylesOf(parent, &around) else null;
     for (nodes) |node| {
         if (from) |old_document| adoptPlainTree(node, old_document, &around);
-        linkInserted(node, parent, child, &around, if (styles) |*list| list else null);
+        linkInserted(node, parent, child, &around, if (styles) |*list| list else null, null);
         subtreeJoins(node, parent, connected, &around);
         if (slotsMayHear(node, parent, read.slots, &around)) insertionSlotSteps(node, parent, &around);
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
