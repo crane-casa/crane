@@ -2422,7 +2422,7 @@ pub noinline fn measure(tree: *Tree) void {
     // and in Firefox 162, which has the first piece alone.)
     tree.leaves_across = true;
     for (tree.across.keys()) |index| tree.invalidateOverflow(tree.get(index).parent);
-    for (pieces.keys(), pieces.values()) |index, *own| if (tree.get(index).isFrame() and !tree.columns.contains(index)) {
+    for (pieces.keys(), pieces.values()) |index, *own| if (isMeasured(tree, index)) {
         const width, const height = fragments_mod.overflow(tree, index);
         own.reach = .{ .width = width, .height = height };
     };
@@ -2431,7 +2431,8 @@ pub noinline fn measure(tree: *Tree) void {
         const box = tree.get(index);
         tree.invalidateOverflow(box.parent);
         var at = if (holder == box_tree.none) holder else box.parent;
-        while (at != holder) : (at = tree.get(at).parent) if (pieces.getPtr(at)) |own| {
+        // (Of those alone that were measured just now: any other would have it taken off once more each time.)
+        while (at != holder) : (at = tree.get(at).parent) if (isMeasured(tree, at)) if (pieces.getPtr(at)) |own| {
             own.reach.height -= box.margin[top] + box.height + box.margin[bottom];
         };
     }
@@ -2441,6 +2442,11 @@ pub noinline fn measure(tree: *Tree) void {
     }
     tree.pieces = pieces;
     tree.reaches_known = true;
+}
+
+/// Whether how far box `index` can be scrolled is found by `measure`, where it is in pieces: an inline box is not scrolled, and a container of columns has what is in it in those.
+fn isMeasured(tree: *const Tree, index: Index) bool {
+    return tree.get(index).isFrame() and !tree.columns.contains(index);
 }
 
 /// Everything is where the one column has it.
