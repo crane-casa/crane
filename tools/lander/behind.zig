@@ -523,7 +523,7 @@ const Trial = struct {
 
     /// `check` fails on every commit of main that has the file `path` with this text in it.
     fn log(arena: Allocator, path: []const u8) ![]const u8 {
-        return std.fmt.allocPrint(arena, "crane-remote: tree {{commit}} clean\ntest\n+- compile exe x debug native 1 errors\n{s}:1:1: error: no\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n", .{path});
+        return std.fmt.allocPrint(arena, "crane-remote: tree {{commit}} clean\ntest\n+- compile exe x debug native 1 errors\n{s}:1:1: error: no\n    ... 116 lines left out here; the whole output is in tmp/test-launch/x.log\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n", .{path});
     }
 };
 
@@ -586,6 +586,8 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     const message = (try git.run(arena, &.{ "log", "-1", "--format=%B", "main~1" })).?;
     try testing.expect(std.mem.find(u8, message, "(Refs #8): bad is taken out again, web fails with it") != null);
     try testing.expect(std.mem.find(u8, message, "src/b.zig:1:1: error: no") != null);
+    // Nor a path that only the machine has: a message with one is not taken.
+    try testing.expect(std.mem.find(u8, message, "tmp/") == null);
     // No commit that came with it says that the issue is repaired: the repository's host closes an issue for these words in any of them.
     const words = (try git.run(arena, &.{ "log", "--format=%B", try std.fmt.allocPrint(arena, "{s}..main", .{landed}) })).?;
     try testing.expect(std.mem.find(u8, words, "Fixes #8") == null);
