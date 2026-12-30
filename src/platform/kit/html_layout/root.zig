@@ -36,6 +36,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const hot = invariant.hot;
 const platform = @import("platform");
 
@@ -594,7 +595,7 @@ pub const Layout = struct {
     fn overflow(self: *Layout, doc: *DocumentLayout) void {
         _ = self;
         doc.reports_overflowed = true;
-        doc.reports.clearRetainingCapacity();
+        dropping.all(&doc.reports);
     }
 
     /// Every document's layout compares its revision at its next read: an
@@ -793,7 +794,7 @@ pub const Layout = struct {
         defer if (src.endPass) |end| end(src.context, document);
         defer {
             forgetReports(doc);
-            doc.tree.unsaid.clearRetainingCapacity();
+            dropping.all(&doc.tree.unsaid);
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
         }
@@ -803,7 +804,7 @@ pub const Layout = struct {
             anchoring.letGo(&doc.anchors, &doc.tree, frame, document, &doc.positions, src, self.allocator) catch {};
         }
         doc.tree.defers = src.containerSized != null;
-        doc.said.clearRetainingCapacity();
+        dropping.all(&doc.said);
         doc.tree.said = &doc.said;
         // The whole document: its first layout, a document-wide change, more
         // reports than are worth reading, or the tree's version moved with no
@@ -894,8 +895,8 @@ pub const Layout = struct {
     }
 
     fn forgetReports(doc: *DocumentLayout) void {
-        doc.reports.clearRetainingCapacity();
-        doc.postponed.clearRetainingCapacity();
+        dropping.all(&doc.reports);
+        dropping.all(&doc.postponed);
         doc.unboxed_moved = .empty;
         doc.reports_overflowed = false;
         doc.children_planned = false;
@@ -952,7 +953,7 @@ pub const Layout = struct {
             known.value_ptr.* = size;
             tell(src.context, document, node, true, size.width, size.height);
         }
-        tree.sized.clearRetainingCapacity();
+        dropping.all(&tree.sized);
         const more = doc.reports.items.len != 0 or doc.reports_overflowed or (tree.defers and tree.waiting.items.len != 0);
         if (more or !whole) return more;
         var i = doc.containers.count();
@@ -1050,7 +1051,7 @@ pub const Layout = struct {
     /// report is dropped.
     fn check(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) void {
         const kept = doc.reports.items.len;
-        defer doc.reports.shrinkRetainingCapacity(kept);
+        defer dropping.from(&doc.reports, kept);
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
@@ -1527,10 +1528,10 @@ pub const Layout = struct {
         defer if (animated.len > some[1].len) self.allocator.free(animated);
         if (tree.paint_order != null and !(areSame(top_layer, tree.top_order.items) and areSame(animated, tree.animated.items))) tree.invalidatePaintOrder(self.allocator);
         if (tree.paint_order != null) return;
-        tree.top_order.clearRetainingCapacity();
+        dropping.all(&tree.top_order);
         try tree.top_order.appendSlice(self.allocator, top_layer);
-        tree.animated.clearRetainingCapacity();
-        tree.animated_boxes.clearRetainingCapacity();
+        dropping.all(&tree.animated);
+        dropping.all(&tree.animated_boxes);
         try tree.animated.appendSlice(self.allocator, animated);
         for (animated) |node| if (tree.of(node)) |index| try tree.animated_boxes.put(self.allocator, index, {});
         tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);

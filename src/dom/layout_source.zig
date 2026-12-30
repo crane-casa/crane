@@ -32,6 +32,7 @@ const builtin = @import("builtin");
 const calculation = @import("calculation");
 const script_engine = @import("engine");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
@@ -894,7 +895,7 @@ fn endPassOf(self: *Source) void {
     if (pass.last) |last| last.held.release();
     pass.last = null;
     for (pass.numbered.keys()) |kept| kept.held.release();
-    if (pass.numbered.capacity() > Pass.numbered_kept) pass.numbered.clearAndFree(self.allocator) else pass.numbered.clearRetainingCapacity();
+    if (pass.numbered.capacity() > Pass.numbered_kept) pass.numbered.clearAndFree(self.allocator) else dropping.all(&pass.numbered);
     // A generated text's style, read while its box was placed, is inside the
     // layout.
     script_timing.endStyleOrLayoutWork(pass.recalculation);
@@ -1337,7 +1338,7 @@ fn letterStyle(context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out:
     const source = sourceOf(context);
     const element = (source.resolveRead(block) orelse return .none).node;
     // (Those of blocks that have none any more stay until there are many.)
-    if (source.letters.count() > 4096) source.letters.clearRetainingCapacity();
+    if (source.letters.count() > 4096) dropping.all(&source.letters);
     source.letters.put(source.allocator, block.id, around) catch {
         noteOutOfMemory(source);
         return .none;
@@ -1370,10 +1371,10 @@ pub const Line = struct {
 
     fn leave(self: *Line) void {
         for (self.styles.values()) |held| held.release();
-        self.styles.clearRetainingCapacity();
+        dropping.all(&self.styles);
         for (self.layers.items) |*layer| layer.held.release();
-        self.layers.clearRetainingCapacity();
-        self.blocks.clearRetainingCapacity();
+        dropping.all(&self.layers);
+        dropping.all(&self.blocks);
     }
 };
 
@@ -1391,7 +1392,7 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     defer held.release();
     const read: Read = .{ .style = held.style };
     const value = read.get(.content);
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     if (value == .content) {
         if (generated_text.isCounted(value)) return countedText(source, id, resolved.node);
         const content = value.content;
@@ -1526,10 +1527,10 @@ fn markerRoom(marker: *const ComputedStyle, is_picture: bool, out: *LayoutStyle)
 fn controlText(source: *Source, node: *Instance) ?[]const u8 {
     const is_area = node.stateAs(interfaces.HTMLTextAreaElement.State) != null;
     if (!is_area and (node.stateAs(interfaces.HTMLInputElement.State) == null or form_controls.editorSelection(node) == null)) return null;
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     writeControlText(node, is_area, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
-        source.scratch.clearRetainingCapacity();
+        dropping.all(&source.scratch);
     };
     return source.scratch.items;
 }
@@ -1584,7 +1585,7 @@ fn alternativeText(node: *Instance) ?[]const u8 {
 fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
     const node = resolved.nodeBase() orelse return null;
     const what = option_list.rowOf(node) orelse return null;
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     if (what == .option) labelsRead(node);
     option_list.writeLabel(node, what, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
@@ -1606,7 +1607,7 @@ fn isRow(node: *const NodeBase) bool {
 fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     const select = resolved.nodeBase() orelse return "";
     if (!option_list.isSelect(select)) return "";
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     labelsRead(select);
     option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
@@ -1725,7 +1726,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         return false;
     }) orelse return false;
     defer held.release();
-    source.steps.clearRetainingCapacity();
+    dropping.all(&source.steps);
     if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
     const zoom_of_it = zoomOf(resolved, held.style);
     fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom_of_it }, out) catch {
@@ -1752,7 +1753,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         };
         if (!is_there) out.float_shape = 0;
     };
-    source.pictures.clearRetainingCapacity();
+    dropping.all(&source.pictures);
     switch (resolved.pseudo) {
         .before, .after, .marker, .before_marker, .after_marker => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
@@ -4726,14 +4727,14 @@ pub const Calculations = struct {
             // It has something that no style and no size says (an anchor), or
             // more than any page writes: as `auto`.
             error.Unknown, error.TooDeep => {
-                self.steps.shrinkRetainingCapacity(list.start);
+                dropping.from(&self.steps, list.start);
                 return .{};
             },
         };
         const made = list.made();
         if (made.len == 1 or !has_percent) {
             const sum: platform.LayoutStep = if (made.len == 1) made[0] else .{ .px = calculation.evaluate(made, 0) };
-            self.steps.shrinkRetainingCapacity(list.start);
+            dropping.from(&self.steps, list.start);
             // CSS Values 4 10.9.2: "Any operation with at least one NaN argument
             // produces NaN", infinity less infinity does, and NaN is "censored
             // into a zero value".
@@ -4742,7 +4743,7 @@ pub const Calculations = struct {
         }
         const last = std.math.maxInt(u16);
         if (self.steps.items.len > last) {
-            self.steps.shrinkRetainingCapacity(list.start);
+            dropping.from(&self.steps, list.start);
             return .{};
         }
         return .{ .kind = .length, .has_percent = true, .first_step = @intCast(list.start), .step_count = @intCast(made.len) };
