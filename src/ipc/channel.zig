@@ -925,6 +925,8 @@ const AsMalloc = struct {
     // tombstones: the few blocks of one channel's life in a test
     blocks: std.AutoHashMapUnmanaged(usize, usize) = .empty,
     held: usize = 0,
+    /// The bytes of all blocks that were ever made.
+    made: usize = 0,
 
     fn allocator(self: *AsMalloc) Allocator {
         return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
@@ -940,6 +942,12 @@ const AsMalloc = struct {
         return self.held;
     }
 
+    fn hasMade(self: *AsMalloc) usize {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return self.made;
+    }
+
     fn alloc(context: *anyopaque, length: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
         const self: *AsMalloc = @ptrCast(@alignCast(context));
         lock(&self.mutex);
@@ -948,6 +956,7 @@ const AsMalloc = struct {
         const block = testing.allocator.rawAlloc(length, alignment, return_address) orelse return null;
         self.blocks.putAssumeCapacity(@intFromPtr(block), length);
         self.held += length;
+        self.made += length;
         return block;
     }
 
@@ -996,6 +1005,55 @@ test "the memory that a long message was read into goes with it, at either end" 
         errdefer std.debug.print("{t}: {d} bytes\n", .{ reads, memory.holds() });
         try testing.expect(memory.holds() <= 2 * usual_buffer);
     }
+}
+
+/// Hears a body in pieces, which come whole and in their order.
+const Pieces = struct {
+    next: std.atomic.Value(u32) = .init(0),
+    is_wrong: std.atomic.Value(bool) = .init(false),
+
+    const all = 200;
+    const length = 64 * 1024;
+    const Piece = struct { number: u32, is_last: bool, bytes: []const u8 };
+
+    fn hear(context: *anyopaque, _: *Channel, message: Message) wire.Error!void {
+        const self: *Pieces = @ptrCast(@alignCast(context));
+        const piece = try wire.decode(message.bytes, testing.allocator, Piece);
+        const number = self.next.load(.monotonic);
+        if (piece.number != number or piece.is_last != (number == all - 1) or piece.bytes.len != length or !std.mem.allEqual(u8, piece.bytes, @truncate(number))) self.is_wrong.store(true, .monotonic);
+        self.next.store(number + 1, .release);
+    }
+
+    fn wait(self: *Pieces, pieces: u32) void {
+        while (self.next.load(.acquire) < pieces) std.Thread.yield() catch {};
+    }
+};
+
+test "a body's pieces of 64 KB are read with no memory made for any of them" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var memory: AsMalloc = .{};
+    defer memory.deinit();
+    var hearer: Pieces = .{};
+    const ends = try platform.newPageChannelPair();
+    const browser: *Channel = try .create(testing.allocator, ends[0], .browser);
+    defer browser.release();
+    const page: *Channel = try .create(memory.allocator(), ends[1], .page);
+    defer page.release();
+    page.listen(.network, .{ .context = &hearer, .heard = Pieces.hear });
+    const reading: std.Thread = try .spawn(.{}, Channel.run, .{page});
+    defer reading.join();
+    defer browser.close();
+    var bytes: [Pieces.length]u8 = undefined;
+    var before: usize = 0;
+    for (0..Pieces.all) |i| {
+        // (What the first one took is there for all of them. Each is heard before the next is said.)
+        if (i == 1) before = memory.hasMade();
+        @memset(&bytes, @truncate(i));
+        try testing.expect(browser.tellSoon(.network, Pieces.Piece, .{ .number = @intCast(i), .is_last = i == Pieces.all - 1, .bytes = &bytes }));
+        hearer.wait(@intCast(i + 1));
+    }
+    try testing.expect(!hearer.is_wrong.load(.monotonic));
+    try testing.expectEqual(before, memory.hasMade());
 }
 
 test "who asked is told each time that something was read, once its messages were heard" {
