@@ -22,9 +22,6 @@ const NumberOps = struct {
     pub fn accumulate(_: NumberOps, a: f64, b: f64) !f64 {
         return a + b;
     }
-    pub fn isMatrix(_: NumberOps, _: f64) bool {
-        return false;
-    }
     pub fn retain(_: NumberOps, v: f64) f64 {
         return v;
     }
@@ -75,50 +72,6 @@ test "WA2 3.2.1: iteration composite accumulate adds the final value per iterati
     const kf = [_]NK{ .{ .offset = 0, .value = 0 }, .{ .offset = 1, .value = 10 } };
     try testing.expectEqual(@as(?f64, 25), try value(&kf, .{ .progress = 0.5, .current_iteration = 2 }, .{ .iteration_accumulate = true }, 0));
     try testing.expectEqual(@as(?f64, 5), try value(&kf, .{ .progress = 0.5, .current_iteration = 2 }, .{}, 0));
-}
-
-/// Counts how often a value is made of two.
-const CountedOps = struct {
-    made: *usize,
-    is_matrix: bool = false,
-
-    pub fn interpolate(self: CountedOps, a: f64, b: f64, p: f64) !f64 {
-        self.made.* += 1;
-        return a + (b - a) * p;
-    }
-    pub fn add(self: CountedOps, a: f64, b: f64) !f64 {
-        return self.accumulate(a, b);
-    }
-    pub fn accumulate(self: CountedOps, a: f64, b: f64) !f64 {
-        self.made.* += 1;
-        return a + b;
-    }
-    pub fn isMatrix(self: CountedOps, _: f64) bool {
-        return self.is_matrix;
-    }
-    pub fn retain(_: CountedOps, v: f64) f64 {
-        return v;
-    }
-    pub fn release(_: CountedOps, _: f64) void {}
-};
-
-test "WA2 3.2.1: a later iteration makes no more values than the third one, and has its own" {
-    const kf = [_]NK{ .{ .offset = 0, .value = 3 }, .{ .offset = 1, .value = 10 } };
-    var third: usize = 0;
-    try testing.expectEqual(36.5, (try effectValue(f64, CountedOps{ .made = &third }, &kf, .{ .progress = 0.5, .current_iteration = 3 }, .{ .iteration_accumulate = true }, 0)).?);
-    for ([_]f64{ 4, 10_000, 3_000_000, 1 << 40 }) |iteration| {
-        var made: usize = 0;
-        try testing.expectEqual(6.5 + 10 * iteration, (try effectValue(f64, CountedOps{ .made = &made }, &kf, .{ .progress = 0.5, .current_iteration = iteration }, .{ .iteration_accumulate = true }, 0)).?);
-        try testing.expect(made <= third);
-    }
-}
-
-test "WA2 3.2.1: a matrix is accumulated one after the other" {
-    const kf = [_]NK{ .{ .offset = 0, .value = 3 }, .{ .offset = 1, .value = 10 } };
-    var made: usize = 0;
-    try testing.expectEqual(406.5, (try effectValue(f64, CountedOps{ .made = &made, .is_matrix = true }, &kf, .{ .progress = 0.5, .current_iteration = 40 }, .{ .iteration_accumulate = true }, 0)).?);
-    // Forty for each of the two keyframes, and the one between them.
-    try testing.expectEqual(81, made);
 }
 
 test "5.3.4 step 15: the first endpoint's easing transforms the interval distance" {

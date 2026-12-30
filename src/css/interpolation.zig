@@ -387,8 +387,6 @@ pub fn add(allocator: Allocator, l: Longhand, underlying: Value, value: Value) A
     return retained(value);
 }
 
-pub const isMatrix = transform_interpolation.isMatrix;
-
 /// Values 4 3 "accumulation": identical to addition for every type built
 /// here (numbers, lengths, colors).
 pub fn accumulate(allocator: Allocator, l: Longhand, underlying: Value, value: Value) Allocator.Error!Value {
