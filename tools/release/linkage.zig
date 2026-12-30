@@ -243,7 +243,7 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
         }
         at += size;
     }
-    const refused = if (chains) |its| try refusedOfChains(bytes, segments.items, its, libraries.items.len) else null;
+    const refused = if (chains) |its| try refusedOfChains(bytes, processor, segments.items, its, libraries.items.len) else null;
     return .{ .format = .macho, .libraries = try libraries.toOwnedSlice(arena), .min_macos = min_macos, .lists_pointers = lists_pointers, .refused_of_chains = refused };
 }
 
@@ -251,8 +251,9 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
 /// form of a pointer, and of every later one's (common/MachOAnalyzer.cpp, validChainedFixupsInfo;
 /// <mach-o/fixup-chains.h>); that a chain stays in its page, and that a pointer leads into the program or to a library
 /// that it loads, the kernel and dyld take for granted. Null: nothing.
-fn refusedOfChains(bytes: []const u8, segments: []const std.macho.segment_command_64, chains: []const u8, libraries: usize) ReadError!?[]const u8 {
-    const page = 0x4000;
+fn refusedOfChains(bytes: []const u8, processor: std.macho.cpu_type_t, segments: []const std.macho.segment_command_64, chains: []const u8, libraries: usize) ReadError!?[]const u8 {
+    // A page of the machine's: Apple's linker makes the chains of a program for an Intel Mac so (GitHub #2313).
+    const page: u64 = if (processor == std.macho.CPU_TYPE_X86_64) 0x1000 else 0x4000;
     const starts, const imports, const names, const count = .{ try int(u32, chains, 4), try int(u32, chains, 8), try int(u32, chains, 12), try int(u32, chains, 16) };
     if (try int(u32, chains, 0) != 0) return "their version";
     if (try int(u32, chains, 20) != 1 or try int(u32, chains, 24) != 0) return "the form of their names";

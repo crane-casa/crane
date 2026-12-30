@@ -373,35 +373,48 @@ test "a Mach-O binary whose pointers dyld writes at every start fails the check,
 }
 
 /// A program of a page of commands and one of constants, with a pointer to a place of its own and behind it one to a
-/// library's function, in a chain; and where its chains' description is in it.
-fn chained(allocator: std.mem.Allocator) !struct { bytes: []u8, chains: usize } {
-    const page = 0x4000;
+/// library's function, in a chain; and where its chains' description is in it. `page` is how large a page of its is.
+fn chained(allocator: std.mem.Allocator, processor: std.macho.cpu_type_t, page: u32) !struct { bytes: []u8, chains: usize } {
     const bytes = try allocator.alloc(u8, 2 * page + 88);
     @memset(bytes, 0);
     const Number = struct { usize, u32 };
     // Its header; two LC_SEGMENT_64, LC_DYLD_CHAINED_FIXUPS and LC_LOAD_DYLIB.
-    for ([_]Number{ .{ 0, 0xfeedfacf }, .{ 12, 2 }, .{ 16, 4 }, .{ 20, 72 + 72 + 16 + 56 } }) |n| std.mem.writeInt(u32, bytes[n[0]..][0..4], n[1], .little);
+    for ([_]Number{ .{ 0, 0xfeedfacf }, .{ 4, @bitCast(processor) }, .{ 12, 2 }, .{ 16, 4 }, .{ 20, 72 + 72 + 16 + 56 } }) |n| std.mem.writeInt(u32, bytes[n[0]..][0..4], n[1], .little);
     for (0..2) |i| {
         const segment: std.macho.segment_command_64 = .{ .cmdsize = 72, .segname = @splat(0), .vmaddr = 0x100000000 + i * page, .vmsize = page, .fileoff = i * page, .filesize = page };
         @memcpy(bytes[32 + 72 * i ..][0..72], std.mem.asBytes(&segment));
     }
     for ([_]Number{ .{ 0, 0x80000034 }, .{ 4, 16 }, .{ 8, 2 * page }, .{ 12, 88 }, .{ 16, 0xc }, .{ 20, 56 }, .{ 24, 24 } }) |n| std.mem.writeInt(u32, bytes[32 + 144 + n[0] ..][0..4], n[1], .little);
     @memcpy(bytes[32 + 144 + 16 + 24 ..][0.."/usr/lib/libSystem.B.dylib".len], "/usr/lib/libSystem.B.dylib");
-    // dyld_chained_fixups_header; what it has of two segments, the second's at 48: 24 bytes, pages of 16 KB, the form
+    // dyld_chained_fixups_header; what it has of two segments, the second's at 48: 24 bytes, how large a page is, the form
     // DYLD_CHAINED_PTR_64_OFFSET, one page whose first pointer is at 16; an import of the first library.
     const chains = bytes[2 * page ..];
-    for ([_]Number{ .{ 4, 32 }, .{ 8, 72 }, .{ 12, 76 }, .{ 16, 1 }, .{ 20, 1 }, .{ 32, 2 }, .{ 40, 16 }, .{ 48, 24 }, .{ 52, 0x4000 | 6 << 16 }, .{ 56, page }, .{ 68, 1 | 16 << 16 }, .{ 72, 1 | 1 << 9 } }) |n| std.mem.writeInt(u32, chains[n[0]..][0..4], n[1], .little);
+    for ([_]Number{ .{ 4, 32 }, .{ 8, 72 }, .{ 12, 76 }, .{ 16, 1 }, .{ 20, 1 }, .{ 32, 2 }, .{ 40, 16 }, .{ 48, 24 }, .{ 52, page | 6 << 16 }, .{ 56, page }, .{ 68, 1 | 16 << 16 }, .{ 72, 1 | 1 << 9 } }) |n| std.mem.writeInt(u32, chains[n[0]..][0..4], n[1], .little);
     @memcpy(chains[77..][0..7], "_malloc");
     std.mem.writeInt(u64, bytes[page + 16 ..][0..8], 0x20 | 2 << 51, .little);
     std.mem.writeInt(u64, bytes[page + 24 ..][0..8], 1 << 63, .little);
     return .{ .bytes = bytes, .chains = 2 * page };
 }
 
+test "the chains of a program for an Intel Mac have pages of 4 KB, as Apple's linker makes them, and those for an Apple processor 16 KB (GitHub #2313)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { std.macho.cpu_type_t, u32, ?[]const u8 }{
+        .{ std.macho.CPU_TYPE_X86_64, 0x1000, null },
+        .{ std.macho.CPU_TYPE_ARM64, 0x4000, null },
+        .{ std.macho.CPU_TYPE_ARM64, 0x1000, "how large a page is" },
+    }) |case| {
+        const program = try chained(arena.allocator(), case[0], case[1]);
+        const refused = (try linkage.read(arena.allocator(), program.bytes)).refused_of_chains;
+        try testing.expectEqualStrings(case[2] orelse "nothing", refused orelse "nothing");
+    }
+}
+
 test "chains of pointers that Apple's loader would refuse fail the check, each by what is wrong" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const right = try chained(arena);
+    const right = try chained(arena, std.macho.CPU_TYPE_ARM64, 0x4000);
     try testing.expectEqual(null, (try linkage.read(arena, right.bytes)).refused_of_chains);
     const at = right.chains;
     for ([_]struct { usize, u64, u4, []const u8 }{
