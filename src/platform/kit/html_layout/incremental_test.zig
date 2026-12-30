@@ -3506,7 +3506,14 @@ test "a size container that is as wide as its cell, whose line goes by what is a
         try testing.expect(f.tree.times_told < 24);
         f.inserted(cell, try f.tree.element(cell, "span", inline_block));
         try f.expectWhole();
+        // A pass that has nothing to do with the container leaves it as it is, and what was said of it (GitHub #2296).
+        const said = f.tree.times_told;
+        f.inserted(body, try f.tree.element(body, "div", sized(test_tree.block(), 10, 10)));
+        try f.expectWhole();
+        try testing.expectEqual(said, f.tree.times_told);
     }
+    // A page of a grid that is a size container, in which a smaller one is 47 px wide where it was said to be 57, and 57 where it was said to be 47, round after round.
+    try fuzzRoundWith(0x494125ee163914ce, 33, .{ .subgrids = true, .marks = false, .changes = 1 });
 }
 
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
