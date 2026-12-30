@@ -141,9 +141,32 @@ fn hashOf(word: []const u8) u64 {
 fn standardWords(arena: Allocator, path: []const u8, text: []const u8, sink: anytype) !void {
     const plain = try arena.dupe(u8, text);
     defer arena.free(plain);
-    _ = path; // (Not looked at yet.)
+    // The end of a line and the like stand in a text of JSON as a letter behind a stroke.
+    if (std.mem.endsWith(u8, path, ".json")) {
+        var at: usize = 0;
+        while (std.mem.findScalarPos(u8, plain, at, '\\')) |stroke| {
+            at = @min(plain.len, stroke + 2);
+            if (stroke + 1 < plain.len) switch (plain[stroke + 1]) {
+                'n', 'r', 't' => plain[stroke + 1] = ' ',
+                'u' => {
+                    at = @min(plain.len, stroke + 6);
+                    @memset(plain[stroke..at], ' ');
+                },
+                else => {},
+            };
+            plain[stroke] = ' ';
+        }
+    }
     var i: usize = 0;
     while (i < plain.len) : (i += 1) {
+        // "[=tree/parent=]" and "{{Range/start}}" are read as "parent" and "start", and what stands behind a stroke as it is.
+        if (i + 2 < plain.len and (plain[i] == '[' and plain[i + 1] == '=' or plain[i] == '{' and plain[i + 1] == '{')) {
+            const end = std.mem.findAnyPos(u8, plain[0..@min(plain.len, i + 300)], i + 2, if (plain[i] == '[') "=]" else "}") orelse continue;
+            const last = std.mem.findScalarLast(u8, plain[i..end], '|') orelse std.mem.findScalarLast(u8, plain[i..end], '/') orelse 0;
+            @memset(plain[i..][0 .. last + 1], ' ');
+            i = end;
+            continue;
+        }
         const closer: u8 = switch (plain[i]) {
             '<' => if (i + 1 < plain.len and (std.ascii.isAlphabetic(plain[i + 1]) or plain[i + 1] == '/' or plain[i + 1] == '!')) '>' else continue,
             ']' => if (i + 1 < plain.len) switch (plain[i + 1]) {
@@ -151,7 +174,8 @@ fn standardWords(arena: Allocator, path: []const u8, text: []const u8, sink: any
                 '[' => ']',
                 else => continue,
             } else continue,
-            '{' => if (i + 1 < plain.len and plain[i + 1] == '#') '}' else continue,
+            // "{#a-place}", and what stands behind a link: "{x-internal="domexception"}".
+            '{' => if (i + 1 < plain.len and plain[i + 1] == '#' or i > 0 and std.mem.findScalar(u8, ")]`", text[i - 1]) != null) '}' else continue,
             // "&nbsp;"
             '&' => ';',
             else => continue,
