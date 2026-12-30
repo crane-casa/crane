@@ -122,6 +122,7 @@ pub inline fn add(comptime what: @TypeOf(.enum_literal)) void {
 }
 
 /// `number` more of `what`.
+// inline: `what` is known when Crane is compiled, and no build but a test's has anything of it.
 pub inline fn addSome(comptime what: @TypeOf(.enum_literal), number: u64) void {
     if (comptime !builtin.is_test) return;
     if (test_build.owned.get()) |counts| @field(counts, @tagName(what)) += number;
