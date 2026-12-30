@@ -158,13 +158,14 @@ pub const FromBrowser = union(enum) {
         id: Id,
         /// Once, with the first.
         head: ?Head = null,
-        /// More of the body, `piece_len` at most: one that is longer takes more messages.
-        bytes: []const u8 = "",
         /// How many bytes of the body have arrived so far, before their content
         /// codings were undone (HTTP-network fetch 18.1.1.1.8).
         encoded: u64 = 0,
         /// With the last.
         end: ?End = null,
+        /// More of the body, `piece_len` at most: one that is longer takes more messages. The last here: it goes out from where it stands
+        /// (Channel.tellSoonWith).
+        bytes: []const u8 = "",
     };
 
     pub const End = struct {
