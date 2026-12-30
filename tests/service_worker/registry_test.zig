@@ -482,7 +482,7 @@ test "a new worker whose thread finds no script rejects as its fetch says, and l
     var registry = Registry.init(testing.allocator, recorder.effects(), 40);
     defer registry.deinit();
     const page = try addWindow(&registry, "https://example.com/page.html");
-    for ([_]reg.FetchOutcome.Failure{ .network, .moved, .status, .type, .scope }, [_][]const u8{ "1: reject type_error", "1: reject type_error", "1: reject type_error", "1: reject security_error", "1: reject security_error" }, 1..) |failure, told, promise| {
+    for ([_]reg.FetchOutcome.Failure{ .network, .moved, .status, .type, .scope }, [_][]const u8{ "1: reject type_error", "1: reject security_error", "1: reject type_error", "1: reject security_error", "1: reject security_error" }, 1..) |failure, told, promise| {
         const id = try asksItself(&registry, &recorder, page, "https://example.com/sw.js", promise);
         var none: reg.FetchOutcome = .{ .failure = failure };
         try registry.scriptFetched(id, &none);

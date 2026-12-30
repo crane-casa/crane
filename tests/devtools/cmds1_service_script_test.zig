@@ -104,7 +104,8 @@ test "a client hears of a service worker's script that has the wrong type, and t
 
 test "a client hears of a service worker's script that is behind a redirect, and the page why" {
     const reason = "The script is behind a redirect";
-    try refused("/moved.js", 302, reason, "TypeError: " ++ reason);
+    // (Where the specification has a TypeError: [ruling cmds1-71].)
+    try refused("/moved.js", 302, reason, "SecurityError: " ++ reason);
 }
 
 test "a client hears of a service worker's script that is not there, and the page why" {
