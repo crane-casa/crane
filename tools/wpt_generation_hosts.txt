@@ -107,3 +107,4 @@ sweep-a1302ede76 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
 sweep-540fab8748 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
 sweep-5bc7e658fe linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
 sweep-529ccbeff9 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
+sweep-ce8634e6e8 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
