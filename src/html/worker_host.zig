@@ -4406,6 +4406,41 @@ const ScriptFetchOutcome = struct {
     }
 };
 
+/// The longest the script's fetch waits on its sockets before it looks
+/// at the link again: how long a terminated worker's thread can take to
+/// leave a fetch whose server does not answer, and so how long a join
+/// can wait for it.
+const fetch_slice_ms: u32 = 5;
+
+/// `in_flight`, a worker's script's fetch, until it is over (`outcome`). False: the worker was terminated, and the fetch with it.
+fn driveScriptFetch(thread: *WorkerThread, fetches: *fetch_mod.algorithms.AgentFetches, in_flight: *fetch_mod.algorithms.AsyncFetch, outcome: *ScriptFetchOutcome) bool {
+    while (true) {
+        // Its DevTools inspector channel, which the worker's loop runs
+        // from its first turn on: a decision on its held script reaches it
+        // here (ruling cdp2-2 (F): Chrome pauses a dedicated worker's
+        // script on its page's session, probe7 step 1).
+        _ = thread.loop.runInspectorTasks();
+        const progressed = fetches.pump();
+        if (outcome.over) return true;
+        if (!outcome.delivered and !thread.link.runsTasks()) {
+            // Terminated mid-fetch: the fetch ends here, and the client
+            // hears nothing more.
+            in_flight.terminate();
+            return false;
+        }
+        // A turn that moved the fetch - a transfer that ended, a step
+        // of its job that follows - goes straight to the next one.
+        if (progressed) continue;
+        if (fetches.scheduler.inFlight() > 0) {
+            fetches.scheduler.waitForSockets(fetch_slice_ms);
+        } else {
+            // Nothing on the sockets - a service worker's answer is
+            // awaited, which each pump asks for.
+            @import("platform").sleepThread(std.time.ns_per_ms);
+        }
+    }
+}
+
 /// A dedicated worker's "worker initialization" violation, made on its
 /// thread, generated on its owner's (`ThreadHost.postInheritanceViolation`).
 /// Its strings are owned (the worker's allocator, which is thread-safe).
@@ -5410,12 +5445,6 @@ const ThreadHost = struct {
         return true;
     }
 
-    /// The longest the script's fetch waits on its sockets before it looks
-    /// at the link again: how long a terminated worker's thread can take to
-    /// leave a fetch whose server does not answer, and so how long a join
-    /// can wait for it.
-    const fetch_slice_ms: u32 = 5;
-
     /// "Run a worker" step 12 for a script fetched over the network, on the
     /// worker's own thread: `request` (taken) goes to this agent's own
     /// fetches, which this thread drives until the response has arrived -
@@ -5458,31 +5487,7 @@ const ThreadHost = struct {
             self.reportStartFailure(thread.link);
             return false;
         };
-        while (true) {
-            // Its DevTools inspector channel, which the worker's loop runs
-            // from its first turn on: a decision on its held script reaches it
-            // here (ruling cdp2-2 (F): Chrome pauses a dedicated worker's
-            // script on its page's session, probe7 step 1).
-            _ = thread.loop.runInspectorTasks();
-            const progressed = fetches.pump();
-            if (outcome.over) break;
-            if (!outcome.delivered and !thread.link.runsTasks()) {
-                // Terminated mid-fetch: the fetch ends here, and the client
-                // hears nothing more.
-                in_flight.terminate();
-                return false;
-            }
-            // A turn that moved the fetch - a transfer that ended, a step
-            // of its job that follows - goes straight to the next one.
-            if (progressed) continue;
-            if (fetches.scheduler.inFlight() > 0) {
-                fetches.scheduler.waitForSockets(fetch_slice_ms);
-            } else {
-                // Nothing on the sockets - a service worker's answer is
-                // awaited, which each pump asks for.
-                @import("platform").sleepThread(std.time.ns_per_ms);
-            }
-        }
+        if (!driveScriptFetch(thread, fetches, in_flight, &outcome)) return false;
         var fetched_result = (outcome.result orelse {
             self.reportStartFailure(thread.link);
             return false;
@@ -5734,6 +5739,25 @@ fn serviceHostOf(ctx: runtime.Context) ?*WorkerHost {
 /// 7-9): its script resource, its global scope's settings and its owner -
 /// the Browser's service worker job thread, whose loop hears the worker's
 /// end.
+/// How a service worker's thread comes to its main script, where that is not there yet: Service Workers' Update step 7 (service_worker/run.zig).
+/// All of it on that thread, but for `drop`.
+pub const OwnScript = struct {
+    data: *anyopaque,
+    /// The request, the caller's, for the agent whose network and cookies these are.
+    request: *const fn (data: *anyopaque, network: ?*fetch_mod.network.NetworkContext, cookie_jar: ?*CookieJar) error{OutOfMemory}!*fetch_mod.internal.InternalRequest,
+    /// What came (BORROWED). The script, or null: there is none that a service worker can run, and its owner knows why.
+    heard: *const fn (data: *anyopaque, response: ?*fetch_mod.internal.InternalResponse) ?Script,
+    drop: *const fn (data: *anyopaque) void,
+
+    pub const Script = struct {
+        /// OWNED, all three, made with `allocator`.
+        allocator: Allocator,
+        source: []u8,
+        source_type: []u8,
+        policy_container: ?fetch_mod.internal.PolicyContainer,
+    };
+};
+
 pub const ServiceWorkerStart = struct {
     /// The script resource (the main script's body). BORROWED (copied).
     source: []const u8,
@@ -5742,6 +5766,8 @@ pub const ServiceWorkerStart = struct {
     /// Whether its script was fetched for this start, a new worker's, or it
     /// is an installed worker's that starts again (what DevTools is told).
     script_is_new: bool = true,
+    /// The thread asks for its main script itself, `source` being empty: a new worker that a client of DevTools hears of. Taken on success.
+    own_script: ?OwnScript = null,
     /// The service worker's script url: its global scope's URL and API base
     /// URL. BORROWED (copied).
     script_url: []const u8,
@@ -5801,6 +5827,7 @@ pub fn startServiceWorker(allocator: Allocator, start: *ServiceWorkerStart) !Sta
     errdefer thread_host.destroyUnstarted();
     try WorkerThread.spawn(allocator, link, thread_host.asHost(), start.owner, registry);
     start.policy_container = null;
+    start.own_script = null;
     return .{ .link = link, .handle = thread_host };
 }
 
@@ -5880,6 +5907,7 @@ const ServiceThreadHost = struct {
         source: []u8,
         source_type: []u8,
         script_is_new: bool,
+        own_script: ?OwnScript,
         script_url: []u8,
         worker_type: WorkerType,
         policy_container: ?fetch_mod.internal.PolicyContainer,
@@ -5908,6 +5936,7 @@ const ServiceThreadHost = struct {
                 .source = source,
                 .source_type = source_type,
                 .script_is_new = start.script_is_new,
+                .own_script = start.own_script,
                 .script_url = script_url,
                 .worker_type = start.worker_type,
                 .policy_container = start.policy_container,
@@ -5926,11 +5955,14 @@ const ServiceThreadHost = struct {
     /// policy container stays the caller's.
     fn destroyUnstarted(self: *ServiceThreadHost) void {
         self.start.policy_container = null;
+        self.start.own_script = null;
         self.freeStart();
         self.allocator.destroy(self);
     }
 
     fn freeStart(self: *ServiceThreadHost) void {
+        if (self.start.own_script) |own| own.drop(own.data);
+        self.start.own_script = null;
         self.allocator.free(self.start.source);
         self.allocator.free(self.start.source_type);
         self.allocator.free(self.start.script_url);
@@ -5978,6 +6010,7 @@ const ServiceThreadHost = struct {
             .closes = if (self.start.service.hooks.devtools_closes != null) .{ .context = self, .call = devtoolsCloses } else null,
             .service_worker = self.start.service.worker_id,
         });
+        if (self.start.own_script) |own| if (!try self.fetchScript(worker_host, thread, own)) return false;
         // 8.1-8.7: the realm, its global a new ServiceWorkerGlobalScope, its
         // URL, type and policy container the service worker's.
         try worker_host.setupWorkerGlobalScope();
@@ -6000,6 +6033,58 @@ const ServiceThreadHost = struct {
         self.allocator.free(self.start.source);
         self.start.source = &.{};
         worker_host.scriptEvaluated();
+        return true;
+    }
+
+    /// The main script, asked for here (`OwnScript`): a client of DevTools hears of it on a session of the worker's, which waits before it is
+    /// asked for, and may answer it. False when there is none, or the worker is closing.
+    fn fetchScript(self: *ServiceThreadHost, worker_host: *WorkerHost, thread: *WorkerThread, own: OwnScript) !bool {
+        const allocator = self.allocator;
+        const fetches = &worker_host.agent_host.fetches;
+        const relay = worker_host.inspection;
+        if (relay) |its| if (its.asks(self.start.script_url) and !thread.loop.waitForDebuggerBeforeRequest(its)) return false;
+        const network: ?*fetch_mod.network.NetworkContext = if (self.start.browser_scope) |scope| scope.of(fetch_mod.network.NetworkContext) catch null else null;
+        const request = try own.request(own.data, network, self.start.cookie_jar);
+        var outcome: ScriptFetchOutcome = .{};
+        const in_flight = fetch_mod.algorithms.AsyncFetch.start(allocator, request, .{}, fetches, outcome.client()) catch {
+            _ = own.heard(own.data, null);
+            return false;
+        };
+        if (!driveScriptFetch(thread, fetches, in_flight, &outcome)) return false;
+        var fetched: ?fetch_mod.algorithms.FetchResult = if (outcome.result) |result| result catch null else null;
+        defer if (fetched) |*one| one.deinit();
+        const response = if (fetched) |one| if (one.response.response_type == .@"error") null else one.response else null;
+        const script = own.heard(own.data, response);
+        if (relay) |its| if (response) |came| {
+            const content_type = came.header_list.get(allocator, "Content-Type") catch null;
+            defer if (content_type) |value| allocator.free(value);
+            its.answered(.{ .url = self.start.script_url, .text = if (came.body) |body| body.getBytes() else "", .mime_type = content_type orelse "" });
+        };
+        const its = script orelse return false;
+        defer {
+            its.allocator.free(its.source);
+            its.allocator.free(its.source_type);
+        }
+        var policy = its.policy_container;
+        errdefer if (policy) |*container| container.deinit();
+        const source = try allocator.dupe(u8, its.source);
+        errdefer allocator.free(source);
+        const source_type = try allocator.dupe(u8, its.source_type);
+        allocator.free(self.start.source);
+        allocator.free(self.start.source_type);
+        self.start.source = source;
+        self.start.source_type = source_type;
+        // What the start would have come with, and the realm is made of (initServiceOnThread).
+        self.start.policy_container = policy;
+        policy = null;
+        const isolated = serviceWorkerAgentClusterIsolated(&self.start);
+        worker_host.agent_cluster_cross_origin_isolated = isolated;
+        worker_host.cross_origin_isolated = isolated;
+        worker_host.agent_host.agent_cluster_cross_origin_isolated = isolated;
+        if (self.start.policy_container) |container| {
+            self.start.policy_container = null;
+            worker_host.setPolicyContainer(container);
+        }
         return true;
     }
 

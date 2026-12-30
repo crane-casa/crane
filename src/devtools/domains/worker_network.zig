@@ -66,6 +66,8 @@ pub const State = struct {
     /// How long a request's body may be for requestWillBeSent to have it
     /// (network_resources.mostPostData), from Network.enable on.
     max_post_data_size: u64 = 0,
+    /// It heard that a service worker's own script was asked for: Network was enabled by then.
+    heard_script: bool = false,
 };
 
 fn owner(session: *WorkerSession) host_overrides.Owner {

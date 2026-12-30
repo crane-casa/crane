@@ -554,7 +554,12 @@ pub const RealmEnvironment = struct {
             .reject => |m| {
                 var capability = self.takePromise(m.promise) orelse return;
                 defer engine.releasePromiseCapability(&capability);
-                const exception = try exceptionOf(self.realm, m.why.kind(), m.why.text());
+                var buffer: [160]u8 = undefined;
+                const text = m.why.textOf(&m.detail, &buffer);
+                // The page has no request of this script: whoever looks at it sees here why its worker is not there.
+                if (m.why.isOfScript()) if (globalOf(self.realm)) |window| if (dom.console_messages.listenerOf(window)) |console|
+                    console.hears(console.context, window, &.{ .source = .network, .level = .@"error", .text = text });
+                const exception = try exceptionOf(self.realm, m.why.kind(), text);
                 defer exception.release();
                 try engine.rejectPromise(&capability, exception.borrow());
             },

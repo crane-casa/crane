@@ -359,7 +359,8 @@ test "a service worker's script: its own session hears of the request and the re
     try release(&fx, &worker);
     const ran = try fx.awaitEvent("Inspector.workerScriptLoaded", worker.session(), null);
     ran.deinit();
-    try expectEvents(&fx, worker.session(), worker.id(), "Network.requestWillBeSent," ++ whole);
+    // It is asked for on the session, which hears of it as it goes (GitHub #1735).
+    try expectEvents(&fx, worker.session(), worker.id(), "Network.requestWillBeSent,Network.requestWillBeSentExtraInfo,Network.responseReceivedExtraInfo," ++ whole);
     try expectRequest(&fx, worker.session(), &worker, "http:", "/sw.js", false);
     var params_buffer: [96]u8 = undefined;
     const body = try fx.call("Network.getResponseBody", try std.fmt.bufPrint(&params_buffer, "{{\"requestId\":\"{s}\"}}", .{worker.id()}), worker.session());
