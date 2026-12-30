@@ -323,7 +323,7 @@ pub const Fixture = struct {
             const size = root.Layout.contentSize(tree, index, sizeOf);
             const told = self.tree.told.get(node) orelse platform.Size{ .width = -1, .height = -1 };
             if (@abs(told.width - size.width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - size.height) < 1.0 / 64.0 + 1e-6) continue;
-            if (self.doc().unsettled) continue;
+            if (self.doc().unsettled.contains(node)) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
@@ -3620,12 +3620,19 @@ test "a size container that is as wide as its cell, whose line goes by what is a
         // what is in the container goes by the size that was said last, in the whole layout too.
         const now = try f.rect(container);
         const settles = percent == 60;
-        try testing.expectEqual(!settles, f.doc().unsettled);
+        try testing.expectEqual(@intFromBool(!settles), f.doc().unsettled.count());
         if (settles) try testing.expectApproxEqAbs(@as(f64, 230), now.width, 1.0 / 32.0) else try testing.expect(now.width > 1000 and now.width < 92.0 / 0.03);
         try testing.expect(f.tree.times_told < 24);
         f.inserted(cell, try f.tree.element(cell, "span", inline_block));
         try f.expectWhole();
+        // A pass that has nothing to do with the container leaves it as it is, and what was said of it (GitHub #2296).
+        const said = f.tree.times_told;
+        f.inserted(body, try f.tree.element(body, "div", sized(test_tree.block(), 10, 10)));
+        try f.expectWhole();
+        try testing.expectEqual(said, f.tree.times_told);
     }
+    // A page of a grid that is a size container, in which a smaller one is 47 px wide where it was said to be 57, and 57 where it was said to be 47, round after round.
+    try fuzzRoundWith(0x494125ee163914ce, 33, .{ .subgrids = true, .marks = false, .changes = 1 });
 }
 
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
