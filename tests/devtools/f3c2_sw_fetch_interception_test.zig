@@ -296,15 +296,24 @@ test "F3c2a 7: Target.closeTarget on a service worker with a fetch held ends it 
 
 /// A service worker at /sw-import.js held for the debugger, with Network and
 /// Fetch enabled on its session before it runs: it is released, and blocks
-/// in its importScripts' request, which pauses - that event.
+/// in its importScripts' request, which pauses behind its own script's - that event.
 fn heldImport(fx: *Fixture, sw: *Service) !std.json.Parsed(std.json.Value) {
     try registerService(fx, "/sw-import.js", sw);
     try fx.ok("Network.enable", "{}", sw.session());
     try fx.ok("Fetch.enable", "{}", sw.session());
     try fx.ok("Runtime.runIfWaitingForDebugger", "{}", sw.session());
+    var url_buffer: [96]u8 = undefined;
+    // Its own script pauses first (GitHub #1735).
+    {
+        const own = try fx.awaitEvent("Fetch.requestPaused", sw.session(), null);
+        defer own.deinit();
+        try testing.expectEqualStrings(try fx.url(&url_buffer, "/sw-import.js"), cdp.stringAt(own.value, "params.request.url").?);
+        try testing.expectEqualStrings("Other", cdp.stringAt(own.value, "params.resourceType").?);
+        try testing.expectEqualStrings(sw.target(), cdp.stringAt(own.value, "params.frameId").?);
+        try decide(fx, "Fetch.continueRequest", cdp.stringAt(own.value, "params.requestId").?, "", sw.session());
+    }
     const paused = try fx.awaitEvent("Fetch.requestPaused", sw.session(), null);
     errdefer paused.deinit();
-    var url_buffer: [96]u8 = undefined;
     try testing.expectEqualStrings(try fx.url(&url_buffer, "/import.js"), cdp.stringAt(paused.value, "params.request.url").?);
     try testing.expectEqualStrings("Script", cdp.stringAt(paused.value, "params.resourceType").?);
     try testing.expectEqualStrings(sw.target(), cdp.stringAt(paused.value, "params.frameId").?);

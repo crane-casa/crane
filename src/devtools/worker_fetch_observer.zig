@@ -165,6 +165,9 @@ pub const State = struct {
 const MainScript = struct {
     /// It was asked for with this worker's target id (inspection.Asked).
     asked: bool = false,
+    /// A service worker's, which the worker's thread asks for before it has it (WorkerRelay `relayAsks`): its own sessions, which are there by
+    /// then, hear of the request as it goes.
+    by_worker: bool = false,
     /// Its request's id in `State.requests`, once the worker's thread fetches
     /// it: its first request with a worker's destination. 0 for one whose text
     /// came with the start.
@@ -304,8 +307,11 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         preflightStarts(relay, request, id, main) catch {};
         return id;
     }
-    // Its owner's sessions heard of it (`scriptAsked`).
-    if (mainScriptStarts(relay, request, id)) return id;
+    // Its owner's sessions heard of it (`scriptAsked`), or its own hear now.
+    if (mainScriptStarts(relay, request, id)) {
+        if (relay.net.script.by_worker) tellRequest(relay, request);
+        return id;
+    }
 
     var sessions = sessionsOn(relay);
     if (sessions.isEmpty()) return id;
@@ -369,13 +375,43 @@ fn mainScriptStarts(relay: *WorkerRelay, request: *const InternalRequest, id: u6
     const script = &relay.net.script;
     // Its next hop, after a redirect.
     if (script.id != 0) return script.id == id;
-    if (relay.kind == .service or script.over or script.ready != null) return false;
+    if (relay.kind == .service and !script.by_worker or script.over or script.ready != null) return false;
     switch (request.destination) {
         .worker, .sharedworker => {},
+        .serviceworker => if (!script.by_worker) return false,
         else => return false,
     }
     script.id = id;
     return true;
+}
+
+/// The worker's sessions with Network enabled hear that its main script is asked for.
+fn tellRequest(relay: *WorkerRelay, request: *const InternalRequest) void {
+    const target = relay.target_id orelse return;
+    var sessions = sessionsOn(relay);
+    if (sessions.isEmpty()) return;
+    var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
+    defer arena_state.deinit();
+    const asked = events.requestOf(arena_state.allocator(), request, 0) catch return;
+    while (sessions.next()) |s| {
+        s.network.heard_script = true;
+        emitRequest(s, &target, asked);
+    }
+}
+
+fn emitRequest(s: *WorkerSession, target: *const ids.Token, request: N.Request) void {
+    s.emit(N.requestWillBeSent, .{
+        .requestId = &target.text,
+        .loaderId = "",
+        .documentURL = request.url,
+        .request = request,
+        .timestamp = events.monotonicSeconds(),
+        .wallTime = events.wallSeconds(),
+        .initiator = .{ .type = .other },
+        .redirectHasExtraInfo = false,
+        .type = .Script,
+        .hasUserGesture = false,
+    });
 }
 
 fn isMainScript(relay: *const WorkerRelay, request: *const InternalRequest) bool {
@@ -519,18 +555,9 @@ pub fn tellScript(relay: *WorkerRelay) void {
     // A nested worker's ExtraInfo reaches no page (PageExtraInfo).
     const has_extra_info = state.extra_info and relay.parent == 0;
     while (sessions.next()) |s| {
-        if (relay.kind == .service) s.emit(N.requestWillBeSent, .{
-            .requestId = &target.text,
-            .loaderId = "",
-            .documentURL = script.url,
-            .request = getOf(script.url),
-            .timestamp = events.monotonicSeconds(),
-            .wallTime = events.wallSeconds(),
-            .initiator = .{ .type = .other },
-            .redirectHasExtraInfo = false,
-            .type = .Script,
-            .hasUserGesture = false,
-        });
+        // One that enabled Network once the script was on its way hears of the request here: a client makes nothing of an answer to none.
+        const late = relay.kind == .service and !s.network.heard_script;
+        if (late) emitRequest(s, &target, getOf(script.url));
         if (s.network.resources) |*res| {
             // A worker's script is UTF-8 whatever its response says.
             res.requestWillBeSent(state.id, 0, null, utf_8) catch {};
@@ -542,7 +569,7 @@ pub fn tellScript(relay: *WorkerRelay) void {
             .timestamp = events.monotonicSeconds(),
             .type = .Script,
             .response = head.toResponse(),
-            .hasExtraInfo = has_extra_info,
+            .hasExtraInfo = has_extra_info and !(late and state.by_worker),
         });
         if (script.failed) {
             s.emit(N.loadingFailed, .{
@@ -679,7 +706,7 @@ fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.
     const main = isMainScript(relay, request);
     // A shared worker's page is told of its script alone, by the browser, which knows it by the worker.
     if (relay.kind == .shared) return if (main and relay.elsewhere != null) .{ .request = 0, .tab = 0, .worker = relay.id } else null;
-    const its_own = relay.kind == .service and !main;
+    const its_own = relay.kind == .service;
     // A nested worker's reach no page.
     if (!its_own and relay.parent != 0) return null;
     return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
@@ -750,7 +777,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
 /// shared worker's MAIN SCRIPT's, its page's (`main`: the network service
 /// reports the browser's script fetch to its ancestor frame).
 fn extraInfo(relay: *WorkerRelay, request: *const InternalRequest, main: bool, comptime E: type, params: E.Params) void {
-    if (main) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
+    if (main and relay.kind != .service) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
     switch (relay.kind) {
         .shared => {},
         .service => {
@@ -769,7 +796,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         // For the sessions that will wait for the worker, if there are any.
         const script = &relay.net.script;
         if (info) |i| script.extra_info = i.extra_info;
-        if (relay.willBeHeld() and script.head == null) {
+        if ((script.by_worker or relay.willBeHeld()) and script.head == null) {
             script.head = events.Head.of(relay.allocator, response) catch null;
             if (info) |i| if (script.head) |*head| i.answered.giveTo(head);
         }
@@ -872,7 +899,17 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     const refused = if (relay.net.requests.getPtr(request.request_id)) |info| info.refused else false;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
-    if (isMainScript(relay, request)) return tellOwnerItFailed(relay, if (canceled) "net::ERR_ABORTED" else error_text, canceled);
+    if (isMainScript(relay, request)) {
+        const text = if (canceled) "net::ERR_ABORTED" else error_text;
+        if (!relay.net.script.by_worker) return tellOwnerItFailed(relay, text, canceled);
+        const target = relay.target_id orelse return;
+        var sessions = sessionsOn(relay);
+        while (sessions.next()) |s| {
+            if (!s.network.heard_script) emitRequest(s, &target, getOf(relay.script_url));
+            s.emit(N.loadingFailed, .{ .requestId = &target.text, .timestamp = events.monotonicSeconds(), .type = .Script, .errorText = text, .canceled = canceled });
+        }
+        return;
+    }
     var id_buffer: [48]u8 = undefined;
     if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFailed, .{
         .requestId = requestIdText(relay, request.request_id, &id_buffer),

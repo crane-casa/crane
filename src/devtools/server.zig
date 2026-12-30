@@ -2500,7 +2500,7 @@ pub const Server = struct {
             if (session.waiting) self.doneWaiting(t, session.id);
         }
         if (session.discover != null) self.updateDiscovered();
-        const waited_for_workers = session.auto_attach.enabled and session.auto_attach.wait_for_debugger;
+        const waited_for_workers = session.auto_attach.enabled or session.discover != null;
         self.releaseSession(session);
         // Ended by its own command: freed once that command is answered
         // (`running`; GH #423).
@@ -2572,9 +2572,13 @@ pub const Server = struct {
         var origins: std.AutoArrayHashMapUnmanaged(*targets.Context, Origins) = .empty;
         var shared: u32 = 0;
         var service: u32 = 0;
+        var hears_service = false;
         // (No memory: a worker starts unheld, and its client is told so.)
         for (self.sessions.items) |s| {
-            if (!s.auto_attach.enabled or !s.auto_attach.wait_for_debugger) continue;
+            if (s.discover) |filter| hears_service = hears_service or filter.matches(.service_worker);
+            if (!s.auto_attach.enabled) continue;
+            if (s.kind == .browser and s.target == null) hears_service = hears_service or s.auto_attach.filter.matches(.service_worker);
+            if (!s.auto_attach.wait_for_debugger) continue;
             switch (s.kind) {
                 .browser => if (s.target == null) {
                     if (s.auto_attach.filter.matches(.shared_worker)) shared += 1;
@@ -2600,7 +2604,7 @@ pub const Server = struct {
             if (c.workers != 0) for (origins.keys(), origins.values()) |other, of| {
                 if (other != c and other.group() == c.group()) its.appendSlice(arena, of.items) catch {};
             };
-            const waiters: worker_relay.WorkerDoor.Waiters = .{ .tabs = if (tabs.get(c)) |of| of.items else &.{}, .shared = shared, .service = service, .origins = its.items };
+            const waiters: worker_relay.WorkerDoor.Waiters = .{ .tabs = if (tabs.get(c)) |of| of.items else &.{}, .shared = shared, .service = service, .hears_service = hears_service, .origins = its.items };
             c.door.setWaiters(waiters);
             if (c.side.remote) |remote| remote.tellWaiters(waiters);
         }

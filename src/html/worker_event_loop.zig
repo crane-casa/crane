@@ -453,13 +453,24 @@ pub const WorkerEventLoop = struct {
     /// set one. Whether the worker still runs: false when it is closing
     /// (terminated, its owner or its Browser gone), and its script must not
     /// run.
-    pub fn waitForDebugger(self: *WorkerEventLoop, relay: @import("worker_inspection.zig").Relay) bool {
+    pub fn waitForDebugger(self: *WorkerEventLoop, relay: Relay) bool {
+        return self.waitWhile(relay, Relay.holding);
+    }
+
+    const Relay = @import("worker_inspection.zig").Relay;
+
+    /// `waitForDebugger`, before a service worker's thread asks for its main script.
+    pub fn waitForDebuggerBeforeRequest(self: *WorkerEventLoop, relay: Relay) bool {
+        return self.waitWhile(relay, Relay.holdingRequest);
+    }
+
+    fn waitWhile(self: *WorkerEventLoop, relay: Relay, comptime holding: fn (Relay) bool) bool {
         const channel = relay.channel();
         self.inspector = channel;
         while (true) {
             _ = self.runInspectorTasks();
             if (!self.link.runsTasks()) return false;
-            if (!relay.holding()) return true;
+            if (!holding(relay)) return true;
             self.takePosted();
             if (!self.link.runsTasks()) return false;
             // DevTools posts to the channel before it posts the wake to the
