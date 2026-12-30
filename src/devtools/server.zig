@@ -348,6 +348,9 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?ipc.Only(remote_renderer.Started) = null,
+    /// With a process for each page: who looks whether they rest (`hasLetGo`). Settled by `start`, before there is a thread of a client's: those
+    /// read this, and nothing of `options` that anybody writes while the server runs.
+    pages_rest: ?ipc.Channel.AfterRead = null,
     /// The thread that starts it.
     starter: ?platform.Thread = null,
     /// How many that were to be copied gave no copy, one after another. After `most_barren` of them none is
@@ -390,6 +393,7 @@ pub const Server = struct {
             var program = given;
             if (program.path == null) program.own = platform.holdOwnProgram();
             self.options.page_processes = program;
+            self.pages_rest = options.default_profile.?.pageWatch();
         }
         // What a failure below leaves of pages' processes and of what stands for them.
         // (An embedder's own Browser keeps the listener that it is given here.)
@@ -486,9 +490,7 @@ pub const Server = struct {
     /// a process for each page it may be the last: the page rests, the Profile's thread has asked for the free memory to go back, and
     /// this was still there. So it counts as work of the page's (GitHub #2273).
     pub fn hasLetGo(self: *Server) void {
-        if (self.options.page_processes == null) return;
-        const watch = self.options.default_profile.?.pageWatch();
-        watch.call(watch.context);
+        if (self.pages_rest) |watch| watch.call(watch.context);
     }
 
     fn unhearPressure(self: *Server) void {
