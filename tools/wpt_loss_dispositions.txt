@@ -2959,3 +2959,24 @@ kind = user-ruling
 why = 3 -> 2 in generation 287 (main 53c7a3bdf), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
 date = 2026-12-30
 decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-245 in tmp/plans/held-files.md)
+
+[css/css-position/out-of-flow-in-inline-content-intrinsic-size-001.html]
+generation = 288
+kind = user-ruling
+why = 17 -> 4 in generation 288 (main f89c0e57e), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
+date = 2026-12-30
+decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-248 in tmp/plans/held-files.md)
+
+[css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html]
+generation = 288
+kind = user-ruling
+why = 2 -> 1 in generation 288 (main f89c0e57e), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
+date = 2026-12-30
+decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-248 in tmp/plans/held-files.md)
+
+[fetch/api/abort/general.any.js]
+generation = 288
+kind = user-ruling
+why = 244 -> 241 in generation 288 (main f89c0e57e): "Underlying connection is closed when aborting after receiving response - no-cors" in a window, a worker and a shared worker, lost in none of three re-runs: the race of the web tests' own server, as in generations 258 and 261 (web-platform-tests/wpt#67022, GitHub #738).
+date = 2026-12-30
+decision = main's ruling train-248 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
