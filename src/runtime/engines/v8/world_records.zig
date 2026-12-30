@@ -99,8 +99,8 @@ pub const WorldRecords = struct {
     /// Source/WTF/wtf/HashTable.h, `ShouldShrink` / `shouldShrink`) shrinks a table whose keys take under a sixth of it
     /// to its minimum of 8 slots, with its grow point at a half as the hysteresis; V8's ObjectHashTable::Remove shrinks
     /// at a quarter, to a floor of 16 (src/objects/hash-table.h kMinShrinkCapacity). This map's churn follows the young
-    /// collections, so its hysteresis is a collection epoch, not a load. (WebKit's HashTable.h is LGPL and Blink's
-    /// hash_table.h is BSD: the policies were read, no code taken.) Each rebuild at least halves the slots, so a free
+    /// collections, so its hysteresis is a collection epoch, not a load. (WebKit's HashTable.h and Blink's
+    /// hash_table.h are both LGPL: the policies were read, no code taken.) Each rebuild at least halves the slots, so a free
     /// pays a constant share.
     pub fn shrinkIfSparse(self: *WorldRecords, allocator: std.mem.Allocator) void {
         const capacity = self.map.capacity();

@@ -12,6 +12,8 @@
 //! - open: the file that names it has "THIRD_PARTY_NOTICES.md" in it (lint_notices.zig holds
 //!   that to the notices), or the comment says that a fact alone was taken ("a fact");
 //! - unknown: it gets its line in the list.
+//! A comment that calls a closed file BSD, MIT or Apache-2.0 fails wherever it is, also where the
+//! baseline has the name: four did, one of a file with a second head under the MPL.
 //! Where files of one name differ, the comment's own words decide: the project that it names,
 //! else the licence ("BSD-3-Clause").
 //!
@@ -34,7 +36,8 @@ const baseline_header =
 
 const scanned = [_][]const u8{ "src", "tests", "tools" };
 
-pub const Standing = enum { open, closed, unknown };
+/// `misnamed`: closed, and the comment says of it that it has a permissive licence.
+pub const Standing = enum { open, closed, misnamed, unknown };
 
 /// tools/foreign_files.txt: for a name, "project:open" and so on.
 pub const List = std.StringHashMapUnmanaged([]const u8);
@@ -97,7 +100,15 @@ fn behind(line: []const u8) ?[]const u8 {
 const extensions = [_][]const u8{ "cc", "cpp", "mm", "rs", "tq", "h", "hh" };
 
 fn inBlock(arena: Allocator, out: *std.ArrayList(Mention), block: []const Line, list: *const List, own: *const std.StringHashMapUnmanaged(void), has_notice: bool) !void {
+    // The comment in one line, for what is said of a file in the next one or in the one before.
+    var whole: std.ArrayList(u8) = .empty;
     for (block) |line| {
+        try whole.appendSlice(arena, line.text);
+        try whole.append(arena, ' ');
+    }
+    var begins: usize = 0;
+    for (block) |line| {
+        defer begins += line.text.len + 1;
         var from: usize = 0;
         while (std.mem.findScalarPos(u8, line.text, from, '.')) |dot| {
             from = dot + 1;
@@ -116,6 +127,7 @@ fn inBlock(arena: Allocator, out: *std.ArrayList(Mention), block: []const Line, 
             };
             if (isClosed(known, block)) {
                 try out.append(arena, .{ .line = line.number, .name = name, .standing = .closed });
+                if (isCalledPermissive(known, whole.items, begins + start, begins + from + extension.len)) try out.append(arena, .{ .line = line.number, .name = name, .standing = .misnamed });
             } else if (!has_notice and !says(block, &.{"a fact"})) {
                 try out.append(arena, .{ .line = line.number, .name = name, .standing = .open });
             }
@@ -169,7 +181,63 @@ fn isClosed(known: []const u8, block: []const Line) bool {
     }
     if (closed == 0) return false;
     // Files of both kinds: the licence that the comment names.
-    return open == 0 or !says(block, &.{ "BSD", "MIT", "Apache-2.0" });
+    return open == 0 or !says(block, &permissive);
+}
+
+const permissive = [_][]const u8{ "BSD", "MIT", "Apache-2.0" };
+
+/// Whether the comment `text` says of the file that it names from `start` to `end`, one that is closed in each project that the list has it of, that it has a
+/// permissive licence: behind it, up to the next file or the end of what is said of this one, or before it in the same brackets.
+fn isCalledPermissive(known: []const u8, text: []const u8, start: usize, end: usize) bool {
+    // Of a file that is gone, or of one of another project that has the same name, the list says nothing.
+    var words = std.mem.tokenizeScalar(u8, known, ' ');
+    while (words.next()) |word| if (!std.mem.endsWith(u8, word, ":closed") or std.mem.startsWith(u8, word, "gone:")) return false;
+    const rest = text[end..];
+    var till = rest.len;
+    for ([_][]const u8{ ". ", ")" }) |stop| till = @min(till, std.mem.find(u8, rest, stop) orelse rest.len);
+    var dot: usize = 0;
+    while (std.mem.findScalarPos(u8, rest[0..till], dot, '.')) |at| : (dot = at + 1) for (extensions) |e| {
+        if (std.mem.startsWith(u8, rest[at + 1 ..], e) and !isNamed(rest[@min(rest.len - 1, at + 1 + e.len)])) till = at;
+    };
+    const behind_it = rest[0..till];
+    // Whose it is: the project that is said behind it, else the last one before it.
+    var is_listed = false;
+    var nearest: ?struct { at: usize, project: []const u8 } = null;
+    for (names) |one| if (!std.mem.eql(u8, one[0], "v8")) for (one[1]) |word| {
+        if (std.ascii.findIgnoreCase(behind_it, word) != null and std.mem.find(u8, known, one[0]) != null) is_listed = true;
+        const at = std.mem.findLast(u8, text[0..start], word) orelse continue;
+        if (nearest == null or at > nearest.?.at) nearest = .{ .at = at, .project = one[0] };
+    };
+    if (nearest) |one| if (!is_listed and std.mem.find(u8, known, one.project) == null) return false;
+
+    var before: []const u8 = "";
+    var depth: usize = 0;
+    var i = start;
+    while (i > 0) {
+        i -= 1;
+        if (text[i] == ')') depth += 1;
+        if (text[i] != '(') continue;
+        if (depth == 0) {
+            if (std.mem.find(u8, text[i..start], ". ") == null) before = text[i..start];
+            break;
+        }
+        depth -= 1;
+    }
+    if (hasWord(behind_it, &.{ "LGPL", "MPL", "GPL", "AGPL" })) return false;
+    return hasWord(behind_it, &permissive) or hasWord(before, &permissive) and !hasWord(before, &.{ "LGPL", "MPL", "GPL", "AGPL" });
+}
+
+/// Whether one of `words` stands in `text` with no letter before or behind it.
+fn hasWord(text: []const u8, words: []const []const u8) bool {
+    for (words) |word| {
+        var from: usize = 0;
+        while (std.mem.findPos(u8, text, from, word)) |at| : (from = at + 1) {
+            if (at > 0 and std.ascii.isAlphabetic(text[at - 1])) continue;
+            if (at + word.len < text.len and std.ascii.isAlphabetic(text[at + word.len])) continue;
+            return true;
+        }
+    }
+    return false;
 }
 
 fn says(block: []const Line, words: []const []const u8) bool {
@@ -232,6 +300,19 @@ test "where files of one name differ, the comment's words decide" {
     try expectMentions("// Skia's text.cc.\n", &.{.{ .line = 1, .name = "text.cc", .standing = .open }});
     try expectMentions("// Blink's text.cc.\n", &.{.{ .line = 1, .name = "text.cc", .standing = .closed }});
     try expectMentions("// Blink's text.cc (BSD-3-Clause).\n", &.{.{ .line = 1, .name = "text.cc", .standing = .open }});
+}
+
+test "a closed file that a comment calls permissive is found, also with a name in the baseline" {
+    const both = [_]Mention{ .{ .line = 1, .name = "element.cc", .standing = .closed }, .{ .line = 1, .name = "element.cc", .standing = .misnamed } };
+    // Behind it, before it in the same brackets, and over the end of a line.
+    try expectMentions("// Blink's element.cc is BSD: the policy was read.\n", &both);
+    try expectMentions("// As Chromium does it (BSD; reproduced, not copied: http_util.cc, a fact; dom/element.cc).\n", &both);
+    try expectMentions("// Not as WebKit: its lists (dom/element.cc; chromium\n// 0ee8b45cee63, BSD-3-Clause).\n", &both);
+    // The licence that it has, another file's beside it, and one of that name of another project.
+    try expectMentions("// WebKit's Element.cpp is LGPL, and a fact of Chromium's http_util.cc (BSD).\n", &.{.{ .line = 1, .name = "Element.cpp", .standing = .closed }});
+    try expectMentions("// By Chromium's http_util.cc (BSD-3-Clause, a fact). Blink's element.cc was not read.\n", &.{.{ .line = 1, .name = "element.cc", .standing = .closed }});
+    try expectMentions("// Blink's nsRange.cpp (BSD).\n", &.{.{ .line = 1, .name = "nsRange.cpp", .standing = .closed }});
+    try expectMentions("// Ladybird's element.cc (BSD-2-Clause).\n", &.{.{ .line = 1, .name = "element.cc", .standing = .closed }});
 }
 
 test "a name that nobody has looked up is unknown, and Crane's own files and a string are none" {
@@ -350,6 +431,10 @@ pub fn main(init: std.process.Init) !u8 {
         var count: Count = .{};
         for (found) |m| switch (m.standing) {
             .closed => count.closed += 1,
+            .misnamed => {
+                problems += 1;
+                try w.print("{s}:{d}: {s} is no permissive file: {s} has it closed ({s}), and `foreign_source` shows the licence at its head\n", .{ file.path, m.line, m.name, list_path, list.get(m.name).? });
+            },
             .open => count.open += 1,
             .unknown => {
                 problems += 1;
