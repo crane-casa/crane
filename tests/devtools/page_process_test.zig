@@ -148,6 +148,19 @@ const Tab = struct {
         return .{ .allocator = allocator, .target = target, .session = try attach(client, allocator, target) };
     }
 
+    /// The tab that the server starts with.
+    fn first(client: *cdp.Client, allocator: std.mem.Allocator) !Tab {
+        const listed = try send(client, "Target.getTargets", "{}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) continue;
+            const target = try allocator.dupe(u8, cdp.stringAt(info, "targetId").?);
+            errdefer allocator.free(target);
+            return .{ .allocator = allocator, .target = target, .session = try attach(client, allocator, target) };
+        }
+        return error.NoTab;
+    }
+
     fn deinit(self: Tab) void {
         self.allocator.free(self.target);
         self.allocator.free(self.session);
@@ -1309,6 +1322,35 @@ test "a frame that comes, loads and goes wakes the browser's process a few times
     // It was 15 (its history five times, the service workers' clients five, what it loaded, where it went, the log): each a wake of a thread there.
     errdefer std.debug.print("{d:.1} for each\n", .{reads});
     try testing.expect(reads <= 9);
+}
+
+/// Whether a process is a copy of another one: it has begun no program since it was made. Linux's word for it: PF_FORKNOEXEC, among
+/// the flags of proc_pid_stat(5), field 9.
+fn isCopy(id: i64) !bool {
+    var path: [64]u8 = undefined;
+    var buffer: [1024]u8 = undefined;
+    const text = try std.Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/stat", .{id}), &buffer);
+    // The second field is a name in parentheses, and may have any byte in it.
+    var fields = std.mem.tokenizeScalar(u8, text[std.mem.lastIndexOfScalar(u8, text, ')').? + 1 ..], ' ');
+    for (3..9) |_| _ = fields.next();
+    return try std.fmt.parseInt(u32, fields.next().?, 10) & 0x40 != 0;
+}
+
+test "a browser begins one program for its pages: the first tab's process is a copy of the one that waits, as the next tab's is (GitHub #2330)" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const first: Tab = try .first(fixture.client, allocator);
+    defer first.deinit();
+    try first.expect(fixture.client, "String(6 * 7)", "42");
+    const waits = try fixture.waitsReady();
+    const next: Tab = try .open(fixture.client, allocator);
+    defer next.deinit();
+    try next.expect(fixture.client, "String(6 * 7)", "42");
+    var programs: u32 = 0;
+    for ([_]i64{ waits, try processOf(fixture.server, first.target), try processOf(fixture.server, next.target) }) |id| programs += @intFromBool(!try isCopy(id));
+    try testing.expectEqual(1, programs);
 }
 
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
