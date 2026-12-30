@@ -21,8 +21,9 @@ pub fn blockedUrlOf(allocator: std.mem.Allocator, violation: *const Violation) e
 }
 
 pub const Message = struct {
-    /// Whose rule it is about: a security policy's, or neither that nor the network's.
-    source: enum { security, other },
+    /// Whose rule it is about: a security policy's, or neither that nor the network's; or what came over the network, where no request of
+    /// the page's own says so.
+    source: enum { security, network, other },
     level: enum { info, warning, @"error" },
     text: []const u8,
     /// What the message is about, or where it comes from: a resource's URL, or a script's or a document's with the line there, from 1. ""

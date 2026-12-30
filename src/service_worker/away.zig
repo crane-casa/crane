@@ -602,6 +602,20 @@ pub const ServiceWorkerChannel = struct {
             .claim => |its| self.tell(.{ .claim = .{ .environment = its.environment, .promise = its.promise } }),
             .window_data_missing => |its| self.windowDataFound(its.environment, its.query, its.slot, null),
             .post_message => |its| self.postMessage(its.worker, its.message),
+            .script_fetched => |its| {
+                defer owned.deinit();
+                var arena: std.heap.ArenaAllocator = .init(self.allocator);
+                defer arena.deinit();
+                const box: ?*run_mod.PolicyBox = if (its.outcome.policy) |policy| @ptrCast(@alignCast(policy)) else null;
+                self.tell(.{ .script_fetched = .{
+                    .worker = its.worker,
+                    .failure = its.outcome.failure,
+                    .detail = its.outcome.detail,
+                    .script = if (its.outcome.resources.items.len != 0) its.outcome.resources.items[0] else null,
+                    .policy = if (box) |policy| fetch.internal.WirePolicyContainer.of(arena.allocator(), &policy.container) catch return self.channel.close() else null,
+                    .checked_network = its.outcome.checked_network,
+                } });
+            },
             .add_routes => |its| {
                 defer owned.deinit();
                 var arena: std.heap.ArenaAllocator = .init(self.allocator);
@@ -1061,6 +1075,24 @@ pub const ServiceWorkerRelay = struct {
             .report => |said| {
                 try self.checkReport(said);
                 manager.report(ipc.wire.wholeOf(Manager.Report, said));
+            },
+            .script_fetched => |*its| {
+                try self.checkRunsHere(its.worker);
+                const allocator = manager.allocator;
+                const outcome = try allocator.create(registry_mod.FetchOutcome);
+                outcome.* = .{ .failure = its.failure, .detail = its.detail, .checked_network = its.checked_network };
+                errdefer outcome.destroy(allocator);
+                if (its.script) |*script| {
+                    try outcome.resources.ensureUnusedCapacity(allocator, 1);
+                    outcome.resources.appendAssumeCapacity(try script.clone(allocator));
+                } else if (its.failure == null) return strange("a script that is none, and no reason");
+                if (its.policy) |*policy| {
+                    const box = try allocator.create(run_mod.PolicyBox);
+                    errdefer allocator.destroy(box);
+                    box.* = .{ .allocator = allocator, .container = try policy.make(allocator) };
+                    outcome.policy = box;
+                }
+                manager.report(.{ .script_fetched = .{ .allocator = allocator, .worker = its.worker, .outcome = outcome } });
             },
             .ended => |worker| if (!self.processes.hasEnded(worker, self.processNumber())) return strange("a service worker that it does not run"),
             .skip_waiting => |its| {

@@ -86,8 +86,12 @@ pub const Refusal = enum {
     scope_of_another_origin,
     no_registration,
     script_url_changed,
-    script_refused,
     script_not_fetched,
+    script_moved,
+    update_moved,
+    script_not_there,
+    script_of_another_type,
+    script_out_of_scope,
     script_failed,
     cleared,
     // update(), claim(), addRoutes(), NavigationPreloadManager
@@ -116,6 +120,23 @@ pub const Refusal = enum {
         return self.exception()[1];
     }
 
+    /// Whether it is about what came for the worker's main script.
+    pub fn isOfScript(self: Refusal) bool {
+        return switch (self) {
+            .script_not_fetched, .script_moved, .update_moved, .script_not_there, .script_of_another_type, .script_out_of_scope => true,
+            else => false,
+        };
+    }
+
+    /// `text`, with what `detail` has of it. Written to `buffer`, or static.
+    pub fn textOf(self: Refusal, detail: *const Detail, buffer: *[160]u8) []const u8 {
+        return switch (self) {
+            .script_not_there => std.fmt.bufPrint(buffer, "The server answered {d} for the script", .{detail.status}) catch self.text(),
+            .script_of_another_type => std.fmt.bufPrint(buffer, "The script's MIME type ('{s}') is not JavaScript's", .{detail.mimeType()}) catch self.text(),
+            else => self.text(),
+        };
+    }
+
     fn exception(self: Refusal) struct { ErrorKind, []const u8 } {
         return switch (self) {
             .script_not_trustworthy => .{ .security_error, "The script URL's origin is not potentially trustworthy" },
@@ -123,8 +144,15 @@ pub const Refusal = enum {
             .scope_of_another_origin => .{ .security_error, "The scope is not same-origin with its registering client" },
             .no_registration => .{ .type_error, "No registration for this scope" },
             .script_url_changed => .{ .type_error, "The registration's script URL changed" },
-            .script_refused => .{ .security_error, "The script was refused (MIME type or scope)" },
             .script_not_fetched => .{ .type_error, "The script could not be fetched" },
+            // The specification has a TypeError, a network error's, which tells a page that another try may help. A redirect is a refusal
+            // that no other try changes, as a wrong type is [ruling cmds1-71].
+            .script_moved => .{ .security_error, "The script is behind a redirect" },
+            // The specification's, for update(): the worker that there is goes on, and is looked at again by itself.
+            .update_moved => .{ .type_error, "The script is behind a redirect" },
+            .script_not_there => .{ .type_error, "The server's answer for the script is an error" },
+            .script_of_another_type => .{ .security_error, "The script's MIME type is not JavaScript's" },
+            .script_out_of_scope => .{ .security_error, "The scope is not one that the script may have (Service-Worker-Allowed)" },
             .script_failed => .{ .type_error, "The service worker's script failed to run" },
             .cleared => .{ .abort_error, "The registration was cleared (Clear-Site-Data)" },
             .no_worker_to_update => .{ .invalid_state_error, "The registration has no service worker to update" },
@@ -188,6 +216,11 @@ pub const Worker = struct {
     /// The script resource's policy container, opaque here (the owner's to
     /// free: Effects.freePolicy).
     policy: ?*anyopaque = null,
+    /// Its main script is not fetched yet: its thread asks for it as it starts (`FetchOutcome.ask`).
+    ask: ?ScriptAsk = null,
+    /// Why its main script is none that it can run (`scriptFetched`).
+    refusal: ?FetchOutcome.Failure = null,
+    refusal_detail: Detail = .{},
     /// The script resource's has ever been evaluated flag.
     has_ever_been_evaluated: bool = false,
     /// Its set of event types to handle contains "fetch": its global had a
@@ -500,7 +533,7 @@ pub const Message = union(enum) {
     /// undefined.
     resolve_undefined: struct { promise: u64 },
     /// Reject Job Promise (and claim()'s InvalidStateError).
-    reject: struct { promise: u64, why: Refusal },
+    reject: struct { promise: u64, why: Refusal, detail: Detail = .{} },
     /// Update Worker State step 4: set the ServiceWorker object's state, if
     /// the realm has one for the worker, and fire statechange at it.
     worker_state: struct { worker: u64, state: WorkerState },
@@ -604,6 +637,45 @@ pub const FetchPlan = struct {
     }
 };
 
+/// What a service worker's own thread asks for its main script with, where a client of DevTools hears of the request on a session of the
+/// worker's and may answer it (GitHub #1734, #1735). By value but for `referrer`, OWNED.
+pub const ScriptAsk = struct {
+    /// FetchPlan's of the same name.
+    referrer: ?[]u8,
+    bypass_http_cache: bool,
+    /// The job's client's referrer policy, and what it may reach of the local network: the owner's to read (run.zig).
+    referrer_policy: u8,
+    reach: u8,
+
+    pub fn clone(self: *const ScriptAsk, allocator: Allocator) Allocator.Error!ScriptAsk {
+        var copy = self.*;
+        if (self.referrer) |its| copy.referrer = try allocator.dupe(u8, its);
+        return copy;
+    }
+
+    pub fn deinit(self: *ScriptAsk, allocator: Allocator) void {
+        if (self.referrer) |its| allocator.free(its);
+    }
+};
+
+/// What the answer for a script was that is none, by value.
+pub const Detail = struct {
+    status: u16 = 0,
+    /// The MIME type's beginning, as long as any that has a name.
+    text: [64]u8 = @splat(0),
+    len: u8 = 0,
+
+    pub fn ofType(mime_type: []const u8) Detail {
+        var self: Detail = .{ .len = @min(mime_type.len, 64) };
+        @memcpy(self.text[0..self.len], mime_type[0..self.len]);
+        return self;
+    }
+
+    pub fn mimeType(self: *const Detail) []const u8 {
+        return self.text[0..@min(self.len, self.text.len)];
+    }
+};
+
 /// What the owner's fetch for a FetchPlan found (Update step 7's
 /// completion). OWNED by the caller of `updateFetched`, which takes
 /// `resources` and `policy`.
@@ -621,13 +693,42 @@ pub const FetchOutcome = struct {
     checked_network: bool = false,
     /// policyContainer (step 10), opaque here.
     policy: ?*anyopaque = null,
+    /// Nothing is fetched: the worker is made, and asks for its main script itself (`Registry.scriptFetched`). Taken as `policy` is.
+    ask: ?ScriptAsk = null,
+
+    /// What `failure` is about, for who is told of it.
+    detail: Detail = .{},
+
+    /// One that nobody has taken anything of (`Report.script_fetched`), made with `allocator`.
+    pub fn destroy(self: *FetchOutcome, allocator: Allocator) void {
+        for (self.resources.items) |*r| r.deinit(allocator);
+        self.resources.deinit(allocator);
+        if (self.policy) |policy| @import("run.zig").destroyPolicy(policy);
+        if (self.ask) |*ask| ask.deinit(allocator);
+        allocator.destroy(self);
+    }
 
     pub const Failure = enum {
-        /// The fetch failed, or its status is not ok, or it redirected.
+        /// The fetch failed.
         network,
-        /// Step 7 (not a JavaScript MIME type) or 16 (the scope is not
-        /// allowed): Reject Job Promise with a SecurityError first.
-        security,
+        /// It redirected.
+        moved,
+        /// Its status is not ok (`Detail.status`).
+        status,
+        /// Step 7: not a JavaScript MIME type (`Detail.mimeType`). Reject Job Promise with a SecurityError first.
+        type,
+        /// Step 16: the scope is not allowed. As step 7.
+        scope,
+
+        fn refusal(self: Failure, of: JobType) Refusal {
+            return switch (self) {
+                .network => .script_not_fetched,
+                .moved => if (of == .update) .update_moved else .script_moved,
+                .status => .script_not_there,
+                .type => .script_of_another_type,
+                .scope => .script_out_of_scope,
+            };
+        }
     };
 };
 
@@ -1122,6 +1223,7 @@ pub const Registry = struct {
         worker.start_waiters.deinit(self.allocator);
         worker.activation_waiters.deinit(self.allocator);
         if (worker.policy) |policy| self.effects.free_policy(self.effects.ctx, policy);
+        if (worker.ask) |*ask| ask.deinit(self.allocator);
         if (worker.router_rules) |rules| rules.release();
         self.allocator.free(worker.script_url);
         self.allocator.destroy(worker);
@@ -1357,10 +1459,14 @@ pub const Registry = struct {
     /// Reject Job Promise. A promise already settled is left alone (its
     /// task would do nothing).
     fn rejectJob(self: *Registry, job: *Job, why: Refusal) void {
+        self.rejectJobFor(job, why, .{});
+    }
+
+    fn rejectJobFor(self: *Registry, job: *Job, why: Refusal, detail: Detail) void {
         if (!job.promise_settled) {
             if (job.client) |client| {
                 if (self.findEnvironment(client.environment)) |environment| {
-                    self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .why = why } });
+                    self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .why = why, .detail = detail } });
                 }
             }
         }
@@ -1370,7 +1476,7 @@ pub const Registry = struct {
             equivalent.promise_settled = true;
             const client = equivalent.client orelse continue;
             const environment = self.findEnvironment(client.environment) orelse continue;
-            self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .why = why } });
+            self.notifyEnvironment(environment, .{ .reject = .{ .promise = client.promise, .why = why, .detail = detail } });
         }
     }
 
@@ -1627,11 +1733,18 @@ pub const Registry = struct {
         // 8. If script is null: TypeError (nothing, after a SecurityError);
         // remove the registration when it has no newest worker; finish.
         if (outcome.failure) |failure| {
-            if (failure == .security) self.rejectJob(job, .script_refused);
-            self.rejectJob(job, .script_not_fetched);
+            self.rejectJobFor(job, failure.refusal(job.job_type), outcome.detail);
             if (newest == null) self.removeFromMap(registration);
             self.finishJob(job);
             return;
+        }
+        // Its thread fetches it: 10 to 15 now, and the rest of 7 in `scriptFetched`.
+        if (outcome.ask) |ask| {
+            const worker = try self.createWorker(registration, job.script_url, job.worker_type);
+            worker.ask = ask;
+            outcome.ask = null;
+            try worker.used_scripts.append(self.allocator, try self.allocator.dupe(u8, job.script_url));
+            return self.runServiceWorker(worker, job.force_bypass_cache, .{ .update = job });
         }
         // 9. If hasUpdatedResources is false: the registration's update via
         // cache mode becomes the job's, resolve with the registration,
@@ -1661,6 +1774,26 @@ pub const Registry = struct {
         for (outcome.resources.items) |*r| r.deinit(self.allocator);
         outcome.resources.deinit(self.allocator);
         if (outcome.policy) |policy| self.effects.free_policy(self.effects.ctx, policy);
+        outcome.policy = null;
+        if (outcome.ask) |*ask| ask.deinit(self.allocator);
+        outcome.ask = null;
+    }
+
+    /// Update step 7's completion for a worker whose thread fetched its main script itself (`FetchOutcome.ask`; taken): the thread goes on with it, or
+    /// ends, and `workerEvaluated` says which.
+    pub fn scriptFetched(self: *Registry, worker_id: u64, outcome: *FetchOutcome) Allocator.Error!void {
+        defer self.freeOutcome(outcome);
+        const worker = self.findWorker(worker_id) orelse return;
+        if (worker.run != .starting or worker.ask == null) return;
+        worker.ask.?.deinit(self.allocator);
+        worker.ask = null;
+        if (outcome.checked_network) worker.registration.last_update_check_time = self.effects.now_ms(self.effects.ctx);
+        worker.refusal = outcome.failure;
+        worker.refusal_detail = outcome.detail;
+        // Before what it has imported by now: that is said at once, and this in the job thread's turn.
+        try worker.resources.insertSlice(self.allocator, 0, outcome.resources.items);
+        outcome.resources.clearRetainingCapacity();
+        worker.policy = outcome.policy;
         outcome.policy = null;
     }
 
@@ -1930,8 +2063,8 @@ pub const Registry = struct {
             return;
         }
         if (!ok) {
-            // 16.1. Reject with a TypeError.
-            self.rejectJob(job, .script_failed);
+            // 16.1. Reject with a TypeError - or as step 7 or 8 says, for a script that was none.
+            if (worker.refusal) |failure| self.rejectJobFor(job, failure.refusal(job.job_type), worker.refusal_detail) else self.rejectJob(job, .script_failed);
             // 16.2. If newestWorker is null, remove the registration.
             if (getNewestWorker(registration) == null and registration.in_map) self.removeFromMap(registration);
             // The worker that never installed is redundant.

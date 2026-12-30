@@ -307,7 +307,7 @@ pub const Delivery = union(enum) {
     resolve_registration: struct { promise: u64, registration: RegistrationInfo },
     resolve_boolean: struct { promise: u64, value: bool },
     resolve_undefined: struct { promise: u64 },
-    reject: struct { promise: u64, why: registry_mod.Refusal },
+    reject: struct { promise: u64, why: registry_mod.Refusal, detail: registry_mod.Detail = .{} },
     worker_state: struct { worker: u64, state: WorkerState },
     registration_slot: struct { registration: u64, slot: Slot, worker: ?WorkerInfo },
     update_found: struct { registration: u64 },
@@ -402,7 +402,7 @@ pub const Delivery = union(enum) {
             } },
             .resolve_boolean => |m| .{ .resolve_boolean = .{ .promise = m.promise, .value = m.value } },
             .resolve_undefined => |m| .{ .resolve_undefined = .{ .promise = m.promise } },
-            .reject => |m| .{ .reject = .{ .promise = m.promise, .why = m.why } },
+            .reject => |m| .{ .reject = .{ .promise = m.promise, .why = m.why, .detail = m.detail } },
             .worker_state => |m| .{ .worker_state = .{ .worker = m.worker, .state = m.state } },
             .registration_slot => |m| .{ .registration_slot = .{
                 .registration = m.registration,
@@ -841,6 +841,8 @@ pub const WorkerStart = struct {
     /// null.
     policy: ?*anyopaque,
     force_bypass_cache: bool,
+    /// Its thread asks for the script itself, and says what came (`Report.script_fetched`); `source` is empty.
+    ask: ?registry_mod.ScriptAsk = null,
 };
 
 /// A started service worker thread, as the manager keeps it. Opaque but for
@@ -1749,6 +1751,9 @@ pub const Manager = struct {
         /// `handles_fetch`: its global has a listener of type fetch now (the
         /// set of event types to handle, kept the first time).
         evaluated: struct { worker: u64, ok: bool, handles_fetch: bool },
+        /// What came for the main script that the thread of `worker` asked for itself (`WorkerStart.ask`), before `evaluated`. OWNED, made with
+        /// the manager's allocator.
+        script_fetched: struct { allocator: Allocator, worker: u64, outcome: *registry_mod.FetchOutcome },
         /// The install or activate event `op` is no longer active, and its
         /// extend lifetime promises settled - `failed` when one rejected, it
         /// timed out, or its task was discarded.
@@ -1813,6 +1818,7 @@ pub const Manager = struct {
                 .add_routes => |r| router.freeRules(r.allocator, r.rules, r.ops),
                 .cookie_change => |*r| r.cookie.deinit(),
                 .cookie_subscriptions => |call| call.destroy(),
+                .script_fetched => |r| r.outcome.destroy(r.allocator),
                 else => {},
             }
         }
@@ -1856,6 +1862,10 @@ pub const Manager = struct {
         defer self.unlock();
         switch (from) {
             .evaluated => |r| try self.registry.workerEvaluated(r.worker, r.ok, r.handles_fetch),
+            .script_fetched => |r| {
+                defer self.allocator.destroy(r.outcome);
+                try self.registry.scriptFetched(r.worker, r.outcome);
+            },
             .lifecycle_done => |r| try self.registry.lifecycleEventDone(r.op, r.failed),
             .extended_events => |r| try self.registry.extendedEventsChanged(r.worker, r.active),
             .skip_waiting => |r| {
@@ -3816,6 +3826,7 @@ pub const Manager = struct {
                 .script_is_new = said.script_is_new,
                 .policy = if (policy) |*its| its else null,
                 .force_bypass_cache = said.force_bypass_cache,
+                .ask = if (said.ask) |ask| .{ .referrer = @constCast(ask.referrer), .bypass_http_cache = ask.bypass_http_cache, .referrer_policy = ask.referrer_policy, .reach = ask.reach } else null,
             });
         }
 
@@ -4138,6 +4149,7 @@ pub const Manager = struct {
             const source = try allocator.dupe(u8, if (main) |m| m.body else "");
             errdefer allocator.free(source);
             const source_type = try allocator.dupe(u8, if (main) |m| m.content_type else "");
+            errdefer allocator.free(source_type);
             return .{ .start = .{
                 .worker_id = worker.id,
                 .registration_id = worker.registration.id,
@@ -4150,6 +4162,7 @@ pub const Manager = struct {
                 .script_is_new = worker.state == .parsed,
                 .policy = worker.policy,
                 .force_bypass_cache = force,
+                .ask = if (worker.ask) |*ask| try ask.clone(allocator) else null,
             } };
         }
 
@@ -4159,6 +4172,7 @@ pub const Manager = struct {
             allocator.free(self.start.storage_key);
             allocator.free(self.start.source);
             allocator.free(self.start.source_type);
+            if (self.start.ask) |*ask| ask.deinit(allocator);
         }
     };
 

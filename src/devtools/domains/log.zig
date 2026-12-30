@@ -156,6 +156,7 @@ fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.con
     emitToTab(side, tab, .{
         .source = switch (message.source) {
             .security => .security,
+            .network => .network,
             .other => .other,
         },
         .level = switch (message.level) {

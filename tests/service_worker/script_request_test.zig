@@ -20,7 +20,8 @@ test "a main script's request: same-origin mode with the client's origin, servic
     try testing.expect(request.destination == .serviceworker);
     try testing.expect(request.mode == .same_origin);
     try testing.expect(request.credentials_mode == .same_origin);
-    try testing.expect(request.redirect_mode == .@"error");
+    // Update step 7's "error" would leave nobody the status of the redirect, which is no script all the same (GitHub #1734).
+    try testing.expect(request.redirect_mode == .manual);
     try testing.expect(request.service_workers_mode == .none);
     try testing.expect(request.cache_mode == .no_cache);
     try testing.expectEqualStrings("script", request.header_list.getFirstValue("Service-Worker").?);

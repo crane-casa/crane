@@ -949,8 +949,9 @@ pub fn serviceWorkerScriptRequest(allocator: Allocator, url: []const u8, options
             request.credentials_mode = .same_origin;
             // The fetch hook's step 1: `Service-Worker: script` (Appendix B).
             request.header_list.append("Service-Worker", "script") catch return error.OutOfMemory;
-            // Step 5: a redirect is a network error.
-            request.redirect_mode = .@"error";
+            // Step 5: a redirect is a network error. The response is wanted all the same, for who is told why there is no script:
+            // its status is none that a script may have.
+            request.redirect_mode = .manual;
         },
         .imported_script => {
             request.destination = .script;
