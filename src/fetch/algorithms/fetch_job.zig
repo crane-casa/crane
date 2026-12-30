@@ -1138,6 +1138,11 @@ pub const FetchJob = struct {
         return reason.networkError();
     }
 
+    /// `err`, by the reason that a client gave for it if one did (`failedByClient`).
+    pub fn failureOf(self: *const FetchJob, err: NetworkError) internal_response.NetError {
+        return self.client_failure orelse .fromNetwork(err);
+    }
+
     /// Carry on from the network's answer to the request the last `.network`
     /// step asked for.
     pub fn resumeNetwork(self: *FetchJob, result: NetworkError!NetworkResponse) FetchError!Step {
@@ -2341,7 +2346,7 @@ pub const FetchJob = struct {
 
     fn transportFailed(self: *FetchJob, err: NetworkError) FetchError!Step {
         const response = try networkError(self.allocator);
-        response.net_error = self.client_failure orelse .fromNetwork(err);
+        response.net_error = self.failureOf(err);
         self.client_failure = null;
         if (self.network_request_is_preflight) {
             self.observePreflightEnd(.{ .failed = .{ .text = response.net_error.text() } });

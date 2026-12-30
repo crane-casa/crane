@@ -58,6 +58,8 @@ pub const PageSession = struct {
     /// Each domain's per-session state (domains/page_domains.zig States).
     states: page_domains.States = .{},
     attached: bool = false,
+    /// Its place among the page's sessions in the order they were attached (fetch_interception.Asked).
+    place: u64 = 0,
     /// Fetch.enable is in force (written on the Browser thread, read by the
     /// devtools thread, which answers the Fetch commands that decide a
     /// held request: fetch_interception.zig).
@@ -218,6 +220,7 @@ pub const PageSession = struct {
         self.side = side;
         self.browser = browser;
         self.attached = true;
+        if (side.worker_door) |door| self.place = door.browser_fetch.nextPlace();
         self.link.speakFor(browser.scope);
         inline for (@typeInfo(page_domains.Handlers).@"struct".decl_names) |name| {
             const H = @field(page_domains.Handlers, name);

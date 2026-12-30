@@ -116,15 +116,28 @@ fn emptyWithAuth(params: F.enable.Params) bool {
 
 const empty_with_auth = "Can't specify empty patterns with handleAuth set";
 
+/// The types of the Network domain that no request is held by: a pattern with one would take nothing (GH #1497). Chrome 160 refuses
+/// `TextTrack` and `Manifest` too, for which it has no type; here a track's file and a manifest are held by them.
+fn holdsNoRequest(t: N.ResourceType) bool {
+    return switch (t) {
+        .Prefetch, .WebSocket, .SignedExchange, .Preflight, .FedCM => true,
+        else => false,
+    };
+}
+
 /// FetchHandler::Enable's refusal of `params`, if it refuses them.
 pub fn refusesEnable(params: F.enable.Params) ?[]const u8 {
-    return if (emptyWithAuth(params)) empty_with_auth else null;
+    if (emptyWithAuth(params)) return empty_with_auth;
+    for (params.patterns orelse return null) |pattern| if (pattern.resourceType) |t| switch (t) {
+        inline else => |its| if (comptime holdsNoRequest(its)) return "Unknown resource type in fetch filter: '" ++ @tagName(its) ++ "'",
+    };
+    return null;
 }
 
 /// FetchHandler::Enable (ToInterceptionPatterns): no patterns is "*" at
 /// the request stage; an empty list with handleAuthRequests is refused.
 pub fn enable(session: *PageSession, params: F.enable.Params) !F.enable.Result {
-    if (emptyWithAuth(params)) return session.failWithCode(.invalid_params, empty_with_auth);
+    if (refusesEnable(params)) |why| return session.failWithCode(.invalid_params, why);
     const patterns = try parsePatterns(session.allocator, params.patterns);
     // Taken whatever happens.
     const side = session.side orelse {
@@ -402,7 +415,7 @@ pub const WorkerHandlers = struct {
     pub const Fetch = struct {
         pub fn enable(session: *targets.Session, params: F.enable.Params) !F.enable.Result {
             const half = session.worker orelse return session.fail("Target is closing");
-            if (emptyWithAuth(params)) return session.failWithCode(.invalid_params, empty_with_auth);
+            if (refusesEnable(params)) |why| return session.failWithCode(.invalid_params, why);
             const patterns = try parsePatterns(half.allocator, params.patterns);
             // Taken whatever happens (freed when the worker has ended).
             worker_fetch_observer.enable(half, patterns, params.handleAuthRequests orelse false);
@@ -449,7 +462,7 @@ pub const BrowserHandlers = struct {
 
         pub fn enable(session: *targets.Session, params: F.enable.Params) !F.enable.Result {
             try browserOnly(session, F.enable.method);
-            if (emptyWithAuth(params)) return session.failWithCode(.invalid_params, empty_with_auth);
+            if (refusesEnable(params)) |why| return session.failWithCode(.invalid_params, why);
             const server = serverOf(session);
             const patterns = try parsePatterns(server.allocator, params.patterns);
             // Taken whatever happens.
