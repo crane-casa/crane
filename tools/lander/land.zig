@@ -293,7 +293,7 @@ pub const Lander = struct {
     }
 
     fn begin(self: *Lander, arena: Allocator) !Step {
-        const candidates = try self.waiting(arena);
+        const candidates = try self.waiting(arena, true);
         // What rides with others is no reason to begin.
         const wanted = for (candidates) |c| {
             if (!c.rides) break true;
@@ -380,8 +380,9 @@ pub const Lander = struct {
         return join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", try std.fmt.allocPrint(arena, "--no-merged={s}", .{main}), "refs/heads/ready/" });
     }
 
-    /// The changes that are handed in and were neither landed nor sent back.
-    fn waiting(self: *Lander, arena: Allocator) ![]const join.Candidate {
+    /// The changes that are handed in and were neither landed nor sent back. What is not as it must
+    /// be goes back here, but not for whoever only asks how things stand.
+    fn waiting(self: *Lander, arena: Allocator, sends_back: bool) ![]const join.Candidate {
         const main = try self.standsOn(arena);
         var out: std.ArrayList(join.Candidate) = .empty;
         var found: std.ArrayList(u8) = .empty;
@@ -399,7 +400,7 @@ pub const Lander = struct {
                 if (try self.git.isAncestor(arena, b.commit, commit)) break b;
             } else null;
             if (below) |b| {
-                if (!std.mem.eql(u8, b.commit, commit)) try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "it stands on {s}, which went back: hand it in again on what comes of that\n", .{b.change}));
+                if (sends_back and !std.mem.eql(u8, b.commit, commit)) try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "it stands on {s}, which went back: hand it in again on what comes of that\n", .{b.change}));
                 continue;
             }
             // One that somebody made by hand has no paper: it is not the lander's.
@@ -410,17 +411,17 @@ pub const Lander = struct {
             if (self.only) |only| if (!paper.takes_out and !isAmong(only, change)) continue;
             const checked = try std.process.run(arena, self.io, .{ .argv = try settings_.fill(arena, self.settings.message_check, &.{.{ "{file}", paper.message }}) });
             if (!checked.term.success()) {
-                try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
+                if (sends_back) try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
                 continue;
             }
             const message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20));
             if (!prove.isMessageOf(paper.branch, message)) {
-                try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is another change's: it begins with \"{s}\", and the branch is {s}: {s}\n", .{ message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len], paper.branch, paper.message }));
+                if (sends_back) try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is another change's: it begins with \"{s}\", and the branch is {s}: {s}\n", .{ message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len], paper.branch, paper.message }));
                 continue;
             }
             if (!hasLine(fine, commit)) {
                 if (try self.redProblem(arena, paper)) |why| {
-                    try self.sendBack(arena, 0, change, commit, why);
+                    if (sends_back) try self.sendBack(arena, 0, change, commit, why);
                     continue;
                 }
                 try found.appendSlice(arena, commit);
@@ -623,7 +624,7 @@ pub const Lander = struct {
             if (s.stuck) |why| try w.print("  it needs you: {s}\n", .{why});
         } else try w.writeAll("no round\n");
         const under_way = try self.read(arena, State, "round.json");
-        for (try self.waiting(arena)) |c| {
+        for (try self.waiting(arena, false)) |c| {
             if (under_way) |s| if (for (s.round.members) |m| {
                 if (std.mem.eql(u8, m.commit, c.commit)) break true;
             } else false) continue;

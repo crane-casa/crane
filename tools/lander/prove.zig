@@ -501,11 +501,11 @@ pub const Paper = struct {
     rides: bool = false,
 };
 
-/// Whether a message is the one of `branch`: its first line says so. Whoever joins the change writes
-/// the branch and the commit into that line, so another change's words would land under its name.
+/// Whether a message may be the one of `branch`: its first line names no other one. Whoever joins the change
+/// writes the branch and the commit into that line, so another change's words would land under its name.
 pub fn isMessageOf(branch: []const u8, message: []const u8) bool {
     const first = message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len];
-    return std.mem.eql(u8, change_times.mergedBranch(first) orelse return false, branch);
+    return std.mem.eql(u8, change_times.mergedBranch(first) orelse return true, branch);
 }
 
 /// The change's paper, and its branch, by which whoever lands it finds it.
