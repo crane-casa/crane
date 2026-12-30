@@ -6611,6 +6611,10 @@ test "a fuzz round that once differed (version 46): a container of columns is sc
     try fuzzRoundWith(0x31f8edae68f42a92, 46, .{ .marks = false, .changes = 3 });
 }
 
+test "a fuzz round that once differed (version 46): how high a box across the columns is was taken off an inline box around it each time that somebody asked how far something can be scrolled (GitHub #2298)" {
+    try fuzzRoundWith(0xb6410eec3582ef05, 46, .{ .marks = false, .changes = 3 });
+}
+
 test "a fuzz round that once had a box without an end (version 47): a float stands where it is, and not where it was when the columns were tried with more above it (GitHub #1372)" {
     try fuzzRoundWith(0x37b6df32f051c2e0, 47, .{ .marks = false, .changes = 1 });
 }
