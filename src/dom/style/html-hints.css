@@ -230,8 +230,23 @@ input[type=image i][align=abscenter i], object[align=abscenter i] {
  vertical-align: middle;
 }
 
+/* "The vertical middle of the element with the parent element's baseline": 15.4.3 says it in its prose, for these two. */
+embed[align=center i], iframe[align=center i], img[align=center i],
+input[type=image i][align=center i], object[align=center i],
+embed[align=middle i], iframe[align=middle i], img[align=middle i],
+input[type=image i][align=middle i], object[align=middle i] {
+ vertical-align: -webkit-baseline-middle;
+}
+
+/* The standard's sheet has "bottom" for "bottom", and says nothing of "absbottom". Chrome 160, Firefox 162 and Safari 27.3 have these, and so do
+ * the pages that were written by them (docs/deviations.md). */
 embed[align=bottom i], iframe[align=bottom i], img[align=bottom i],
 input[type=image i][align=bottom i], object[align=bottom i] {
+ vertical-align: baseline;
+}
+
+embed[align=absbottom i], iframe[align=absbottom i], img[align=absbottom i],
+input[type=image i][align=absbottom i], object[align=absbottom i] {
  vertical-align: bottom;
 }
 

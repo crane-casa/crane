@@ -398,6 +398,8 @@ pub const Font = struct {
             .hanging => self.hanging(),
             .text_top => exact(self.face.ascent * self.size / units_per_em),
             .text_bottom => -exact(self.face.descent * self.size / units_per_em),
+            // No letter has it: it is a box's own (inline.zig `baselinesApart`).
+            .box_middle => 0,
         };
         return own - from;
     }
