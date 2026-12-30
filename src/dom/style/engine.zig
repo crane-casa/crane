@@ -4105,7 +4105,35 @@ pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?Hel
 /// The one read that asks `provenRead` first: script reads a few elements
 /// again and again, where native code reads many elements once each, and
 /// asking cost those walks 1 to 3 percent for nothing.
+///
+/// A length in it may be made of the figures of a font that is at hand and was not asked for: it is made again then, of that font. (Once where rules brought the
+/// face, and once where the style that knows it asks for its font.)
 pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
+    var held = try scriptStyleNow(element, pseudo);
+    var rounds: u8 = 0;
+    while (rounds < 3 and takeFiguresForRead(element)) : (rounds += 1) {
+        if (held) |one| one.release();
+        held = null;
+        held = try scriptStyleNow(element, pseudo);
+    }
+    return held;
+}
+
+/// Whether the fonts were asked for that lengths in the document of `element` were made of the figures of before (resource_loading.figuresForRead), so that a length
+/// that a script is about to be told of may be another now.
+pub fn takeFiguresForRead(element: *runtime.Instance) bool {
+    const document = connectedDocument(@import("../node_base.zig").ofState(element.state)) orelse return false;
+    if (!resource_loading.figuresWait(hooks.engineOf(document) orelse return false)) return false;
+    const take = struct {
+        fn figures(context: ?*anyopaque) void {
+            resource_loading.figuresForRead(@ptrCast(@alignCast(context orelse return)));
+        }
+    };
+    @import("engine").runStepsOf(document.ctx, take.figures, document) catch return false;
+    return true;
+}
+
+fn scriptStyleNow(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
     if (pseudo == null) if (try provenStyle(element)) |style| return held_style.hold(element.ctx, style);
     if (!try hasComputedStyle(element)) return null;
     const style = (try resolvedStyle(element, pseudo)) orelse return null;

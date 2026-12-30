@@ -3476,7 +3476,10 @@ pub const Set = struct {
         const document = self.liveDocument() orelse return;
         try self.figures_wanted.ensureUnusedCapacity(self.allocator, 1);
         self.figures_wanted.appendAssumeCapacity(.{ .family = try self.allocator.dupe(u8, name), .request = request });
-        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| resources.ask();
+        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| {
+            resources.figures_wait = true;
+            resources.ask();
+        };
     }
 
     fn forgetWanted(self: *Set) void {

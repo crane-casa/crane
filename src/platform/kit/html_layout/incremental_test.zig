@@ -5442,6 +5442,8 @@ const Model = struct {
     held_back: ?*usize = null,
     /// It is painted after each read (`Painting`).
     paints: bool = false,
+    /// Half of the elements that are transformed are on a path in what contains them (`TestTree.paths`).
+    paths: bool = false,
 };
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -5452,6 +5454,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     defer f.deinit();
     f.marks = model.marks;
     f.tree.draws = version >= 29;
+    f.tree.paths = model.paths;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -7372,4 +7375,11 @@ test "fuzz rounds that once differed (versions 32, 45 and 53): what its contents
     try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = false, .changes = 40 });
     try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = false, .changes = 40 });
     try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz: transformed boxes whose place is one in what contains them, in columns too: they reach as far as in the whole layout (GitHub #2332)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2332);
+    for ([_]u8{ 23, 25, 27, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
+        for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
+    }
 }
