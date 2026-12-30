@@ -80,6 +80,7 @@ const fetch = @import("fetch");
 const protocol = @import("protocol/root.zig");
 const json_rpc = @import("json_rpc.zig");
 const events = @import("network_events.zig");
+const initiators = @import("initiators.zig");
 const fetch_observer = @import("fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const refusals = @import("refusals.zig");
@@ -322,6 +323,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     const post_bytes = events.postBytesOf(request);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, id, &id_buffer);
+    const initiator = initiators.ofWorker(relay, arena, request, redirect != null);
     while (sessions.next()) |s| {
         // The session keeps the request's record for getRequestPostData
         // and its body to come.
@@ -336,7 +338,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .request = n_request,
             .timestamp = events.monotonicSeconds(),
             .wallTime = events.wallSeconds(),
-            .initiator = .{ .type = .script },
+            .initiator = initiator,
             .redirectHasExtraInfo = redirect_extra_info,
             .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = networkTypeOf(relay, request),

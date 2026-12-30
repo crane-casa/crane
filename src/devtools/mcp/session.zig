@@ -733,12 +733,12 @@ pub const Session = struct {
         if (!self.attached) return;
         self.attached = false;
         if (self.watcher) |watcher| watcher.leave();
+        // It ends the pages' own sessions with it.
         self.tell("Target.setAutoAttach", "{\"autoAttach\":false,\"waitForDebuggerOnStart\":false,\"flatten\":true}");
         self.tell("Target.setDiscoverTargets", "{\"discover\":false}");
         for (self.pages.items) |page| {
             if (page.closed) continue;
             if (page.debugger_session_id) |id| self.letGoOf(id);
-            self.letGoOf(page.session_id);
             page.forget(self.allocator);
         }
         self.dropClosed();
@@ -1218,6 +1218,8 @@ pub const Session = struct {
                 page.debugger_session_id = null;
                 return;
             };
+            // Let go of (`detach`), and as open as before.
+            if (!self.attached and std.mem.eql(u8, method, "Target.detachedFromTarget")) return;
             for (self.pages.items) |page| {
                 if ((target.len != 0 and std.mem.eql(u8, page.target_id, target)) or (by_session.len != 0 and std.mem.eql(u8, page.session_id, by_session))) self.pageClosed(page);
             }

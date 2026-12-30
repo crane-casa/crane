@@ -187,10 +187,15 @@ fn printable(arena: Allocator, text: []const u8) []const u8 {
 
 /// The stack of the script that runs, at most `max` calls of it, in `arena`;
 /// null when none does.
-fn runningStack(side: *BrowserSide, arena: Allocator, max: u32) ?protocol.Runtime.StackTrace {
+pub fn runningStack(side: *BrowserSide, arena: Allocator, max: u32) ?protocol.Runtime.StackTrace {
     if (comptime !contexts.have_inspector) return null;
-    const browser = side.browser orelse return null;
-    const json = (engine.inspectorStackTrace(browser.agent orelse return null, max, arena) catch return null) orelse return null;
+    return stackOf((side.browser orelse return null).agent orelse return null, arena, max);
+}
+
+/// `runningStack` of `agent`, a page's or a worker's.
+pub fn stackOf(agent: *engine.Agent, arena: Allocator, max: u32) ?protocol.Runtime.StackTrace {
+    if (comptime !contexts.have_inspector) return null;
+    const json = (engine.inspectorStackTrace(agent, max, arena) catch return null) orelse return null;
     const stack = std.json.parseFromSliceLeaky(protocol.Runtime.StackTrace, arena, json, .{ .ignore_unknown_fields = true }) catch return null;
     return if (stack.callFrames.len > 0) stack else null;
 }
