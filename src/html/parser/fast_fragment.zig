@@ -468,7 +468,7 @@ pub const Parser = struct {
 
         /// Where the end tag at `at` ends, of this element: its name in lower case, a short one, and ">" right behind it, as nearly every end tag is
         /// written. Null for any other, which is read as a name (`TagName.read`).
-        inline fn plainEnd(self: *const Open, input: []const u8, at: usize) ?usize {
+        fn plainEnd(self: *const Open, input: []const u8, at: usize) ?usize {
             const name = at + "</".len;
             if (self.word == 0 or name + 8 > input.len) return null;
             // The bytes behind a word of at most seven are zero: this says how many those are, and the first is where ">" has to be.
