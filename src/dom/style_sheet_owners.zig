@@ -9,14 +9,13 @@
 //! for frames. When a load ends, its owner calls
 //! `document_lifecycle.loadDelayMayHaveEnded`, as a frame does.
 //!
-//! HTML 4.2.6: the user agent runs "update a style block" when the element
-//! "is popped off the stack of open elements of an HTML parser or XML
-//! parser", and on becoming connected or disconnected only when it is not on
-//! that stack. The parser drivers say when they create a style element and
+//! HTML 4.2.6: "update a style block" runs when a parser has the element
+//! whole and takes it off its stack, and when it becomes connected or
+//! disconnected only while no parser has it there. The parser drivers say
+//! when they create a style element and
 //! when they pop it; until then its insertion and children changed steps
 //! leave it alone, and a parsed `<style>` makes one style sheet, not one for
-//! its insertion and another for its text (Blink's StyleElement
-//! created_by_parser_ and FinishParsingChildren).
+//! its insertion and another for its text.
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/semantics.html#the-link-element
 //! Spec: https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block

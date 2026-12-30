@@ -13,8 +13,8 @@
 //!
 //! WHEN it settles ([ruling codegen1-5], lane codegen1): in a task queued
 //! during the call, on the DOM manipulation task source, on EVERY path - the
-//! early returns included, where the ED says "return a promise resolved with a
-//! non-interrupted scroll result" (settled at return). Chrome, the one browser
+//! early returns included, where the draft has the promise settled when the
+//! method returns. Chrome, the one browser
 //! that ships the promises (157/158; Firefox 161 and Safari 27.0.1 return
 //! undefined), does that: third_party/blink/renderer/core/scroll/
 //! scroll_promise_resolver.cc ScrollPromiseResolver::ResolvePromiseIfIdle

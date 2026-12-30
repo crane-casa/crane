@@ -1,7 +1,6 @@
 //! What the HTML parser tells an element type about the elements it creates:
 //! that it created one and pushed it onto its stack of open elements, and
-//! that it popped it off - "the element is popped off the stack of open
-//! elements of an HTML parser", when all of its children have been parsed.
+//! that it took it off again, when all of its children have been parsed.
 //!
 //! HTML keys several element types' processing on that pop: the object
 //! element (re)determines what it represents (4.8.7), media elements and
