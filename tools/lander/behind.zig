@@ -581,6 +581,12 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     const message = (try git.run(arena, &.{ "log", "-1", "--format=%B", "main~1" })).?;
     try testing.expect(std.mem.find(u8, message, "(Refs #8): bad is taken out again, web fails with it") != null);
     try testing.expect(std.mem.find(u8, message, "src/b.zig:1:1: error: no") != null);
+    // No commit that came with it says that the issue is repaired: the repository's host closes an issue for these words in any of them.
+    const words = (try git.run(arena, &.{ "log", "--format=%B", try std.fmt.allocPrint(arena, "{s}..main", .{landed}) })).?;
+    try testing.expect(std.mem.find(u8, words, "Fixes #8") == null);
+    try testing.expect(std.mem.find(u8, words, "This reverts") != null);
+    // The notes of a nightly leave out what it names.
+    try testing.expect(std.mem.find(u8, message, try std.fmt.allocPrint(arena, "\nTakes-out: {s}\n", .{landed})) != null);
     try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/closed", .{here}), arena, .unlimited), "reopen 8\n") != null);
     // The times say it too, and the checks have passed what main is now.
     const events = (try change_times.parse(arena, try Io.Dir.cwd().readFileAlloc(testing.io, d.settings.events, arena, .unlimited))).records;
