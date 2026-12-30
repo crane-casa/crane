@@ -2242,7 +2242,8 @@ pub const LayoutVerticalAlign = extern struct {
 };
 
 /// CSS Inline 3 3.2. `auto`: the alphabetic one, and the central one on lines that go down with letters that stand (CSS Writing Modes 4 4.2). `middle`: half-way up the small letters.
-pub const LayoutBaseline = enum(u8) { auto = 0, alphabetic = 1, ideographic = 2, middle = 3, central = 4, mathematical = 5, hanging = 6, text_top = 7, text_bottom = 8 };
+/// `box_middle`: none of a font, but the middle of the box itself, which stands on the baseline around it (HTML 15.4.3, `<img align="middle">`).
+pub const LayoutBaseline = enum(u8) { auto = 0, alphabetic = 1, ideographic = 2, middle = 3, central = 4, mathematical = 5, hanging = 6, text_top = 7, text_bottom = 8, box_middle = 9 };
 
 /// An alignment, computed (CSS Box Alignment 3 4, 5, 6): where a box, or all that a
 /// container has, stands in the room there is for it. `flex_start` and `flex_end`

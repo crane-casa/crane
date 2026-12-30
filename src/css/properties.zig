@@ -1023,7 +1023,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .text_emphasis_position, .inherited = true, .initial = @import("decoration_values.zig").Keywords.init(.text_emphasis_position, &.{.over}).value(), .grammar = .decoration_value },
         .{ .longhand = .text_shadow, .inherited = true, .initial = Value.kw(.none), .grammar = .text_shadow },
         // Inline3; Q18 edge inherits, trim does not. Q19 preserves legacy edge spellings.
-        .{ .longhand = .alignment_baseline, .inherited = false, .initial = Value.kw(.baseline), .grammar = .keywords, .keywords = &.{ .baseline, .text_bottom, .alphabetic, .ideographic, .middle, .central, .mathematical, .hanging, .text_top, .text_before_edge, .text_after_edge } },
+        .{ .longhand = .alignment_baseline, .inherited = false, .initial = Value.kw(.baseline), .grammar = .keywords, .keywords = &.{ .baseline, .text_bottom, .alphabetic, .ideographic, .middle, .central, .mathematical, .hanging, .text_top, .text_before_edge, .text_after_edge, ._webkit_baseline_middle } },
         .{ .longhand = .baseline_shift, .inherited = false, .initial = Value.px(0), .grammar = .inline_value },
         .{ .longhand = .baseline_source, .inherited = false, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .first, .last } },
         .{ .longhand = .dominant_baseline, .inherited = true, .initial = Value.kw(.auto), .grammar = .keywords, .keywords = &.{ .auto, .text_bottom, .alphabetic, .ideographic, .middle, .central, .mathematical, .hanging, .text_top, .text_before_edge, .text_after_edge } },

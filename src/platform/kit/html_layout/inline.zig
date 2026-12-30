@@ -1693,13 +1693,16 @@ inline fn besideBaseline(style: *const LayoutStyle, outer: *const LayoutStyle, b
 
 noinline fn baselinesApart(style: *const LayoutStyle, outer: *const LayoutStyle, box: *const Box, over: f64, under: f64) f64 {
     const which = if (style.vertical_align.baseline != .auto) style.vertical_align.baseline else outer.dominant_baseline;
+    // HTML 15.4.3: "aligns the vertical middle of the element with the parent element's baseline", whatever the element is.
+    if (which == .box_middle) return (over - under) / 2 - Font.of(outer).baseline(outer.dominant_baseline);
     const theirs = Font.of(outer).baseline(which);
     if (box.kind != .atomic_inline) return Font.of(style).baseline(which) - theirs;
     // One with lines of its own has theirs, in its font. (APPROXIMATION: that of the box itself, and not of what its line is in.)
     if (box.baselineOrNull() != null and box.replaced == .no) return Font.of(style).baseline(which) - theirs;
     // A.3, "Synthesizing Baselines for Atomic Inlines": from the margin box.
     const own: f64 = switch (which) {
-        .auto => 0,
+        // (That of the box itself has been answered.)
+        .auto, .box_middle => 0,
         .alphabetic, .ideographic, .text_bottom => -under,
         .middle, .central, .mathematical => (over - under) / 2,
         .hanging, .text_top => over,

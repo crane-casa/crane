@@ -2681,6 +2681,7 @@ fn baselineOf(keyword: css.style_values.Keyword) platform.LayoutBaseline {
         .hanging => .hanging,
         .text_top, .text_before_edge => .text_top,
         .text_bottom, .text_after_edge => .text_bottom,
+        ._webkit_baseline_middle => .box_middle,
         else => .auto,
     };
 }
