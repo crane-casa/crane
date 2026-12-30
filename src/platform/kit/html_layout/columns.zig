@@ -666,7 +666,11 @@ pub const Filling = struct {
         const per = self.shape.count;
         const count = self.list.flows.items[0].breaks.items.len;
         const measured = try self.fillRow(row, first, last, inf, from, count);
-        if (runner.used <= per) return self.rowOf(row, first, last, from, .{ .y = at.y, .above = at.above }, ends, contents);
+        if (runner.used <= per) {
+            // (The breaks of what was measured, in columns without an end, are none of the row's.)
+            self.list.flows.items[0].breaks.shrinkRetainingCapacity(count);
+            return self.rowOf(row, first, last, from, .{ .y = at.y, .above = at.above }, ends, contents);
+        }
         try runner.fill(measured.end.down(@max(0, ends - measured.y)));
         self.tallest = @max(self.tallest, runner.tallest);
         const heights = try scratch.alloc(f64, @min(most_folds, (runner.used + per - 1) / per));
