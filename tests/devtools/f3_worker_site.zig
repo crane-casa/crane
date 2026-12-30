@@ -163,6 +163,8 @@ pub const Site = struct {
     active: std.atomic.Value(u32) = .init(0),
     /// The site is stopping: a held answer (`/hang`) ends.
     stopping: std.atomic.Value(bool) = .init(false),
+    /// `/later.json` may send the rest of its body (`sendRest`).
+    rest: std.Io.Event = .unset,
     /// Protects `requests`.
     mutex: std.Io.Mutex = .init,
     requests: std.ArrayList(Request) = .empty,
@@ -176,8 +178,14 @@ pub const Site = struct {
         return self;
     }
 
+    /// The second half of every `/later.json` goes now.
+    pub fn sendRest(self: *Site) void {
+        self.rest.set(std.testing.io);
+    }
+
     pub fn stop(self: *Site) void {
         self.stopping.store(true, .release);
+        self.sendRest();
         self.listener.stop();
         self.thread.?.join();
         self.listener.close();
@@ -293,6 +301,16 @@ pub const Site = struct {
         if (std.mem.eql(u8, path, "/hang")) {
             while (!self.stopping.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
             return;
+        }
+        // `/later.json`: `first,`, and `last` once the test says so (`sendRest`).
+        if (std.mem.eql(u8, path, "/later.json")) {
+            var later_output: [256]u8 = undefined;
+            var later = stream.writer(std.testing.io, &later_output);
+            try later.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nfirst,");
+            try later.interface.flush();
+            self.rest.waitUncancelable(std.testing.io);
+            try later.interface.writeAll("last");
+            return later.interface.flush();
         }
         // `/gone.js`: the connection ends with no answer.
         if (std.mem.eql(u8, path, "/gone.js")) return;

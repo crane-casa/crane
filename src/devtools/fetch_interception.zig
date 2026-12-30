@@ -89,6 +89,24 @@ pub const Paused = struct {
     /// fetch_handler.cc, devtools_url_loader_interceptor.cc InterceptionJob;
     /// BSD-3, reproduced, not copied).
     decided: ?*Decided = null,
+    /// How many readers wait for the held body's end (BodyTask).
+    reads: u32 = 0,
+    /// The decision had its turn, and waits for them: the last one's end has it done (`BodyTask.done`).
+    stands: bool = false,
+    /// Its holder went away: the decision waits for no reader.
+    hurries: bool = false,
+
+    /// Whether the decision comes after what the holder asked before it: a body that is to go on is read to its end first. One that
+    /// the holder's own answer takes the place of is not waited for, it may never end. (As Chrome 160 answers, asked by
+    /// wpt-results/lanes/cmds1/t59-files/evidence/bodyorder.py; the client hears the same words of a body that it took away.)
+    fn waitsForReaders(self: Paused) bool {
+        if (self.reads == 0 or self.hurries) return false;
+        return switch (self.decided.?.decision) {
+            .@"continue", .auth => true,
+            .fulfill => |f| f.body == null,
+            .fail => false,
+        };
+    }
 
     pub fn deciding(self: Paused) bool {
         return self.decided != null;
@@ -271,7 +289,7 @@ pub const Table = struct {
     /// hold of `holder` let go as if never held - a blocking fetch's here,
     /// an event loop fetch's continue carried to its thread through `loop`.
     /// One whose task cannot be made (no memory) stays, for its fetch's end
-    /// to drop.
+    /// to drop. None waits any longer for a body that the holder asked for.
     pub fn letGo(self: *Table, allocator: Allocator, loop: Loop, holder: *const anyopaque) void {
         self.release(holder, .blocking);
         while (true) {
@@ -279,21 +297,43 @@ pub const Table = struct {
             const task = DecisionTask.make(self, allocator, loop) catch return decided.free();
             self.lock();
             var found = false;
+            var carried = false;
             var it = self.paused.iterator();
             while (it.next()) |e| {
-                if (e.value_ptr.holder != holder or e.value_ptr.deciding() or e.value_ptr.interception.any_thread) continue;
-                e.value_ptr.decided = decided;
+                if (e.value_ptr.holder != holder or e.value_ptr.hurries or e.value_ptr.interception.any_thread) continue;
+                e.value_ptr.hurries = true;
+                if (!e.value_ptr.deciding()) {
+                    e.value_ptr.decided = decided;
+                    carried = true;
+                } else if (!e.value_ptr.stands) continue; // its own task is on its way
                 task.job = e.key_ptr.*;
                 found = true;
                 break;
             }
             self.unlock();
-            if (!found) {
-                decided.free();
-                return task.free();
-            }
+            if (!carried) decided.free();
+            if (!found) return task.free();
             loop.post(loop.context, &task.task);
         }
+    }
+
+    /// The fetches' thread: `job`'s hold decided with the decision it carries,
+    /// if it is still there - gone meanwhile (its fetch dropped, or a
+    /// release on this thread decided it first: a side's uninstall,
+    /// Fetch.disable), there is nothing to decide - and waits for no reader.
+    fn applyDecision(self: *Table, job: u64) void {
+        self.lock();
+        const taken: ?Paused = taken: {
+            const held = self.paused.getPtr(job) orelse break :taken null;
+            if (!held.deciding()) break :taken null;
+            held.stands = held.waitsForReaders();
+            break :taken if (held.stands) null else self.takeLocked(job);
+        };
+        self.unlock();
+        const paused = taken orelse return;
+        const decided = paused.decided.?;
+        defer decided.free();
+        paused.interception.decide(decided.decision);
     }
 
     /// The fetches' thread, at their end (a worker's relay ending): every
@@ -366,7 +406,8 @@ pub const Table = struct {
     /// (InterceptionJob's BodyReader: "encoded_body_ = base::Base64Encode(...);
     /// cb->sendSuccess(encoded_body_, true)"), answered through `reply` - now
     /// for a blocking fetch's (its body is here), on the fetch's thread
-    /// through `loop` once the body has arrived for an event loop fetch's.
+    /// through `loop` once the body has arrived for an event loop fetch's. A
+    /// decision that comes behind it waits for that (`Paused.waitsForReaders`).
     pub fn getResponseBody(self: *Table, allocator: Allocator, loop: Loop, holder: *const anyopaque, id_text: []const u8, reply: dispatch.Reply(F.getResponseBody)) void {
         const id = parseId(id_text) orelse return reply.fail(.invalid_params, invalid_id);
         self.lock();
@@ -1472,20 +1513,10 @@ const DecisionTask = struct {
         return self;
     }
 
-    /// The fetch's thread: the hold decided with the decision it carries,
-    /// if it is still there - gone meanwhile (its fetch dropped, or a
-    /// release on this thread decided it first: a side's uninstall,
-    /// Fetch.disable), there is nothing to decide.
     fn run(task: *Task) void {
         const self: *DecisionTask = @fieldParentPtr("task", task);
         defer self.free();
-        self.table.lock();
-        const paused: ?Paused = if (self.table.paused.get(self.job)) |p| (if (p.deciding()) self.table.takeLocked(self.job) else null) else null;
-        self.table.unlock();
-        const p = paused orelse return;
-        const decided = p.decided.?;
-        defer decided.free();
-        p.interception.decide(decided.decision);
+        self.table.applyDecision(self.job);
     }
 
     /// Its loop is gone: the hold keeps its decision, which goes with the
@@ -1522,6 +1553,12 @@ const BodyTask = struct {
     loop: Loop,
     job: u64,
     reply: dispatch.Reply(F.getResponseBody),
+    /// The hold counts it among its readers (`Paused.reads`): not a blocking fetch's, whose body is here.
+    counted: bool = false,
+
+    const Hold = enum { there, may_go, gone };
+
+    const taken_away = "Another command has cancelled the fetch request";
 
     /// The task, `loop`'s owner kept until it is freed (once the reply
     /// went).
@@ -1536,20 +1573,23 @@ const BodyTask = struct {
         return .{ .context = self, .done = done };
     }
 
-    /// The fetch's thread: the hold read, if it is still there.
+    /// The fetch's thread: the hold read, if it is still there. It may carry a decision by now, which came after the question.
     fn run(task: *Task) void {
         const self: *BodyTask = @fieldParentPtr("task", task);
         self.table.lock();
-        const interception: ?observer.Interception = if (self.table.paused.get(self.job)) |p| (if (!p.deciding() and p.interception.stage == .response) p.interception else null) else null;
+        const interception: ?observer.Interception = held: {
+            const paused = self.table.paused.getPtr(self.job) orelse break :held null;
+            if (paused.interception.stage != .response) break :held null;
+            paused.reads += 1;
+            self.counted = true;
+            break :held paused.interception;
+        };
         self.table.unlock();
         const held = interception orelse {
-            self.reply.fail(.invalid_params, invalid_id);
+            self.reply.fail(.server_error, taken_away);
             return self.free();
         };
-        if (!held.readBody(self.reader())) {
-            self.reply.fail(.server_error, "Can only get response body on requests captured after headers received.");
-            self.free();
-        }
+        if (!held.readBody(self.reader())) done(self, null);
     }
 
     fn drop(task: *Task) void {
@@ -1560,11 +1600,41 @@ const BodyTask = struct {
 
     fn done(context: *anyopaque, body: ?[]const u8) void {
         const self: *BodyTask = @ptrCast(@alignCast(context));
-        defer self.free();
-        const bytes = body orelse return self.reply.fail(.server_error, "Failed to read response body");
+        const hold: Hold = if (self.counted) self.endRead() else .there;
+        self.tell(body, hold);
+        if (hold != .may_go) return self.free();
+        // The decision that waited for this has a turn of its own: the reader's fetch is still at work here, and it may end the fetch.
+        self.task = .{ .run_fn = decideAfter, .drop_fn = dropDecision };
+        self.loop.post(self.loop.context, &self.task);
+    }
+
+    /// The hold has one reader fewer. `gone`: decided meanwhile, which ended the read; `may_go`: it carries a decision that waited
+    /// for this reader, the last.
+    fn endRead(self: *BodyTask) Hold {
+        self.table.lock();
+        defer self.table.unlock();
+        const paused = self.table.paused.getPtr(self.job) orelse return .gone;
+        paused.reads -= 1;
+        return if (paused.reads == 0 and paused.stands) .may_go else .there;
+    }
+
+    fn tell(self: *BodyTask, body: ?[]const u8, hold: Hold) void {
+        const bytes = body orelse return self.reply.fail(.server_error, if (hold == .gone) taken_away else "Failed to read response body");
         const encoded = @import("body_text.zig").base64(self.allocator, bytes) catch return self.reply.fail(.internal_error, "Out of memory");
         defer self.allocator.free(encoded);
         self.reply.ok(.{ .body = encoded, .base64Encoded = true });
+    }
+
+    fn decideAfter(task: *Task) void {
+        const self: *BodyTask = @fieldParentPtr("task", task);
+        defer self.free();
+        self.table.applyDecision(self.job);
+    }
+
+    /// Its loop is gone (`DecisionTask.drop`); the reply went before.
+    fn dropDecision(task: *Task) void {
+        const self: *BodyTask = @fieldParentPtr("task", task);
+        self.free();
     }
 
     fn free(self: *BodyTask) void {
@@ -1746,6 +1816,16 @@ const TestFetch = struct {
     body_len: usize = 0,
     reached_after_end: bool = false,
     ended: bool = false,
+    /// Its body has not ended: a reader waits for it (`bodyEnds`), or for the decision that takes it away.
+    body_waits: bool = false,
+    reader: ?observer.BodyReader = null,
+
+    fn bodyEnds(self: *TestFetch) void {
+        const reader = self.reader.?;
+        self.reader = null;
+        self.body_waits = false;
+        reader.done(reader.context, "body");
+    }
 
     fn interception(self: *TestFetch, stage: observer.Stage) observer.Interception {
         return .{ .context = self, .resume_fn = resumed, .request_id = @intFromPtr(self), .stage = stage, .read_body_fn = readBody };
@@ -1758,6 +1838,10 @@ const TestFetch = struct {
             return;
         }
         self.decided = decision.*;
+        if (self.reader) |reader| {
+            self.reader = null;
+            reader.done(reader.context, null);
+        }
         switch (decision.*) {
             .fulfill => |f| {
                 const body = f.body orelse "";
@@ -1771,6 +1855,10 @@ const TestFetch = struct {
     fn readBody(context: *anyopaque, reader: observer.BodyReader) void {
         const self: *TestFetch = @ptrCast(@alignCast(context));
         if (self.ended) self.reached_after_end = true;
+        if (self.body_waits) {
+            self.reader = reader;
+            return;
+        }
         reader.done(reader.context, "body");
     }
 };
@@ -1854,4 +1942,75 @@ test "a decision's task whose loop is gone (dropped) leaves its decision with th
 
     for (fetches) |f| try std.testing.expect(f.decided == null);
     try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+}
+
+/// A held response whose body has not ended, asked for by its holder, with `decision` right behind: both tasks have run.
+fn readThenDecided(table: *Table, loop: Loop, fetched: *TestFetch, link: *outbound.SessionLink, holder: *const anyopaque, decision: observer.Decision) !void {
+    const allocator = std.testing.allocator;
+    fetched.* = .{ .body_waits = true };
+    const loop_state: *TestLoop = @ptrCast(@alignCast(loop.context));
+    loop_state.count = 0;
+    try std.testing.expect(table.put(allocator, 1, .{ .interception = fetched.interception(.response), .holder = holder, .hop = 0, .response_stage_requested = true }));
+    table.getResponseBody(allocator, loop, holder, "interception-job-1.0", .{ .link = link.retain(), .id = 1 });
+    try std.testing.expect(table.decide(allocator, loop, holder, "interception-job-1.0", decision, null) == .ok);
+    for (loop_state.tasks[0..loop_state.count]) |task| task.run();
+    loop_state.count = 0;
+}
+
+test "a response let go behind the question for its body goes on when the body has ended, in a turn of its own; one answered or failed goes at once, and so does any whose holder goes away (GH #2304)" {
+    const allocator = std.testing.allocator;
+    const out = try outbound.Outbound.create(allocator);
+    defer out.release();
+    const link = try outbound.SessionLink.create(allocator, out, "");
+    defer link.release();
+    var table: Table = .{};
+    defer table.deinit(allocator);
+    var loop_state: TestLoop = .{};
+    const loop = loop_state.loop();
+    var holder: u8 = 0;
+    var fetched: TestFetch = .{};
+    const its_own: observer.Decision = .{ .fulfill = .{ .status = 203, .headers = &.{}, .body = null } };
+
+    for ([_]observer.Decision{ .{ .@"continue" = .{} }, its_own }) |decision| {
+        // The body's end: the decision's turn is posted, not taken inside the reader's.
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        try std.testing.expect(fetched.decided == null);
+        fetched.bodyEnds();
+        try std.testing.expect(fetched.decided == null);
+        try std.testing.expectEqual(@as(usize, 1), loop_state.count);
+        loop_state.tasks[0].run();
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expectEqual(@as(usize, 0), table.paused.count());
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+
+        // Its holder goes away on another thread (Table.letGo).
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        table.letGo(allocator, loop, &holder);
+        try std.testing.expect(fetched.decided == null);
+        for (loop_state.tasks[0..loop_state.count]) |task| task.run();
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expect(fetched.reader == null);
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+
+        // The fetch's own thread lets go (Table.release), and the loop is gone before the body ends.
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        table.release(&holder, .any);
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        fetched.bodyEnds();
+        loop_state.tasks[0].drop();
+        try std.testing.expect(fetched.decided == null);
+        table.clear();
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+    }
+
+    // Neither needs the network's body.
+    for ([_]observer.Decision{ .{ .fail = .aborted }, .{ .fulfill = .{ .status = 200, .headers = &.{}, .body = "own" } } }) |decision| {
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expect(fetched.reader == null);
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+    }
+    try std.testing.expect(!fetched.reached_after_end);
 }
