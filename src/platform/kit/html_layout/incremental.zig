@@ -92,6 +92,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
         .read = .{ .verify = verify_numbers },
     };
     pass.tree.passes +%= 1;
+    doc.contexts.begin();
     const had_columns = pass.tree.has_columns;
     const arranged = pass.tree.arranged;
     pass.builder.read = &pass.read;
@@ -216,7 +217,8 @@ const Pass = struct {
     /// The drawings are being read, or were (`readDrawings`).
     reads_drawings: bool = false,
 
-    const Root = struct { depth: u32, box: Index };
+    /// `by_contents`: something around it is as wide as its contents, and asks for the widths of these when its lines are made.
+    const Root = struct { depth: u32, box: Index, by_contents: bool };
 
     const Remade = struct {
         // tombstones: short-lived - one pass's, in its scratch arena.
@@ -2414,9 +2416,13 @@ const Pass = struct {
         var order: std.ArrayList(Root) = .empty;
         for (self.roots.items) |root| {
             var depth: u32 = 0;
+            var by_contents = false;
             var at = tree.get(root).parent;
-            while (at != none) : (at = tree.get(at).parent) depth += 1;
-            try order.append(self.scratch, .{ .depth = depth, .box = root });
+            while (at != none) : (at = tree.get(at).parent) {
+                depth += 1;
+                by_contents = by_contents or tree.get(at).flags.shrink;
+            }
+            try order.append(self.scratch, .{ .depth = depth, .box = root, .by_contents = by_contents });
         }
         sorting.stable(Root, order.items, {}, struct {
             fn deeperFirst(_: void, a: Root, b: Root) bool {
@@ -2426,8 +2432,10 @@ const Pass = struct {
         }.deeperFirst);
         for (order.items, 1..) |root, next| {
             if (!tree.get(root.box).flags.needs_layout) continue;
+            self.ctx.widths_follow = root.by_contents;
             try self.climb(root.box, order.items[next..]);
         }
+        self.ctx.widths_follow = false;
         // (Nobody asked these since, and what is in them moved nothing around it.)
         for (self.around.keys()) |index| tree.get(index).flags.needs_layout = false;
     }

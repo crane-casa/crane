@@ -106,6 +106,8 @@ pub const Context = struct {
     /// The box whose layout asks how wide contents are: a height that is of what is
     /// around it is looked for no further up than there (`definiteHeight`).
     known: Known = .{},
+    /// Something is laid out whose lines are made before anybody asks how wide it is, as something around it will (incremental.zig `layOutRoots`): what is read for the lines is kept for that.
+    widths_follow: bool = false,
     /// Set for the text of a control alone (control_text.zig).
     lines_of_text: ?inline_layout.LinesOfText = null,
 };
@@ -212,6 +214,11 @@ pub const Scratch = struct {
     allocator: Allocator,
     levels: std.ArrayList(*scratch_arena.Arena) = .empty,
     depth: usize = 0,
+    /// What was read of texts for how wide they are, for their lines.
+    readings: inline_layout.Readings = .{},
+    /// How many texts were read, and of how many blocks the pieces were kept, for a test.
+    texts: u64 = 0,
+    kept: u64 = 0,
 
     /// What an arena keeps for its depth's next context when one is done.
     pub const retained = 64 * 1024;
@@ -226,7 +233,13 @@ pub const Scratch = struct {
             self.allocator.destroy(arena);
         }
         self.levels.deinit(self.allocator);
+        self.readings.deinit(self.allocator);
         self.* = .init(self.allocator);
+    }
+
+    /// A pass begins, with other texts perhaps, and other boxes at the same numbers.
+    pub fn begin(self: *Scratch) void {
+        self.readings.forget(self.allocator, inline_layout.Readings.most);
     }
 
     /// Between passes (DocumentLayout keeps its Scratch): each depth's
@@ -234,6 +247,7 @@ pub const Scratch = struct {
     /// contexts, little for a document that waits.
     pub fn trim(self: *Scratch, limit: usize) void {
         for (self.levels.items) |arena| _ = arena.reset(.{ .retain_with_limit = limit });
+        self.readings.forget(self.allocator, limit);
     }
 
     /// The arena of the next depth, for one formatting context or
