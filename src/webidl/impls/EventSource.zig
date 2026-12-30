@@ -178,6 +178,10 @@ pub const InternalState = struct {
     }
 
     /// The ONE remote-event queue, always the relevant realm's live loop.
+    ///
+    /// A loop may drop the task before this returns, and the drop closes the
+    /// source: its fetch has ended then, and the response and its pipe are gone.
+    /// Whoever goes on after it asks first whether the source is closed.
     fn queue(self: *InternalState, kind: Task.Kind) !void {
         const instance = self.instance orelse return error.InvalidStateError;
         if (instance.ctx.getOptionalEventLoop() == null) return error.NotSupportedError;
@@ -245,13 +249,14 @@ pub const InternalState = struct {
             self.origin = origin;
             // Step 15.4: announcement precedes every message in the queue.
             try self.queue(.open);
+            if (self.connection.state == .closed) return; // (`queue`)
             if (response.body) |body| {
                 if (body.pipe) |pipe| {
                     self.pipe = pipe;
                     pipe.consumer = .{ .context = self, .notify = notify };
                 } else {
                     try self.feed(body.getBytes());
-                    self.queueReestablish();
+                    if (self.connection.state != .closed) self.queueReestablish();
                     return;
                 }
             } else {
@@ -261,9 +266,12 @@ pub const InternalState = struct {
         }
         const pipe = self.pipe orelse return;
         if (pipe.hasBytes()) {
+            // The pipe may be gone before its bytes are (BodyPipe.take).
+            const allocator = pipe.allocator;
             const bytes = try pipe.take();
-            defer pipe.allocator.free(bytes);
+            defer allocator.free(bytes);
             try self.feed(bytes);
+            if (self.connection.state == .closed) return;
         }
         // take() may resume the producer and receive another chunk.
         if (pipe.hasBytes()) return self.queueRead();
@@ -301,6 +309,7 @@ pub const InternalState = struct {
             const hold = try engine.retainValue(instance.ctx, .{ .instance = event });
             errdefer hold.release();
             try self.queue(.{ .message = .{ .event = event, .hold = hold } });
+            if (self.connection.state == .closed) return;
         }
     }
     fn retryReady(context: *anyopaque) void {
