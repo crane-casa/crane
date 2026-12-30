@@ -19,6 +19,8 @@ pub const Candidate = struct {
     rank: Rank = .ordinary,
     /// It is no reason to begin a round.
     rides: bool = false,
+    /// What its lane says of the web tests (prove.zig `Options.web`).
+    web: []const u8 = "",
 
     pub const Rank = enum { takes_out, urgent, ordinary };
 };

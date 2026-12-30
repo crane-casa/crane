@@ -434,6 +434,7 @@ pub const Lander = struct {
                 .message = message,
                 .handed_in = paper.at,
                 .rides = paper.rides,
+                .web = paper.web,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
@@ -543,6 +544,9 @@ pub const Lander = struct {
         }
         for (state.round.members) |m| {
             try self.tell(arena, .{ .at = self.now, .what = if (self.moves_main) .landed else .would_land, .round = state.number, .change = m.change, .commit = m.commit, .text = m.merge });
+            for (state.candidates) |c| if (c.web.len > 0 and std.mem.eql(u8, c.change, m.change)) {
+                try self.tell(arena, .{ .at = self.now, .what = .note, .round = state.number, .change = m.change, .commit = m.commit, .text = try std.fmt.allocPrint(arena, "its web tests beside main: {s}", .{c.web}) });
+            };
             if (!self.moves_main) continue;
             const ref = try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{m.change});
             // Another hand-in may have come meanwhile.

@@ -30,6 +30,7 @@ const Allocator = std.mem.Allocator;
 
 const usage =
     \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
+    \\                    [--web='<which web tests ran beside main, and what they said, or why none>']
     \\       lander prove --rides --message=<file>
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
@@ -94,6 +95,8 @@ const Options = struct {
                 o.prove.base = value;
             } else if (std.mem.eql(u8, name, "--no-red")) {
                 o.prove.no_red = value;
+            } else if (std.mem.eql(u8, name, "--web")) {
+                o.prove.web = value;
             } else if (std.mem.eql(u8, name, "--tests")) {
                 try o.tests.append(arena, value);
             } else if (std.mem.eql(u8, name, "--settings")) {
@@ -342,5 +345,5 @@ test "the command line: what is unknown is refused, and a red and its absence do
     try std.testing.expect((try Options.parse(arena, &.{ "run", "--land", "--take-out" })).?.take_out);
     try std.testing.expectEqualStrings("lane/x", (try Options.parse(arena, &.{ "run", "--only=lane/x" })).?.only.?);
     try std.testing.expectEqual(14, (try Options.parse(arena, &.{ "single", "--days=14" })).?.single.days);
-    for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "run", "--push" }, &.{ "run", "--take-out" }, &.{ "single", "--count=many" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);
+    for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "prove", "--web=" }, &.{ "run", "--push" }, &.{ "run", "--take-out" }, &.{ "single", "--count=many" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);
 }

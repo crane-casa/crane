@@ -27,13 +27,17 @@
 //! hands in documents and the lists of the web tests' runs without a job of their own: they
 //! land with the next round, and begin none.
 //!
+//! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), --web= says which of them ran beside
+//! main and what they said, or why none did: the whole comparison runs only when it has landed.
+//!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
 //! Exit status: 0 all passed; 1 something failed or is not as it must be; 2 a usage error.
 
 const std = @import("std");
 const change_times = @import("change_times");
-const cost_rows = @import("ab_dirs").cost_rows;
+const ab_dirs = @import("ab_dirs");
+const cost_rows = ab_dirs.cost_rows;
 const jobs_ = @import("jobs.zig");
 const reaches = @import("reaches.zig");
 const results = @import("results.zig");
@@ -228,6 +232,25 @@ const Asked = struct {
 /// How often a job is given that did not begin: its machine was closed, or the line to it was cut.
 const tries = 3;
 
+/// What the files of a change below src/ reach of the web tests, by the map that main has
+/// (tools/merge_gate_ab_dirs.txt), in the words of a proposal, or null when that is nothing.
+fn webReached(r: *const Run, base: []const u8, paths: []const []const u8) !?[]const u8 {
+    const text = (try r.git.run(r.arena, &.{ "show", try std.fmt.allocPrint(r.arena, "{s}:tools/merge_gate_ab_dirs.txt", .{base}) })) orelse return null;
+    var problem: ab_dirs.Problem = undefined;
+    const map = try ab_dirs.parseMap(r.arena, text, &problem);
+    var code: std.ArrayList([]const u8) = .empty;
+    for (paths) |p| if (std.mem.startsWith(u8, p, "src/") and !std.mem.endsWith(u8, p, ".md") and !std.mem.endsWith(u8, p, "_test.zig")) try code.append(r.arena, p);
+    const plan_ = try ab_dirs.plan(r.arena, map, code.items, null);
+    if (!plan_.required()) return null;
+    // The first file that says so stands for the others.
+    const hit = for (plan_.hits) |h| {
+        if (if (plan_.wide) h.reach == .wide else if (plan_.dirs.len > 0) h.reach == .dirs else h.reach == .sample) break h.path;
+    } else unreachable;
+    const others = if (code.items.len > 1) " and what changed with it" else "";
+    const reach = if (plan_.wide) "reaches the whole list" else if (plan_.dirs.len > 0) try std.fmt.allocPrint(r.arena, "reaches {s}", .{try std.mem.join(r.arena, ", ", plan_.dirs)}) else "reaches no directory of its own, the sample alone";
+    return try std.mem.concat(r.arena, u8, &.{ hit, others, " ", reach });
+}
+
 /// Whether a job that failed says something of the tree: one that a signal or its machine's limit
 /// ended is asked again by the next call.
 fn isAnswer(arena: Allocator, log: []const u8, code: u8) !bool {
@@ -394,6 +417,10 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (!isMessageOf(branch, text)) return refuse(r, "the message is another change's: this one's begins with \"Merge {s} \": {s}", .{ branch, file });
     }
 
+    if (options.message != null and options.web.len == 0) if (try webReached(r, base, change.paths)) |reached| {
+        return refuse(r, "which web tests ran beside main, and what did they say? {s}: --web='<the directories, and what they said>', or why none ran", .{reached});
+    };
+
     if (options.rides) {
         const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
         for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
@@ -552,7 +579,7 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
 
 fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides, .web = options.web };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {
@@ -958,7 +985,7 @@ test "whoever changes what the web tests reach says which of them ran beside mai
     _ = try r.commit("the map", 1_700_000_250);
     const Case = struct { path: []const u8, asks: ?[]const u8 };
     for ([_]Case{
-        .{ .path = "src/csp/a.zig", .asks = "which web tests ran beside main, and what did they say? src/csp/a.zig reaches content-security-policy/, fetch/: --web='<the directories, and what they said>', or why none ran" },
+        .{ .path = "src/csp/a.zig", .asks = "which web tests ran beside main, and what did they say? src/csp/a.zig reaches content-security-policy, fetch: --web='<the directories, and what they said>', or why none ran" },
         .{ .path = "src/print/a.zig", .asks = "src/print/a.zig reaches no directory of its own, the sample alone: " },
         .{ .path = "src/x/a.zig", .asks = "src/x/a.zig reaches the whole list: " },
         .{ .path = "src/cli/a.zig", .asks = null },
@@ -981,6 +1008,9 @@ test "whoever changes what the web tests reach says which of them ran beside mai
             try testing.expectEqual(before, fake.started.items.len);
             try lane.expectSaid(words);
             try testing.expectEqual(0, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = "content-security-policy/: nothing lost" }));
+        } else {
+            try lane.expectSaid(" is handed in");
+            try testing.expectEqual(0, ended);
         }
         const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
         try testing.expectEqualStrings(if (case.asks != null) "content-security-policy/: nothing lost" else "", (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
