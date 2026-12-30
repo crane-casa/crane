@@ -49,6 +49,7 @@ pub const HistoryChange = struct {
     top: u64,
     current_step: u32,
     listed_step: u32,
+    /// The number of the page's next entry, as of this word. It may have given more since (`Teller.next_id`).
     next_id: u64,
     /// All of its entries by their ids, in list order.
     order: []const u64,
@@ -70,6 +71,11 @@ pub const Teller = struct {
     version: ?u64 = null,
     /// The entries that the browser has, by their ids.
     said: std.AutoArrayHashMapUnmanaged(u64, Said) = .empty,
+    /// The last word but for its entries and its `next_id`, as bytes. OWNED.
+    rest: []const u8 = &.{},
+    /// Of the last word. A frame that a script makes takes numbers for its entries, and none of them is told
+    /// (`JointHistory.outlivesDocument`): nobody but the page has heard of those, and the tab's next page may give them again.
+    next_id: u64 = 0,
     /// How often it was told.
     turn: u32 = 0,
     window: ?viewport.WindowBounds = null,
@@ -87,11 +93,12 @@ pub const Teller = struct {
 
     pub fn deinit(self: *Teller, allocator: Allocator) void {
         self.said.deinit(allocator);
+        allocator.free(self.rest);
         self.* = .{};
     }
 
-    /// What `history` has that was not said; null where that is nothing. It is taken for said.
-    /// Its texts are the history's, or stand in `arena`.
+    /// What `history` has that was not said; null where that is nothing: its version moves wherever something may have changed. It is
+    /// taken for said. Its texts are the history's, or stand in `arena`.
     pub fn changeOf(self: *Teller, allocator: Allocator, arena: Allocator, history: *JointHistory) !?HistoryChange {
         const version = history.entries.version;
         if (self.version == version) return null;
@@ -119,9 +126,22 @@ pub const Teller = struct {
             at -= 1;
             if (self.said.values()[at].turn != self.turn) self.said.swapRemoveAt(at);
         }
-        self.version = version;
         const described = &lines.description;
-        return .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = described.next_id, .order = order, .entries = entries.items, .nested = described.nested };
+        var change: HistoryChange = .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = 0, .order = order, .entries = &.{}, .nested = described.nested };
+        const rest = try wire.encode(arena, HistoryChange, change);
+        if (!std.mem.eql(u8, rest, self.rest)) {
+            const kept = try allocator.dupe(u8, rest);
+            allocator.free(self.rest);
+            self.rest = kept;
+        } else if (!everything and entries.items.len == 0 and (described.next_id == self.next_id or !lines.names_others)) {
+            self.version = version;
+            return null;
+        }
+        self.version = version;
+        self.next_id = described.next_id;
+        change.next_id = described.next_id;
+        change.entries = entries.items;
+        return change;
     }
 };
 
@@ -448,6 +468,53 @@ test "the browser holds a tab's history as it is, told of the entries that chang
     }
     try testing.expectEqual(2, list.current);
     try testing.expectEqualStrings("http://a.test/4", list.entries[2].url);
+}
+
+/// Whether `history` has anything to tell. The browser hears it, and has what the page has.
+fn tells(teller: *Teller, held: *Held, history: *JointHistory) !bool {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const change = (try teller.changeOf(testing.allocator, arena_state.allocator(), history)) orelse return false;
+    try held.take(testing.allocator, &change);
+    try testing.expectEqual(history.next_id, held.next_id);
+    return true;
+}
+
+test "a frame that a script makes, loads and takes away is nothing to tell" {
+    var history: JointHistory = .init(testing.allocator);
+    defer history.deinit();
+    var teller: Teller = .{};
+    defer teller.deinit(testing.allocator);
+    var held: Held = .{};
+    defer held.deinit(testing.allocator);
+    try history.addInitialEntry(1, "http://a.test/", null, "http://a.test");
+    try testing.expect(try tells(&teller, &held, &history));
+    // Its entries go with its page, and the tab's next page never has it.
+    for (2..5) |frame| {
+        try history.addChildInitialEntry(frame, 1, "about:blank", null, "http://a.test", .{ .place = .by_script });
+        try testing.expect(!try tells(&teller, &held, &history));
+        try history.commitDocument(frame, "http://a.test/frame", null, "http://a.test", .replace);
+        try testing.expect(!try tells(&teller, &held, &history));
+        history.removeNavigable(frame);
+        try testing.expect(!try tells(&teller, &held, &history));
+    }
+    // Nor is a step that is the one before again.
+    history.setCurrentStep(0);
+    try testing.expect(!try tells(&teller, &held, &history));
+
+    // A step of its own is one that a client can name: no other entry has that number later.
+    try history.addChildInitialEntry(5, 1, "about:blank", null, "http://a.test", .{ .place = .by_script });
+    try testing.expect(!try tells(&teller, &held, &history));
+    try history.commitDocument(5, "http://a.test/frame", null, "http://a.test", .push);
+    try testing.expect(try tells(&teller, &held, &history));
+    history.setCurrentStep(1);
+    try testing.expect(!try tells(&teller, &held, &history));
+
+    // One that is in the markup is told: the tab's next page takes it up again.
+    try history.addChildInitialEntry(6, 1, "http://a.test/frame", null, "http://a.test", .{ .place = .{ .frame = 0 } });
+    try testing.expect(try tells(&teller, &held, &history));
+    try history.commitDocument(1, "http://a.test/2", null, "http://a.test", .push);
+    try testing.expect(try tells(&teller, &held, &history));
 }
 
 test "a history of a hundred pages crosses, with the frames of each" {
