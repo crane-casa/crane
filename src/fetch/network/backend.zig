@@ -229,7 +229,8 @@ pub const NetworkRequest = struct {
     /// as it came (`NetworkResponse.certificate`, `head_text`; Observer.hears_details).
     tells_details: bool = false,
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
-    /// may still answer it. In one process no such request is made.
+    /// may still answer it. In one process such a request is made where a client may
+    /// hold it, and goes nowhere once it is let go (FetchJob.isOffLine).
     offline: bool = false,
     /// No page and no worker says that it is theirs, and the process that sends it to the
     /// browser's knows its own clients' rules alone: the browser's holds it to all that are in
