@@ -955,6 +955,25 @@ test "a conflict with main goes back, one with another change waits for the next
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/mistaken.txt")).?, "its message is another change's: it begins with \"Merge lane/silent @TIP@ (Fixes #3): silent\", and the branch is lane/mistaken") != null);
 }
 
+test "who only asks how things stand sends nobody back" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("silent", "main", "b", "x\n2\n3\n", 3);
+    try d.paper(d.world.candidates.items[0], "no issue", 3);
+    // The command has no clock, and may be of another day than the program that lands.
+    d.lander.now = 0;
+    var text: Io.Writer.Allocating = .init(arena);
+    try d.lander.writeStatus(arena, &text.writer);
+    try testing.expectEqualStrings("no round\n", text.written());
+    try testing.expectEqualStrings("", try d.told());
+    try testing.expectEqual(null, try d.lander.fileText(arena, "back/silent.txt"));
+}
+
 test "a failing test that did not fail, or not before the repair, is none" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
