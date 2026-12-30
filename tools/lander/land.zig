@@ -946,6 +946,25 @@ test "a conflict with main goes back, one with another change waits for the next
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/silent.txt")).?, "its message is not ready") != null);
 }
 
+test "a conflict where both sides only add lines says that both stay" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    // Two tests at the end of one file, and a line that both change in another.
+    try d.handIn("first", "main", "a", "1\n2\n3\nfirst\n", 1);
+    try d.handIn("second", "main", "a", "1\n2\n3\nsecond\n", 2);
+    try d.handIn("third", "main", "b", "one\n2\n3\n", 3);
+    try d.handIn("fourth", "main", "b", "two\n2\n3\n", 4);
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded first\nlanded third\nback second\nback fourth\n", try d.told());
+    try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/second.txt")).?, "both changed a\nIn a both sides only add lines at one place: merge main, and keep the lines of both.\n") != null);
+    try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/fourth.txt")).?, "only add") == null);
+}
+
 test "a failing test that did not fail, or not before the repair, is none" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
