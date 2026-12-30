@@ -1957,7 +1957,7 @@ pub fn linkChildIn(node: *NodeBase, parent: *NodeBase, document: SharedDocument)
 
 /// Whether `node`, a child of `fragment`, can go from there to its next parent in one step (`passChild`): nothing holds it or anything in it, so no
 /// count above it is another for its going, and it is no root of its own on the way.
-pub inline fn passesOn(node: *const NodeBase, fragment: *const NodeBase) bool {
+pub fn passesOn(node: *const NodeBase, fragment: *const NodeBase) callconv(hot) bool {
     return node.parent_node == fragment and node.subtree_holds == 0 and !node.rc_flags.garbage;
 }
 
