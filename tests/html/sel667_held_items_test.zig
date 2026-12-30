@@ -1,5 +1,5 @@
 //! An item of a flex or a grid container that its contents hold, with a percentage of its height in it (GitHub #1601): the percentage is of the height that the item would have without the limit, and the contents hold it as
-//! they are in that. Crane had asked how high they are with every percentage as `auto`.
+//! they are in that. Crane had asked how high they are with every percentage as `auto`, and a grid, a flex container or a table in no height at all.
 //!
 //! The rows are in sel667_held_items.js, which a browser runs as it stands.
 const std = @import("std");
@@ -12,9 +12,11 @@ fn rows() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(@embedFile("sel667_held_items.js"));
-    const answer = try page.evaluate("heldRows()");
-    defer testing.allocator.free(answer);
-    try testing.expectEqualStrings("ok", answer);
+    for ([_][]const u8{ "heldRows()", "heldContentRows()" }) |asked| {
+        const answer = try page.evaluate(asked);
+        defer testing.allocator.free(answer);
+        try testing.expectEqualStrings("ok", answer);
+    }
 }
 
 test "an item that its contents hold is as high as they are in the height that it would have" {

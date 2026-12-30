@@ -2320,8 +2320,9 @@ pub const Grid = struct {
     // ------------------------------------------------------------------
 
     /// The border box of `item` on side `s` where it is as large as its area, which is `height`
-    /// high where that is known. `measured`: how high its contents are was asked in this layout.
-    pub fn stretched(self: *const Grid, item: *const Item, s: usize, height: ?f64, measured: bool) f64 {
+    /// high where that is known. `asked`: how high its contents are was asked in this layout, or is what its own layout
+    /// is to say (`block.isHeldInside`).
+    pub fn stretched(self: *const Grid, item: *const Item, s: usize, height: ?f64, asked: enum { no, yes, inside }) f64 {
         const tree = self.ctx.tree;
         const box = tree.get(item.box);
         const style = box.style;
@@ -2344,11 +2345,12 @@ pub const Grid = struct {
         if (item.fill[s] == .normal and self.isAlongItsLines(item, s)) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
         if (s == 0) {
             // (A table is no narrower than its columns need where it is as high as it will be, and sees to that itself.)
-            const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (measured and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
+            const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (asked == .yes and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
             return frame + block.within(style, own, area, extra[0], sizes, own);
         }
+        if (asked == .inside) return frame + own;
         const contents = tree.itemOf(item.box).?.measured.contents;
-        const itself: ?f64 = if (measured and block.isHeldHigh(style) and !std.math.isNan(contents)) contents else null;
+        const itself: ?f64 = if (asked == .yes and block.isHeldHigh(style) and !std.math.isNan(contents)) contents else null;
         return frame + block.withinHeight(style, own, area, extra[1], itself);
     }
 
@@ -2361,7 +2363,7 @@ pub const Grid = struct {
         // are first.)
         const is_held = item.fill[1] != .never and block.isHeldHigh(self.ctx.tree.get(item.box).style);
         const height = if (if (self.lanes) |*lanes| lanes.side == 0 else false) (if (self.lanes.?.has_size) self.sides[1].size else null) else if (by_baseline and !is_held) self.heightAlone(item) else null;
-        const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height, false) else nan;
+        const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height, .no) else nan;
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
         var tracks: u64 = 0;
         if (self.has_subgrids) {
@@ -2383,7 +2385,7 @@ pub const Grid = struct {
         record.offered = .{ .width = width, .definite = height != null, .tracks = tracks };
         if (height) |high| if (self.fills(item, 1, true)) {
             // (What its record says of its contents may be of an earlier layout. `give` holds it to them once they are known.)
-            record.offered.height = self.stretched(item, 1, high, false);
+            record.offered.height = self.stretched(item, 1, high, .no);
         };
         self.current = item;
         self.asked_for = .height;
@@ -2649,11 +2651,17 @@ pub const Grid = struct {
         if (self.lanes) |*lanes| return lanes.give(self, item, record);
         const height = self.areaOf(item, 1);
         record.offered = .{
-            .width = if (self.fills(item, 0, true)) self.stretched(item, 0, height, true) else nan,
-            .height = if (self.fills(item, 1, true)) self.stretched(item, 1, height, true) else nan,
+            .width = if (self.fills(item, 0, true)) self.stretched(item, 0, height, .yes) else nan,
             .definite = true,
         };
+        if (self.fills(item, 1, true)) self.offerHeight(item, record, height);
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
+    }
+
+    /// `item` is as high as its area, `height`, as far as its limits let it be.
+    pub fn offerHeight(self: *const Grid, item: *const Item, record: *box_tree.Item, height: f64) void {
+        record.offered.held = block.isHeldInside(self.ctx.tree, item.box);
+        record.offered.height = self.stretched(item, 1, height, if (record.offered.held) .inside else .yes);
     }
 
     /// `item`, laid out, has its place in its area.

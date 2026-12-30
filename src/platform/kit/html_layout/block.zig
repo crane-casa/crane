@@ -1258,6 +1258,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     if (held and (box.baseline <= 0 or box.baseline >= box.height)) return false;
     item.offered.height = item.given.height;
     item.offered.definite = item.given.definite;
+    item.offered.held = item.given.held;
     item.offered.by_contents = item.given.by_contents;
     const as_before = cacheHit(ctx, index, available.*, mode);
     item.offered = offered;
@@ -1947,9 +1948,12 @@ pub const Midway = struct {
     pub fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
-        // Its container has said it.
-        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
+        // Its container has said it.
+        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) {
+            const said = level.specified_height.?;
+            return if (item.offered.held) withinHeight(level.style, said, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents)) else said;
+        };
         if (box.part() == .cell) return contents;
         const style = level.style;
         var height = level.specified_height orelse contained(ctx.tree, index, contents);
@@ -3159,6 +3163,18 @@ pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, si
 /// Whether the least or the largest height of a box of `style` is of what is in it.
 pub fn isHeldHigh(style: *const LayoutStyle) bool {
     return isNamed(style.min_height) or isNamed(style.max_height);
+}
+
+/// Whether item `index`, which is to be as high as its line or its area, is laid out in that before its contents hold it, as a box that says its height itself is. They may be another height in that than they are of
+/// themselves: a percentage is of it, a grid stretches its rows to it, a flex container its items, columns are filled as far, and a table is as high. (Chrome 160; in a grid container Firefox 162 and Safari 27.3 have as much for all three. No text says
+/// of which height they are while the limit is looked for: GitHub #1601.) What is in a block and has nothing of its height is as high in the one as in the other, and says it once (`takesHeight`). (And a box whose lines run
+/// another way than those around it has its contents in one of their own, which is as high as it is given: turned.zig.)
+pub fn isHeldInside(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    const style = box.style;
+    if (!isHeldHigh(style) or box.replaced != .no or style.min_height.kind == .stretch or tree.turnedIn(index) != box_tree.none) return false;
+    // (One with a ratio is as high of itself as that says, not as its contents are, and an empty container of columns has nothing yet that is told so.)
+    return style.aspect_ratio > 0 or tree.itemOf(index).?.reads_height or (style.display.inner != .flow and style.display.inner != .flow_root) or box_tree.StyleStore.Shared.around(style).rare.columns;
 }
 
 /// `height`, of the content box of a box of `style`, held to its largest and then to its

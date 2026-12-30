@@ -926,6 +926,8 @@ pub const Item = struct {
         /// `height` is a definite one: a percentage in the item is of it (CSS Flexbox
         /// 1 9.8), and is as `auto` otherwise.
         definite: bool = false,
+        /// `height` is the one that it would have without its limits, which its contents, laid out in that, hold it to (block.zig `heightWithLegend`).
+        held: bool = false,
         /// It is asked how high its contents are, and has no height of its own for that,
         /// whatever its style says (CSS Sizing 3 5.1).
         by_contents: bool = false,
@@ -938,7 +940,7 @@ pub const Item = struct {
 
         pub fn eql(self: *const Given, other: *const Given) bool {
             return self.tracks == other.tracks and same(self.width, other.width) and same(self.height, other.height) and
-                (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite);
+                (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite and self.held == other.held);
         }
     };
 
