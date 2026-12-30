@@ -1707,7 +1707,10 @@ pub inline fn queryIndexIn(caches: *QueryCaches, document: *runtime.Instance, no
 
 /// `document`'s query index if it is right as it is (query_index.Slot.standing).
 pub fn standingQueryIndex(document: *runtime.Instance, caches: *const QueryCaches) ?*query_index.Index {
-    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
+    const refcount = @import("refcount.zig");
+    const counts = refcount.documentCounts(document) orelse return null;
+    // This query may make its first list.
+    if (!counts.version.query_watch and caches.index.hasNoList()) _ = refcount.watchQueries(counts);
     return caches.index.standing(counts.version.query_watch, counts.referencing_nodes);
 }
 

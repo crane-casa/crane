@@ -116,6 +116,7 @@ const descendant_elements = @import("descendant_elements.zig");
 const following = descendant_elements.following;
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
+const work_counts = @import("work_counts.zig");
 const invariant = @import("invariant");
 const NameId = attribute_names.NameId;
 const ValueId = attribute_values.ValueId;
@@ -413,6 +414,8 @@ pub const Index = struct {
     tag_names: std.ArrayList(u8) = .empty,
     /// One of `tags` has its list.
     tags_made: bool = false,
+    /// How many lists there are, of keys and of tags.
+    made: usize = 0,
     /// How many times a query asked for the index: what says which list was
     /// read last, and which the query running now borrows.
     asks: u32 = 0,
@@ -459,6 +462,7 @@ pub const Index = struct {
         self.tags.clearRetainingCapacity();
         self.tag_names.clearRetainingCapacity();
         self.tags_made = false;
+        self.made = 0;
         self.operand_frees = operand_frees;
         self.nodes = nodes;
         self.words = 0;
@@ -477,6 +481,7 @@ pub const Index = struct {
     /// with many keys. A page that stopped querying pays for one making at
     /// most.
     inline fn mayLook(self: *Index) bool {
+        work_counts.add(.query_looks);
         self.looks += 1 + self.entries.capacity() / 32;
         return self.looks <= @max(256, self.nodes / 8);
     }
@@ -490,8 +495,17 @@ pub const Index = struct {
     /// that id enters or leaves the document's tree and none in it gains or
     /// loses the id; what other elements do moves none of its elements past
     /// another.
+    ///
+    /// With no list there is nothing to look at, and the watch ends: what queries have paid so far no change takes away
+    /// (`Slot.current`). A page whose queries end at the first element they meet, and which makes its rows anew at each step,
+    /// had each of them looked at for nothing (GitHub #2251).
     fn follow(self: *Index, change: Change) bool {
-        if (!self.mayLook() or self.entries.count() > most_keys) return false;
+        if (self.entries.count() > most_keys) return false;
+        if (self.made == 0) {
+            if (debug_checks) invariant.assert(self.held() == 0, @src());
+            return false;
+        }
+        if (!self.mayLook()) return false;
         switch (change) {
             .none => return true,
             .all => return false,
@@ -642,6 +656,7 @@ pub const Index = struct {
         self.words -= entry.held();
         entry.deinit(self.allocator);
         entry.* = .{};
+        self.made -= 1;
     }
 
     fn letTagGo(self: *Index, tag: *TagList) void {
@@ -649,6 +664,7 @@ pub const Index = struct {
         tag.list.?.deinit(self.allocator);
         tag.list = null;
         tag.paid = 0;
+        self.made -= 1;
     }
 
     /// Brings `list`, of `wanted`, up to its notes. False when that costs
@@ -930,6 +946,7 @@ pub const Index = struct {
         const entry = self.entries.getPtr(key).?;
         if (debug_checks) invariant.assert(entry.held() == 0, @src());
         entry.* = .{ .list = .of(nodes, self.asks) };
+        self.made += 1;
         self.words += nodes.len;
         self.hear(key);
     }
@@ -938,6 +955,7 @@ pub const Index = struct {
         const tag = &self.tags.items[at];
         if (debug_checks) invariant.assert(tag.list == null, @src());
         tag.list = .of(nodes, self.asks);
+        self.made += 1;
         self.words += nodes.len;
         self.tags_made = true;
     }
@@ -1156,14 +1174,15 @@ pub const Slot = struct {
     /// The index, right for the tree as it is, or null when there is none yet
     /// (`make`). `watched`: every change since it was last asked for was reported to it
     /// (`follow`; refcount's query watch). If not, or a class operand was
-    /// freed since its lists were made, they are freed here, never read.
+    /// freed since its lists were made, they are freed here, never read. An
+    /// index with no list was not watched, and has what queries paid.
     /// `nodes`: the nodes whose node document this is, its size without a
     /// walk. Those of detached and shadow trees count too, and only make a
     /// list wait longer.
     pub inline fn current(self: *Slot, watched: bool, nodes: usize) ?*Index {
         const index = self.index orelse return null;
         const frees = operandFrees(index.scope);
-        if (!watched or index.operand_frees != frees) index.reset(frees, nodes);
+        if ((!watched and index.made != 0) or index.operand_frees != frees) index.reset(frees, nodes);
         index.ask(nodes);
         return index;
     }
@@ -1199,6 +1218,12 @@ pub const Slot = struct {
             .noted => index.tags.items.len != 0,
             .made => index.tags_made,
         };
+    }
+
+    /// Whether there is an index that has no list, which the document's changes were not reported to: right as it is, once they are again.
+    pub fn hasNoList(self: *const Slot) bool {
+        const index = self.index orelse return false;
+        return index.made == 0;
     }
 
     /// The index if it is right as it is (`watched`, `nodes`: `current`):
