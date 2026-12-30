@@ -49,6 +49,7 @@ pub const HistoryChange = struct {
     top: u64,
     current_step: u32,
     listed_step: u32,
+    /// The number of the page's next entry, as of this word. It may have given more since (`Teller.next_id`).
     next_id: u64,
     /// All of its entries by their ids, in list order.
     order: []const u64,
@@ -70,6 +71,11 @@ pub const Teller = struct {
     version: ?u64 = null,
     /// The entries that the browser has, by their ids.
     said: std.AutoArrayHashMapUnmanaged(u64, Said) = .empty,
+    /// The last word but for its entries and its `next_id`, as bytes. OWNED.
+    rest: []const u8 = &.{},
+    /// Of the last word. A frame that a script makes takes numbers for its entries, and none of them is told
+    /// (`JointHistory.outlivesDocument`): nobody but the page has heard of those, and the tab's next page may give them again.
+    next_id: u64 = 0,
     /// How often it was told.
     turn: u32 = 0,
     window: ?viewport.WindowBounds = null,
@@ -87,11 +93,12 @@ pub const Teller = struct {
 
     pub fn deinit(self: *Teller, allocator: Allocator) void {
         self.said.deinit(allocator);
+        allocator.free(self.rest);
         self.* = .{};
     }
 
-    /// What `history` has that was not said; null where that is nothing. It is taken for said.
-    /// Its texts are the history's, or stand in `arena`.
+    /// What `history` has that was not said; null where that is nothing: its version moves wherever something may have changed. It is
+    /// taken for said. Its texts are the history's, or stand in `arena`.
     pub fn changeOf(self: *Teller, allocator: Allocator, arena: Allocator, history: *JointHistory) !?HistoryChange {
         const version = history.entries.version;
         if (self.version == version) return null;
@@ -119,9 +126,22 @@ pub const Teller = struct {
             at -= 1;
             if (self.said.values()[at].turn != self.turn) self.said.swapRemoveAt(at);
         }
-        self.version = version;
         const described = &lines.description;
-        return .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = described.next_id, .order = order, .entries = entries.items, .nested = described.nested };
+        var change: HistoryChange = .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = 0, .order = order, .entries = &.{}, .nested = described.nested };
+        const rest = try wire.encode(arena, HistoryChange, change);
+        if (!std.mem.eql(u8, rest, self.rest)) {
+            const kept = try allocator.dupe(u8, rest);
+            allocator.free(self.rest);
+            self.rest = kept;
+        } else if (!everything and entries.items.len == 0 and (described.next_id == self.next_id or !lines.names_others)) {
+            self.version = version;
+            return null;
+        }
+        self.version = version;
+        self.next_id = described.next_id;
+        change.next_id = described.next_id;
+        change.entries = entries.items;
+        return change;
     }
 };
 
