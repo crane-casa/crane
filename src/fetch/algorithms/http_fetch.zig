@@ -86,6 +86,10 @@ pub const HttpFetchOptions = struct {
     /// another fetch is bringing (HttpNetworkStart.wait; GitHub #570): the
     /// driver asks again every turn of its loop. A blocking fetch cannot.
     may_wait_for_cache: bool = false,
+    /// Somebody may hold the request before it goes (Observer.may_hold): it
+    /// is refused as off line only once it has been let go (NetworkRequest.
+    /// offline; GitHub #1705).
+    may_be_held: bool = false,
 };
 
 /// A username and password (borrowed).
@@ -1075,7 +1079,7 @@ pub fn httpNetworkOrCacheFetchStart(
     // In a page's process the cache is not asked yet: the browser's does both.
     const net_cond = try networkConditionsOf(allocator, request);
     const asks_browser = if (request.network) |context| context.channel != null else false;
-    if (net_cond.offline and !asks_browser) {
+    if (net_cond.offline and !asks_browser and !options.may_be_held) {
         const failed = try internal_response.networkErrorWith(allocator, .internet_disconnected);
         if (transaction) |*t| t.deinit();
         for (added.items) |header| allocator.free(header.value);
@@ -1107,9 +1111,9 @@ pub fn httpNetworkOrCacheFetchStart(
     network_request.emulated_latency_ms = net_cond.latency_ms;
     network_request.max_recv_speed_bps = net_cond.download_bps;
     network_request.max_send_speed_bps = net_cond.upload_bps;
+    network_request.offline = net_cond.offline;
     if (asks_browser) {
         @branchHint(.unlikely);
-        network_request.offline = net_cond.offline;
         network_request.nobodys = isNobodys(request);
         network_request.cache = cacheAskOf(request, options);
         network_request.password_ask = passwordAskOf(request, options, added.items);
