@@ -360,6 +360,8 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         const argv = try settings_.fill(arena, r.settings.message_check, &.{.{ "{file}", file }});
         const checked = try std.process.run(arena, r.io, .{ .argv = argv });
         if (!checked.term.success()) return refuse(r, "the message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr });
+        const text = try Io.Dir.cwd().readFileAlloc(r.io, file, arena, .limited(1 << 20));
+        if (!isMessageOf(branch, text)) return refuse(r, "the message is another change's: this one's begins with \"Merge {s} \": {s}", .{ branch, file });
     }
 
     if (options.rides) {
@@ -499,6 +501,13 @@ pub const Paper = struct {
     rides: bool = false,
 };
 
+/// Whether a message is the one of `branch`: its first line says so. Whoever joins the change writes
+/// the branch and the commit into that line, so another change's words would land under its name.
+pub fn isMessageOf(branch: []const u8, message: []const u8) bool {
+    const first = message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len];
+    return std.mem.eql(u8, change_times.mergedBranch(first) orelse return false, branch);
+}
+
 /// The change's paper, and its branch, by which whoever lands it finds it.
 pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings, paper: Paper) !void {
     try Io.Dir.cwd().createDirPath(io, settings.ready);
@@ -534,6 +543,12 @@ fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8
     if (green) |at| try times.append(arena, .{ .change = change, .commit = tip, .event = .green, .at = at, .from = "the last job" });
     try times.append(arena, .{ .change = change, .commit = tip, .event = .@"handed-in", .at = now });
 
+    // Its message as it is now: a lane writes the next change's into the same file, before this one has landed.
+    try Io.Dir.cwd().createDirPath(r.io, r.settings.ready);
+    paper.message = try std.fmt.allocPrint(arena, "{s}/{s}.message.txt", .{ r.settings.ready, change });
+    const beside = try std.mem.concat(arena, u8, &.{ paper.message, ".new" });
+    try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = beside, .data = try Io.Dir.cwd().readFileAlloc(r.io, message, arena, .limited(1 << 20)) });
+    try Io.Dir.rename(.cwd(), beside, .cwd(), paper.message, r.io);
     try writePaper(arena, r.io, r.git, r.settings, paper);
     _ = try change_times.append(arena, r.io, r.settings.events, times.items);
 }
@@ -851,7 +866,7 @@ test "a message that is another change's is refused, whichever branch it names" 
         try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = message }));
         // Before any job begins, for the lane's message is the first thing to be put right.
         try testing.expectEqual(0, fake.started.items.len);
-        if (text.len > 0) try lane.expectSaid("the message begins with \"Merge <branch>\", and this branch is lane/x");
+        if (text.len > 0) try lane.expectSaid("the message is another change's: this one's begins with \"Merge lane/x \"");
         try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
     }
 }
@@ -875,7 +890,7 @@ test "text and the lists of the web tests can ride with the next round, without 
     const tip = try lane.repository.commit("a line", 1_700_000_400);
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .rides = true }));
     try lane.expectSaid("--rides hands in: it needs --message=");
-    try testing.expectEqual(0, try lane.prove_(&fake, .{ .rides = true, .message = message }));
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .rides = true, .message = try lane.message() }));
     try lane.expectSaid("lands with the next round");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqualStrings(tip, (try lane.repository.git.commit(arena, "ready/list")).?);

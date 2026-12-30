@@ -413,6 +413,11 @@ pub const Lander = struct {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
                 continue;
             }
+            const message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20));
+            if (!prove.isMessageOf(paper.branch, message)) {
+                try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is another change's: it begins with \"{s}\", and the branch is {s}: {s}\n", .{ message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len], paper.branch, paper.message }));
+                continue;
+            }
             if (!hasLine(fine, commit)) {
                 if (try self.redProblem(arena, paper)) |why| {
                     try self.sendBack(arena, 0, change, commit, why);
@@ -426,7 +431,7 @@ pub const Lander = struct {
                 .change = change,
                 .branch = paper.branch,
                 .commit = commit,
-                .message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20)),
+                .message = message,
                 .handed_in = paper.at,
                 .rides = paper.rides,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
@@ -1179,7 +1184,7 @@ test "it can be told to take one change alone, and what takes a change out is al
     try d.world.change("take-out-small-1234567", "main", "src/b.zig", "3", 9);
     const c = d.world.candidates.getLast();
     const message = try std.fmt.allocPrint(arena, "{s}/out.message", .{d.settings.ready});
-    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge x (Refs #1): y\n" });
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/take-out-small-1234567 (Refs #1): y\n" });
     try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 9, .no_red = "x", .takes_out = true });
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
@@ -1200,7 +1205,7 @@ test "what rides with others begins no round of its own, and lands with the next
     try d.world.change("list", "main", "tools/wpt_generation_hosts.txt", "a line", 7);
     const c = d.world.candidates.getLast();
     const message = try std.fmt.allocPrint(arena, "{s}/list.message", .{d.settings.ready});
-    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge list (Refs #1): x\n" });
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/list (Refs #1): x\n" });
     try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 7, .no_red = "x", .rides = true });
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
