@@ -612,7 +612,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 log_err_count.store(0, .monotonic);
                 const index = try server.receiveBody_u32();
                 const test_fn = builtin.test_functions[index];
-                testing.random_seed = first_seed;
+                testing.random_seed = first_seed +% runs[index];
                 runs[index] += 1;
 
                 // let the build server know we're starting the test now

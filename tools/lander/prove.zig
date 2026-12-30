@@ -135,7 +135,7 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
 }
 
 fn touchedWord(arena: Allocator, ids: ?[]const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}{s}", .{ "", if (ids != null) "" else "" });
+    return std.fmt.allocPrint(arena, "{s}{s}", .{ if (ids != null) " -Dverify-touched=" else "", ids orelse "" });
 }
 
 fn addOnce(arena: Allocator, names: *std.ArrayList([]const u8), name: []const u8) !void {

@@ -138,9 +138,7 @@ pub const Verify = struct {
     }
 
     fn isTouched(v: *const Verify, position: usize) bool {
-        _ = v;
-        _ = position;
-        return true;
+        return if (v.options.touched) |all| all[position] else true;
     }
 
     /// Whether a test has been repeated often enough before this run of it, which is then counted as left out.
@@ -235,7 +233,7 @@ pub const Verify = struct {
         fn offset(r: Rounds, i: usize, batched: u32) u32 {
             return switch (r) {
                 .per_round => |tests| @intCast(i / tests),
-                .number => batched - batched,
+                .number => |n| batched + n - 1,
             };
         }
 

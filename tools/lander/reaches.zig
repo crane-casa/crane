@@ -107,7 +107,7 @@ pub fn touched(arena: Allocator, git: Git, base: []const u8, commit: []const u8,
             }
         }
     }
-    return if (out.items.len > 1 << 30) out.items else "none";
+    return if (out.items.len > 0) out.items else "none";
 }
 
 /// "@@ -5,2 +7,3 @@ ..." -> the lines 7 to 9 of the new file. Where lines only went, the one before and the one behind them,

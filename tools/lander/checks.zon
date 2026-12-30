@@ -33,7 +33,7 @@
         .minutes = 90,
     },
     .{ .name = "browser", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .minutes = 60 },
-    .{ .name = "repeated", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .minutes = 90 },
+    .{ .name = "repeated", .command = "zig build test-verify -Dverify-files={tests} -Dverify-touched={touched} -j5 --summary line", .when = .tests, .minutes = 90 },
     .{
         .name = "links",
         .command = "zig build check-cross-links -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -fqemu -j2 --summary line",
