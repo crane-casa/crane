@@ -601,6 +601,11 @@ const RendererProcess = struct {
         _ = self.channel.tell(.devtools, messages.ToBrowser, message);
     }
 
+    /// `tell`, which the browser hears with the next word or as the turn ends.
+    fn tellInTurn(self: *RendererProcess, message: messages.ToBrowser) void {
+        _ = self.channel.tellInTurn(.devtools, messages.ToBrowser, message);
+    }
+
     /// SessionLink.away's. What the browser holds of the tabs is as new as each answer.
     fn say(context: *anyopaque, line: Line, message: []const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
@@ -620,7 +625,16 @@ const RendererProcess = struct {
 
     fn tellAfterTurns(context: ?*anyopaque, _: *host_bridge.Browser) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context.?));
-        self.host.?.turn_hook = .{ .context = self, .run = tellTabs };
+        self.channel.hasTurns(true);
+        self.host.?.turn_hook = .{ .context = self, .run = endTurn };
+    }
+
+    /// The Browser's thread, between two turns of its loop: what has changed of its tabs, and with it whatever was said in the turn that nobody
+    /// waits for. (Behind the last turn there is no such end.)
+    fn endTurn(context: *anyopaque, b: *browser.Browser) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        tellTabs(self, b);
+        if (self.host.?.stop_requested) self.channel.hasTurns(false) else self.channel.flush();
     }
 
     fn nothingToDrop(_: ?*anyopaque) void {}
@@ -628,21 +642,20 @@ const RendererProcess = struct {
     /// The Browser's thread, between two turns of its loop, and where a navigation commits: the
     /// browser is told what has changed of its tabs since it was told last. Nothing, as a rule: two
     /// numbers are read then.
-    fn tellTabs(context: *anyopaque, b: *browser.Browser) void {
-        const self: *RendererProcess = @ptrCast(@alignCast(context));
+    fn tellTabs(self: *RendererProcess, b: *browser.Browser) void {
         for (self.tellers.keys(), self.tellers.values()) |tab, *teller| {
             const history = b.sessionHistory(tab) orelse continue;
             const bounds = browser.viewport.windowBounds(b.scope, tab);
             if (!std.meta.eql(teller.window, bounds)) if (bounds) |now| {
                 teller.window = now;
-                self.tell(.{ .window = .{ .tab = tab, .bounds = now } });
+                self.tellInTurn(.{ .window = .{ .tab = tab, .bounds = now } });
             };
             if (teller.version == history.entries.version) continue;
             var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
             defer arena_state.deinit();
             // (No memory: it is told with the next change.)
             const change = teller.changeOf(self.allocator, arena_state.allocator(), history) catch continue;
-            if (change) |it| self.tell(.{ .history = .{ .tab = tab, .change = it } });
+            if (change) |it| self.tellInTurn(.{ .history = .{ .tab = tab, .change = it } });
         }
     }
 
