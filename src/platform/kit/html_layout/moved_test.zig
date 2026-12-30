@@ -428,6 +428,34 @@ fn expectHitStands(asks: Asks) !void {
     try expectStood(&f, &page.reads, passes);
 }
 
+test "a question looks at a few boxes and groups of boxes, on a page ten times as long at no more than twice as many (GitHub #2278)" {
+    var each: [2]usize = undefined;
+    for ([_]usize{ 600, 6000 }, &each) |count, *looked_at| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const first = try f.tree.element(body, "div", sized(100, 20));
+        for (1..count - 1) |_| _ = try f.tree.element(body, "div", sized(100, 20));
+        const last = try f.tree.element(body, "div", sized(100, 20));
+        try f.start();
+        try expectHit(&f, 50, 10, first);
+        const map = f.doc().tree.hit_map.?;
+        // (A Debug build compares each question with all boxes, where these are not more than 4,096: that is none of the walk's.)
+        var most: usize = 0;
+        for ([_]f64{ 0, @floatFromInt(count * 10), @floatFromInt(count * 20) }, 0..) |at, i| {
+            f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = at }, .auto);
+            map.looked_at = 0;
+            const hits = try f.layout.hitTest(TestTree.document, .{ .x = 50, .y = 590 }, .topmost, testing.allocator);
+            defer testing.allocator.free(hits);
+            if (i == 2) try testing.expectEqual(last, hits[0].id);
+            most = @max(most, map.looked_at);
+        }
+        looked_at.* = most;
+    }
+    errdefer std.debug.print("{any}\n", .{each});
+    try testing.expect(each[0] > 0 and each[0] < 120 and each[1] < 2 * each[0]);
+}
+
 test "where the boxes are is found out for a point once, and again when one is elsewhere: not for a transform, for what sticks, nor for a style that lays nothing out (GitHub #2278)" {
     var f = try Fixture.init();
     defer f.deinit();

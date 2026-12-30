@@ -9,6 +9,7 @@
 //! box of that itself, in the plane around it: nothing in it is seen outside (`Maker.lift`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const hot = @import("invariant").hot;
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
@@ -42,6 +43,8 @@ pub const Map = struct {
     areas: std.ArrayList(Area) = .empty,
     /// Which question it is now (`Plane.asked`).
     question: u64 = 0,
+    /// For tests: how many steps the walks of all questions made, each over a box or a group that was left out.
+    looked_at: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
 
     pub const few = 24;
 
@@ -211,6 +214,7 @@ pub const Map = struct {
         pub fn next(self: *Walk) callconv(hot) ?Index {
             while (self.at != 0) {
                 const i = self.at - 1;
+                if (builtin.is_test) self.map.looked_at += 1;
                 if (!self.is_in or self.at % few == 0) {
                     const group = i / few;
                     if (self.at % (few * few) == 0 or !self.is_in and group == self.map.groups[0].items.len - 1) if (!self.seen.isIn(self.map.groups[1].items[group / few])) {
