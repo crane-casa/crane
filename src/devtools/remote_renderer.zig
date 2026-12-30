@@ -145,7 +145,24 @@ pub const Settings = messages.Settings;
 /// Whether this platform copies processes: the one that waits ready is then copied for each page.
 pub const has_copies = platform.capabilities.page_process_copies != .unsupported;
 
-/// The process that is copied for each page, for the threads that ask it.
+/// The process that is copied for each page, for the threads that ask it. It never has a page itself.
+///
+/// What all its copies start with, and so all pages of a browser's life:
+/// - the places of the program, the engine's heap and Crane's in memory, and what is laid out in them;
+/// - the seed of V8's hash tables, and of Crane's heap which of two buckets each kind of object goes to, and the draws by which it lets
+///   go of what was freed (runtime/heap `Engine.prng`);
+/// - the browser context's settings, which each page's process is given anyhow.
+///
+/// What none has of it or of another copy: numbers that a page draws (`Math.random()` has a seed from the system in each copy,
+/// `engine.agentCopied`, and all else asks the system at each draw), keys, ids, names of its sessions, and the way to the browser: a copy
+/// has the channel that was made for it in the place of the other's, and not the one on which copies are asked for. It has the standard streams in
+/// common, as every process of the browser. (tests/devtools/page_process_test.zig, "pages whose processes are copies of one draw different random
+/// numbers ...", "... has no way to the browser but its own".)
+///
+/// Chrome's zygote copies itself before there is an isolate: its renderers have the program's places in common, and a seed and a
+/// heap of their own each (chromium 160, content/zygote/zygote_linux.cc). Firefox 162's fork server copies a process that has loaded the
+/// program and no more, with the same in common. Safari 27.3 has no such thing: its system starts each process, and gives all of them the
+/// places of its libraries. Whoever has taken over one page's process knows more of the next one's here than there, and has still to get in.
 pub const Copier = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(1),
