@@ -123,10 +123,8 @@ pub const HttpFetchNext = union(enum) {
 /// 2. Let response be null
 /// 3. If request's service-workers mode is 'all'...
 /// 4. If response is null:
-///    - If request's redirect mode is 'follow', set response to the result of
-///      running HTTP-redirect fetch
-///    - Otherwise, set response to the result of running HTTP-network-or-cache fetch
-/// 5. If CORS flag is set and response is not a network error, run CORS check
+///    - the network or the cache is asked for it (HTTP-network-or-cache fetch)
+/// 5. A response to a CORS request is let through by the CORS check
 pub fn httpFetchFinish(
     allocator: Allocator,
     params: *FetchParams,
@@ -371,8 +369,7 @@ fn redirectSteps(allocator: Allocator, params: *FetchParams, response: *Internal
                 return .{ .response = final_response };
             },
             .follow => {
-                // Step 6.2 "follow": "Set response to the result of running
-                // HTTP-redirect fetch given fetchParams and response." The
+                // Step 6.2 "follow": on with HTTP-redirect fetch. The
                 // response in hand IS the redirect - it is not fetched again.
                 return httpRedirectFetchStart(allocator, params, final_response);
             },

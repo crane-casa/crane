@@ -3655,9 +3655,8 @@ const Builder = struct {
             if (specified_position != .absolute and specified_position != .fixed) try s.set(.position, Value.kw(.absolute));
             if (s.display().box == .contents) try s.set(.display, .{ .display = Display.block_flow });
         }
-        // CSS 2.1 9.7: "if position has the value absolute or fixed, ... the
-        // computed value of float is none, and display is set according to
-        // the table below" - blockified (Display 4 2.7).
+        // CSS 2.1 9.7: what is positioned absolutely or fixed does not float,
+        // and its display is blockified (Display 4 2.7).
         const position = s.keyword(.position);
         const out_of_flow = position == .absolute or position == .fixed;
         if (out_of_flow) try self.setAdjusted(.float, Value.kw(.none));
