@@ -93,6 +93,14 @@ pub const Failure = struct {
     names: []const []const u8 = &.{},
     /// What to read, without what only repeats it.
     lines: []const []const u8,
+
+    /// Whether it says what is lost or fails: a test, a file of the web tests, a row, a file that does not compile.
+    pub fn isNamed(self: *const Failure) bool {
+        return self.names.len > 0 and switch (self.kind) {
+            .compile, .@"test", .web, .row => true,
+            .step, .unexplained => false,
+        };
+    }
 };
 
 /// A step with several failing tests as one failure for each, with what that test said.

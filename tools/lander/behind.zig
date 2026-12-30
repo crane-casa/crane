@@ -1,7 +1,12 @@
 //! The checks behind main (GitHub #2180). Each goes round without a pause: on main's newest
 //! commit, against the last one that it passed. What it finds is one change's of those that
 //! landed between the two, and that one is taken out again: a revert that lands first in the
-//! next round. The check goes on when it has landed.
+//! next round. The check goes on when it has landed, and the issue is opened again then.
+//!
+//! It takes a landing out only for something that has a name: a test, a file of the web tests, a
+//! row, a file that does not compile (results.zig `isNamed`). Any other end, twice at the same
+//! commit, is the integrator's to look at, and nobody's landing is blamed for it. When he took one
+//! out himself, the check goes on behind that.
 //!
 //! The ones that have to answer soon take the newest commit there is. The others take the
 //! newest that all of those have passed, so that now and then a commit has passed everything:
@@ -90,6 +95,14 @@ fn tellProven(l: *Lander, arena: Allocator, commit: []const u8) !void {
 }
 
 fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check) !bool {
+    const undone = if (p.at == null or p.told.len > 0) try undoneIn(arena, l.git, chain, p.passed[p.passed.len - 1]) else &.{};
+    // Somebody looked at what it found, and took a landing out: the check goes on behind that.
+    if (p.at) |at| if (p.told.len > 0 and hasUndone(undone, chain, at)) {
+        p.at = null;
+        p.told = "";
+        p.failed = null;
+        try stay(l, arena, c);
+    };
     if (p.at == null) {
         for (p.waits_for) |name| {
             const commit = (try l.read(arena, struct { commit: []const u8 }, try outPath(arena, name))) orelse continue;
@@ -113,10 +126,11 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         p.waits_for = &.{};
         const day = if (c.daily) try land.dayOf(arena, l.now) else "";
         if (c.daily and std.mem.eql(u8, p.day, day)) return false;
-        const newest = (if (c.daily) lastGood(chain, passes) else pick(chain, passes, p, l.checks, c.within <= soon)) orelse return false;
+        const newest = (if (c.daily) lastGood(chain, passes) else pick(chain, passes, p, l.checks, c.within <= soon, undone)) orelse return false;
+        if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
-        const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest) else newest;
+        const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
         const about: checks_.About = .{ .paths = paths, .tests = try reaches.testFiles(arena, l.git, next, paths), .commit = next, .base = range.main };
@@ -141,7 +155,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
     // The hour runs from the first failure that is the tree's.
     if (asked.certain) p.failed = p.failed orelse l.now;
     switch (verdict) {
-        .wait => {},
+        // What it said is asked again, and said again if it is the same.
+        .wait => p.told = "",
         .stuck => |why| try sayOnce(l, arena, p, at, why),
         .green => |notes| {
             try chance.record(l, arena, at, notes);
@@ -201,12 +216,13 @@ fn history(arena: Allocator, git: Git, main: []const u8) ![]const []const u8 {
 }
 
 /// The commit that a check takes next, or null when it has passed the newest one that it may take.
-fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks: []const Check, is_soon: bool) ?[]const u8 {
+fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks: []const Check, is_soon: bool, undone: []const Undone) ?[]const u8 {
     const last = p.passed[p.passed.len - 1];
     if (std.mem.eql(u8, chain[0], last)) return null;
     if (is_soon) return chain[0];
     for (chain) |commit| {
         if (std.mem.eql(u8, commit, last)) break;
+        if (hasUndone(undone, chain, commit)) continue;
         for (passes) |other| {
             const other_is_soon = for (checks) |c| {
                 if (std.mem.eql(u8, c.name, other.check)) break c.stands == .behind and c.within <= soon;
@@ -217,12 +233,64 @@ fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks:
     return chain[0];
 }
 
+/// A landing that was taken out again, and the landing which did that: their places in main's history, the newest is 0.
+const Undone = struct { landed: usize, out: usize };
+
+/// Those among what landed after `last`, whoever took them out.
+fn undoneIn(arena: Allocator, git: Git, chain: []const []const u8, last: []const u8) ![]const Undone {
+    const end = placeOf(chain, last) orelse chain.len;
+    if (end == 0) return &.{};
+    var out: std.ArrayList(Undone) = .empty;
+    const said = (try git.run(arena, &.{ "log", "-z", "--format=%H %b", "--grep=^This reverts commit", try std.fmt.allocPrint(arena, "{s}..{s}", .{ last, chain[0] }), "--" })) orelse return error.GitFailed;
+    var reverts = std.mem.tokenizeScalar(u8, said, 0);
+    while (reverts.next()) |r| {
+        const commit, const body = std.mem.cutScalar(u8, r, ' ') orelse continue;
+        const landed = placeOf(chain[0..end], change_times.revertedMerge(body) orelse continue) orelse continue;
+        // The oldest landing that has the revert.
+        var i = landed;
+        while (i > 0) {
+            i -= 1;
+            if (try git.isAncestor(arena, commit, chain[i])) break try out.append(arena, .{ .landed = landed, .out = i });
+        }
+    }
+    return out.items;
+}
+
+/// Whether what was taken out later is in `commit`: whatever a check finds there may be known.
+fn hasUndone(undone: []const Undone, chain: []const []const u8, commit: []const u8) bool {
+    if (undone.len == 0) return false;
+    const at = placeOf(chain, commit) orelse return false;
+    return for (undone) |u| {
+        if (at <= u.landed and at > u.out) break true;
+    } else false;
+}
+
+fn placeOf(chain: []const []const u8, commit: []const u8) ?usize {
+    return for (chain, 0..) |c, i| {
+        if (std.mem.startsWith(u8, c, commit)) break i;
+    } else null;
+}
+
 /// How far a check that measures goes at once: as far as the next landing whose work is speed
-/// or memory, and that one by itself.
-fn measuredNext(l: *Lander, arena: Allocator, last: []const u8, newest: []const u8) ![]const u8 {
+/// or memory, and that one by itself. What was taken out again is measured together with its
+/// revert, as nothing.
+fn measuredNext(l: *Lander, arena: Allocator, last: []const u8, newest: []const u8, chain: []const []const u8, undone: []const Undone) ![]const u8 {
     const range = try rangeOf(arena, l.git, last, newest);
     const always = try single.always(l, arena);
-    for (range.members, 0..) |m, i| if (always or try isOfSpeed(l, arena, m)) return if (i == 0) m.merge else range.members[i - 1].merge;
+    var before: ?[]const u8 = null;
+    var is_something = false;
+    for (range.members) |m| {
+        const at = placeOf(chain, m.merge);
+        const is_undone = for (undone) |u| {
+            if (at == u.landed or at == u.out) break true;
+        } else false;
+        if (!is_undone and (always or try isOfSpeed(l, arena, m))) {
+            if (before) |b| return b;
+            if (!hasUndone(undone, chain, m.merge)) return m.merge;
+        }
+        if (!is_undone) is_something = true;
+        if (is_something and !hasUndone(undone, chain, m.merge)) before = m.merge;
+    }
     return newest;
 }
 
@@ -321,6 +389,16 @@ fn outPath(arena: Allocator, name: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "out/{s}.json", .{name});
 }
 
+/// A revert that was handed in: its commit, the landing that it takes out, and the issues that this one closed.
+const Out = struct { commit: []const u8, merge: []const u8 = "", issues: []const []const u8 = &.{} };
+
+/// What has landed may be a revert that takes a landing out: its issues are open again.
+pub fn reopen(l: *Lander, arena: Allocator, m: join.Member) !void {
+    if (l.settings.reopen.len == 0 or !std.mem.startsWith(u8, m.change, "take-out-")) return;
+    const out = (try l.read(arena, Out, try outPath(arena, m.change))) orelse return;
+    if (out.issues.len > 0 and std.mem.eql(u8, out.commit, m.commit)) try l.runAfter(arena, l.settings.reopen, out.merge, out.issues);
+}
+
 /// The name of the revert that was handed in, or why there is none.
 const TakenOut = union(enum) { name: []const u8, not: []const u8 };
 
@@ -359,9 +437,9 @@ fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: r
     // The notes of a nightly leave that landing out (tools/release/changes.zig).
     try w.print("\nTakes-out: {s}\n{s}\nRelease-note-category: Internal\n", .{ m.merge, try refs(arena, numbers.items) });
     try l.handIn(arena, name, commit, message.written(), true);
-    try l.write(arena, try outPath(arena, name), .{ .commit = commit, .merge = m.merge });
-    try l.tell(arena, .{ .at = l.now, .what = .takes_out, .change = m.change, .commit = m.commit, .text = try std.fmt.allocPrint(arena, "{s} failed {t}: {s}", .{ c.name, out.why, out.log }) });
-    if (l.settings.reopen.len > 0 and numbers.items.len > 0) try l.runAfter(arena, l.settings.reopen, m.merge, numbers.items);
+    // The issues are opened again when it is on main (`reopen`).
+    try l.write(arena, try outPath(arena, name), Out{ .commit = commit, .merge = m.merge, .issues = numbers.items });
+    try l.tell(arena, .{ .at = l.now, .what = .takes_out, .change = m.change, .commit = m.commit, .text = try std.fmt.allocPrint(arena, "{s} failed {t}, {s}: {s}", .{ c.name, out.why, try std.mem.join(arena, ", ", out.failure.names), out.log }) });
     return .{ .name = name };
 }
 
@@ -579,7 +657,10 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     _ = try step(&d.lander, arena);
     _ = try step(&d.lander, arena);
     // It is decided, and what fails is said with it. The issue is as it was until the revert is on main: somebody may still hold that.
-    try testing.expect(std.mem.find(u8, (try d.lander.journal(arena))[(try d.lander.journal(arena)).len - 1].text, "web failed its_file, src/b.zig: ") != null);
+    const decided = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .takes_out) break e.text;
+    } else return error.NotTold;
+    try testing.expect(std.mem.startsWith(u8, decided, "web failed its_file, src/b.zig: "));
     const issues = try std.fmt.allocPrint(arena, "{s}/closed", .{here});
     try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, issues, arena, .unlimited), "reopen") == null);
     // One waits since long before the revert.
@@ -1008,15 +1089,18 @@ test "a check that may take its time takes the newest commit that the quick ones
         .{ .check = "q2", .passed = &.{ "1", "2", "3" } },
         .{ .check = "slow", .passed = &.{"1"} },
     };
-    try testing.expectEqualStrings("3", pick(&chain, &passes, &passes[2], &checks, false).?);
-    try testing.expectEqualStrings("5", pick(&chain, &passes, &passes[0], &checks, true).?);
+    try testing.expectEqualStrings("3", pick(&chain, &passes, &passes[2], &checks, false, &.{}).?);
+    try testing.expectEqualStrings("5", pick(&chain, &passes, &passes[0], &checks, true, &.{}).?);
+    // What was taken out again is in that one still, and only the revert may say something new.
+    try testing.expectEqualStrings("5", pick(&chain, &passes, &passes[2], &checks, false, &.{.{ .landed = 3, .out = 1 }}).?);
+    try testing.expect(hasUndone(&.{.{ .landed = 3, .out = 1 }}, &chain, "2") and !hasUndone(&.{.{ .landed = 3, .out = 1 }}, &chain, "4") and !hasUndone(&.{.{ .landed = 3, .out = 1 }}, &chain, "1"));
     try testing.expectEqualStrings("1", lastGood(&chain, &passes).?);
     // Nothing between its own last one and main has been passed by both: it does not wait for them.
     const later = [_]Pass{ passes[0], passes[1], .{ .check = "slow", .passed = &.{ "1", "3" } } };
-    try testing.expectEqualStrings("5", pick(&chain, &later, &later[2], &checks, false).?);
+    try testing.expectEqualStrings("5", pick(&chain, &later, &later[2], &checks, false, &.{}).?);
     try testing.expectEqualStrings("3", lastGood(&chain, &later).?);
     const newest = [_]Pass{.{ .check = "slow", .passed = &.{"5"} }};
-    try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false));
+    try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false, &.{}));
 }
 
 test "a daily check begins once a day, on the commit that the others have passed, and holds nothing back" {

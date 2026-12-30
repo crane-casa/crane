@@ -19,6 +19,7 @@
 //! `wait` ends when the change has landed (0) or went back (1), and says why.
 
 const std = @import("std");
+const behind = @import("behind.zig");
 const blame = @import("blame.zig");
 const change_times = @import("change_times");
 const chance = @import("chance.zig");
@@ -552,6 +553,7 @@ pub const Lander = struct {
             for (state.candidates) |c| try fixed(arena, &issues, c.message);
             try self.runAfter(arena, s.after_landing, state.round.head(), issues.items);
         }
+        if (self.moves_main) for (state.round.members) |m| try behind.reopen(self, arena, m);
         return .again;
     }
 

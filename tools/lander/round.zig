@@ -118,6 +118,8 @@ const Judging = struct {
     certain: bool = false,
     running: usize = 0,
     stuck: ?[]const u8 = null,
+    /// A check behind main that failed and names nothing. Where another failure names a member, that one goes first.
+    unnamed: ?[]const u8 = null,
     out: std.ArrayList(Out) = .empty,
     unasked: std.ArrayList(Unasked) = .empty,
     notes: std.ArrayList(Note) = .empty,
@@ -217,7 +219,12 @@ const Judging = struct {
         var name, var command = try self.question(check, left.items);
 
         // Nothing is named that could be asked for alone: a machine without room says that too.
-        const says_nothing = kind == .step or kind == .unexplained;
+        // Behind main it would take a landing out of it, and the trees between say only where the check came to
+        // another end, not that something is lost: a comparison of two programs that are one ends there too.
+        const behind = check.stands == .behind and for (left.items) |*f| {
+            if (f.isNamed()) break false;
+        } else true;
+        const says_nothing = kind == .step or kind == .unexplained or behind;
         if (says_nothing) {
             const head = self.round.head();
             // A part of the check, where the table has one, is sooner through.
@@ -230,6 +237,10 @@ const Judging = struct {
                     f.names = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "the check {s}", .{check.name})});
                     return self.note(.chance, check, f, log);
                 }
+            }
+            if (behind) {
+                self.unnamed = try std.fmt.allocPrint(arena, "{s} failed twice and names nothing that failed: {s}", .{ check.name, log });
+                return;
             }
         } else if (kind == .@"test" or is_program) self.certain = true;
 
@@ -659,6 +670,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         return .{ .stuck = try std.fmt.allocPrint(arena, "{s} is the second test of the round that fails at {s} too, for its seed: {s}", .{ last.failure.names[0], round.main[0..9], last.log }) };
     }
     if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = j.notes.items } };
+    if (j.unnamed) |why| return .{ .stuck = why };
     return .{ .green = j.notes.items };
 }
 
@@ -1049,6 +1061,9 @@ test "a check that failed and named nothing is asked again at the same tree, and
     try testing.expect(std.mem.startsWith(u8, unnamed, "web failed twice and names nothing that failed: "));
     try testing.expectEqualStrings("web@words whole-web@words", try t.started(arena));
     try testing.expect(!t.asked.certain);
+    // What has a name beside it is taken first.
+    const beside = try t.end(arena, "web", "words", 1, "test\n+- compile exe y debug native 1 errors\nsrc/dom/node.zig:1:1: error: no\nfailed command: y\n\ntest\n+- compile exe x debug native 1 errors\nerror: undefined symbol: _x\nfailed command: x");
+    try testing.expectEqual(2, (try t.verdict(arena, &.{ beside, twice })).red.out[0].member);
 
     // What asks about less than the whole check may not see it: then that says nothing.
     t.checks = &Trial.table;
