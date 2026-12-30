@@ -10,7 +10,6 @@
 1 src/dom/view_transitions.zig
 1 src/fetch/algorithms/orb.zig
 1 src/fetch/internal/load_priority.zig
-2 src/platform/kit/html_layout/block.zig
 1 src/platform/kit/html_layout/flex.zig
 1 src/service_worker/registry.zig
 1 tests/css/style1_group_sharing_test.zig
