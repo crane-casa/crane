@@ -39,7 +39,12 @@ var tool_path = false;
 /// holds the deadline's own write of the report's first line
 /// (`crash_handler_deadline_write`, GH #457), and `.deadline_write_held`
 /// follows it: the deadline's later writes are recorded.
-const Stall = enum { none, report, report_and_deadline_write, deadline_write_held };
+/// `.no_processor` (the `*-late-report` modes, GitHub #2155): the deadline's
+/// alarm comes before the report has had any processor time, as on a machine
+/// whose processors were all given to others since the alarm was set. The
+/// fixture sends it, once. `.spinning` (`fault-spinning-report`): the report
+/// takes processor time without end.
+const Stall = enum { none, report, report_and_deadline_write, deadline_write_held, no_processor, spinning };
 // process-wide: set once by main before the mode's crash, read by the debug Io's lockStderr and the deadline's write (one thread: the deadline's handler runs on the crashing thread, inside its stall).
 var stall: Stall = .none;
 
@@ -54,7 +59,15 @@ const stalling_debug_vtable: std.Io.VTable = vtable: {
 pub const std_options_debug_io: std.Io = .{ .userdata = base_debug_io.userdata, .vtable = &stalling_debug_vtable };
 
 fn stallingLockStderr(userdata: ?*anyopaque, terminal_mode: ?std.Io.Terminal.Mode) std.Io.Cancelable!std.Io.LockedStderr {
-    if (stall != .none) stallSeconds(3);
+    switch (stall) {
+        .none => {},
+        .no_processor => {
+            stall = .none;
+            std.posix.raise(.ALRM) catch {};
+        },
+        .spinning => while (true) std.atomic.spinLoopHint(),
+        else => stallSeconds(3),
+    }
     return base_debug_io.vtable.lockStderr(userdata, terminal_mode);
 }
 
@@ -74,7 +87,7 @@ pub fn crash_handler_deadline_write(fd: std.posix.fd_t, bytes: [*]const u8, len:
             record("fixture: the deadline's next write: {d} bytes\n", .{len});
             return std.c.write(fd, bytes, len);
         },
-        .none, .report => return std.c.write(fd, bytes, len),
+        .none, .report, .no_processor, .spinning => return std.c.write(fd, bytes, len),
     }
 }
 
@@ -423,6 +436,15 @@ pub fn main(init: std.process.Init) !void {
         triggerNullRead();
     } else if (std.mem.eql(u8, args[1], "fault-deadline-write-held") or std.mem.eql(u8, args[1], "tool-fault-deadline-write-held")) {
         stall = .report_and_deadline_write;
+        triggerNullRead();
+    } else if (std.mem.eql(u8, args[1], "fault-late-report") or std.mem.eql(u8, args[1], "tool-fault-late-report")) {
+        stall = .no_processor;
+        triggerNullRead();
+    } else if (std.mem.eql(u8, args[1], "panic-late-report")) {
+        stall = .no_processor;
+        cliPanicAtShortDeadline();
+    } else if (std.mem.eql(u8, args[1], "fault-spinning-report")) {
+        stall = .spinning;
         triggerNullRead();
     } else if (std.mem.eql(u8, args[1], "panic-stalled-report")) {
         stall = .report;
