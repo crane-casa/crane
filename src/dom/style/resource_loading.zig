@@ -677,10 +677,14 @@ pub const State = struct {
     /// The style of `element`, or of a pseudo-element of it, was made again: `now` in the place of `was` (null: it had none). It is
     /// touched where it may use another image or font than before, and only there: a class on the body of a page makes every
     /// style in it again, and hardly ever brings a picture. `shown_again`: it, or what it generates, is shown and was not, or the
-    /// other way round. `below`: as in `touch`.
-    pub fn styleMade(self: *State, element: *runtime.Instance, pseudo: bool, was: ?*const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle, shown_again: bool, below: bool) void {
+    /// other way round. `below`: as in `touch`. `generates`: a rule makes a ::before or an ::after of the element.
+    ///
+    /// Its first style touches it where that may name a picture, or its text may need a face: most elements of a list that is made anew have
+    /// neither (GitHub #1975).
+    pub fn styleMade(self: *State, element: *runtime.Instance, pseudo: bool, was: ?*const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle, shown_again: bool, generates: bool, below: bool) void {
         if (!self.interested()) return;
-        if (was) |before| if (!shown_again and !below and !usesOthers(before, now) and (pseudo or !self.mayHavePictured(element, now))) return;
+        const others = if (was) |before| shown_again or usesOthers(before, now) else self.font_interested or generates or mayNamePicture(now);
+        if (!others and !below and (pseudo or !self.mayHavePictured(element, now))) return;
         self.touch(element, below);
     }
 
@@ -762,6 +766,19 @@ const read_longhands = [_]css.properties.Longhand{
     .background_image, .shape_outside, .border_image_source, .list_style_image, .cursor,      .content,    .fill,       .stroke,  .marker_start,       .marker_mid, .marker_end,
     .clip_path,        .filter,        .mask_image,          .font_family,      .font_weight, .font_style, .font_width, .display, .content_visibility, .contain,
 };
+
+/// The first of `read_longhands` that choose no picture: what chooses a face, and what says whether there is a box.
+const first_of_others = std.mem.indexOfScalar(css.properties.Longhand, &read_longhands, .font_family).?;
+
+/// Whether an element, or a pseudo-element, whose style is `style` may use a picture or another document: a value that is a keyword or a color is
+/// none, as every initial value of these is.
+fn mayNamePicture(style: *const css.computed_style.ComputedStyle) bool {
+    inline for (read_longhands[0..first_of_others]) |property| switch (style.get(property)) {
+        .keyword, .color => {},
+        else => return true,
+    };
+    return false;
+}
 
 /// Whether an element whose style is `now` may use another image or another font than with `was`. A url() is another one with another
 /// base URL or another referrer, though it reads the same (css.computed_style.interchangeable).
@@ -1192,8 +1209,19 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
     // touched there as it is made anew, or all are (StyleEngine.sheetsRebuilt).
     if (engine.resourceState()) |state| if (state.css_interested) return state.invalidate();
     if (!record.mayLoad()) return;
+    sheetNamesFirst(engine, document);
+}
+
+/// A sheet of `document` is the first of all that names a resource. No style that was made uses one, then, and those that the sheet gives are still to be
+/// made, where each is touched that may (`State.styleMade`), or all are (StyleEngine.sheetsRebuilt): a component that brings the page's first picture is looked
+/// at, and not the page around it (GitHub #1975).
+fn sheetNamesFirst(engine: *StyleEngine, document: *runtime.Instance) void {
+    const is_new = engine.resourceState() == null;
     const state = engine.ensureResourceState(document) catch return;
-    state.noteInterest();
+    if (is_new) state.every_image = false;
+    state.css_interested = true;
+    state.face_rules_moved = true;
+    state.invalidate();
 }
 
 /// `sheetChanged` for a sheet that came to a shadow tree of `document` as it is: only the styles that it is for are made again, and
@@ -1201,15 +1229,8 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
 pub fn sheetJoinedTree(document: *runtime.Instance, record: *@import("sheet.zig").SheetRecord) void {
     if (!record.mayLoad()) return;
     const engine = hooks.engineOf(document) orelse return;
-    const known = engine.resourceState();
-    if (if (known) |state| state.css_interested else false) return known.?.invalidate();
-    const state = engine.ensureResourceState(document) catch return;
-    // Nothing of the document named a resource until now, so no style that was made uses one, and those that this sheet gives are still to
-    // be made: a component that brings the page's first picture is looked at, and not the page around it (GitHub #1975).
-    if (known == null) state.every_image = false;
-    state.css_interested = true;
-    state.face_rules_moved = true;
-    state.invalidate();
+    if (engine.resourceState()) |state| if (state.css_interested) return state.invalidate();
+    sheetNamesFirst(engine, document);
 }
 
 /// DOM children-changed covers insertion/removal/move and text mutations.

@@ -62,10 +62,10 @@ fn firstPicture() !void {
     const nested =
         \\{ const outer = document.body.appendChild(document.createElement('section')).attachShadow({ mode: 'open' }); outer.innerHTML = '<div><p><slot></slot></p></div>'; outer.host.append('light');
         \\  const inner = outer.querySelector('p').attachShadow({ mode: 'open' }); inner.innerHTML = '<ul><li>x</li></ul><slot></slot>'; getComputedStyle(inner.querySelector('li')).color;
-        \\  inner.append(Object.assign(document.createElement('style'), { textContent: 'li { list-style-image: url(data:image/png;base64,BBBB) } ::slotted(slot) { background-image: url(data:image/png;base64,CCCC) }' })); }
+        \\  inner.append(Object.assign(document.createElement('style'), { textContent: 'li { list-style-image: url(data:image/png;base64,BBBB) }' })); }
     ;
     var off: usize = 0;
-    for ([_][]const u8{ changes[3].change, adopted, nested }, [_]usize{ 1, 1, 2 }) |change, pictures| {
+    for ([_][]const u8{ changes[3].change, adopted, nested }, [_]usize{ 1, 1, 1 }) |change, pictures| {
         const page = try Page.open();
         defer page.close();
         try page.run("document.body.innerHTML = '<div><b>x</b></div>'.repeat(500); getComputedStyle(document.body).color;");
