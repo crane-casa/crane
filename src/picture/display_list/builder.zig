@@ -99,6 +99,11 @@ pub const Builder = struct {
     path_points: u32 = 0,
     /// `keeping`.
     kept: ?*std.heap.ArenaAllocator = null,
+    /// How many commands and how many bytes in its tables a list may have: nobody looks at a page of so much. What is added after that is `error.TooLarge`, and the list is none.
+    most_commands: usize = 8_000_000,
+    most_bytes: usize = 1 << 30,
+    bytes: usize = 0,
+    is_full: bool = false,
 
     const Making = struct { commands: std.ArrayList(root.Command), depth: u32, level: u32 };
 
@@ -496,4 +501,31 @@ test "no memory at any moment: the builder and what it made are let go of" {
             }
         }
     }.make, .{});
+}
+
+test "a list has an end: so many commands, or so many bytes in its tables, and nothing is added after that" {
+    const allocator = std.testing.allocator;
+    const letters: [100]Builder.Glyph = @splat(.{ .id = 1, .x = 0 });
+    inline for (.{ "commands", "a pattern's commands", "bytes", "letters", "a path", "a text" }, 0..) |what, n| {
+        errdefer std.debug.print("{s}\n", .{what});
+        var b: Builder = .init(allocator);
+        defer b.deinit();
+        if (n < 2) b.most_commands = 50 else b.most_bytes = 4096;
+        const made = for (0..200) |i| {
+            (switch (n) {
+                1 => if (i == 0) b.beginPattern() else b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }),
+                3 => if (b.glyphsOf(&letters)) |_| {} else |err| err,
+                4 => if (i == 0) b.beginPath() else if (i == 1) b.moveTo(0, 0) else b.cubicTo(.{}, .{}, .{}),
+                5 => if (b.textOf("a text of twenty-six bytes")) |_| {} else |err| err,
+                else => b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }),
+            }) catch |err| {
+                try std.testing.expectEqual(error.TooLarge, err);
+                break i;
+            };
+        } else return error.NoEnd;
+        try std.testing.expect(made > 20 or n == 3);
+        try std.testing.expect(b.is_full);
+        try std.testing.expectError(error.TooLarge, b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }));
+        try std.testing.expectError(error.TooLarge, b.numbersOf(&.{1}));
+    }
 }
