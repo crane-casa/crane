@@ -139,7 +139,10 @@ fn fontsOf(context: *Instance) ?dom.canvas_2d.Fonts {
 
 fn setOf(context: *Instance) ?*dom.style.font_loading.Set {
     const document = if (dom.canvas_2d.elementOf(context)) |canvas| (interfaces.Node.get_ownerDocument(canvas) catch null) else dom.animations.registry.documentOfRealm(context.ctx);
-    if (document) |its| return dom.style.layout_fonts.setOf(dom.instance_bridge.getNodeBase(its) orelse return null);
+    if (document) |its| {
+        dom.style.engine.resource_loading.facesForRead(its);
+        return dom.style.layout_fonts.setOf(dom.instance_bridge.getNodeBase(its) orelse return null);
+    }
     const set = dom.document_internals.workerFontsOf(runtime.global_tasks.realmGlobal(context.ctx) orelse return null) catch return null;
     return dom.style.hooks.fontSetOf(set orelse return null);
 }

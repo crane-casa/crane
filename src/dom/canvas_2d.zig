@@ -1044,10 +1044,20 @@ pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8) Allocator
         made.style = Fonts.styleOf(fonts, made.computed);
         if (made.style.fonts) |its| its.retain();
     }
-    const own = context.text_style.?;
     // (Without them the text has the next font of its list.)
-    if (has_own) fonts.?.steps.select(fonts.?.set, own.computed, text);
-    return &own.style;
+    if (has_own) {
+        const own = context.text_style.?;
+        fonts.?.steps.select(fonts.?.set, own.computed, text);
+        // One that is at hand is this text's own already, as a box's (GitHub #2334).
+        if (!own.look(fonts)) {
+            const made = try TextStyle.create(context.allocator, said);
+            own.release();
+            context.text_style = made;
+            made.style = Fonts.styleOf(fonts, made.computed);
+            if (made.style.fonts) |its| its.retain();
+        }
+    }
+    return &context.text_style.?.style;
 }
 
 /// The letterSpacing and wordSpacing setters' parsing: `text` as a CSS

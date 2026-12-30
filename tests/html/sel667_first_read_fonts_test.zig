@@ -199,3 +199,59 @@ fn once() !void {
 test "a read of a box looks at no text for its fonts twice" {
     try helpers.onFreshThread(once);
 }
+
+/// What a script reads that is made of a font's figures, or measured in it, and is no box: each in a face that comes with it, whose file is at hand. Ahem's letters are 0.8em high where they are small,
+/// and 1em wide. The second read is behind the next box.
+const measures = [_][2][]const u8{
+    .{ "getComputedStyle(put('margin-left: 1ex')).marginLeft", "40px" },
+    .{ "getComputedStyle(put('width: 1ch')).width", "50px" },
+    .{ "getComputedStyle(put('letter-spacing: 1ex')).letterSpacing", "40px" },
+    .{ "getComputedStyle(put('text-indent: 1ch')).getPropertyValue('text-indent')", "50px" },
+    .{ "getComputedStyle(put('text-indent: calc(1ex + 1ch)')).textIndent", "90px" },
+    .{ "String(put('margin-left: 1ex').computedStyleMap().get('margin-left'))", "40px" },
+    .{ "drawn('1ex').value", "40" },
+    .{ "drawn('1ch').value", "50" },
+    .{ "((l) => (l.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_EXS), l.valueInSpecifiedUnits))(drawn('80px'))", "2" },
+    .{ "((c) => (fresh(), c.font = '50px ' + family, c.measureText('xx').width))(document.createElement('canvas').getContext('2d'))", "100" },
+};
+
+fn figures() !void {
+    if (!isTestingPlatform()) return error.SkipZigTest;
+    const page: *Fixture = try .start();
+    defer page.stop();
+    try page.expectSays("false loading", "rule('own', '/font'); globalThis.s = text('own'); [widthOf(s) === 100, face().status].join(' ')");
+    try page.until("face().status === 'loaded'");
+    try page.open("other");
+    try page.run(
+        \\globalThis.families = 0; globalThis.family = '';
+        \\globalThis.fresh = () => rule(family = 'own' + ++families, '/font');
+        \\globalThis.put = (style) => { fresh(); const e = document.body.appendChild(document.createElement('div')); e.style.cssText = `font-size: 50px; font-family: ${family}; ${style}`; return e; };
+        \\globalThis.drawn = (value) => {
+        \\  fresh();
+        \\  const [svg, rect] = ['svg', 'rect'].map((name) => document.createElementNS('http://www.w3.org/2000/svg', name));
+        \\  rect.style.cssText = `font-size: 50px; font-family: ${family}`;
+        \\  svg.append(rect);
+        \\  document.body.append(svg);
+        \\  rect.setAttribute('x', value);
+        \\  return rect.x.baseVal;
+        \\};
+    );
+    var wrong: std.ArrayList(u8) = .empty;
+    defer wrong.deinit(testing.allocator);
+    for (measures) |row| {
+        const answer = try page.page().evaluate(row[0]);
+        defer testing.allocator.free(answer);
+        if (!std.mem.eql(u8, answer, row[1])) try wrong.print(testing.allocator, "{s}: {s}, not {s}\n", .{ row[0], answer, row[1] });
+    }
+    try testing.expectEqualStrings("", wrong.items);
+    // One answer for the whole of a script (web-platform-tests' SVGLength-convertToSpecifiedUnits-font-change.html).
+    try page.expectSays("40 40 40", "globalThis.l = drawn('1ex'); globalThis.first = l.value; document.body.offsetWidth; [first, l.value, (text(family).offsetWidth, l.value)].join(' ')");
+    // One whose file is not there is asked for, and the script has one answer too.
+    try page.expectSays("true true", "rule('slow', '/late'); globalThis.e = document.body.appendChild(document.createElement('div')); e.style.cssText = 'font: 50px slow; margin-left: 1ex'; globalThis.was = getComputedStyle(e).marginLeft; document.body.offsetWidth; [was !== '40px', getComputedStyle(e).marginLeft === was].join(' ')");
+    page.server.release();
+    try page.until("getComputedStyle(e).marginLeft === '40px'");
+}
+
+test "a length made of a font's figures is that of a font at hand from the first read, and no script sees it change" {
+    try helpers.onFreshThread(figures);
+}
