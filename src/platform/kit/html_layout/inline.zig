@@ -601,6 +601,7 @@ pub const Collector = struct {
     /// White-space processing, segmentation and the widths of one text box, all as its letters are read, once: most of a page's text is words of
     /// ASCII with a space behind each, and nothing asks what a line's end is in one (`Reading.addWord`).
     fn text(self: *Collector, index: Index) Allocator.Error!void {
+        self.ctx.scratch.texts += 1;
         const begun = self.pieces.items.len;
         defer if (self.over != null) self.comesUnder(begun);
         const box = self.ctx.tree.get(index);

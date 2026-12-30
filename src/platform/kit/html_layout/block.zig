@@ -174,6 +174,8 @@ pub const Scratch = struct {
     allocator: Allocator,
     levels: std.ArrayList(*scratch_arena.Arena) = .empty,
     depth: usize = 0,
+    /// How many texts were read, for a test.
+    texts: u64 = 0,
 
     /// What an arena keeps for its depth's next context when one is done.
     pub const retained = 64 * 1024;

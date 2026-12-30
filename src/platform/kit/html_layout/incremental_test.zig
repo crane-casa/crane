@@ -470,6 +470,54 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try testing.expectEqual(layouts, f.doc().tree.layouts);
 }
 
+/// How many texts the layout reads for what was told.
+fn readsFor(f: *Fixture) !u64 {
+    const texts = f.doc().contexts.texts;
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    const read = f.doc().contexts.texts - texts;
+    try f.expectWhole();
+    return read;
+}
+
+test "a text is read once for how wide it wants to be and for its lines, in a flex item and in the cells of a table (GitHub #2287)" {
+    // ("deep": a block in the item, whose lines are made before the item is asked.)
+    for ([_][]const u8{ "flex", "deep", "table", "float", "absolute" }) |kind| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, null);
+        var style = test_tree.block();
+        if (std.mem.eql(u8, kind, "flex") or std.mem.eql(u8, kind, "deep")) around.display.inner = .flex;
+        if (std.mem.eql(u8, kind, "float")) style.float = .left;
+        if (std.mem.eql(u8, kind, "absolute")) style.position = .absolute;
+        var box = try f.tree.element(body, "div", around);
+        if (std.mem.eql(u8, kind, "table")) {
+            var table = test_tree.block();
+            table.display.inner = .table;
+            box = try f.tree.element(box, "table", table);
+            style.display = .{ .box = .internal, .internal = .table_cell };
+        }
+        var item = try f.tree.element(box, "div", style);
+        if (std.mem.eql(u8, kind, "deep")) item = try f.tree.element(item, "p", test_tree.block());
+        const text = try f.tree.text(item, "XXXX XX XXXXX XX XXXX XX XXXXX XX XXXX XX XXXXX XX ");
+        const mark = try f.tree.element(item, "b", test_tree.inlineBox());
+        const marked = try f.tree.text(mark, "XX XXX");
+        _ = try f.tree.text(item, "XXX XX XXXX XX XXXXX XX XXXX XX XXXXX");
+        try f.start();
+        errdefer std.debug.print("in a {s}\n", .{kind});
+        // Three texts, in one block.
+        try testing.expectEqual(3, f.doc().contexts.texts);
+        const full = f.layout.full_passes;
+        f.tree.at(text).text = "XXXX XX XXXXX XX XXXX XX XXXXX XX XXXX XX XXXX XXX ";
+        f.mutated(text, .text);
+        try testing.expectEqual(3, try readsFor(&f));
+        f.tree.at(marked).text = "XX XXX XXXXXXXXXXXXXX XX";
+        f.mutated(marked, .text);
+        try testing.expectEqual(3, try readsFor(&f));
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
 test "a new inset lays nothing out where the box is not positioned, and nothing in one that is and has the room it had (GitHub #2282)" {
     for ([_]platform.LayoutStyle.Position{ .static, .relative, .absolute, .fixed, .sticky }) |position| {
         var f = try Fixture.init();
