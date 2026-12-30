@@ -9564,6 +9564,55 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_foreign_module }), "tools-lint_foreign_files", null).step);
 
     // ========================================================================
+    // LINT: no comment has the words of a file that Crane may not open
+    // ========================================================================
+    // tools/lint_foreign_comments.zig, by the hashes of tools/foreign_comments.index (GitHub #2220).
+    // `-- --update` records fewer, `-- --list` prints the places.
+    const lint_foreign_comments_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_foreign_comments.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    // (It has every word of Crane's comments to look up: 10 billion instructions, and 53 in a Debug build.)
+    const lint_foreign_comments_exe = b.addExecutable(.{ .name = "lint_foreign_comments", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_foreign_comments.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const lint_foreign_comments = b.addRunArtifact(lint_foreign_comments_exe);
+    // It reads the source, which the build graph does not track.
+    lint_foreign_comments.has_side_effects = true;
+    lint_foreign_comments.setCwd(b.path("."));
+    lint_foreign_comments.addPassthruArgs();
+    b.step("lint-foreign-comments", "Fail where a new comment has fourteen words of a comment that stands in a file which Crane may not open (-- --update after saying some anew, -- --list to see the places)").dependOn(&lint_foreign_comments.step);
+    const lint_foreign_comments_check = b.addRunArtifact(lint_foreign_comments_exe);
+    lint_foreign_comments_check.has_side_effects = true;
+    lint_foreign_comments_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_foreign_comments_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_foreign_comments_module }), "tools-lint_foreign_comments", null).step);
+
+    // ========================================================================
+    // THE FUNCTIONS OF OTHER BROWSERS that new ones of Crane's stand near
+    // ========================================================================
+    // tools/near_functions.zig (GitHub #2220): for the reading before a release (docs/releasing.md).
+    const near_functions_exe = b.addExecutable(.{ .name = "near_functions", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/near_functions.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const near_functions = b.addRunArtifact(near_functions_exe);
+    near_functions.has_side_effects = true;
+    near_functions.setCwd(b.path("."));
+    near_functions.addPassthruArgs();
+    b.step("near-functions", "Write down which functions of Crane's that are new since a release stand near one of another browser's: -- <the release's tag> <a directory that is not there yet, 8 GB> <report>").dependOn(&near_functions.step);
+    const near_functions_module = b.createModule(.{
+        .root_source_file = b.path("tools/near_functions.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = near_functions_module }), "tools-near_functions", null).step);
+
+    // ========================================================================
     // LINT: AGENTS.md is short
     // ========================================================================
     // Every agent has the whole of it in front of it at every call. tools/lint_agents_size.zig
