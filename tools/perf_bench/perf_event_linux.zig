@@ -271,8 +271,19 @@ pub const Counter = struct {
 
     /// A counter on thread `pid` (0: the calling thread), any CPU.
     pub fn open(kind: Kind, pid: linux.pid_t, inherit: bool) OpenError!Counter {
+        return openAs(kind, pid, attrFor(kind, inherit));
+    }
+
+    /// The same, and never pinned: for a figure that may be an estimate
+    /// (`Value.estimate`), of something that may count with these counters too.
+    pub fn openShared(kind: Kind, pid: linux.pid_t, inherit: bool) OpenError!Counter {
+        var attr = attrFor(kind, inherit);
+        attr.flags.pinned = false;
+        return openAs(kind, pid, attr);
+    }
+
+    fn openAs(kind: Kind, pid: linux.pid_t, attr: linux.perf_event_attr) OpenError!Counter {
         if (comptime !supported) return error.Unsupported;
-        const attr = attrFor(kind, inherit);
         var self: Counter = .{ .fds = undefined, .len = 0 };
         errdefer self.close();
         const kinds: CoreKinds = if (kind.hardware()) coreKinds() else .{};
@@ -302,7 +313,12 @@ pub const Counter = struct {
         }
     }
 
-    /// The count and its times now; null when the read fails.
+    /// The count and its times now; null when the read fails. That of a pinned
+    /// counter does for good once no register was free for it as its thread came
+    /// on a CPU: the kernel takes it out and answers the end of a file
+    /// (kernel/events/core.c, perf_read; GitHub #2212). Zen 5 has six registers,
+    /// and a launch pins four on its main thread. Whoever counts the runner
+    /// itself takes from the same six.
     pub fn read(self: Counter) ?Value {
         if (comptime !supported) return null;
         var readings: [max_core_kinds]Value = undefined;
@@ -384,12 +400,15 @@ pub const Launch = struct {
     pub fn counts(self: *Launch) proc.LaunchCounts {
         if (comptime !supported) return .{};
         self.attachPageThread();
+        const main_instructions = readingOf(self.main_instructions);
+        const main_cycles = readingOf(self.main_cycles);
         var out: proc.LaunchCounts = .{
             .page_thread = self.page_thread == .found,
+            .main_uncounted = self.instructions != null and pairUncounted(main_instructions, main_cycles, self.pid > 0 and linux.errno(linux.kill(self.pid, @fromBackingInt(0))) == .SRCH),
             .instructions = estimateOf(self.instructions),
             .cycles = estimateOf(self.cycles),
-            .main_instructions = estimateOf(self.main_instructions),
-            .main_cycles = estimateOf(self.main_cycles),
+            .main_instructions = if (main_instructions) |v| v.estimate() else 0,
+            .main_cycles = if (main_cycles) |v| v.estimate() else 0,
             .branch_misses = estimateOf(self.branch_misses),
             .l1d_misses = estimateOf(self.l1d_misses),
             .task_clock_ns = estimateOf(self.task_clock),
@@ -399,6 +418,7 @@ pub const Launch = struct {
         inline for (hardware_fields) |field| if (@field(self, field)) |c| if (c.read()) |v| {
             out.hw_enabled_ns += v.enabled_ns;
             out.hw_running_ns += v.running_ns;
+            if (comptime std.mem.eql(u8, field, "instructions") or std.mem.eql(u8, field, "cycles")) out.whole_running_ns += v.running_ns;
         };
         // Refused (the kernel's own event at perf_event_paranoid 2): each
         // live thread's /proc counts, over the engine's process set - a
@@ -437,10 +457,23 @@ pub const Launch = struct {
         return true;
     }
 
+    /// Whether one thread's two pinned counters did not both count for as long as it ran (GitHub #2212). While the thread lives, one that found
+    /// no register has no reading (`Counter.read`). When it has `ended` the kernel answers for that one as for any other, with the time that it
+    /// ran: none, or less than its fellow. Each runs whenever the thread does, and they are read microseconds apart. (Two without any time are
+    /// those of a thread that has not run since they were opened, which one that has ended did.)
+    fn pairUncounted(one: ?Value, other: ?Value, ended: bool) bool {
+        const a = (one orelse return true).running_ns;
+        const b = (other orelse return true).running_ns;
+        if (@min(a, b) == 0) return ended or @max(a, b) > std.time.ns_per_ms;
+        return @max(a, b) > std.time.ns_per_ms and @min(a, b) * 100 < @max(a, b) * 98;
+    }
+
+    fn readingOf(c: ?Counter) ?Value {
+        return (c orelse return null).read();
+    }
+
     fn estimateOf(c: ?Counter) u64 {
-        const counter = c orelse return 0;
-        const v = counter.read() orelse return 0;
-        return v.estimate();
+        return (readingOf(c) orelse return 0).estimate();
     }
 
     /// The counters as a selector reads them.
@@ -634,6 +667,24 @@ test "a multiplexed count is scaled by its enabled over running time; a count th
     try testing.expectEqual(@as(u64, 7), (Value{ .count = 7, .enabled_ns = 0, .running_ns = 0 }).estimate());
 }
 
+test "a thread's two pinned counters that did not run as long as each other did not count it; one that has not run yet is counted (GitHub #2212)" {
+    const ran = struct {
+        fn ran(ns: u64) Value {
+            return .{ .count = ns, .enabled_ns = ns, .running_ns = ns };
+        }
+    }.ran;
+    const ms = std.time.ns_per_ms;
+    const wrong = Launch.pairUncounted;
+    // No reading: the thread lives, and one of them found no register.
+    try testing.expect(wrong(ran(5 * ms), null, false) and wrong(null, ran(5 * ms), false) and wrong(null, null, true));
+    // The thread has ended, and one has no time, or neither.
+    try testing.expect(wrong(ran(9_000), ran(0), true) and wrong(ran(0), ran(9_000), true) and wrong(ran(0), ran(0), true));
+    // One lost its register on the way.
+    try testing.expect(wrong(ran(50 * ms), ran(20 * ms), false) and wrong(ran(50 * ms), ran(0), false));
+    // Both counted; the thread waits since they were opened; it came to life between the two readings.
+    try testing.expect(!wrong(ran(50 * ms), ran(50 * ms + 3_000), true) and !wrong(ran(0), ran(0), false) and !wrong(ran(0), ran(3_000), false));
+}
+
 /// Work the optimizer cannot remove: `n` rounds of a data-dependent update.
 fn spin(n: u64) u64 {
     var x: u64 = 0x9e3779b97f4a7c15;
@@ -679,13 +730,18 @@ test "a counted spawn counts the engine from its first instruction with every pr
     var launch: Launch = .{};
     defer launch.finish();
     // The outer shell's main thread only forks and waits; the inner shell, its
-    // child, runs the loop (`; true` keeps the outer from exec'ing it).
+    // child, runs the loop (`; true` keeps the outer from exec'ing it). It begins
+    // when its input ends: on a busy host the whole of it was over before the main
+    // thread's counters were opened (GitHub #2212). An engine is there until the
+    // runner ends it, and nothing of a row is before the page's first mark.
     var child = try spawn(&launch, io, .{
-        .argv = &.{ "/bin/sh", "-c", "/bin/sh -c 'i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done'; true" },
-        .stdin = .ignore,
+        .argv = &.{ "/bin/sh", "-c", "read x; /bin/sh -c 'i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done'; true" },
+        .stdin = .pipe,
         .stdout = .ignore,
         .stderr = .ignore,
     });
+    child.stdin.?.close(io);
+    child.stdin = null;
     try testing.expectEqual(@as(?OpenError, null), launch.open_error);
     _ = try child.wait(io);
     // Read after the whole tree exited: the exited copies were folded in.
@@ -694,7 +750,12 @@ test "a counted spawn counts the engine from its first instruction with every pr
     // 20,000 rounds of a shell loop are tens of millions of instructions.
     try testing.expect(n.instructions > 10_000_000);
     try testing.expect(n.cycles > 0);
+    // Every thread was counted for as long as it was on a CPU.
+    const share = (proc.Delta{ .task_clock_ns = n.task_clock_ns, .whole_running_ns = n.whole_running_ns }).countedShare() orelse return error.TestUnexpectedResult;
+    errdefer std.debug.print("perf_event_linux: counted for {d} of its time\n", .{share});
+    try testing.expect(share >= proc.whole_count);
     // The outer shell's main thread did a small part of it.
+    try testing.expect(!n.main_uncounted);
     try testing.expect(n.main_instructions > 0);
     try testing.expect(n.main_instructions * 4 < n.instructions);
     // #692: the branch and cache misses and the time on a CPU, inherited by

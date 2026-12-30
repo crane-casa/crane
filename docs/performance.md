@@ -2493,7 +2493,12 @@ named counters: `main_thread_instructions`, `main_thread_cycles`, `branch_misses
 `/proc` count stands in - a lower bound across a thread that ends between two marks, and left out of the record
 when that made the sum fall), `page_faults`, `user_ms`, `system_ms`, and `pmu_running_share` - the hardware counters' running time over their enabled time: 1 when none was
 multiplexed. Instructions and cycles are pinned to the PMU, so the gate's figure and the tripwire's are exact even
-where a host keeps a register for itself; the misses share what is left. The servers run `kernel.nmi_watchdog=0`
+where a host keeps a register for itself; the misses share what is left. A launch pins four registers on the
+page's thread, and a pinned counter that finds none free counts nothing from then on, which the kernel tells only of the
+one that was opened and not of a thread's copy (GitHub #2212: with the runner itself under two counters and the test
+launcher's one, the seventh of six). So a record whose page's thread was not counted has `main_thread_counted` 0 and
+neither of its two figures, one whose instructions and cycles were counted for less than 98 % of the time its threads
+were on a CPU has that part as `counted_share`, and the run says both in a line, `NOT COUNTED` and `COUNTED IN PART`. The servers run `kernel.nmi_watchdog=0`
 (the AMD watchdog holds one of Zen 5's six registers) and `kernel.perf_event_paranoid=1` (a user may count its own
 processes in kernel mode: the context-switch event is the kernel's), set 2026-12-20 by
 `tmp/perfm692-host-perf.sh` in `/etc/sysctl.d/60-crane-perf.conf`. Instructions and cycles still exclude the kernel
