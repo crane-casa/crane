@@ -3712,7 +3712,9 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             return a.box < b.box;
         }
     }.lessThan);
-    var rects: std.ArrayList(platform.Rect) = .empty;
+    if (spans.len == 0) return;
+    // (No box has more, and nothing is written before it is used: `scratch_arena.list`. So they are emptied by hand too, for std writes over what it drops.)
+    var rects = try scratch_arena.list(platform.Rect, scratch, spans.len);
     var runs: std.ArrayList(box_tree.TextRun) = .empty;
     var blocks: std.ArrayList(bool) = .empty;
     var first: usize = 0;
@@ -3724,11 +3726,11 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         first = end;
         const b = tree.get(box_index);
         const is_last = overIsLast(tree, box_index);
-        rects.clearRetainingCapacity();
-        runs.clearRetainingCapacity();
+        rects.items.len = 0;
+        runs.items.len = 0;
         // Its rectangle without the lines of the blocks in it.
         var area: ?platform.Rect = null;
-        blocks.clearRetainingCapacity();
+        blocks.items.len = 0;
         var on_block_line = false;
         var shown: ?usize = null;
         var on_first: usize = 0;
@@ -3787,7 +3789,10 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             }
             if (is_last) rect.y = line.fromFirst(rect.y, rect.height);
             try rects.append(scratch, rect);
-            if (sp.run.last != 0) try runs.append(scratch, sp.run);
+            if (sp.run.last != 0) {
+                if (runs.capacity == 0) runs = try scratch_arena.list(box_tree.TextRun, scratch, spans.len);
+                try runs.append(scratch, sp.run);
+            }
             area = if (area) |a| around(a, rect) else rect;
         }
         if (first_of_block) |kept| {
