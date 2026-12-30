@@ -116,7 +116,7 @@ fn paidStands() !void {
     );
     const document = page.browser.current_context.?.document_instance.?;
     for ([_][]const u8{ "li", ".view" }) |name| {
-        var buffer: [64]u8 = undefined;
+        var buffer: [200]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&buffer, "click('{s}', 3); list.lastChild.remove();", .{name}));
         const before = dom.tree_ordered_map.queryStats(document).visited;
         try page.run(try std.fmt.bufPrint(&buffer, "for (let i = 0; i < 10; i++) {{ document.querySelectorAll('{s}'); list.lastChild.remove(); }}", .{name}));
