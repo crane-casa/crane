@@ -140,7 +140,7 @@
 2 0 src/dom/containing_block.zig
 0 5 src/dom/coop_reporting.zig
 0 1 src/dom/csp_violations.zig
-2 6 src/dom/custom_elements.zig
+0 4 src/dom/custom_elements.zig
 0 2 src/dom/deferred_fetches.zig
 0 1 src/dom/document_activity.zig
 0 1 src/dom/document_modules.zig
@@ -456,7 +456,7 @@
 0 6 src/platform/kit/curl/websocket_handshake.zig
 1 2 src/platform/kit/html_layout/block.zig
 2 2 src/platform/kit/html_layout/box_tree.zig
-1 3 src/platform/kit/html_layout/flex.zig
+0 2 src/platform/kit/html_layout/flex.zig
 0 1 src/platform/kit/html_layout/font_advances.zig
 1 3 src/platform/kit/html_layout/grid.zig
 4 0 src/platform/kit/html_layout/inline.zig
@@ -593,7 +593,7 @@
 2 5 src/service_worker/cache/store.zig
 0 1 src/service_worker/extend_lifetime.zig
 2 8 src/service_worker/manager.zig
-3 5 src/service_worker/registry.zig
+1 2 src/service_worker/registry.zig
 1 4 src/service_worker/run.zig
 1 2 src/storage/away.zig
 1 4 src/storage/cached_area.zig
