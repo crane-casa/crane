@@ -6992,6 +6992,8 @@ test "random pages that lines of another way had wrong once (GitHub #1431)" {
     try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
     // A size container whose lines go down is as wide as they are where they have no room, whatever its container's is while it is measured.
     try fuzzRoundWith(0xae676c3cc0bc3c0, 44, .{ .marks = true, .changes = 40 });
+    // #2293: a `<col>` that is a grid with lines of `vertical-lr`: an item without a line in it, with others across it, stands by an edge of the grid's lines.
+    try expectTurned(0xe7d2941880117266, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
 }
 
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
