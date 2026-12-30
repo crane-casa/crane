@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Layout: what is at a point of the page</title>
+<!-- document.elementFromPoint() in a page of 3,000 elements that nothing changes, at its beginning and scrolled to its end (GitHub #2278).
+     A script that drags, a tool that looks whether an element can be clicked and each click and mouse move of a client ask it; an engine that
+     asks each box of the page takes as much more for it as the page is longer. The point is another one in each call, so that an answer kept
+     from the call before is no use. -->
+<script src="../harness.js"></script>
+<style>
+body { font: 14px sans-serif; margin: 8px; }
+.row { margin: 2px 0; padding: 2px 4px; border: 1px solid rgb(210, 210, 210); }
+.row .label { display: inline-block; width: 120px; }
+.row .value { font-weight: bold; }
+.row p { margin: 0; }
+</style>
+<body>
+<div id="host"></div>
+<script>
+(function () {
+  function point(at_the_end) {
+    return {
+      ops: 500,
+      setup() {
+        const host = document.getElementById('host');
+        let html = '';
+        for (let i = 0; i < 750; i++) {
+          html += '<div class="row"><span class="label">Item ' + i + '</span>' +
+            '<span class="value">' + (i * 7 % 100) + '</span><p>Some text that wraps in its row ' + i + '.</p></div>';
+        }
+        host.innerHTML = html;
+        scrollTo(0, at_the_end ? document.documentElement.scrollHeight : 0);
+        const row = host.children[at_the_end ? 745 : 5];
+        const box = row.getBoundingClientRect();
+        if (!row.contains(document.elementFromPoint(box.left + 30, box.top + box.height / 2))) throw new Error('row ' + row.firstChild.textContent + ' is not where it says');
+        this.asked = 0;
+      },
+      run(n) {
+        let k = 0;
+        for (let i = 0; i < n; i++) {
+          const at = this.asked++;
+          if (document.elementFromPoint(20 + at % 97, 20 + at % 389) !== null) k++;
+        }
+        this.sink = k;
+      },
+      teardown() { document.getElementById('host').textContent = ''; scrollTo(0, 0); },
+    };
+  }
+  perf.add('layout.point-top', point(false));
+  perf.add('layout.point-end', point(true));
+})();
+</script>
+</body>
