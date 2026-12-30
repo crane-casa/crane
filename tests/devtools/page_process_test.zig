@@ -195,12 +195,12 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
 /// What the devtools thread finds in the server's lists, which are its own to read: the system's number of a process.
 const Look = struct {
     /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab. Or how many
-    /// messages the browser has said to a tab's page; or 1 as long as a tab is still to be made there.
+    /// messages the browser has said to a tab's page, or how often it was woken by one; or 1 as long as a tab is still to be made there.
     of: Of,
     found: ?i64 = null,
     is_over: std.Io.Event = .unset,
 
-    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8, is_pending: []const u8 };
+    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8, read_of: []const u8, is_pending: []const u8 };
 
     const Task = struct {
         look: *Look,
@@ -217,6 +217,9 @@ const Look = struct {
                 .ready => if (server.ready) |ready| ready.process.runs else null,
                 .said_to => |target| for (server.target_list.items) |t| {
                     if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.sent.load(.monotonic));
+                } else null,
+                .read_of => |target| for (server.target_list.items) |t| {
+                    if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.reads.load(.monotonic));
                 } else null,
                 .is_pending => |target| for (server.target_list.items) |t| {
                     if (t.type == .page and t.id.eql(target)) break @intFromBool(t.pending != null);
@@ -1287,6 +1290,25 @@ test "a tab that opens, has its client and closes is told to no other page's pro
         (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{next.target}), "")).deinit();
     }
     for (there, before) |tab, said| try testing.expectEqual(said, (try Look.at(fixture.server, .{ .said_to = tab.target })).?);
+}
+
+test "a frame that comes, loads and goes wakes the browser's process a few times, and not with each word that is said of it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const site = try events.Site.start(testing.allocator, &.{ .{ "/page", "a page", "" }, .{ "/frame", "a frame", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const tab = try Tab.open(fixture.client, testing.allocator);
+    defer tab.deinit();
+    try tab.navigateIn(fixture.client, site, "/page");
+    const frames = 30;
+    const before = (try Look.at(fixture.server, .{ .read_of = tab.target })).?;
+    try tab.expect(fixture.client, std.fmt.comptimePrint("(async () => {{ for (let i = 0; i < {d}; i++) {{ const frame = document.createElement('iframe'); frame.src = '/frame?' + i; " ++
+        "await new Promise(done => {{ frame.onload = done; document.body.append(frame); }}); frame.remove(); await new Promise(done => setTimeout(done)); }} return 'done'; }})()", .{frames}), "done");
+    const reads = @as(f64, @floatFromInt((try Look.at(fixture.server, .{ .read_of = tab.target })).? - before)) / frames;
+    // It was 15 (its history five times, the service workers' clients five, what it loaded, where it went, the log): each a wake of a thread there.
+    errdefer std.debug.print("{d:.1} for each\n", .{reads});
+    try testing.expect(reads <= 9);
 }
 
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
