@@ -8,7 +8,6 @@
 //!   interpolate(ops, a: V, b: V, p: f64) !V   // owned result
 //!   add(ops, underlying: V, value: V) !V      // owned result
 //!   accumulate(ops, underlying: V, value: V) !V
-//!   isMatrix(ops, v: V) bool                  // whether its parts are found anew each time
 //!   retain(ops, v: V) V                       // a second owner of v
 //!   release(ops, v: V) void
 //!
@@ -49,18 +48,6 @@ pub const Options = struct {
     /// Web Animations 2: iteration composite `accumulate`.
     iteration_accumulate: bool = false,
 };
-
-/// `value` accumulated with itself so that it is there `times` times, 1 or
-/// more: what an interpolation from it to twice of it has beyond its end. An
-/// endless animation comes by here in each frame, and adding one after the
-/// other took longer with each iteration (GitHub #2324). OWNED.
-fn timesValue(comptime V: type, ops: anytype, value: V, times: f64) !V {
-    if (!(times > 1)) return ops.retain(value);
-    const twice = try ops.accumulate(value, value);
-    if (times == 2) return twice;
-    defer ops.release(twice);
-    return ops.interpolate(value, twice, times - 1);
-}
 
 /// The effect value (5.3.4) of the property whose `keyframes` (property-
 /// specific: sorted by computed offset, every one setting the property) are
@@ -124,23 +111,16 @@ pub fn effectValue(comptime V: type, ops: anytype, keyframes: []const PropertyKe
         const keyframe = view.at(index);
         endpoint_values[made] = try endpointValue(V, ops, keyframe, options, underlying);
         made += 1;
-        // (An endless effect of no duration has no last iteration to count.)
-        if (options.iteration_accumulate and sample.current_iteration > 0 and !std.math.isInf(sample.current_iteration)) {
+        if (options.iteration_accumulate and sample.current_iteration > 0) {
             // WA2 3.2.1 step 12.2: accumulate the FINAL keyframe's value
             // (Va) and this keyframe's (Vb) `current iteration` times.
             const final = view.at(n - 1);
             const final_value = try endpointValue(V, ops, final, options, underlying);
             defer ops.release(final_value);
-            // Of a matrix one after the other, as the text has it: its parts are
-            // found anew each time, and come out otherwise in another order. So
-            // it alone costs more with each iteration, and stands still after a
-            // million.
-            const is_matrix = ops.isMatrix(final_value);
-            const all = if (is_matrix) ops.retain(final_value) else try timesValue(V, ops, final_value, sample.current_iteration);
-            defer ops.release(all);
-            var left: u32 = if (is_matrix) @trunc(@min(sample.current_iteration, 1e6)) else 1;
-            while (left != 0) : (left -= 1) {
-                const next = try ops.accumulate(all, endpoint_values[made - 1]);
+            const times: u64 = if (std.math.isInf(sample.current_iteration)) 0 else @intFromFloat(@min(sample.current_iteration, 1e6));
+            var i: u64 = 0;
+            while (i < times) : (i += 1) {
+                const next = try ops.accumulate(final_value, endpoint_values[made - 1]);
                 ops.release(endpoint_values[made - 1]);
                 endpoint_values[made - 1] = next;
             }
