@@ -4094,6 +4094,10 @@ const Fuzz = struct {
     subgrids: bool = false,
     /// `Model.lines`.
     lines: bool = false,
+    /// The page's own fonts of a round with extremes.
+    fonts: ?*[font_scales.len]TestFonts = null,
+    /// `Model.extremes`: how many numbers it has made so.
+    extremes: ?*usize = null,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
     /// `chooseFew`; none in a round of few changes, whose random numbers stay
@@ -4158,7 +4162,65 @@ const Fuzz = struct {
             s.writing_mode = self.chooseLines();
             s.combines = (s.writing_mode == .vertical_rl or s.writing_mode == .vertical_lr) and self.rand.uintLessThan(u8, 3) == 0;
         }
+        if (self.extremes != null and self.rand.boolean()) for (0..1 + self.rand.uintLessThan(usize, 3)) |_| self.asExtreme(&s);
         return s;
+    }
+
+    /// The numbers of a style that a page can make as large and as small as a number is, each within what the protocol says of it (`platform.max_layout_length`; what is no number is 0 by then).
+    const Numbers = struct {
+        const lengths = .{ "width", "height", "min_width", "min_height", "max_width", "max_height", "padding", "column_gap", "row_gap", "flex_basis" };
+        const signed_lengths = .{ "margin", "inset", "text_indent" };
+        const sizes = .{ "border", "font_size", "aspect_ratio", "contain_intrinsic_width", "contain_intrinsic_height", "column_width", "column_height", "border_spacing", "flex_grow", "flex_shrink", "box_flex", "tab_size", "overflow_clip_margin" };
+        const signed = .{ "letter_spacing", "word_spacing" };
+        const counts = .{ "column_count", "orphans", "widows", "flex_line_count", "line_clamp" };
+        const orders = .{ "order", "box_order", "z_index" };
+        const all = lengths ++ signed_lengths ++ sizes ++ signed ++ counts ++ orders;
+    };
+
+    fn extremeSize(self: *Fuzz, signed: bool) f64 {
+        const most = platform.max_layout_length;
+        const sizes = [_]f64{ 0, std.math.floatTrueMin(f64), 1e-9, 1.0 / 3.0, 32_767.984375, 1e7 / 3.0, most / 2, most - 0.1, most };
+        const size = sizes[self.rand.uintLessThan(usize, sizes.len)];
+        return if (signed and self.rand.boolean()) -size else size;
+    }
+
+    fn asExtreme(self: *Fuzz, s: *LayoutStyle) void {
+        self.extremes.?.* += 1;
+        const chosen = self.rand.uintLessThan(usize, Numbers.all.len + 4);
+        if (chosen == Numbers.all.len) s.line_height = .{ .kind = if (self.rand.boolean()) .number else .length, .value = self.extremeSize(false) };
+        if (chosen == Numbers.all.len + 1) s.vertical_align = .{ .kind = .length, .length = self.extreme(LayoutLength, true) };
+        // (These two are together more often than not: an installed font that stands beside the page's own has letters of another size by the second.)
+        if (chosen > Numbers.all.len + 1) {
+            if (self.rand.boolean()) s.fonts = &self.fonts.?[self.rand.uintLessThan(usize, self.fonts.?.len)].fonts;
+            if (self.rand.boolean()) s.font_size_adjust = ([_]f64{ 0, std.math.floatTrueMin(f64), 0.5, 1e7, 1e300, std.math.inf(f64) })[self.rand.uintLessThan(usize, 6)];
+        }
+        inline for (Numbers.all, 0..) |name, i| if (i == chosen) {
+            const is_signed = comptime isAmong(name, Numbers.signed_lengths ++ Numbers.signed);
+            const own = &@field(s, name);
+            switch (@typeInfo(@TypeOf(own.*))) {
+                .array => own[self.rand.uintLessThan(usize, own.len)] = self.extreme(std.meta.Child(@TypeOf(own.*)), is_signed),
+                else => own.* = self.extreme(@TypeOf(own.*), is_signed),
+            }
+        };
+    }
+
+    fn isAmong(comptime name: []const u8, comptime names: anytype) bool {
+        for (names) |one| if (std.mem.eql(u8, one, name)) return true;
+        return false;
+    }
+
+    fn extreme(self: *Fuzz, comptime Number: type, signed: bool) Number {
+        const r = self.rand;
+        if (Number == LayoutLength) return switch (r.uintLessThan(u8, 3)) {
+            0 => .fixed(self.extremeSize(signed)),
+            1 => .percentage(self.extremeSize(signed)),
+            else => .{ .kind = .length, .has_percent = true, .px = self.extremeSize(true), .percent = self.extremeSize(true) },
+        };
+        return switch (@typeInfo(Number)) {
+            .float => @floatCast(self.extremeSize(signed)),
+            // (A count is one at least, and an order any.)
+            else => if (@typeInfo(Number).int.signedness == .signed) ([_]Number{ std.math.minInt(Number), -1, 0, std.math.maxInt(Number) })[r.uintLessThan(usize, 4)] else ([_]Number{ 1, 2, 1000, std.math.maxInt(u16) })[r.uintLessThan(usize, 4)],
+        };
     }
 
     /// Version 36: that of a block, or of an inline box, but for a few properties, as most elements of a page have it.
@@ -4716,6 +4778,7 @@ const Fuzz = struct {
         out.own[4], out.own[5] = .{ -size * @sin(turn), size * @cos(turn) };
         for (out.own[12..15]) |*step| step.* = @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 90))) - 30);
         if (r.uintLessThan(u8, 5) == 0) out.contents[2 * 4 + 3] = -1.0 / 200.0;
+        if (self.isExtreme()) (if (r.boolean()) &out.own else &out.contents)[r.uintLessThan(usize, 16)] = ([_]f64{ 0, 1e-300, 1e7, -1e7, 1e150, -1e300, 1e300 })[r.uintLessThan(usize, 7)];
         return out;
     }
 
@@ -4728,20 +4791,25 @@ const Fuzz = struct {
             "[a] 30% [b] auto [c]", "1fr 1fr 1fr", "repeat(auto-fit, 50px)",       "50px",                                 "minmax(0px, 1fr) minmax(auto, 60px)",
         };
         const implicit = [_][]const u8{ "auto", "20px", "1fr", "min-content 30px", "minmax(20px, auto)", "10%" };
+        // (The most that the source hands on, or a little less: 2^25 px and 10,000 lines.)
+        const wide = [_][]const u8{
+            "33554432px", "33554432fr 0.000001fr", "0fr 0px", "minmax(33554432px, 1fr) auto", "minmax(0px, 33554432px) 33554432%", "repeat(auto-fill, 33554432px)", "repeat(auto-fit, minmax(33554432px, 33554432fr))", "fit-content(33554432px) 1fr", "0.000001px 33554432px 1fr",
+        };
+        const far = [_][]const u8{ "10000", "-10000", "span 10000", "9999 / 2", "-10000 / 10000" };
         const lines = [_][]const u8{ "1", "2", "3 / 5", "span 2", "-1", "span 3 / 2", "a", "b / c", "auto / span 2", "2 / span a" };
         if (s.display.inner == .flex and s.display.box == .normal and r.boolean()) {
             s.display.inner = .grid;
-            if (r.uintLessThan(u8, 5) != 0) _ = try test_grid.declare(allocator, s, "grid-template-columns", tracks[r.uintLessThan(usize, tracks.len)]);
-            if (r.boolean()) _ = try test_grid.declare(allocator, s, "grid-template-rows", tracks[r.uintLessThan(usize, tracks.len)]);
-            if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-rows", implicit[r.uintLessThan(usize, implicit.len)]);
-            if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-columns", implicit[r.uintLessThan(usize, implicit.len)]);
+            if (r.uintLessThan(u8, 5) != 0) _ = try test_grid.declare(allocator, s, "grid-template-columns", (if (self.isExtreme()) wide[r.uintLessThan(usize, wide.len)] else tracks[r.uintLessThan(usize, tracks.len)]));
+            if (r.boolean()) _ = try test_grid.declare(allocator, s, "grid-template-rows", (if (self.isExtreme()) wide[r.uintLessThan(usize, wide.len)] else tracks[r.uintLessThan(usize, tracks.len)]));
+            if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-rows", (if (self.isExtreme()) wide[r.uintLessThan(usize, 5)] else implicit[r.uintLessThan(usize, implicit.len)]));
+            if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-columns", (if (self.isExtreme()) wide[r.uintLessThan(usize, 5)] else implicit[r.uintLessThan(usize, implicit.len)]));
             if (r.uintLessThan(u8, 4) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-flow", if (r.boolean()) "column" else "dense");
             if (r.uintLessThan(u8, 6) == 0) _ = try test_grid.declare(allocator, s, "grid-template-areas", "'a a b' 'c . b'");
             if (r.uintLessThan(u8, 3) == 0) s.justify_items = self.alignment();
         }
         if (r.uintLessThan(u8, 4) == 0) s.justify_self = self.alignment();
-        if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-column", lines[r.uintLessThan(usize, lines.len)]);
-        if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-row", lines[r.uintLessThan(usize, lines.len)]);
+        if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-column", (if (self.isExtreme() and r.uintLessThan(u8, 8) == 0) far[r.uintLessThan(usize, far.len)] else lines[r.uintLessThan(usize, lines.len)]));
+        if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-row", (if (self.isExtreme() and r.uintLessThan(u8, 8) == 0) far[r.uintLessThan(usize, far.len)] else lines[r.uintLessThan(usize, lines.len)]));
         if (!self.subgrids) return;
         if (s.display.inner == .grid and r.boolean()) _ = try test_grid.declare(allocator, s, "grid-template-rows", "subgrid");
         if (r.uintLessThan(u8, 3) == 0) s.align_self = .{ .position = .baseline };
@@ -4896,7 +4964,7 @@ const Fuzz = struct {
         var at: u32 = 0;
         for (pictures) |*picture| {
             while (at < own.text.len and r.boolean()) at += std.unicode.utf8ByteSequenceLength(own.text[at]) catch 1;
-            const side: f64 = @floatFromInt(r.uintLessThan(u32, 40));
+            const side: f64 = if (self.isExtreme()) self.extremeSize(false) else @floatFromInt(r.uintLessThan(u32, 40));
             picture.* = .{ .at = at, .size = switch (r.uintLessThan(u8, 6)) {
                 0 => .{ .ratio = 2 },
                 1 => .{ .has_width = true, .width = side },
@@ -4926,10 +4994,35 @@ const Fuzz = struct {
     }
 
     fn word(self: *Fuzz) []const u8 {
+        if (self.isExtreme()) return any_words[self.rand.uintLessThan(usize, any_words.len)];
         if (self.version >= 25 and self.rand.uintLessThan(u8, 3) != 0) return turned_words[self.rand.uintLessThan(usize, turned_words.len)];
         if (self.version >= 22 and self.rand.uintLessThan(u8, 3) == 0) return soft_words[self.rand.uintLessThan(usize, soft_words.len)];
         return words[self.rand.uintLessThan(usize, words.len)];
     }
+
+    /// Whether what is made now is to have an extreme number, or for text letters whose widths are found in other ways than an X's.
+    fn isExtreme(self: *Fuzz) bool {
+        if (self.extremes == null or self.rand.uintLessThan(u8, 3) != 0) return false;
+        self.extremes.?.* += 1;
+        return true;
+    }
+
+    /// Syllables of India, Thailand and Cambodia, joined letters, ideographs with and without marks between them, Hangul in parts, pictures that several characters are, marks upon marks, and what
+    /// has a width of its own: tabs, line ends and spaces of several sizes.
+    const any_words = [_][]const u8{
+        "\u{915}\u{930}\u{94D}\u{924}\u{94D}\u{924}\u{935}\u{94D}\u{92F} \u{915}\u{94D}\u{937}\u{93F}",
+        "\u{BA8}\u{BBF} \u{BB2}\u{BC8}\u{D15}\u{D4D}\u{D37}",
+        "\u{E20}\u{E32}\u{E29}\u{E32}\u{E44}\u{E17}\u{E22}\u{E17}\u{E35}\u{E48}\u{E19}\u{E35}\u{E48}",
+        "\u{1781}\u{17D2}\u{1798}\u{17C2}\u{179A}",
+        "\u{627}\u{644}\u{633}\u{651}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64A}\u{643}\u{645}",
+        "\u{6F22}\u{5B57}\u{3001}\u{304B}\u{306A}\u{4EA4}\u{3058}\u{308A}\u{6587}\u{3002}\u{300C}\u{5B57}\u{300D}",
+        "\u{1112}\u{1161}\u{11AB}\u{AE00} X",
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{1F1EC}\u{1F1E7}\u{2764}\u{FE0F}",
+        "e\u{301}\u{301}\u{301}\u{301}\u{301} \u{301}",
+        "X\tX\t\tX\nX\n\n \u{3000}\u{2003}\u{A0}X",
+        "ffi fl AVAVA To. 1/2",
+        "\u{0}\u{FFFD}\u{FEFF}\u{10FFFF}",
+    };
 
     /// Letters from both sides, what has none of its own, and characters that say
     /// how what follows them runs.
@@ -5372,7 +5465,7 @@ const Painting = struct {
         return @floatCast(std.math.clamp(n, -1e9, 1e9));
     }
 
-    fn check(f: *Fixture, r: std.Random) !void {
+    fn check(f: *Fixture, r: std.Random, on_paper: bool) !void {
         f.layout.source.?.paint = paint;
         {
             var to: platform.display_list.Builder = .init(testing.allocator);
@@ -5382,6 +5475,8 @@ const Painting = struct {
             defer list.deinit();
             try platform.display_list.check(&list.list);
         }
+        // TODO: extreme pages on paper too, when a list ends at 8 million commands: a page as high as there can be is millions of small sheets.
+        if (!on_paper) return;
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
         const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1, .first = if (r.uintLessThan(u32, 3) == 0) @floatFromInt(1 + r.uintLessThan(u32, 900)) else 0 };
@@ -5444,9 +5539,27 @@ const Model = struct {
     paints: bool = false,
     /// Half of the elements that are transformed are on a path in what contains them (`TestTree.paths`).
     paths: bool = false,
+    /// Half of the styles have one number or a few that are as large or as small as a page can make them (`Fuzz.Numbers`), and this has how many there were.
+    extremes: ?*usize = null,
 };
 
+const TestFonts = @import("page_fonts.zig").TestFonts;
+
+/// `size-adjust` of the fonts that `Fuzz.fonts` has: what a page writes in percent, whatever that is.
+const font_scales = [_]f32{ 0, 1e-30, 0.5, 1, 1e7, 1e30, std.math.floatMax(f32) };
+
+/// Each character is a syllable, as wide as a syllable can be.
+fn syllablesOf(_: *anyopaque, characters: []const u21, each: []i32) usize {
+    @memset(each[0..characters.len], 9_000);
+    return characters.len;
+}
+
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
+    // (A layout lets go of them as it ends.)
+    var fonts: [font_scales.len]TestFonts = undefined;
+    // Small letters and all from 128 on in one, those before that in another.
+    for (&fonts, font_scales) |*own, scale| own.init(&.{ .{ .units = 1000, .scale = scale, .ranges = &.{ .{ .first = 'a', .last = 'z' }, .{ .first = 0x80, .last = 0x2FFF } }, .tops = &@as([0x30]u16, @splat(1)), .syllables = .{ .context = undefined, .widths = syllablesOf } }, .{ .units = 1500, .to = 0x7F, .scale = 1 } });
+    defer for (&fonts) |*own| own.deinit();
     const inserted_style = model.inserted_style;
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
@@ -5460,12 +5573,13 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     };
     if (version >= 2 and rand.uintLessThan(u8, 4) == 0) f.tree.quirks = .quirks;
     _, const body = try test_tree.page(&f.tree);
-    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .lines = model.lines, .inserted_style = inserted_style };
+    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .lines = model.lines, .extremes = model.extremes, .fonts = &fonts, .inserted_style = inserted_style };
     defer fuzz.deinit();
     if (version == 8) {
         for (&fuzz.few) |*style| style.* = fuzz.styleOfItsOwn();
         f.tree.numbers = true;
     }
+    if (fuzz.isExtreme()) f.tree.viewport = .{ .width = fuzz.extremeSize(false), .height = fuzz.extremeSize(false) };
     try fuzz.build(10 + rand.uintLessThan(usize, 50));
     if (version >= 7) f.reportWhatResolves();
     try f.start();
@@ -5491,7 +5605,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
-        if (model.paints) Painting.check(&f, rand) catch |err| {
+        if (model.paints) Painting.check(&f, rand, model.extremes == null) catch |err| {
             f.dump(1, 0);
             std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
@@ -7390,4 +7504,25 @@ test "fuzz: transformed boxes whose place is one in what contains them, in colum
     for ([_]u8{ 23, 25, 27, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
         for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
     }
+}
+
+test "fuzz: numbers as large and as small as a page can make them: every incremental layout ends, and is the whole document's (GitHub #2316)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2316);
+    var made: usize = 0;
+    for ([_]u8{ 2, 5, 10, 14, 15, 16, 21, 25, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
+        for (0..4) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .extremes = &made, .paints = n % 2 == 1 });
+    }
+    // (Some dozens in each round.)
+    errdefer std.debug.print("{d} numbers\n", .{made});
+    try testing.expect(made > 2_000);
+}
+
+test "a fuzz round that once differed (version 52): a box across a container goes on behind the last column that there may be, with a piece without an end (GitHub #2339)" {
+    var made: usize = 0;
+    try fuzzRoundWith(0xe1345ff15bc4bc6a, 52, .{ .extremes = &made });
+}
+
+test "a fuzz round that once differed (version 32): a drawing whose ratio is the least number there is was infinitely high, and all below it nowhere (GitHub #2340)" {
+    var made: usize = 0;
+    try fuzzRoundWith(0x4f5867d92c545bdf, 32, .{ .extremes = &made });
 }
