@@ -689,8 +689,7 @@ pub const StyleEngine = struct {
     /// DocumentRareData pattern): the engine is embedded in Document's state,
     /// which sits just under its allocation size class.
     rare: ?*Rare = null,
-    /// The matched-properties cache (matched_properties_cache.zig: Blink's
-    /// MatchedPropertiesCache, WebKit's MatchedDeclarationsCache), made at
+    /// The matched-properties cache (matched_properties_cache.zig), made at
     /// the first style whose cascade wrote a group of its own: nearly every
     /// document that resolves a style makes one, so it is no Rare state. Its
     /// word was the slot version's, which moved to Rare: only documents with
@@ -10026,15 +10025,8 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
 ///
 /// The cascade starts from the declarations that matched, so the list stands
 /// for the match whatever the style attribute declares, and the element adds
-/// what that says now. Blink clones the element's old style and applies its
-/// declarations over it, where nothing but values of properties that no other
-/// one depends on moved (CanApplyStyleIncrementally,
-/// core/css/resolver/style_resolver.cc); Stylo keeps each element's rule node and
-/// replaces its style attribute's level in the rule tree
-/// (MatchMethods::replace_rules with RESTYLE_STYLE_ATTRIBUTE,
-/// RuleTree::replace_single_rule_at_level), for every property, at a pointer an
-/// element. Crane keeps no matches with its styles: one list serves the one
-/// element.
+/// what that says now. Crane keeps no matches with its styles: one list serves
+/// the one element that was matched last.
 ///
 /// The conditions are those under which the element's cached style would still
 /// be valid had its style attribute not changed, so this list is no staler than

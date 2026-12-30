@@ -4,54 +4,33 @@
 //! Elements with equal attribute sets share one immutable block
 //! (dom.element_data.AttributeList), which a parser gets from a content-keyed
 //! table (dom.element_data.SharingCache). This file says whose table that
-//! is and how long it lives. There is no spec for it - which elements share
-//! is not web-observable - so the lifetime is the browsers':
+//! is and how long it lives. No page sees which elements share, and no
+//! specification says it: it is memory against memory. The table finds the
+//! block of an element that is like one before it, and it costs its slots
+//! and keeps blocks that no element has any more.
 //!
-//! - Blink (third_party/blink/renderer/core/dom/document.cc, read at
-//!   b9ac0a813a76): the Document owns the cache (`element_data_cache_`).
-//!   Document::SetParsingState makes it when the document starts parsing
-//!   (`if (Parsing() && !element_data_cache_)`), every Element::
-//!   ParserSetAttributes of any parser - the document's own, innerHTML's -
-//!   reads `GetDocument().GetElementDataCache()`, and Document::
-//!   FinishedParsing starts `element_data_cache_clear_timer_` for 10 s, one
-//!   shot: "We keep it alive for a while after parsing finishes so that
-//!   dynamically inserted content can also benefit from sharing
-//!   optimizations. Note that we don't refresh the timer on cache access
-//!   since that could lead to huge caches being kept alive indefinitely by
-//!   something innocuous like JS setting .innerHTML repeatedly on a timer."
-//! - WebKit (Source/WebCore/dom/Document.cpp, read at c8c9cd5cec3f): the
-//!   same, word for word - `m_sharedObjectPool`, made by Document::
-//!   setParsing, read by Element::parserSetAttributes, dropped by
-//!   `m_sharedObjectPoolClearTimer` 10 s after Document::finishedParsing
-//!   (`timeToKeepSharedObjectPoolAliveAfterParsingFinished`).
-//!
-//! Here, as there: the cache is the DOCUMENT's (a pointer in its
+//! The cache is the DOCUMENT's (a pointer in its
 //! InteractionState), every parser run of the document shares through it -
 //! its own parse, document.write, the fragment parsers (innerHTML,
 //! insertAdjacentHTML, createContextualFragment, setHTMLUnsafe), an XML
-//! parse - and it goes 10 s after the document's parse ended, by a one-shot
-//! timer that no access restarts. A run that is still going when the 10 s
-//! are over keeps the cache until it ends (`Run`).
+//! parse - and it goes a while (`keep_ms`) after the document's parse ended, by a one-shot
+//! timer that no access restarts. A run that is still going when it is
+//! over keeps the cache until it ends (`Run`). How long it stays is to be counted
+//! on Crane's own pages (GitHub #2343).
 //!
-//! CRANE'S MEMORY POLICY, where it differs (the integrator's ruling of
-//! 2026-11-12; neither is observable):
-//! 1. A parse after the cache has gone makes a new one, with 10 s of its
-//!    own from the end of the run that made it. Blink and WebKit have no
-//!    cache then, and a late innerHTML of a thousand equal rows shares
-//!    nothing; batch 4's cache per parser run did share them, and this
-//!    keeps that.
-//! 2. So that a page setting innerHTML on a timer cannot make that the
-//!    "huge cache" the engines' comment warns of, the table lets go of
+//! 1. A parse after the cache has gone makes a new one, with a while of its
+//!    own from the end of the run that made it: a late innerHTML of a thousand
+//!    equal rows shares their blocks.
+//! 2. A page that sets innerHTML on a timer does not make it large: the table lets go of
 //!    every block no element holds any more each time it would grow
-//!    (SharingCache.grow), and a cache lives 10 s at most past its last
+//!    (SharingCache.grow), and a cache is gone a while past its last
 //!    run.
 //!
 //! The timer is a BACKGROUND timer (runtime.TimerVTable.
 //! setBackgroundTimeout): armed, it is not pending work - a loop with
-//! nothing else to do is idle, and a virtual clock does not move to it.
-//! Blink's timer is a task on the document's task runner, which is weak to
-//! its Document; a browser never ends because its loop went idle, where
-//! Crane's hosts run a page until it has. A realm with no timers (an
+//! nothing else to do is idle, and a virtual clock does not move to it:
+//! Crane's hosts run a page until it is idle, and the end of a cache is
+//! nothing to wait for. A realm with no timers (an
 //! engine-less test) cannot drop a cache later, so there the cache ends
 //! with the run that would have armed it - batch 4's lifetime.
 //!
@@ -75,20 +54,17 @@ const document_state = @import("document_state.zig");
 
 const SharingCache = element_data.SharingCache;
 
-/// How long a Document's cache outlives its parse: Blink's
-/// `element_data_cache_clear_timer_.StartOneShot(base::Seconds(10))`,
-/// WebKit's `timeToKeepSharedObjectPoolAliveAfterParsingFinished { 10_s }`.
+/// How long a Document's cache outlives its parse.
 pub const keep_ms: u64 = 10 * std.time.ms_per_s;
 
 /// What a parser run is, for the cache's timer.
 pub const RunKind = enum {
     /// A document's own parse: the page's, a script-created parser's
     /// (document.open), DOMParser's, an XML document's. Its end starts the
-    /// 10 s, again if they were running (Blink's Document::FinishedParsing
-    /// starts the one-shot timer each time).
+    /// timer, again if it was running.
     document,
     /// A fragment parse into the document (innerHTML and the like): an
-    /// access, which restarts nothing. Its end starts the 10 s only of a
+    /// access, which restarts nothing. Its end starts the timer only of a
     /// cache that has none running - one it made itself.
     fragment,
 };
@@ -112,7 +88,7 @@ pub const DocumentCache = struct {
     timer_id: runtime.TimerId = 0,
     /// The parser runs sharing through the cache now.
     users: u32 = 0,
-    /// The 10 s ended while a run was using it: it goes with its last run.
+    /// Its time was over while a run was using it: it goes with its last run.
     expired: bool = false,
 
     fn create(document: *runtime.Instance, owner: *document_state.InteractionState) error{OutOfMemory}!*DocumentCache {
@@ -150,7 +126,7 @@ pub const DocumentCache = struct {
         self.scope.satelliteAllocator().destroy(self);
     }
 
-    /// Start the 10 s. False when the document's realm has no timers (or
+    /// Start its time. False when the document's realm has no timers (or
     /// none that are background timers), or arming failed.
     fn arm(self: *DocumentCache) bool {
         invariant.assert(self.timer == null and self.owner != null, @src());
@@ -162,7 +138,7 @@ pub const DocumentCache = struct {
         return true;
     }
 
-    /// The 10 s are over.
+    /// Its time is over.
     fn fire(data: ?*anyopaque) void {
         const self: *DocumentCache = @ptrCast(@alignCast(data orelse return));
         self.timer = null;
@@ -192,8 +168,8 @@ pub const DocumentCache = struct {
         if (self.owner == null) return self.freeIfUnheld();
         if (self.expired) return self.end();
         if (self.timer) |timer| {
-            // The 10 s are running, and a fragment parse is an access: it
-            // restarts nothing. A document's parse ended: they start again.
+            // The timer runs, and a fragment parse is an access: it
+            // restarts nothing. A document's parse ended: it starts again.
             if (kind == .fragment) return;
             if (!timer.clearTimeout(self.timer_id)) return;
             self.timer = null;
