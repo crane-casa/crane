@@ -392,7 +392,8 @@ pub const PageFonts = struct {
             .installed => |its| machine_fonts.syllables(its.face, characters, each),
         };
         if (font.scale() != 1) for (each[0..count]) |*own| {
-            own.* = @intFromFloat(@round(@as(f32, @floatFromInt(own.*)) * font.scale()));
+            // (Bounded, as `scaled` has it for a letter.)
+            own.* = std.math.lossyCast(i32, @round(@as(f32, @floatFromInt(own.*)) * font.scale()));
         };
         return count;
     }
