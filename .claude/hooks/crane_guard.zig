@@ -1139,3 +1139,73 @@ test "file tools: upstream WPT, V8 and an Xcode .gitignore entry are refused" {
     try std.testing.expect(checkPath("/Users/me/projects/crane/src/dom/hook.zig", null) == null);
     try std.testing.expect(checkPath("/Users/me/projects/crane/.gitignore", "zig-out/\n") == null);
 }
+
+test "a long sleep in front is refused to an agent: its job wakes it; a short one, one in the background and main's own go through" {
+    try expectWaitDenied("sleep 60", "lane-high");
+    try expectWaitDenied("sleep 240; tail -5 /tmp/x.log", "routed-high");
+    try expectWaitDenied("cd /x && sleep 2m && ls", "lane");
+    try expectWaitDenied("ssh -n linux-2 uptime; sleep 45", "lane-xhigh");
+    try std.testing.expectEqual(null, checkLongSleep("sleep 5; tail -3 x.log", "lane-high", false));
+    try std.testing.expectEqual(null, checkLongSleep("sleep 600", "lane-high", true));
+    try std.testing.expectEqual(null, checkLongSleep("sleep 600", null, false));
+    // The step of a loop, and a mention, are no wait of one call.
+    try std.testing.expectEqual(null, checkLongSleep("until test -e done; do sleep 30; done", "lane-high", false));
+    try std.testing.expectEqual(null, checkLongSleep("grep 'sleep 60' run.sh", "lane-high", false));
+    try std.testing.expectEqual(null, checkLongSleep("ssh linux-2 'sleep 60; uptime'", "lane-high", false));
+}
+
+test "a look at a running job has a key: the log or the host; reading a file from page to page has none" {
+    try std.testing.expectEqualStrings("/tmp/prove.log", lookKey("tail -5 /tmp/prove.log").?);
+    try std.testing.expectEqualStrings("/tmp/prove.log", lookKey("sleep 5; tail -n 20 /tmp/prove.log | cut -c1-100").?);
+    try std.testing.expectEqualStrings("linux-2", lookKey("ssh -n linux-2 'ps -Ao pid,args | grep crane'").?);
+    try std.testing.expectEqualStrings("linux-2", lookKey("ssh -o ConnectTimeout=5 linux-2 uptime").?);
+    try std.testing.expectEqualStrings("lander status", lookKey("~/crane-bin/lander status | head -3").?);
+    for ([_][]const u8{
+        "sed -n 1,50p src/dom/node.zig",
+        "cat notes.md",
+        "tail -40 docs/performance.md",
+        "ssh linux-2 'cd ~/crane-work/x && ./run.sh'",
+        "git log --oneline -5",
+        "grep -n tail /tmp/prove.log",
+    }) |command| try std.testing.expectEqual(null, lookKey(command));
+}
+
+test "the third look in a row at the same job is refused; another command between, a reason or half an hour begin anew" {
+    var state: Looks = .{};
+    const look = "tail -5 /tmp/prove.log";
+    try std.testing.expect(!state.refuses(look, 0));
+    try std.testing.expect(!state.refuses("tail -20 /tmp/prove.log", 60));
+    try std.testing.expect(state.refuses(look, 120));
+    try std.testing.expect(state.refuses(look, 130));
+    // With its reason it goes through, and the next one counts from there.
+    try std.testing.expect(!state.refuses(look ++ " # why: main asked for the last line", 140));
+    try std.testing.expect(!state.refuses(look, 150));
+    try std.testing.expect(state.refuses(look, 160));
+    // Work between two looks.
+    try std.testing.expect(!state.refuses("zig fmt src/", 170));
+    try std.testing.expect(!state.refuses(look, 180));
+    // Another job.
+    try std.testing.expect(!state.refuses("tail -5 /tmp/other.log", 190));
+    try std.testing.expect(!state.refuses(look, 200));
+    try std.testing.expect(!state.refuses(look, 210));
+    try std.testing.expect(!state.refuses(look, 210 + Looks.window_s + 1));
+}
+
+test "what an agent has looked at is kept between two calls as one line" {
+    var state: Looks = .{};
+    _ = state.refuses("tail -5 /tmp/prove.log", 100);
+    _ = state.refuses("tail -5 /tmp/prove.log", 160);
+    var buf: [Looks.line_most]u8 = undefined;
+    var again = Looks.read(state.write(&buf));
+    try std.testing.expect(again.refuses("tail -5 /tmp/prove.log", 200));
+    // What cannot be read counts as nothing looked at.
+    var broken = Looks.read("not a line");
+    try std.testing.expect(!broken.refuses("tail -5 /tmp/prove.log", 200));
+}
+
+fn expectWaitDenied(cmd: []const u8, agent: ?[]const u8) !void {
+    if (checkLongSleep(cmd, agent, false) == null) {
+        std.debug.print("expected DENY: {s}\n", .{cmd});
+        return error.TestExpectedDeny;
+    }
+}
