@@ -788,6 +788,56 @@ test "#692: a Linux timed record carries the six counters and the OS's waiting c
     try testing.expectEqual(@as(?f64, 0.8333), counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, d) }, "pmu_running_share"));
 }
 
+test "a launch whose main thread no hardware counter was free for says so, and has no 0 for it (GitHub #2212)" {
+    const counting = @import("perf_event_linux.zig");
+    if (!counting.supported) return error.SkipZigTest;
+    // Instructions and cycles are pinned, and a pinned counter that finds no register of the processor's counts nothing from then on. This thread
+    // holds all of them but three, and what it starts has its counters too: the launch finds room for its own two, and for one of its main thread's.
+    var held: [16]counting.Counter = undefined;
+    var n: usize = 0;
+    defer for (held[0..n]) |c| c.close();
+    while (n < held.len) {
+        held[n] = counting.Counter.open(.instructions, 0, true) catch return error.SkipZigTest;
+        if (held[n].read() == null) {
+            held[n].close();
+            break;
+        }
+        n += 1;
+    }
+    if (n < 3 or n == held.len) return error.SkipZigTest;
+    for (0..3) |_| {
+        n -= 1;
+        held[n].close();
+    }
+
+    var launch: counting.Launch = .{};
+    defer launch.finish();
+    // Its only thread waits until the counters are there, and then works.
+    var child = try counting.spawn(&launch, testing.io, .{
+        .argv = &.{ "/bin/sh", "-c", "read x; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done" },
+        .stdin = .pipe,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    _ = try child.wait(testing.io);
+    const counts = launch.counts();
+    errdefer std.debug.print("the launch's counts: {any}\n", .{counts});
+    try testing.expect(counts.instructions > 10_000_000);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const before: proc.Reading = linuxReading(0, 0, 0, 0, .{});
+    const after: proc.Reading = linuxReading(0, 0, 0, 0, counts);
+    var said = false;
+    for (try launchCounters(arena.allocator(), after.since(&before))) |c| {
+        try testing.expect(!std.mem.eql(u8, c.name, "main_thread_instructions") and !std.mem.eql(u8, c.name, "main_thread_cycles"));
+        if (std.mem.eql(u8, c.name, "main_thread_counted")) said = c.value == 0;
+    }
+    try testing.expect(said);
+}
+
 test "#806: a record says nothing of the context switches when a thread that ended left /proc's sum lower than it was" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
