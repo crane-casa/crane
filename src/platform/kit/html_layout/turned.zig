@@ -334,7 +334,7 @@ fn heldByLines(ctx: *block.Context, index: Index, own: Index, line: f64, around:
         const said = switch (length.kind) {
             .min_content => wants.min,
             .max_content => wants.max,
-            .fit_content => @max(wants.min, @min(wants.max, roomFor(ctx, index, own, around).inside)),
+            .fit_content => @max(wants.min, @min(wants.max, roomSaid(ctx, index, own, around, length, if (is_most) std.math.inf(f64) else 0))),
             else => continue,
         };
         out = if (is_most) @min(out, said) else @max(out, said);
@@ -407,6 +407,14 @@ fn roomFor(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64)
     return .{ .all = room, .inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom], .is_known = known != null };
 }
 
+/// `roomFor`, or what `length`, one of the heights of box `index` that is `fit-content()`, says of it: `cyclic` for a percentage of what nobody knows.
+fn roomSaid(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64, length: platform.LayoutLength, cyclic: f64) f64 {
+    const room = roomFor(ctx, index, own, around);
+    const style = ctx.tree.get(index).style;
+    const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around[0] orelse 0), style.border, false);
+    return style_mod.roomToFit(style, length, around[1] orelse room.all, extra, room.inside, cyclic);
+}
+
 /// The room that there is along the lines of box `index`, whose lines cross those around it and of whose height nobody knows a whole.
 pub fn roomAlong(ctx: *const block.Context, index: Index) ?f64 {
     const own = ctx.tree.turnedIn(index);
@@ -425,6 +433,7 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     switch (style.height.kind) {
         .min_content => return wants.min,
         .max_content => return wants.max,
+        .fit_content => if (style.height.says_room) return @max(wants.min, @min(wants.max, roomSaid(ctx, index, own, around, style.height, std.math.inf(f64)))),
         else => {},
     }
     const room = roomFor(ctx, index, own, around);
