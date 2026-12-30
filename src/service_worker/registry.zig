@@ -2171,27 +2171,7 @@ pub const Registry = struct {
             // way round, as Clear Registration step 4 does for the active
             // worker. Chrome, Firefox and Safari all show the registration's
             // installing as null to the statechange's reactions:
-            // - Chrome: ServiceWorkerRegisterJob::CompleteInternal calls
-            //   registration()->UnsetVersion(new_version()) (its
-            //   OnVersionAttributesChanged to the page) before
-            //   new_version()->Doom() (REDUNDANT), both over the container's
-            //   associated pipe (content/browser/service_worker/
-            //   service_worker_register_job.cc, service_worker_registration.cc;
-            //   chromium/chromium 5ba98ccb4e, read 2026-12-13);
-            // - Safari: SWServerJobQueue::didFinishInstall, on failure,
-            //   updateRegistrationState(Installing, nullptr) before
-            //   updateWorkerState(worker, Redundant), each a task of the
-            //   page's DOM manipulation task source in that order (WebCore/
-            //   workers/service/server/SWServerJobQueue.cpp,
-            //   ServiceWorkerContainer.cpp; WebKit/WebKit e08e36c156);
-            // - Firefox: the content side's
-            //   ServiceWorkerRegistration::UpdateStateInternal sets the slots
-            //   first and fires each statechange from a scope exit after them
-            //   ("all state changes are actually applied before dispatching
-            //   any statechange events"; dom/serviceworkers/
-            //   ServiceWorkerRegistration.cpp, mozilla-firefox/firefox
-            //   4a6d5e67e2).
-            // All three pass register-same-scope-different-script-url.https.html
+            // they all pass register-same-scope-different-script-url.https.html
             // "Register then register new script that does not install",
             // which reads installing in the redundant statechange's promise
             // reaction (wpt.fyi 2026-12-13: Chrome 159 and Firefox 162 at

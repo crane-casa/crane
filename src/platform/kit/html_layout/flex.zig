@@ -13,13 +13,7 @@
 //! So in containers in one another, however deep, each box is gone over once for
 //! each question: a container that is measured asks 1 and 2 of its items, and one
 //! that is laid out finds 2 answered and asks 3. An algorithm that lays an item
-//! out to measure it and then again costs twice as much with each level. The three
-//! engines have a cache against that, and lay out all of an item to measure it:
-//! Blink's MeasureCache has eight answers for a box (measure_cache.h), Gecko's
-//! CachedBAxisMeasurement one, beside its CachedFinalReflowMetrics
-//! (nsFlexContainerFrame.cpp, "prevents us from doing exponential reflows in cases
-//! of deeply nested flex"), WebKit's FlexLayoutState one content height for an item
-//! (FlexFormattingContext::ensureBlockAxisContentSizeForFlexItemIfNeeded). That a
+//! out to measure it and then again costs twice as much with each level. That a
 //! page is laid out in a fixed number of walks - widths up, widths down, heights
 //! up, places down - is Meyerovich and Bodik's ("Fast and Parallel Webpage
 //! Layout", WWW 2010). The width of an item in a column that wraps is another one

@@ -3066,8 +3066,9 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // with no form too (GitHub #516). HTML 4.10.5.5 leaves which
         // actions commit to the user agent ("any time the user commits the
         // change"), and says to queue an element task on the user
-        // interaction task source that fires change; all three browsers fire
-        // it here instead, before the submission begins, so a page
+        // interaction task source that fires change; Chrome 160, Firefox 162
+        // and Safari 27.3 fire it here instead, between keypress and submit
+        // (asked December 29, 2026), so a page
         // that takes the value from change has it when submit comes.
         // A queued task would fire change after submit, with the form's
         // navigation already planned (TodoMVC AngularDart's ng-model read
@@ -3119,7 +3120,8 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         }
         // HTML 4.10.22.2 implicit submission, from the controls that
         // `submitsByEnter` names. The form owner is read after the change: a listener may
-        // have taken the field out of its form, and then nothing is submitted.
+        // have taken the field out of its form, and then nothing is submitted,
+        // in the three browsers too.
         if (implicitSubmission(target, modifiers)) return;
     }
     // Undo and redo, wherever the focus is: the platform's bindings - Meta+Z and

@@ -166,21 +166,10 @@ pub fn remove(document: *runtime.Instance, element: *runtime.Instance) void {
 /// (crash1 b2's probe, tmp/crash1/probe/rafbody.html; Safari's background
 /// window gave no frames at all, so it does not decide).
 ///
-/// Mechanism by mechanism: Gecko's Document::IsRenderBlocked is this one -
-/// "a missing body blocks rendering only while parsing, so that a document
-/// renders when script removes the body or the root element":
-/// `!mRenderBlockingElementSet.IsEmpty() ||
-/// (AllowsAddingRenderBlockingElements() && mReadyState ==
-/// READYSTATE_LOADING)`. Blink blocks on the set alone
-/// (RenderBlockingResourceManager; `body()` only stops resources joining)
-/// but makes no frames for an HTML document until Document::WillInsertBody
-/// or Document::FinishedParsing calls BeginLifecycleUpdatesIfRenderingReady
-/// - observably the same: none before the body while parsing, frames after
-/// parsing whatever the body. WebKit blocks on the set alone
-/// (Document::blockRenderingOn); its ReadyState visual-update reason applies
-/// only with suppressesIncrementalRendering. So no rendering before the body
-/// while loading is the majority (Chrome, Firefox) and rendering after it
-/// all three's: golden rule 2, no newer spec involved - this condition.
+/// The two together are this condition: a missing body blocks as long as the
+/// document loads - Chrome and Firefox do it, Safari was not seen - and no
+/// longer than that, as all three browsers have it. Golden rule 2, no newer
+/// spec involved.
 /// html/dom/render-blocking/ (62 worklist files, wpt.fyi): Chrome passes
 /// all, Safari all but two optional ones, Firefox 159 none of 21 and part of
 /// 7 (Gecko main has `dom.element.blocking.enabled` on); the one that

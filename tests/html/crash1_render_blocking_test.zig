@@ -13,17 +13,11 @@
 //! No browser does that: Chrome 157, Firefox 159 and Safari 27.2 pass every
 //! such crashtest (dom/nodes/crashtests/documentElement-remove-descendant-
 //! query.html, editing/crashtests/selection-modify-after-body-removed-in-
-//! design-mode.html and 26 more; wpt.fyi stable, run fea36e49dd). Gecko's
-//! Document::IsRenderBlocked: "The spec does not check the ready state, so a
-//! document without a body is render-blocked until the timeout, also after
-//! parsing. Here a missing body blocks rendering only while parsing, so that
-//! a document renders when script removes the body or the root element" -
-//! `!mRenderBlockingElementSet.IsEmpty() || (AllowsAddingRenderBlocking
-//! Elements() && mReadyState == READYSTATE_LOADING)`. Blink
-//! (RenderBlockingResourceManager) and WebKit (Document::blockRenderingOn)
-//! block on the set alone; a missing body only stops elements joining it.
-//! No newer spec is involved: golden rule 2, the browsers; Crane takes
-//! Gecko's condition, which keeps the spec's rule while the document loads.
+//! design-mode.html and 26 more; wpt.fyi stable, run fea36e49dd).
+//! While the document loads, a missing body does block in Chrome and Firefox:
+//! neither gave a frame before <body> to a parser that waited for a script.
+//! No newer spec is involved: golden rule 2, the browsers; Crane's condition
+//! is those two, and keeps the spec's rule while the document loads.
 const std = @import("std");
 const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");

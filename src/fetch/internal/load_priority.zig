@@ -123,9 +123,8 @@ pub fn compute(inputs: Inputs) InternalPriority {
     }
     const kind = resourceKind(inputs);
     const base: Level = level: {
-        // ComputeLoadPriority: a link-preloaded font is High - "A preloaded
-        // font should not take precedence over critical CSS or
-        // parser-blocking scripts".
+        // A font that a link preloads is High, one level below a style sheet:
+        // so Chrome 157 sends it (the head of this file).
         if (kind == .font and inputs.initiator_type == .link) break :level .high;
         // A classic script that is not parser-inserted, or async, or defer:
         // kLazyLoad, Low.

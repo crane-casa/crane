@@ -988,12 +988,6 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
 /// back/forward cache keeps runs when the page is shown again, and is visible,
 /// with the transition that it was left with. So the state is asked here, and the
 /// task skips the transition that it was queued for.
-///
-/// The browsers skip it too, each at its own moment: Gecko in the task
-/// (Document::UpdateVisibilityState), and at once behind pagehide "so that the
-/// skip happens before the document goes into the BFCache"; Blink behind the
-/// visibilitychange event (Document::DidChangeVisibilityState); WebKit before it
-/// (ViewTransition::visibilityStateChanged).
 pub fn pageVisibilityChanged(document: *runtime.Instance) void {
     const transition = transitionOf(activeOf(document) orelse return) orelse return;
     if (transition.phase == .done) return;

@@ -4,13 +4,4 @@
 2 src/cookiestore/storage_integration.zig
 1 src/css/computed_style.zig
 1 src/dom/attribute_block_cache.zig
-1 src/dom/custom_elements.zig
-1 src/dom/document_rendering.zig
-1 src/dom/update_the_rendering.zig
-1 src/dom/view_transitions.zig
-1 src/fetch/algorithms/orb.zig
-1 src/fetch/internal/load_priority.zig
-1 src/platform/kit/html_layout/flex.zig
-1 src/service_worker/registry.zig
 1 tests/css/style1_group_sharing_test.zig
-1 tests/html/crash1_render_blocking_test.zig
