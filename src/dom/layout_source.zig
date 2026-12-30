@@ -2100,6 +2100,7 @@ fn transformsIn(source: *Source, resolved: Resolved, style_values: *const Comput
     };
     if (own) |matrix| out.own = zoomedMatrix(matrix, zoom);
     if (contents) |matrix| out.contents = zoomedMatrix(matrix, zoom);
+    out.of_holder = style_values.get(.offset_path) == .motion_path;
     return own != null or contents != null;
 }
 

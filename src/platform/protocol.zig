@@ -3752,6 +3752,9 @@ pub const BoxTransforms = extern struct {
     /// What the boxes in it are seen through: `perspective` about
     /// `perspective-origin`.
     contents: [16]f64 = in_place,
+    /// It is made of where the box stands in `TransformBox.holder` too, or of how large that is (Motion Path 1). Such a one is asked for again whenever either may be another, with nothing said of the
+    /// box; any other is of the box's own size and its style alone, as `translate` in percent is.
+    of_holder: bool = false,
 
     pub const in_place: [16]f64 = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 };

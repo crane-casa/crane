@@ -546,6 +546,7 @@ pub const TestTree = struct {
         if (n.on_path or self.paths and node.id % 2 == 0) {
             out.own[12] += box.holder_content.x + box.holder_content.width / 2;
             out.own[13] += box.holder_content.y + box.holder_content.height / 2;
+            out.of_holder = true;
         }
         return true;
     }
