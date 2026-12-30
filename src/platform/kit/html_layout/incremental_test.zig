@@ -7067,6 +7067,10 @@ test "fuzz rounds that once differed (versions 34 and 51): the unseen box of a d
     try fuzzRoundWith(0xf70659a6a81e7c0, 51, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 34): how high the contents of a cell are whose lines run in another way than its table's, with a float among them, hung on what it was laid out for last (GitHub #2341)" {
+    try fuzzRoundWith(0x6b60540ef1082692, 34, .{ .marks = true, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 37): how high a vertical box is that has a height and one of `fit-content` at the least was not asked again in the row that it was given (GitHub #1431)" {
     try fuzzRoundWith(0xf5f73c4490818028, 37, .{ .marks = true, .changes = 40 });
 }

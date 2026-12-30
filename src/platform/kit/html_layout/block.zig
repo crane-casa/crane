@@ -1775,6 +1775,11 @@ pub const Midway = struct {
         return endFlow(.{ .end = cut.end, .trailing = cut.trailing, .collapses_through = false, .baseline = cut.baseline }, level.bottom_separated, false, &level.result);
     }
 
+    /// Whether `box` is the turned one that has all of a cell in it, whose lines run in another way than those of the table (turned.zig): `vertical-align` moves it by how high its contents are.
+    fn isAllOfCell(tree: *const Tree, box: *const Box) bool {
+        return box.html_role == .turned and box.parent != box_tree.none and tree.get(box.parent).part() == .cell;
+    }
+
     /// Its height and its baseline, and what a later layout compares.
     noinline fn finish(level: *Midway, ctx: *Context, index: Index, offered: *const Available, mode: WidthMode) Allocator.Error!Result {
         const available = offered.*;
@@ -1823,7 +1828,7 @@ pub const Midway = struct {
         if (tree.has_columns and tree.columns.contains(index)) {
             content_height = try level.shareOut(ctx, index, offered, content_height);
             content_end = content_height;
-        } else if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style) or box.part() == .cell) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
+        } else if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style) or box.part() == .cell or isAllOfCell(tree, box)) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
         const contents_height = if (box.html_role == .list_box and !crossesLines(style)) list_box.heightOf(tree, index) else content_height;

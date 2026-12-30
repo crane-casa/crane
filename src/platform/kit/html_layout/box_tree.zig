@@ -3380,6 +3380,8 @@ pub const Builder = struct {
             .bottom => .{ .position = .end },
             else => .{ .position = .start },
         };
+        // (Where they run beside the table's own the cell moves this box as a whole, by either of the two: table.zig `alignCells`.)
+        if (style.display.box == .internal and style.display.internal == .table_cell and !box.html_role.isButton() and !Turn.of(box.style.writing_mode).crosses) value.align_content = .{};
         // (One that says nothing is as high as a line all the same.)
         if (box.html_role == .input_button) value.line_if_empty = true;
         return value;
