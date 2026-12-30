@@ -674,6 +674,20 @@ test "fourteen words of a closed file's comment are found, however they are set"
     , &.{});
 }
 
+test "the notice of a permissive project is nobody's words, though a closed file has it too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const notice =
+        \\// Copyright (c) 2026 Unicode, Inc. Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and other countries.
+        \\// For terms of use and license, see the address of the Unicode Consortium's own page about the terms of use.
+        \\
+    ;
+    const index = try indexOf(arena_state.allocator(), &.{notice ++ a_closed_file}, &.{}, &.{});
+    try expectPlaces(&index, "//! Breaks lines, by the table of Unicode.\n//!\n//! Copyright (c) 2026 Unicode, Inc. Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and other countries.\n", &.{});
+    // What stands beside such a line is looked at.
+    try expectPlaces(&index, "// Copyright (c) 2026 Somebody\n// Three spoons of leaves go into the pot, and one more for the pot itself, before\n", &.{2});
+}
+
 test "what a project's tests say is not in the index" {
     var gathered: Gathered = .{ .gpa = testing.allocator };
     defer gathered.deinit();
