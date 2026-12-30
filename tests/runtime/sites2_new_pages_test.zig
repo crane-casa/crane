@@ -28,6 +28,8 @@ fn faults() u64 {
 test "a page of new memory is entered into the kernel for once, though its blocks are read before they are written" {
     // An arm64 processor says of a compare and exchange that it read, and Linux answers a read with the page of zeros (4 KB pages there; a Mac's are larger).
     if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
+    // The thread checker keeps memory of its own for each page: its faults would be counted (7,572 for 1,024 pages).
+    if (builtin.sanitize_thread) return error.SkipZigTest;
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionEngine(&scope);
