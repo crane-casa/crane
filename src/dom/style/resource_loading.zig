@@ -1201,8 +1201,15 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
 pub fn sheetJoinedTree(document: *runtime.Instance, record: *@import("sheet.zig").SheetRecord) void {
     if (!record.mayLoad()) return;
     const engine = hooks.engineOf(document) orelse return;
+    const known = engine.resourceState();
+    if (if (known) |state| state.css_interested else false) return known.?.invalidate();
     const state = engine.ensureResourceState(document) catch return;
-    state.noteInterest();
+    // Nothing of the document named a resource until now, so no style that was made uses one, and those that this sheet gives are still to
+    // be made: a component that brings the page's first picture is looked at, and not the page around it (GitHub #1975).
+    if (known == null) state.every_image = false;
+    state.css_interested = true;
+    state.face_rules_moved = true;
+    state.invalidate();
 }
 
 /// DOM children-changed covers insertion/removal/move and text mutations.
