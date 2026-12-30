@@ -29,11 +29,16 @@
 //!   process of the build is born with, so none is missed. On macOS from each
 //!   process, as last seen.
 //!
-//! A process that begins and ends between two looks is not seen. So the CPU time
-//! of the processes that were seen is held against what the system says all of
-//! them took: where more than a tenth of it is missing, and more than a second,
-//! the figures are no figures, and the tool fails. A run that took less than a
-//! minute of it found nearly everything made. That is no fault, and no record.
+//! - CPU time: of the build's own processes as last seen; of the tests by the
+//!   system's count, which has those that ended before any look.
+//!
+//! A process that begins and ends between two looks is not seen, and of each the
+//! last moment is not. So the CPU time of the build's own processes is held
+//! against what the system says they took. Where more than a tenth of it is
+//! missing, and more than a second, the build may have held more than the tool
+//! saw: it says so, and so does the record, against which no later build is held.
+//! It fails for what it saw, never for what it did not (GitHub #2325). A run that
+//! took less than a minute of it found nearly everything made, and has no record.
 //!
 //! Exit status: the command's own when it is not 0; else 1 when a check above
 //! fails, and 2 for a usage error.
@@ -48,34 +53,23 @@ const Allocator = std.mem.Allocator;
 
 /// Below this every documented build of Crane is to stay, on every system (GitHub #1453).
 pub const default_limit: u64 = 12_000_000_000;
-/// How much of the build's CPU time the processes that were seen must have taken.
+/// Of a build of which less of its CPU time was seen, what it held is not known: at least the figure.
 const least_seen = 0.9;
 
 /// The CPU time below which a build has compiled nothing.
 const least_work_ns = std.time.ns_per_min;
 
-/// The share of the build's CPU time that the processes that were seen took. A
+/// Whether a build that took this much CPU time compiled something: otherwise it held little, and has no record.
+fn compiled(own_ns: u64) bool {
+    return own_ns >= least_work_ns;
+}
+
+/// The share of the build's own CPU time that its processes that were seen took. A
 /// second may be missing: some systems count CPU time in hundredths of one.
 fn shareSeen(seen_ns: u64, all_ns: u64) f64 {
     if (all_ns -| seen_ns < std.time.ns_per_s) return 1;
     return @as(f64, @floatFromInt(seen_ns)) / @as(f64, @floatFromInt(all_ns));
 }
-
-/// What the figures of a run are worth.
-pub const Known = union(enum) {
-    /// They are those of a build.
-    figures,
-    /// It found nearly everything made, and held little: no figures of a build, and no fault.
-    found_made,
-    /// Processes were missed. The share of the CPU time that was seen.
-    missed: f64,
-
-    pub fn of(seen_ns: u64, all_ns: u64) Known {
-        if (all_ns < least_work_ns) return .found_made;
-        const share = shareSeen(seen_ns, all_ns);
-        return if (share < least_seen) .{ .missed = share } else .figures;
-    }
-};
 
 /// How much more than in the last record a build may hold.
 const growth_allowed = 1.1;
@@ -102,30 +96,26 @@ pub const Record = struct {
     tests_memory: u64 = 0,
     largest_test: []const u8 = "",
     largest_test_memory: u64 = 0,
-    /// The share of the CPU time that the processes that were seen took.
+    /// `shareSeen`. Under `least_seen` the memory is the least that it can have been.
     seen: f64 = 1,
 };
 
 pub const system_name = @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag);
 
-/// The last record of the same build, system and number of jobs.
+/// The last record of the same build, system and number of jobs whose memory is known.
 pub fn lastOf(arena: Allocator, history: []const u8, record: Record) ?Record {
     var found: ?Record = null;
     var lines = std.mem.tokenizeScalar(u8, history, '\n');
     while (lines.next()) |line| {
         const r = std.json.parseFromSliceLeaky(Record, arena, line, .{ .ignore_unknown_fields = true }) catch continue;
-        if (std.mem.eql(u8, r.build, record.build) and std.mem.eql(u8, r.system, record.system) and r.jobs == record.jobs) found = r;
+        if (std.mem.eql(u8, r.build, record.build) and std.mem.eql(u8, r.system, record.system) and r.jobs == record.jobs and r.seen >= least_seen) found = r;
     }
     return found;
 }
 
 /// Why `record` fails, a line for each reason; empty when it does not.
-pub fn faults(arena: Allocator, record: Record, limit: u64, before: ?Record, known: Known) ![]const []const u8 {
+pub fn faults(arena: Allocator, record: Record, limit: u64, before: ?Record) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    switch (known) {
-        .figures, .found_made => {},
-        .missed => |share| try out.append(arena, try std.fmt.allocPrint(arena, "the processes that were seen took {d:.1} % of the build's CPU time: its memory and its instructions are not known", .{100 * share})),
-    }
     if (limit > 0 and record.memory >= limit) try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, and {d:.2} GB is the limit", .{ gigabytes(record.memory), gigabytes(limit) }));
     if (before) |b| if (@as(f64, @floatFromInt(record.memory)) > growth_allowed * @as(f64, @floatFromInt(b.memory))) {
         try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, {d:.0} % more than at {s} ({d:.2} GB)", .{ gigabytes(record.memory), 100 * (@as(f64, @floatFromInt(record.memory)) / @as(f64, @floatFromInt(b.memory)) - 1), if (b.commit.len > 0) b.commit else "the last record", gigabytes(b.memory) }));
@@ -259,6 +249,8 @@ const Seen = struct {
     cpu_ns: u64 = 0,
     instructions: u64 = 0,
     cycles: u64 = 0,
+    /// Of a test launcher: the CPU time of its own and of all that it started, ended or not.
+    tests_ns: u64 = 0,
 };
 
 /// The build's processes, and the most that they held together.
@@ -293,22 +285,29 @@ const Watch = struct {
         var together: u64 = 0;
         var tests: std.ArrayList(Test) = .empty;
         var tests_parts: std.ArrayList(Part) = .empty;
-        // A process stands after the one that started it.
-        var started_by_launcher: std.AutoHashMapUnmanaged(i32, void) = .empty;
+        // A process stands after the one that started it. So it is read later, and what one that
+        // ends in between took is not in both.
+        var launchers: std.ArrayList(struct { at: usize, cpu_ns: u64 = 0 }) = .empty;
+        var launcher_of: std.AutoHashMapUnmanaged(i32, usize) = .empty;
         for (pids[0..n]) |pid| {
             const usage = proc.usageOf(pid) orelse continue;
-            const seen = try self.find(pid, usage.start_abs);
+            const at = try self.find(pid, usage.start_abs);
+            const seen = &self.processes.items[at];
             if (seen.named < names_until) {
                 seen.named += 1;
                 if (self.nameOf(scratch, pid)) |name| {
                     if (!std.mem.eql(u8, name, seen.name)) seen.name = try self.arena.dupe(u8, name);
                 } else |_| {}
             }
-            if (std.mem.eql(u8, seen.name, launcher_name) and !started_by_launcher.contains(pid)) {
+            if (std.mem.eql(u8, seen.name, launcher_name) and !launcher_of.contains(pid)) {
                 var below: [proc.max_processes]i32 = undefined;
-                for (below[0..proc.members(.{ .root = pid }, &below)]) |one| try started_by_launcher.put(scratch, one, {});
+                for (below[0..proc.members(.{ .root = pid }, &below)]) |one| try launcher_of.put(scratch, one, launchers.items.len);
+                try launchers.append(scratch, .{ .at = at });
             }
-            seen.is_test = started_by_launcher.contains(pid);
+            seen.is_test = if (launcher_of.get(pid)) |launcher| is: {
+                launchers.items[launcher].cpu_ns += usage.cpu_ns + usage.ended_children_ns;
+                break :is true;
+            } else false;
             const memory = memoryOf(usage);
             const own = @min(memory, usage.footprint);
             seen.peak = @max(seen.peak, if (seen.is_test) own else memory, usage.peak_lifetime);
@@ -322,6 +321,10 @@ const Watch = struct {
             }
             together += memory;
             try parts.append(scratch, .{ .name = seen.name, .memory = memory });
+        }
+        for (launchers.items) |launcher| {
+            const seen = &self.processes.items[launcher.at];
+            seen.tests_ns = @max(seen.tests_ns, launcher.cpu_ns);
         }
         const by_tests = heldByTests(tests.items);
         if (by_tests > self.tests_memory) {
@@ -345,40 +348,43 @@ const Watch = struct {
         try list.appendSlice(self.arena, parts);
     }
 
-    fn find(self: *Watch, pid: i32, start: u64) !*Seen {
+    /// Where in `processes` this one is.
+    fn find(self: *Watch, pid: i32, start: u64) !usize {
         // The last that were added are the ones that run.
         var i = self.processes.items.len;
         while (i > 0) {
             i -= 1;
             const p = &self.processes.items[i];
-            if (p.pid == pid and p.start == start) return p;
+            if (p.pid == pid and p.start == start) return i;
         }
-        const p = try self.processes.addOne(self.arena);
-        p.* = .{ .pid = pid, .start = start };
-        return p;
+        try self.processes.append(self.arena, .{ .pid = pid, .start = start });
+        return self.processes.items.len - 1;
     }
 
     /// In `scratch`, until the look ends.
     fn nameOf(self: *Watch, scratch: Allocator, pid: i32) ![]const u8 {
         const argv = try commandLine(scratch, pid);
+        // One that has ended has none.
+        if (argv.len == 0) return error.NoSuchProcess;
         const response = for (argv) |a| {
             if (a.len > 1 and a[0] == '@') break Io.Dir.cwd().readFileAlloc(self.io, a[1..], scratch, .limited(64 << 20)) catch null;
         } else null;
         return describe(scratch, argv, response);
     }
 
-    fn cpuNs(self: *const Watch) u64 {
+    /// The CPU time of the build's own processes, as they were last seen.
+    fn buildNs(self: *const Watch) u64 {
         var sum: u64 = 0;
-        for (self.processes.items) |p| sum += p.cpu_ns;
+        for (self.processes.items) |p| if (!p.is_test) {
+            sum += p.cpu_ns;
+        };
         return sum;
     }
 
     /// The CPU time of the tests, with the test launcher's.
     fn testsNs(self: *const Watch) u64 {
         var sum: u64 = 0;
-        for (self.processes.items) |p| if (p.is_test) {
-            sum += p.cpu_ns;
-        };
+        for (self.processes.items) |p| sum += p.tests_ns;
         return sum;
     }
 
@@ -431,7 +437,19 @@ fn commandLine(arena: Allocator, pid: i32) ![]const []const u8 {
 }
 
 /// Runs `argv` and watches it.
-const Outcome = struct { term: std.process.Child.Term, watch: Watch, counted: proc.LaunchCounts, seconds: u64, cpu_ns: u64 };
+const Outcome = struct {
+    term: std.process.Child.Term,
+    watch: Watch,
+    counted: proc.LaunchCounts,
+    seconds: u64,
+    /// All of its processes, by the system's count.
+    cpu_ns: u64,
+
+    /// The same without the tests.
+    fn buildNs(self: *const Outcome) u64 {
+        return self.cpu_ns -| self.watch.testsNs();
+    }
+};
 
 fn measure(arena: Allocator, io: Io, argv: []const []const u8) !Outcome {
     if (!proc.supported) return error.UnsupportedSystem;
@@ -504,6 +522,7 @@ fn recordOf(arena: Allocator, outcome: *const Outcome, argv: []const []const u8,
         .tests_memory = outcome.watch.tests_memory,
         .largest_test = if (largest_test) |p| p.name else "",
         .largest_test_memory = if (largest_test) |p| p.peak else 0,
+        .seen = @round(1000 * shareSeen(outcome.watch.buildNs(), outcome.buildNs())) / 1000,
     };
 }
 
@@ -555,8 +574,8 @@ pub fn main(init: std.process.Init) !void {
 
     const outcome = try measure(arena, io, argv.items);
     const record = try recordOf(arena, &outcome, argv.items, build, commit, io);
-    const known: Known = .of(outcome.watch.cpuNs(), outcome.cpu_ns);
-    try report(arena, &outcome, record, shareSeen(outcome.watch.cpuNs(), outcome.cpu_ns));
+    try report(arena, &outcome, record);
+    if (compiled(outcome.buildNs()) and record.seen < least_seen) std.debug.print("build_cost: NOT ALL SEEN: the build may have held more than this\n", .{});
     switch (outcome.term) {
         .exited => |code| if (code != 0) std.process.exit(code),
         else => std.process.exit(1),
@@ -566,10 +585,10 @@ pub fn main(init: std.process.Init) !void {
         error.FileNotFound => "",
         else => return err,
     }, record) else null;
-    const reasons = try faults(arena, record, limit, before, known);
+    const reasons = try faults(arena, record, limit, before);
     for (reasons) |reason| std.debug.print("build_cost: FAIL: {s}\n", .{reason});
-    // A figure that is none is not kept. One over its limit is: the history says when.
-    if (history_path) |path| if (known == .figures) try addLine(arena, io, path, record);
+    // One over its limit is kept too: the history says when.
+    if (history_path) |path| if (compiled(outcome.buildNs())) try addLine(arena, io, path, record);
     if (reasons.len > 0) std.process.exit(1);
 }
 
@@ -577,10 +596,10 @@ fn valueOf(argument: []const u8, flag: []const u8) ?[]const u8 {
     return if (std.mem.startsWith(u8, argument, flag)) argument[flag.len..] else null;
 }
 
-fn report(arena: Allocator, outcome: *const Outcome, record: Record, seen: f64) !void {
+fn report(arena: Allocator, outcome: *const Outcome, record: Record) !void {
     var text: std.Io.Writer.Allocating = .init(arena);
     const w = &text.writer;
-    try w.print("build_cost: {s}{s}{d:.2} GB held at once by all processes but tests; {d:.1} billion instructions, {d:.1} billion cycles; {d} s; {d} processes, {d:.1} % of the CPU time seen\n", .{
+    try w.print("build_cost: {s}{s}{d:.2} GB held at once by all processes but tests; {d:.1} billion instructions, {d:.1} billion cycles; {d} s; {d} processes, {d:.1} % of the CPU time seen of all but tests\n", .{
         record.build,
         if (record.build.len > 0) ": " else "",
         gigabytes(record.memory),
@@ -588,14 +607,14 @@ fn report(arena: Allocator, outcome: *const Outcome, record: Record, seen: f64) 
         @as(f64, @floatFromInt(record.cycles)) / 1e9,
         record.seconds,
         outcome.watch.processes.items.len,
-        100 * seen,
+        100 * record.seen,
     });
     const watch = &outcome.watch;
     try w.writeAll("  at that moment:");
     try writeParts(w, watch.at_peak.items);
     try w.print("\n  the largest process: {s}, {d:.2} GB\n", .{ record.largest, gigabytes(record.largest_memory) });
     if (watch.tests_memory > 0) {
-        try w.print("  tests that ran beside it, for which the limit is not: {d:.2} GB at that moment, {d:.2} GB at their most:", .{ gigabytes(watch.beside), gigabytes(watch.tests_memory) });
+        try w.print("  tests that ran beside it, for which the limit is not: {d} s of CPU time, {d:.2} GB at that moment, {d:.2} GB at their most:", .{ watch.testsNs() / std.time.ns_per_s, gigabytes(watch.beside), gigabytes(watch.tests_memory) });
         try writeParts(w, watch.tests_at_peak.items);
         try w.print("\n  the largest of them: {s}, {d:.2} GB\n", .{ record.largest_test, gigabytes(record.largest_test_memory) });
     }
@@ -660,15 +679,15 @@ test "faults: the limit is reached at the limit; growth is held against the last
     var record: Record = .{ .system = "x86_64-linux", .build = "check-tests", .jobs = 2, .memory = 11_000_000_000 };
     const before = lastOf(arena, history, record).?;
     try testing.expectEqualStrings("bbb", before.commit);
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, before, .figures)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, before)).len);
     record.memory += 1;
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, before, .figures)).len);
-    try testing.expect(std.mem.indexOf(u8, (try faults(arena, record, default_limit, before, .figures))[0], "bbb") != null);
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, before)).len);
+    try testing.expect(std.mem.indexOf(u8, (try faults(arena, record, default_limit, before))[0], "bbb") != null);
     record.memory = default_limit - 1;
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, .figures)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null)).len);
     record.memory = default_limit;
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, .figures)).len);
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, 0, null, .figures)).len);
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, 0, null)).len);
     record.build = "another";
     try testing.expectEqual(@as(?Record, null), lastOf(arena, history, record));
 }
@@ -677,13 +696,11 @@ test "a run fails for what was seen of it, and not for what was not seen; its re
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const s = std.time.ns_per_s;
     var record: Record = .{ .system = "x86_64-linux", .build = "test", .jobs = 2, .memory = 6_000_000_000, .seen = 0.89 };
-    const missed: Known = .of(89 * s, 100 * s);
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, missed)).len);
+    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null)).len);
     // It held at least that.
     record.memory = default_limit;
-    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null, missed)).len);
+    try testing.expectEqual(@as(usize, 1), (try faults(arena, record, default_limit, null)).len);
     // Nothing is held against a figure that may be too small.
     const history =
         \\{"commit":"aaa","system":"x86_64-linux","build":"test","jobs":2,"memory":6000000000}
@@ -708,7 +725,7 @@ test "what the tests took is the system's own count, with those that began and e
     var watch: Watch = .{ .arena = arena, .io = testing.io, .root = child.id.? };
     var said: [1]u8 = undefined;
     const got = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
-    // The one that took the time has ended, and the launcher has waited for it.
+    // The one that took the time has ended, and the launcher has waited for it. No look saw it.
     const looked = watch.look();
     child.stdin.?.close(testing.io);
     child.stdin = null;
@@ -758,17 +775,11 @@ test "shareSeen: a build of seconds may miss one of them, a longer one a tenth" 
     try testing.expectEqual(@as(f64, 1), shareSeen(61 * s, 60 * s));
 }
 
-test "a run that finds nearly everything made fails for nothing that was not seen, and its figures are not kept" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
+test "a run that finds nearly everything made has no record, and one of a minute's work has" {
     const s = std.time.ns_per_s;
     // A release of which everything was in the cache: `zig build` and the smoke, a dozen processes shorter than a look.
-    const record: Record = .{ .system = "aarch64-macos", .build = "crane-release", .jobs = 2, .memory = 230_000_000 };
-    const known: Known = .of(s, 4 * s);
-    try testing.expectEqual(@as(usize, 0), (try faults(arena, record, default_limit, null, known)).len);
-    try testing.expect(known != .figures);
-    try testing.expect(Known.of(60 * s, 60 * s) == .figures);
+    try testing.expect(!compiled(4 * s));
+    try testing.expect(compiled(60 * s));
 }
 
 test "a history file: a record goes to its end and is read back" {
