@@ -85,6 +85,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const ffi = @import("ffi.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
@@ -431,7 +432,7 @@ pub const Registry = struct {
             items[to] = released;
             to += 1;
         }
-        self.released.shrinkRetainingCapacity(to);
+        dropping.from(&self.released, to);
     }
 
     /// `record`, when the list has room for one more; false, and nothing done, when it has none.
@@ -539,7 +540,7 @@ pub const Registry = struct {
     fn takeOut(self: *Registry, at: usize, count: usize) void {
         const items = self.released.items;
         std.mem.copyForwards(Released, items[at..], items[at + count ..]);
-        self.released.shrinkRetainingCapacity(items.len - count);
+        dropping.from(&self.released, items.len - count);
     }
 
     /// THE SAFE POINT INSIDE A CALLBACK for the recorded releases (lane
@@ -1366,7 +1367,7 @@ fn markedCallback(raw_registry: ?*anyopaque) callconv(.c) void {
 fn endSet(set: *std.AutoHashMapUnmanaged(usize, void), alloc: std.mem.Allocator) void {
     if (set.capacity() > 4096 and set.count() * 4 < set.capacity()) {
         set.clearAndFree(alloc);
-    } else set.clearRetainingCapacity();
+    } else dropping.all(&set);
 }
 
 /// The walk's oracle (-Dv8-wrapper-trace-check; design 7 P5, R2-R3), in every

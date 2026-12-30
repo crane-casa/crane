@@ -29,6 +29,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -301,7 +302,7 @@ pub const FrameTimingInfo = struct {
     /// The scripts and pending script freed; the lists keep their capacity.
     pub fn clearScripts(self: *FrameTimingInfo, allocator: Allocator) void {
         for (self.scripts.items) |*script| script.deinit(allocator);
-        self.scripts.clearRetainingCapacity();
+        dropping.all(&self.scripts);
         if (self.pending_script) |*pending| pending.release(allocator);
         self.pending_script = null;
     }
@@ -382,9 +383,9 @@ const ActiveEntry = struct {
         var periods = self.info.periods;
         var task_durations = self.info.task_durations;
         var stack = self.info.style_and_layout_stack;
-        periods.clearRetainingCapacity();
-        task_durations.clearRetainingCapacity();
-        stack.clearRetainingCapacity();
+        dropping.all(&periods);
+        dropping.all(&task_durations);
+        dropping.all(&stack);
         // What a frame that ended unreported kept (its scripts, a pending
         // script the frame's end dropped) goes now.
         self.info.clearScripts(allocator);
@@ -814,7 +815,7 @@ pub fn recordRenderingTime(document: *Instance, frame: update_the_rendering.Fram
         }
     }
     // 12. Empty timingInfo's style and layout periods.
-    info.periods.clearRetainingCapacity();
+    dropping.all(&info.periods);
 
     // 13. If root's browsing context is not paint-timing eligible:
     //     13.1 Set root's current frame timing info to null.
@@ -899,7 +900,7 @@ fn queueLongAnimationFrameEntry(state: *State, document: *Instance, info: *Frame
     // root's next frame).
     const scripts: []ScriptTimingInfo = info.scripts.toOwnedSlice(state.allocator) catch blk: {
         for (info.scripts.items) |*script| script.deinit(state.allocator);
-        info.scripts.clearRetainingCapacity();
+        dropping.all(&info.scripts);
         break :blk @constCast(@as([]const ScriptTimingInfo, &.{}));
     };
     // 2. Let entryWindow be document's relevant global object.

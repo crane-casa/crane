@@ -16,6 +16,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const hot = invariant.hot;
 const runtime = @import("runtime");
 const css = @import("css");
@@ -792,7 +793,7 @@ pub const ElementStyle = struct {
             p.cached.release();
             self.allocator.free(p.name);
         }
-        self.pseudo.clearRetainingCapacity();
+        dropping.all(&self.pseudo);
     }
 
     /// Replace the cached style (taken). A value the layout reads may have
