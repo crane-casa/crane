@@ -383,6 +383,8 @@ pub const TargetDomain = struct {
     /// (its page's). On a tab session: its page child. On a page session:
     /// its tab's dedicated workers (a tab's frames run in its agent and are
     /// no targets); on a worker session, its nested workers (GH #87).
+    /// Switched off, the sessions that it made end; one that only a new
+    /// filter takes no more stays (as in Chrome 160).
     pub fn setAutoAttach(session: *Session, params: T.setAutoAttach.Params) !T.setAutoAttach.Result {
         const server = serverOf(session);
         session.auto_attach.filter.deinit(server.allocator);
@@ -396,7 +398,10 @@ pub const TargetDomain = struct {
         // the sessions waiting for them auto-attach (worker_relay.zig).
         server.updatePopupHolds();
         server.updateWorkerHolds();
-        if (!params.autoAttach) return .{};
+        if (!params.autoAttach) {
+            server.endAutoAttached(session);
+            return .{};
+        }
         switch (session.kind) {
             .browser => {
                 // Existing targets (Chrome reports them not waiting: they
@@ -409,7 +414,7 @@ pub const TargetDomain = struct {
                     // script has not started attaches as it starts.
                     if (t.type == .worker) continue;
                     if (t.relay != null and !t.started) continue;
-                    if (alreadyAttachedBy(server, session, t)) continue;
+                    if (server.alreadyAttachedBy(session, t)) continue;
                     _ = server.attach(session, t, false) catch continue;
                 }
             },
@@ -422,7 +427,7 @@ pub const TargetDomain = struct {
             // a popup is a race with the popup's first request, which one with
             // `noopener` wins (GitHub #1534).
             .tab => if (session.target) |tab| if (tab.partner) |page| {
-                if (session.auto_attach.filter.matches(.page) and !alreadyAttachedBy(server, session, page)) {
+                if (session.auto_attach.filter.matches(.page) and !server.alreadyAttachedBy(session, page)) {
                     _ = try server.attach(session, page, session.auto_attach.wait_for_debugger);
                 }
             },
@@ -436,17 +441,12 @@ pub const TargetDomain = struct {
                     // workers too (Server.pageHasOriginOf).
                     if ((t.type != .worker and t.type != .service_worker) or !t.started) continue;
                     if (!Server.autoAttachesWorker(session, t)) continue;
-                    if (alreadyAttachedBy(server, session, t)) continue;
+                    if (server.alreadyAttachedBy(session, t)) continue;
                     _ = server.attach(session, t, false) catch continue;
                 }
             },
         }
         return .{};
-    }
-
-    fn alreadyAttachedBy(server: *Server, parent: *Session, target: *targets.Target) bool {
-        for (server.sessions.items) |s| if (s.parent == parent and s.target == target) return true;
-        return false;
     }
 
     pub fn getTargetInfo(session: *Session, params: T.getTargetInfo.Params) !T.getTargetInfo.Result {
