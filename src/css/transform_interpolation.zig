@@ -230,9 +230,8 @@ fn combinePair(allocator: Allocator, x: Function, y: Function, p: f64, op: Op) A
         else => {},
     }
     switch (family(x.kind)) {
-        // "The transform functions matrix(), matrix3d() and perspective()
-        // get converted into 4x4 matrices first and interpolated as defined
-        // in section Interpolation of Matrices afterwards."
+        // These are made 4x4 matrices, and those are interpolated (CSS
+        // Transforms 2, "Interpolation of Matrices").
         .matrix, .matrix3d, .perspective => {
             const ma = box_transform_values.matrixOf(&.{x}) orelse return null;
             const mb = box_transform_values.matrixOf(&.{y}) orelse return null;

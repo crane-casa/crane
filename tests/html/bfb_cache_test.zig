@@ -320,9 +320,8 @@ fn keptPageTimerWaits() !void {
         if (std.mem.eql(u8, fired, "true")) break;
         try fixture.turn(10);
     }
-    // HTML's timer initialization steps: run once the document "has been
-    // fully active for a further [timeout] milliseconds (not necessarily
-    // consecutively)". The time it spent cached was longer than the wait,
+    // HTML's timer initialization steps count a timer's wait only while its
+    // document is fully active. The time it spent cached was longer than the wait,
     // and does not count: the fully active time before it left and after it
     // came back adds up to the 300 ms.
     try expectIn(realm, "String(shown - hidden >= 500)", "true");

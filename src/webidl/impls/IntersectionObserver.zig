@@ -847,8 +847,7 @@ fn notifyIntersectionObservers(data: ?*anyopaque) void {
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     // 1. Set document's IntersectionObserverTaskQueued flag to false.
     @import("dom").document_internals.setIntersectionObserverTaskQueued(document, false) catch {};
-    // 2. Let notify list be a list of all IntersectionObservers whose root
-    //    is in the DOM tree of document.
+    // 2. The observers whose root is in this document's tree, as they are now.
     const allocator = document.ctx.allocator;
     const observers = observersOf(document, allocator) orelse return;
     defer allocator.free(observers);

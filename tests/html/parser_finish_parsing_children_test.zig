@@ -4,11 +4,8 @@
 //! by the adoption agency while it is not the current node, or popped with
 //! everything else when parsing stops at the end of the input.
 //!
-//! HTML keys element processing on that pop: "the element is popped off the
-//! stack of open elements of an HTML parser" (the object element, 4.8.7;
-//! media elements; select). Blink calls Element::FinishParsingChildren from
-//! every removal (HTMLElementStack::PopCommon, RemoveNonTopCommon, PopAll),
-//! and this is the same seam: src/dom/finish_parsing_children.zig is where an
+//! HTML has steps for that moment (the object element, 4.8.7;
+//! media elements; select): src/dom/finish_parsing_children.zig is where an
 //! element type hears it, through the adapter.
 //!
 //! What the adapter is told must not change what script can observe: text

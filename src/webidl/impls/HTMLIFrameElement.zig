@@ -11893,17 +11893,12 @@ const Stepped = enum { sandbox, loading, srcdoc, src, marginheight, marginwidth 
 
 /// dom.attribute_change_steps for iframe elements (HTML §4.8.5):
 ///
-/// - "Whenever an iframe element with a non-null content navigable has its
-///   srcdoc attribute set, changed, or removed, the user agent must process
-///   the iframe attributes."
-/// - "Similarly, whenever an iframe element with a non-null content navigable
-///   but with no srcdoc attribute specified has its src attribute set,
-///   changed, or removed, the user agent must process the iframe attributes."
+/// - Each change of srcdoc, and its going, processes the iframe attributes,
+///   where the iframe has a navigable.
+/// - A change of src does so too, where there is no srcdoc.
 /// - The sandbox attribute's new value is parsed into the element's iframe
-///   sandboxing flag set, which the next navigation applies (§4.8.5
-///   "When an iframe element's sandbox attribute is set or changed while it
-///   has a non-null content navigable, the user agent must parse the
-///   sandboxing directive"; removal clears it).
+///   sandboxing flag set, which the next navigation applies; without the
+///   attribute the set is empty.
 /// - marginheight and marginwidth say the margins of the page in it (15.3.2).
 fn iframeAttributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(element) orelse return;

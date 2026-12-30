@@ -1542,8 +1542,8 @@ pub fn call_insertNode(instance: *runtime.Instance, node: *runtime.Instance) any
         try dom.mutation.ensurePreInsertValidity(node_base, parent_base, reference_base);
     }
 
-    // Step 7: "If range's start node is a Text node, set referenceNode to
-    // the result of splitting it with offset range's start offset" - at
+    // Step 7: a text that the range begins in is split there, and the node
+    // goes before its second part - at
     // offset 0 too, which leaves an empty Text node before the insertion.
     if (start_is_text) reference = try interfaces.Text.call_splitText(start, start_offset);
 

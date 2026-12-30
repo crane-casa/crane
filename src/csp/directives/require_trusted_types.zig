@@ -1,6 +1,6 @@
-//! The `require-trusted-types-for` directive (Trusted Types 4.2.1), "does
-//! sink type require trusted types?" (4.2.3) and "should sink type mismatch
-//! violation be blocked by Content Security Policy?" (4.2.4).
+//! The `require-trusted-types-for` directive (Trusted Types 4.2.1): whether a
+//! kind of sink wants a trusted type (4.2.3), and whether a plain string that
+//! comes to one is blocked, or reported alone (4.2.4).
 //!
 //!     directive-name  = "require-trusted-types-for"
 //!     directive-value = trusted-types-sink-group-keyword *( required-ascii-whitespace trusted-types-sink-group-keyword)

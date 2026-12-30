@@ -184,8 +184,8 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
 ///    this's encoding's decoder, this's I/O queue to the I/O queue of bytes
 ///    « end-of-queue », and this's BOM seen to false.
 /// 2. Set this's do not flush to options["stream"].
-/// 3. If input is given, then push a copy of input to this's I/O queue.
-/// 4. Let output be the I/O queue of scalar values « end-of-queue ».
+/// 3. What was given is copied to the end of this's I/O queue.
+/// 4. The output is a queue of scalar values, empty to begin with.
 /// 5. While true:
 ///    a. Let item be the result of reading from this's I/O queue.
 ///    b. If item is end-of-queue and this's do not flush is true, then return

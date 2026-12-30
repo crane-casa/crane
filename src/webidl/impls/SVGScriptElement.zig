@@ -107,14 +107,11 @@ const Stepped = enum { async, href };
 
 /// HTML's attribute change steps for script elements, for an SVG one.
 ///
-/// "When an async attribute is added to a script element el, the user agent
-/// must set el's force async to false."
+/// An async attribute that is added ends the element's "force async".
 ///
-/// HTML 4.12.1.1: "When a script element el that is not parser-inserted
-/// experiences one of the events listed in the following list, the user
-/// agent must immediately prepare the script element: ... el has a src
-/// attribute set where previously the element had no src attribute" - for an
-/// SVG script, its URL attribute: an href, or the deprecated xlink:href, set
+/// A script that no parser inserted is prepared at once when it gets a src
+/// and had none (HTML 4.12.1.1). For an
+/// SVG script that is its URL attribute: an href, or the deprecated xlink:href, set
 /// where it had neither (SVG 2 §15.2). An empty parsed SVG script is not
 /// parser-inserted after its end tag (prepare step 6 returns before step 14
 /// restores the parser document), so setting its href runs it

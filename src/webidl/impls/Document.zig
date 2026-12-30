@@ -3002,22 +3002,6 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     // the document ("abort a document" step 2 cancels every fetch in its
     // context, whatever its progress), and the refresh, the navigation
     // stopped, ends with it.
-    // - Blink, third_party/blink/renderer/core/dom/document.cc
-    //   Document::open(): StopAllLoaders when HasProvisionalNavigation() or
-    //   IsHttpRefreshScheduledWithin(base::TimeDelta()) ("we want to treat
-    //   ongoing navigation and queued navigation the same way", whatwg/html
-    //   #3975). core/loader/frame_loader.cc FrameLoader::StopAllLoaders
-    //   calls Document::CancelParsing, which cancels the refresh
-    //   (http_refresh_scheduler_->Cancel()).
-    // - WebKit, Source/WebCore/dom/Document.cpp Document::open: stopAllLoaders
-    //   when loader/NavigationScheduler.cpp hasQueuedNavigation() (a
-    //   scheduled redirect whose delay is 0). loader/FrameLoader.cpp
-    //   FrameLoader::didExplicitOpen cancels the scheduler.
-    // - Gecko follows the spec text: dom/base/Document.cpp Document::Open
-    //   stops only when docshell/base/nsDocShell.cpp
-    //   nsDocShell::GetIsAttemptingToNavigate() ("the document.open spec says
-    //   to abort even if there's just a queued navigation task, sort of ...
-    //   for now let's not do that").
     // When a refresh waits is an open spec issue (whatwg/html#4003, "meta
     // refresh waiting is broken").
     // wpt.fyi (WPT 792c7512e3: Chrome 157, Firefox 159, Safari 27.2),
@@ -3612,15 +3596,10 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
     return live_collections.collectionFor(instance, .{ .namespace_local_name = .{ .namespace = if (namespace) |ns| ns.asSlice() else null, .local_name = localName.asSlice() } });
 }
 
-/// Operation: elementsFromPoint (CSSOM View 5): "1. Let sequence be a new
-/// empty sequence. 2. If either argument is negative, ... or there is no
-/// viewport associated with the document, return sequence. 3. For each box
-/// in the viewport, in paint order, starting with the topmost box, that
-/// would be a target for hit testing at coordinates x,y even if nothing
-/// would be overlapping it, when applying the transforms ..., append the
-/// associated element to sequence. 4. If the document has a root element,
-/// and the last item in sequence is not the root element, append the root
-/// element to sequence. 5. Return sequence." Steps 2-4 are the renderer's
+/// Operation: elementsFromPoint (CSSOM View 5): the elements of all boxes
+/// that a pointer could meet at that point, the topmost first, those below
+/// others too, and the root element at the end. None for a point outside
+/// the viewport. Steps 2-4 are the renderer's
 /// (html.layout_reads.hitTestOf), each element retargeted against this
 /// document, and said once for boxes that nothing is between (Chrome, Firefox).
 /// Empty with no renderer.
@@ -4071,9 +4050,8 @@ inline fn madeNode(made: anyerror!*runtime.Instance) error{AskGeneric}!*NodeBase
 /// DOM §4.6 - Creates an Attr node in the given namespace
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createattributens
 ///
-/// Steps:
-/// 1. Let namespace, prefix, and localName be the result of passing namespace and qualifiedName
-/// 2. Return a new Attr with namespace, prefix, localName, and empty value
+/// The name is taken apart and checked (step 1), and the attribute of it
+/// belongs to this document and has no value yet (step 2).
 pub fn call_createAttributeNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, qualifiedName: runtime.DOMString) anyerror!*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
 
@@ -4939,15 +4917,8 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     //
     // Stated deviation from HTML "the end" step 6, which queues it - golden
     // rule 2, no newer spec involved, so the browsers decide (the user's
-    // ruling, 2026-11-12): all three fire it synchronously when the parser
-    // stops. Blink Document::FinishedParsing dispatches it ("FIXME:
-    // DOMContentLoaded is dispatched synchronously, but this should be
-    // dispatched in a queued task, see https://crbug.com/961428"), WebKit
-    // Document::finishedParsing too ("FIXME: Schedule a task to fire
-    // DOMContentLoaded event instead. See webkit.org/b/82931"), and Gecko
-    // Document::UnblockDOMContentLoaded through a script runner
-    // (dom.document.domcontentloaded_synchronous.enabled). The FIXMEs date
-    // from 2019 and 2012, with no spec change since. The trade, accepted by
+    // ruling, 2026-11-12): in none of the three does a timer that a defer
+    // script queued run before it. The trade, accepted by
     // the user: html/syntax/parsing/DOMContentLoaded-defer.html (a timer a
     // defer script queued must run before DOMContentLoaded) goes 1 -> 0 and
     // fails as it does in Chrome 157, Firefox 160 and Safari 27.2, whose

@@ -1386,8 +1386,8 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
     // Appended: its owner hears of it before step 6 can fail.
     if (list.watched()) dom_module.event_listener_changes.changed(instance);
 
-    // Step 6: If listener's signal is not null, then add the following abort
-    // steps to it: remove an event listener with eventTarget and listener.
+    // Step 6: the listener's signal, if it has one, takes the listener away
+    // when it aborts.
     // The listener is stored; failing to arm its removal leaves it
     // registered, as an allocation failure anywhere else would.
     if (options.signal) |signal| try armAbortSteps(instance, signal, id);

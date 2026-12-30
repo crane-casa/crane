@@ -229,10 +229,9 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
         }
         whole = whole and area.isIn(port);
         if (how.nearest_only) return whole;
-        // Step 1: "if the Document associated with target is not same origin with
-        // the Document associated with the element or viewport associated with
-        // scrolling box, terminate" - as Blink asks it (scroll_into_view_util.cc
-        // AllowedToPropagateToParent), with document.domain.
+        // Step 1: a document of another origin around this one is not scrolled.
+        // Two that have set document.domain alike are of one origin for it, as
+        // for a script.
         const container = focus.containerOf(document) orelse return whole;
         const around = documentOf(container) orelse return whole;
         if (!how.across_origins) {

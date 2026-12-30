@@ -246,8 +246,8 @@ pub const IDBCursor = struct {
     ///
     /// Per spec:
     /// 1. If transaction's state is not active, throw TransactionInactiveError
-    /// 2. If cursor's source or effective object store has been deleted, throw InvalidStateError
-    /// 3. If cursor's got value flag is false, throw InvalidStateError
+    /// 2. InvalidStateError where its store or its index is gone
+    /// 3. InvalidStateError while it has no value (it moves, or is at its end)
     /// 4. If key is given, validate it's in correct direction relative to current position
     /// 5. Set cursor's got value flag to false
     /// 6. Iterate cursor
@@ -258,11 +258,10 @@ pub const IDBCursor = struct {
             return IDBError.TransactionInactiveError;
         }
 
-        // Step 2: If cursor's source or effective object store has been deleted, throw InvalidStateError
+        // Step 2 is not done: nothing says of a cursor that its store was deleted
         // (Deletion detection would require additional tracking - skip for now as stores aren't deleted mid-cursor)
 
-        // Step 3: If cursor's got value flag is false (cursor being iterated or past end),
-        // throw InvalidStateError
+        // Step 3: it has no value while it moves, and past its end
         if (!self.got_value) {
             return IDBError.InvalidStateError;
         }
@@ -304,10 +303,10 @@ pub const IDBCursor = struct {
     ///
     /// Per spec:
     /// 1. If transaction's state is not active, throw TransactionInactiveError
-    /// 2. If cursor's source or effective object store has been deleted, throw InvalidStateError
-    /// 3. If cursor's source is not an index, throw InvalidAccessError
-    /// 4. If cursor's direction is not "next" or "prev", throw InvalidAccessError
-    /// 5. If cursor's got value flag is false, throw InvalidStateError
+    /// 2. InvalidStateError where its store or its index is gone
+    /// 3. InvalidAccessError for a cursor over a store: only one over an index has two keys
+    /// 4. InvalidAccessError for a direction that leaves out what has the same key
+    /// 5. InvalidStateError while it has no value
     /// 6-12. Validate key and primaryKey are in correct direction
     /// 13. Set cursor's got value flag to false
     /// 14. Iterate cursor
@@ -318,10 +317,10 @@ pub const IDBCursor = struct {
             return IDBError.TransactionInactiveError;
         }
 
-        // Step 2: If cursor's source or effective object store has been deleted, throw InvalidStateError
+        // Step 2 is not done, as in `continue`
         // (Deletion detection would require additional tracking - skip for now)
 
-        // Step 3: If cursor's source is not an index, throw InvalidAccessError
+        // Step 3: a cursor over a store has no second key
         if (self.source != .index) {
             return IDBError.InvalidAccessError;
         }

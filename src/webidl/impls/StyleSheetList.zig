@@ -69,9 +69,8 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return @intCast(sheets.items.len);
 }
 
-/// item(index), and the indexed getter: "the indexth CSS style sheet in the
-/// collection. If there is no indexth object in the collection, then the
-/// method must return null."
+/// item(index), and the indexed getter (CSSOM 6.2.2): the sheet at that place,
+/// from 0 on, and null behind the last.
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return null;
     const scope = internal.liveScope() orelse return null;

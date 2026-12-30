@@ -167,9 +167,8 @@ fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
 const Stepped = enum { src, marginheight, marginwidth };
 
-/// "Whenever a frame element with a non-null content navigable has its src
-/// attribute set, changed, or removed, the user agent must process the
-/// frame attributes."
+/// Each change of src, and its going, processes the frame attributes, where
+/// the frame has a navigable (HTML 16.3.2).
 ///
 /// And the margins of the page in it are the frame's to say (15.3.2).
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, _: ?[]const u8) void {

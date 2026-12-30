@@ -781,8 +781,8 @@ pub fn domAdapterOnModeSet(mode: html_core.parser.QuirksMode, context: ?*anyopaq
 }
 
 /// Static callback wrapper for an element the "text" insertion mode popped:
-/// a style element's style block updates now ("The element is popped off
-/// the stack of open elements of an HTML parser"). Passed to
+/// a style element is whole then, and its style block updates (HTML 4.2.6).
+/// Passed to
 /// tree_builder.setDomAdapterPoppedCallback().
 pub fn domAdapterOnElementPopped(tree_node: *TreeNode, context: ?*anyopaque) void {
     const adapter: *DomTreeAdapter = @ptrCast(@alignCast(context orelse return));

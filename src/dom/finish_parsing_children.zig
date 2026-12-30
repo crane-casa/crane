@@ -1,7 +1,6 @@
 //! What the HTML parser tells an element type about the elements it creates:
 //! that it created one and pushed it onto its stack of open elements, and
-//! that it popped it off - "the element is popped off the stack of open
-//! elements of an HTML parser", when all of its children have been parsed.
+//! that it took it off again, when all of its children have been parsed.
 //!
 //! HTML keys several element types' processing on that pop: the object
 //! element (re)determines what it represents (4.8.7), media elements and
@@ -121,6 +120,8 @@ test "steps run only for the element type that installed them, once however ofte
             finished += 1;
         }
     };
+    C.created = 0;
+    C.finished = 0;
     install("x-test", .{ .created = &C.onCreated, .finished = &C.onFinished });
     install("x-test", .{ .created = &C.onCreated, .finished = &C.onFinished });
     try testing.expectEqual(@as(usize, 1), table.read().len);
@@ -151,6 +152,8 @@ test "a type with no created steps hears only the pop" {
             finished += 1;
         }
     };
+    C.created = 0;
+    C.finished = 0;
     install("x-pop", .{ .finished = &C.onFinished });
     var element: runtime.Instance = undefined;
     createdByParser(&element, "x-pop");

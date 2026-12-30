@@ -229,12 +229,10 @@ pub fn deleteTheSelection(edit: *Edit, block_merging: bool, strip_wrappers: bool
     // In a plaintext-only host they run in the spec's order, and the line
     // keeps the wrapper with the br in it. What restoreTypingStyle records is
     // gone with the caret's next move, and nobody can make the style again
-    // there: its commands are disabled. Firefox keeps it for that reason
-    // (HTMLEditorDeleteHandler.cpp, "Don't remove empty inline elements in the
-    // plaintext-only mode because nobody can restore the style again"); in
-    // Chrome 162 and Safari 27.3 the next letter is plain (editing/
-    // plaintext-only/insertText.html, "Moving caret shouldn't cause loosing
-    // the style").
+    // there: its commands are disabled. Firefox keeps the wrapper too, and
+    // passes editing/plaintext-only/insertText.html, "Moving caret shouldn't
+    // cause loosing the style"; in Chrome 162 and Safari 27.3 the next letter
+    // is plain.
     const keeps_wrapper = try common.hostIsPlaintextOnly(edit);
     // Whether the deletion removed a line's inline content - only inline
     // nodes, one of them text or a replaced element, not just a line break

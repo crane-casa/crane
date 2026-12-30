@@ -756,10 +756,8 @@ pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, effects: 
         try composited.put(allocator, l, v.*);
         v.* = .{ .keyword = .none }; // moved
     }
-    // CSS Transitions 1 section 4: a transition's value enters the cascade
-    // "if and only if that property is not currently undergoing a CSS
-    // Animation on the same element" (Blink drops those transition
-    // interpolations, kCSSTransitionBlockedByAnimation).
+    // CSS Transitions 1 section 4: a transition says nothing of a property
+    // that a CSS animation of the same element has now.
     if (level == .transitions) dropUnderCssAnimations(allocator, effects, pseudo, base, &composited, &customs);
     if (registry_mod.of(element.ctx)) |registry| if (registry.commit) |commit| {
         if (commit.target == element and pseudo == null) try commit.capture(&composited, &customs);

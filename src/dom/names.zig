@@ -18,7 +18,7 @@ const namespaces = infra.namespaces;
 
 pub const Error = error{ InvalidCharacterError, NamespaceError };
 
-/// ASCII whitespace: U+0009 TAB, U+000A LF, U+000C FF, U+000D CR, U+0020 SPACE.
+/// ASCII whitespace (Infra 4.6).
 fn isAsciiWhitespace(c: u8) bool {
     return switch (c) {
         '\t', '\n', 0x0C, '\r', ' ' => true,
