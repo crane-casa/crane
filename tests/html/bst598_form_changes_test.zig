@@ -369,6 +369,22 @@ test "a text area whose text is another one has another state, and so has what h
     try helpers.onFreshThread(areaIsStyled);
 }
 
+/// The smallest page of one that the random pages below found (GitHub #2295): a text that comes into a text area makes it valid, and the control beside it is no
+/// more one that stands behind an invalid one. No script and no other rule asks for the state of the area itself.
+const behind_area =
+    \\const said = []; document.head.innerHTML = '<style>input { margin-left: 0 } *:invalid + *:disabled { margin-left: 8px }</style>';
+    \\document.body.innerHTML = '<textarea required></textarea><input disabled>'; const [area, input] = document.body.children, say = () => said.push(getComputedStyle(input).marginLeft);
+    \\say(); area.append('t'); say(); area.firstChild.data = ''; say(); area.firstChild.data = 't'; say(); input.disabled = false; say(); area.replaceChildren(); say(); input.disabled = true; say();
+;
+
+fn behindAreaIsStyled() !void {
+    try answersAre(behind_area, "8px\n0px\n8px\n0px\n0px\n0px\n8px");
+}
+
+test "a control behind a text area has the style of one behind a valid one when a text comes into the area (GitHub #2295)" {
+    try helpers.onFreshThread(behindAreaIsStyled);
+}
+
 /// `step()` puts elements of forms into the page, takes them out, moves them or changes one. (Of 40 pages of radio buttons, Firefox 162 keeps no old style on
 /// any, and Chrome 160 on five.)
 const random_page =
