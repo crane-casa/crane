@@ -180,6 +180,12 @@ pub const ServiceWorkerChannel = struct {
         _ = self.channel.tell(.service_workers, FromProcess, said);
     }
 
+    /// `tell` of what nobody waits for: which clients there are. The browser hears it with the next word, or as the turn of the Browser's thread
+    /// ends (Channel.tellInTurn).
+    fn tellInTurn(self: *ServiceWorkerChannel, said: FromProcess) void {
+        _ = self.channel.tellInTurn(.service_workers, FromProcess, said);
+    }
+
     /// `tell` of a `FromProcess` that is written already.
     pub fn send(self: *ServiceWorkerChannel, bytes: []const u8) void {
         _ = self.channel.send(.service_workers, bytes);
@@ -202,7 +208,7 @@ pub const ServiceWorkerChannel = struct {
         const number = self.newNumber();
         const client_id = newClientId();
         try self.add(number, values.kind, client_id, @ptrCast(@alignCast(values.endpoint.?)), storage_key, null);
-        self.tell(.{ .environment = .{
+        self.tellInTurn(.{ .environment = .{
             .number = number,
             .client_id = client_id,
             .kind = values.kind,
@@ -242,19 +248,19 @@ pub const ServiceWorkerChannel = struct {
             break :here (self.environments.fetchSwapRemove(number) orelse return).value;
         };
         here.destroy(self.allocator);
-        self.tell(.{ .left = number });
+        self.tellInTurn(.{ .left = number });
     }
 
     pub fn environmentCached(self: *ServiceWorkerChannel, number: Number, cached: bool) void {
-        self.tell(.{ .cached = .{ .environment = number, .cached = cached } });
+        self.tellInTurn(.{ .cached = .{ .environment = number, .cached = cached } });
     }
 
     pub fn environmentMadeContainer(self: *ServiceWorkerChannel, number: Number) void {
-        self.tell(.{ .made_container = number });
+        self.tellInTurn(.{ .made_container = number });
     }
 
     pub fn environmentFocused(self: *ServiceWorkerChannel, number: Number, at_ns: u64) void {
-        self.tell(.{ .focused = .{ .environment = number, .at_ns = at_ns } });
+        self.tellInTurn(.{ .focused = .{ .environment = number, .at_ns = at_ns } });
     }
 
     /// `Manager.endpointOfId`.
@@ -311,7 +317,7 @@ pub const ServiceWorkerChannel = struct {
         if (owner) |its| if (its.controller) |*controller| self.noteInherited(reserved.number, controller) catch {
             // (It begins without, and hears of it from the browser.)
         };
-        self.tell(.{ .reserve = .{
+        self.tellInTurn(.{ .reserve = .{
             .number = reserved.number,
             .kind = reserved.kind,
             .creator = reserved.creator,
@@ -351,7 +357,7 @@ pub const ServiceWorkerChannel = struct {
         if (heard_of) |*its| its.deinit(self.allocator);
         var inherited = self.takeInherited(reserved.number);
         if (inherited) |*its| its.deinit(self.allocator);
-        self.tell(.{ .unreserve = reserved.number });
+        self.tellInTurn(.{ .unreserve = reserved.number });
     }
 
     /// What an answer to its fetch says of the reserved client `number`.
@@ -399,7 +405,7 @@ pub const ServiceWorkerChannel = struct {
             if (begins) |*its| shown = try its.worker.clone(self.memory);
             try self.add(number, values.kind, client_id, values.endpoint, storage_key, begins);
         }
-        self.tell(.{ .environment = .{
+        self.tellInTurn(.{ .environment = .{
             .number = number,
             .client_id = client_id,
             .kind = values.kind,
@@ -462,7 +468,7 @@ pub const ServiceWorkerChannel = struct {
 
     /// `Manager.navigatedToOpaque`.
     pub fn navigatedToOpaque(self: *ServiceWorkerChannel, navigable: usize) void {
-        self.tell(.{ .opaque_document = navigable });
+        self.tellInTurn(.{ .opaque_document = navigable });
     }
 
     // -- What members ask

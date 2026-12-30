@@ -32,6 +32,8 @@
 //! A write may wake the other process, which costs more than most messages do. Who has several to
 //! say in one turn of its thread says them `tellSoon`, and `flush` at its end: they go in one
 //! write. Nothing overtakes them: whatever else is said meanwhile takes them along, before it.
+//! A page's own thread has turns that end so by themselves (`hasTurns`), and says `tellInTurn` what
+//! nobody waits for.
 //!
 //! The end. When the other process goes, or says what is no message, or `close` is
 //! called: every call that waits fails with `error.Gone`, every listener hears `over`
@@ -204,6 +206,8 @@ pub const Channel = struct {
     writes: std.atomic.Value(u64) = .init(0),
     /// How often the reading thread got some.
     reads: std.atomic.Value(u64) = .init(0),
+    /// The thread that says `flush` at the end of each of its turns, if one does (`hasTurns`). 0: none.
+    turns_of: std.atomic.Value(std.Thread.Id) = .init(0),
 
     pub const AfterRead = struct {
         context: *anyopaque,
@@ -358,6 +362,19 @@ pub const Channel = struct {
         // For the message that goes out with it (`write`).
         try bytes.ensureUnusedCapacity(self.allocator, @sizeOf(Header));
         return length;
+    }
+
+    /// `tellSoon` on the thread that has turns (`hasTurns`), for what nobody waits for: `flush` comes behind it by itself. On any other thread `tell`.
+    pub fn tellInTurn(self: *Channel, service: Service, comptime T: type, value: T) bool {
+        if (self.turns_of.load(.monotonic) == std.Thread.getCurrentId()) return self.tellSoon(service, T, value);
+        return self.tell(service, T, value);
+    }
+
+    /// The calling thread runs an event loop, and says `flush` between two turns of it from here on. Not `has`: it does so no more, and what
+    /// is left goes out now.
+    pub fn hasTurns(self: *Channel, has: bool) void {
+        self.turns_of.store(if (has) std.Thread.getCurrentId() else 0, .monotonic);
+        if (!has) self.flush();
     }
 
     /// What was said `tellSoon` goes out, if it has not.
@@ -849,6 +866,44 @@ test "what is said soon goes out in one write, before whatever is said behind it
         try testing.expectEqualStrings(text, said[0]);
         try testing.expectEqual(number, said[1]);
     }
+}
+
+test "what a thread says in its turn goes out as the turn ends, or with whatever anybody says next, and other threads say theirs at once" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.browser.listen(.network, echo.listener());
+    try two.run();
+    defer two.deinit();
+    const page = two.page;
+    const Other = struct {
+        fn say(channel: *Channel) void {
+            _ = channel.tellInTurn(.network, u8, 'o');
+        }
+    };
+    const writes = &page.writes;
+    // Nobody has turns yet.
+    try testing.expect(page.tellInTurn(.network, u8, 'a'));
+    try testing.expectEqual(1, writes.load(.acquire));
+    page.hasTurns(true);
+    for ("bcd") |c| try testing.expect(page.tellInTurn(.network, u8, c));
+    try testing.expectEqual(1, writes.load(.acquire));
+    page.flush();
+    try testing.expectEqual(2, writes.load(.acquire));
+    try testing.expect(page.tellInTurn(.network, u8, 'e'));
+    (try std.Thread.spawn(.{}, Other.say, .{page})).join();
+    try testing.expectEqual(3, writes.load(.acquire));
+    // It has no more of them, and nothing stays behind.
+    try testing.expect(page.tellInTurn(.network, u8, 'f'));
+    page.hasTurns(false);
+    try testing.expectEqual(4, writes.load(.acquire));
+    try testing.expect(page.tellInTurn(.network, u8, 'g'));
+    try testing.expectEqual(5, writes.load(.acquire));
+    echo.waitBytes(8);
+    lock(&echo.mutex);
+    defer unlock(&echo.mutex);
+    for (echo.messages.items, "abcdeofg") |message, c| try testing.expectEqualStrings(&.{c}, message);
 }
 
 test "what is said soon by one thread while others say what they have comes whole and in its order" {
