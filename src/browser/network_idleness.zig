@@ -7,9 +7,9 @@
 //!
 //! Blink keeps both in the engine and DevTools only reads them
 //! (third_party/blink/renderer/core/loader/idleness_detector.cc,
-//! resource_load_observer_for_frame.cc, platform/loader/fetch/
-//! resource_fetcher.cc; Chromium 157.0.8103.78, BSD-3: the design,
-//! reproduced, not copied):
+//! resource_load_observer_for_frame.cc, both BSD-3-Clause, and
+//! platform/loader/fetch/resource_fetcher.cc, which is LGPL-2.0-or-later;
+//! Chromium 157.0.8103.78: the design, reproduced, not copied):
 //! - The count is the document's ResourceFetcher's ActiveRequestCount: a
 //!   request counts from the start of its load (ResourceFetcher::StartLoad
 //!   adds its loader; ResourceLoadObserverForFrame::WillSendRequest tells

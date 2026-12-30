@@ -11,9 +11,10 @@
 //! domain, host-only flag, path and name (Cookie.hasSameIdentity) - as
 //! Chromium's SQLitePersistentCookieStore keeps a row per cookie and
 //! Firefox's cookies.sqlite one per (name, host, path, originAttributes).
-//! What is written when follows Chromium (BSD; reproduced, not copied -
-//! net/extras/sqlite/sqlite_persistent_cookie_store.cc, Copyright 2012 The
-//! Chromium Authors; net/cookies/cookie_monster.cc):
+//! What is written when follows Chromium (reproduced, not copied -
+//! net/extras/sqlite/sqlite_persistent_cookie_store.cc, BSD-3-Clause,
+//! Copyright 2012 The Chromium Authors; net/cookies/cookie_monster.cc, which has a
+//! second head under the MPL-1.1):
 //!
 //! - Only persistent cookies are written. CookieMonster tells its store
 //!   about a cookie only when ShouldUpdatePersistentStore - "cc.IsPersistent()

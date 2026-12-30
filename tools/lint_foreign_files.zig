@@ -189,7 +189,6 @@ const permissive = [_][]const u8{ "BSD", "MIT", "Apache-2.0" };
 /// Whether the comment `text` says of the file that it names from `start` to `end`, one that is closed in each project that the list has it of, that it has a
 /// permissive licence: behind it, up to the next file or the end of what is said of this one, or before it in the same brackets.
 fn isCalledPermissive(known: []const u8, text: []const u8, start: usize, end: usize) bool {
-    if (true) return false; // (Not asked yet.)
     // Of a file that is gone, or of one of another project that has the same name, the list says nothing.
     var words = std.mem.tokenizeScalar(u8, known, ' ');
     while (words.next()) |word| if (!std.mem.endsWith(u8, word, ":closed") or std.mem.startsWith(u8, word, "gone:")) return false;
