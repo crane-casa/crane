@@ -818,6 +818,12 @@ pub const AsyncFetch = struct {
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
     fn startTransfer(self: *AsyncFetch, request: *const network.NetworkRequest) NetworkError!void {
+        if (self.job.isOffLine(request)) {
+            self.hold_chain = 0;
+            if (!self.holdResponse(.{ .failed = self.job.failureOf(NetworkError.NetworkUnreachable) })) return NetworkError.NetworkUnreachable;
+            self.held_error = NetworkError.NetworkUnreachable;
+            return;
+        }
         if (self.job.request.is_held_file) return self.answerFromFile();
         if (self.password_given) self.job.requestSentAgain() else self.job.observeRequestSent();
         self.password_given = false;
