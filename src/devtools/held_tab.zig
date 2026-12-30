@@ -450,6 +450,53 @@ test "the browser holds a tab's history as it is, told of the entries that chang
     try testing.expectEqualStrings("http://a.test/4", list.entries[2].url);
 }
 
+/// Whether `history` has anything to tell. The browser hears it, and has what the page has.
+fn tells(teller: *Teller, held: *Held, history: *JointHistory) !bool {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const change = (try teller.changeOf(testing.allocator, arena_state.allocator(), history)) orelse return false;
+    try held.take(testing.allocator, &change);
+    try testing.expectEqual(history.next_id, held.next_id);
+    return true;
+}
+
+test "a frame that a script makes, loads and takes away is nothing to tell" {
+    var history: JointHistory = .init(testing.allocator);
+    defer history.deinit();
+    var teller: Teller = .{};
+    defer teller.deinit(testing.allocator);
+    var held: Held = .{};
+    defer held.deinit(testing.allocator);
+    try history.addInitialEntry(1, "http://a.test/", null, "http://a.test");
+    try testing.expect(try tells(&teller, &held, &history));
+    // Its entries go with its page, and the tab's next page never has it.
+    for (2..5) |frame| {
+        try history.addChildInitialEntry(frame, 1, "about:blank", null, "http://a.test", .{ .place = .by_script });
+        try testing.expect(!try tells(&teller, &held, &history));
+        try history.commitDocument(frame, "http://a.test/frame", null, "http://a.test", .replace);
+        try testing.expect(!try tells(&teller, &held, &history));
+        history.removeNavigable(frame);
+        try testing.expect(!try tells(&teller, &held, &history));
+    }
+    // Nor is a step that is the one before again.
+    history.setCurrentStep(0);
+    try testing.expect(!try tells(&teller, &held, &history));
+
+    // A step of its own is one that a client can name: no other entry has that number later.
+    try history.addChildInitialEntry(5, 1, "about:blank", null, "http://a.test", .{ .place = .by_script });
+    try testing.expect(!try tells(&teller, &held, &history));
+    try history.commitDocument(5, "http://a.test/frame", null, "http://a.test", .push);
+    try testing.expect(try tells(&teller, &held, &history));
+    history.setCurrentStep(1);
+    try testing.expect(!try tells(&teller, &held, &history));
+
+    // One that is in the markup is told: the tab's next page takes it up again.
+    try history.addChildInitialEntry(6, 1, "http://a.test/frame", null, "http://a.test", .{ .place = .{ .frame = 0 } });
+    try testing.expect(try tells(&teller, &held, &history));
+    try history.commitDocument(1, "http://a.test/2", null, "http://a.test", .push);
+    try testing.expect(try tells(&teller, &held, &history));
+}
+
 test "a history of a hundred pages crosses, with the frames of each" {
     var history: JointHistory = .init(testing.allocator);
     defer history.deinit();
