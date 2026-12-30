@@ -8,6 +8,7 @@ const browser_mod = @import("browser");
 const html = @import("html");
 const platform = @import("platform");
 const give_up = @import("give_up");
+const interfaces = @import("interfaces");
 const helpers = @import("edges_node_holders_helpers.zig");
 const http = @import("module1_http_server.zig");
 
@@ -249,4 +250,86 @@ fn otherFace() !void {
 
 test "font-display: a face that is too late leaves its letters to another one of its family" {
     try helpers.onFreshThread(otherFace);
+}
+
+/// The text "ax" on a page, red and with a blue line under it, that waits for a face: what is seen of it, and when.
+const Look = struct {
+    what: []const u8,
+    /// Of the face, and the families of the text.
+    rule: []const u8,
+    families: []const u8 = "page, monospace",
+    /// How long the text waits in vain, and what is seen then: of its two letters, "a" and "x".
+    seen: []const struct { u64, []const u8 },
+};
+
+/// The letters of the font that is waited for are not drawn, and the line under them is: Chrome 160 and Safari 27.3. (Chrome 160 and Firefox 162 leave out the letters that another face of the text's
+/// has, too: they are there, and Safari shows them.) `auto` is as `block` is in Firefox and in Safari; Chrome shows the next font 2 s after the page began.
+const looks = [_]Look{
+    .{ .what = "block", .rule = "font-display: block", .seen = &.{ .{ 0, "" }, .{ 2_999, "" }, .{ 1, "ax" }, .{ 60_000, "ax" } } },
+    .{ .what = "auto", .rule = "", .seen = &.{ .{ 0, "" }, .{ 2_999, "" }, .{ 1, "ax" } } },
+    .{ .what = "swap", .rule = "font-display: swap", .seen = &.{ .{ 0, "ax" }, .{ 100, "ax" } } },
+    .{ .what = "fallback", .rule = "font-display: fallback", .seen = &.{ .{ 0, "" }, .{ 99, "" }, .{ 1, "ax" }, .{ 5_000, "ax" } } },
+    .{ .what = "optional", .rule = "font-display: optional", .seen = &.{ .{ 0, "" }, .{ 99, "" }, .{ 1, "ax" } } },
+    .{ .what = "a face for one of the letters", .rule = "unicode-range: U+78", .seen = &.{ .{ 0, "a" }, .{ 3_000, "ax" } } },
+    .{ .what = "a font of the machine's goes before it", .rule = "", .families = "monospace, page", .seen = &.{} },
+    .{ .what = "a name that nobody has goes before it", .rule = "", .families = "nobody, page", .seen = &.{ .{ 0, "" }, .{ 3_000, "ax" } } },
+};
+
+/// Which of the letters are seen, and whether the line is.
+fn seenOf(page: *Fixture, buffer: *[2]u8) ![]const u8 {
+    const width = 300;
+    const window = page.browser.traversableWindow(page.browser.hostTraversableId() orelse return error.NoPage) orelse return error.NoPage;
+    const area: platform.Rect = .{ .width = width, .height = 100 };
+    var picture = (try html.page_picture.of(try interfaces.Window.get_document(window), area, testing.allocator)) orelse return error.NoPicture;
+    defer picture.deinit();
+    const pixels = try html.page_picture.pixels(&picture, area, 1, .white, testing.allocator);
+    defer testing.allocator.free(pixels);
+    var red: [2]usize = @splat(0);
+    var blue: usize = 0;
+    for (0..area.height) |y| for (0..width) |x| {
+        const at = pixels[(y * width + x) * 4 ..][0..4];
+        if (at[0] > 200 and at[1] < 60 and at[2] < 60) red[if (x < 100) 0 else 1] += 1;
+        if (at[0] < 60 and at[1] < 60 and at[2] > 200) blue += 1;
+    };
+    try testing.expect(blue != 0);
+    var len: usize = 0;
+    for (red, "ax") |count, letter| if (count != 0) {
+        buffer[len] = letter;
+        len += 1;
+    };
+    return buffer[0..len];
+}
+
+fn eachLook() !void {
+    try testingPlatform();
+    for (looks) |look| {
+        errdefer std.debug.print("{s}\n", .{look.what});
+        const page: *Fixture = try .start();
+        defer page.stop();
+        var room: [1024]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&room,
+            \\document.body.style.margin = 0; rules.textContent = '@font-face {{ font-family: page; src: url(/font); {s} }}'; globalThis.face = [...document.fonts][0];
+            \\document.body.innerHTML = '<div style="position: absolute; left: 0; top: 0; font: 60px/80px {s}; letter-spacing: 80px; color: #f00; text-decoration: underline #00f">ax</div>';
+        , .{ look.rule, look.families }));
+        var letters: [2]u8 = undefined;
+        if (look.seen.len == 0) {
+            // (Its face is asked for all the same: which letters the machine's font has, only the layout knows.)
+            try page.turn();
+            try testing.expectEqualStrings("ax", try seenOf(page, &letters));
+            continue;
+        }
+        try page.untilAsked();
+        for (look.seen) |moment| {
+            errdefer std.debug.print("after {d} ms more\n", .{moment[0]});
+            if (moment[0] != 0) try page.pass(moment[0]);
+            try testing.expectEqualStrings(moment[1], try seenOf(page, &letters));
+        }
+        page.server.release("/font");
+        try page.until("face.status !== 'loading'");
+        try testing.expectEqualStrings("ax", try seenOf(page, &letters));
+    }
+}
+
+test "font-display: the letters that wait for a font in its block period have their room and are not seen" {
+    try helpers.onFreshThread(eachLook);
 }

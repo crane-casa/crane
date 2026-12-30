@@ -324,9 +324,9 @@ pub fn boxSizeOf(element: *runtime.Instance, node: *const dom.NodeBase) ?platfor
         return null;
     } else {
         const browser, const document = laidOutNode(node, .size) orelse return null;
-        const size = platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        const size = platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element)) orelse return null;
         // (Scripts ask for boxes in loops, and nearly no page has a zoom.)
-        if (dom.node_base.ofState(document.state).documentBitsConst().zoom_laid_out) return ownPx(element, node, size orelse return null);
+        if (dom.node_base.ofState(document.state).documentBitsConst().zoom_laid_out) return ownPx(element, node, size);
         return size;
     }
 }
@@ -581,6 +581,8 @@ pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQu
     } else {
         const browser = shownDocument(document, .size) orelse return false;
         if (question == .is_made or currentLayout(document) != 0) return true;
+        // (While a picture is made its boxes are held, and a style that is read for it is by the sizes that they have.)
+        if (platform_state.layoutSourceOf(document.ctx)) |source| if (source.picturing != null) return true;
         if (question == .is_current) return false;
         platform.forceLayout(browser, dom.layout_source.nodeId(document));
         return true;

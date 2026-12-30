@@ -3,6 +3,7 @@
 //! that has it, and its marks their places.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const glyphs = @import("glyphs");
 const invariant = @import("invariant");
@@ -94,7 +95,7 @@ pub const Writer = struct {
         for (0..parts.len + 1) |n| {
             // (First what is in no part.)
             const i = if (n == 0) parts.len else n - 1;
-            own.clearRetainingCapacity();
+            dropping.all(&own);
             var at: usize = 0;
             for (placed) |*letter| {
                 // (A hyphen at the end of a line, or a "…", is with what is before it.)
@@ -239,15 +240,25 @@ pub const Writer = struct {
         is_upright: bool = false,
         /// Which colours it has, where its font has palettes; null: those of the first one.
         palette: ?*const platform.LayoutPalette = null,
+        /// ... and that font's family.
+        family: []const u8 = "",
         /// How many spaces are before it in the text, and behind the last one: nobody draws those, but who copies the text wants them.
         spaces: u16 = 0,
         spaces_behind: u16 = 0,
+
+        fn setPalette(self: *Placed, look: *const platform.TextLook, face: *const platform.LayoutFace) void {
+            self.palette = paletteOf(look, face);
+            self.family = face.family;
+        }
     };
 
     /// What `look` says of the colours of a font of the page's.
     fn paletteOf(look: *const platform.TextLook, face: *const platform.LayoutFace) ?*const platform.LayoutPalette {
-        const all = look.palettes orelse return null;
-        for (all[0..look.palette_count]) |*own| if (own.family.len == 0 or std.ascii.eqlIgnoreCase(own.family.slice(), face.family)) return own;
+        return paletteAmong((look.palettes orelse return null)[0..look.palette_count], face.family);
+    }
+
+    fn paletteAmong(all: []const platform.LayoutPalette, family: []const u8) ?*const platform.LayoutPalette {
+        for (all) |*own| if (own.family.len == 0 or std.ascii.eqlIgnoreCase(own.family.slice(), family)) return own;
         return null;
     }
 
@@ -303,7 +314,7 @@ pub const Writer = struct {
                 const count = all.items.len;
                 try self.placeRow(row.items, line, font, style, look, &all);
                 if (all.items.len != count) all.items[all.items.len - 1].spaces_behind = text.last_spaces;
-                row.clearRetainingCapacity();
+                dropping.all(&row);
                 line = text.line;
             }
             try row.append(self.scratch, letter orelse break);
@@ -314,7 +325,31 @@ pub const Writer = struct {
         if (all.items.len == 0) {
             if (text.last_spaces != 0) self.between = .{ text.last_spaces, text.lines[text.lines.len - 1].top + text.lines[text.lines.len - 1].baseline };
         } else if (between != 0 and @abs(all.items[0].level - down) < 0.5) all.items[0].spaces +|= between;
+        if (look.wait_count != 0) leaveOut(&all, font.face, style, look.waits.?[0..look.wait_count]);
         return all.items;
+    }
+
+    /// Takes the letters out of `all` that nobody sees yet (`TextLook.waits`).
+    noinline fn leaveOut(all: *std.ArrayList(Placed), face: *const text_metrics.Face, style: *const platform.LayoutStyle, waits: []const platform.TextWait) void {
+        var kept: usize = 0;
+        for (all.items) |letter| {
+            const character = letter.character;
+            const its = placeAmong(style, .of(face, character));
+            const is_waited = for (waits) |*wait| {
+                if (character >= wait.first and character <= wait.last and its >= wait.before) break true;
+            } else false;
+            if (is_waited) continue;
+            all.items[kept] = letter;
+            kept += 1;
+        }
+        dropping.from(&all, kept);
+    }
+
+    /// Which of the style's own faces `owner` is; behind them all, for an installed font.
+    fn placeAmong(style: *const platform.LayoutStyle, owner: Owner) usize {
+        const all = if (style.fonts) |fonts| fonts.faces else return 0;
+        if (owner == .page) for (all, 0..) |*face, i| if (face.font == owner.page.font) return i;
+        return all.len;
     }
 
     /// The letter that `font` has in the place of `glyph` on a line that goes down.
@@ -399,7 +434,7 @@ pub const Writer = struct {
                 const end = first.shown.ptr + found.length;
                 while (i < row.len and @intFromPtr(row[i].shown.ptr) > @intFromPtr(first.shown.ptr) and @intFromPtr(row[i].shown.ptr) < @intFromPtr(end)) i += 1;
                 var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y };
-                if (found.face) |face| placed.palette = paletteOf(look, face);
+                if (found.face) |face| placed.setPalette(look, face);
                 if (middle) |own| own.stand(&placed, found.font.file.advanceOf(found.glyph) * placed.size, font.advance(first.character));
                 try all.append(self.scratch, placed);
                 base = null;
@@ -447,7 +482,7 @@ pub const Writer = struct {
                 i += joined.count - 1;
             };
             var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * owner.scale(), .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y, .spaces = first.spaces +| blanks };
-            if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
+            if (owner == .page and its.font.file.has_colours) placed.setPalette(look, owner.page);
             blanks = 0;
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
@@ -850,7 +885,7 @@ pub const Writer = struct {
                     _ => continue,
                 });
                 // CSS Text Decoration 4 2.8 `text-decoration-skip-ink`: a gap on each side of a letter as wide as the line is thick (Blink's and WebKit's; Gecko has a pixel at least).
-                self.gaps.clearRetainingCapacity();
+                dropping.all(&self.gaps);
                 if (!through and look.gaps != .none) {
                     const high = switch (line.style) {
                         .double => 3 * thick,
@@ -1318,17 +1353,34 @@ pub const Writer = struct {
             };
         }
 
-        /// The colours of a letter that is a drawing (glyphs/painted.zig).
+        /// The colours of a letter by their numbers (`glyphs.painted.Colours`).
         const OwnColours = struct {
-            palettes: ?*const glyphs.coloured.Palettes,
-            which: u16,
+            palettes: ?glyphs.coloured.Palettes,
             palette: ?*const platform.LayoutPalette,
+            family: []const u8,
             text: dl.Color,
 
             fn of(context: *const anyopaque, number_: u16) ?dl.Color {
                 const own: *const OwnColours = @ptrCast(@alignCast(context));
-                if (number_ == glyphs.coloured.Layer.of_text) return own.text;
-                return overridden(own.palette, number_) orelse (own.palettes orelse return null).colourOf(own.which, number_);
+                return if (number_ == glyphs.coloured.Layer.of_text) own.text else own.colourOf(own.palette, number_);
+            }
+
+            fn colourOf(own: *const OwnColours, asked: ?*const platform.LayoutPalette, number_: u16) ?dl.Color {
+                const mix = (if (asked) |palette| palette.mix else null) orelse {
+                    if (overridden(asked, number_)) |colour| return colour;
+                    const all = &(own.palettes orelse return null);
+                    return all.colourOf(numberOf(all, asked), number_);
+                };
+                // CSS Fonts 4 9.1: "for each palette color index, between the matching color indices of the list of palettes", each with what the ones before it have made.
+                var made: ?dl.Color = null;
+                var weight: f64 = 0;
+                for (mix.parts[0..mix.part_count]) |*part| {
+                    const its = own.colourOf(paletteAmong(part.palettes[0..part.palette_count], own.family), number_) orelse continue;
+                    weight += part.weight;
+                    made = if (made) |before| mix.blend(mix.context, before, its, if (weight == 0) 0 else part.weight / weight) else its;
+                }
+                const all = made orelse return null;
+                return all.withAlpha(all.alpha * mix.alpha);
             }
         };
 
@@ -1364,9 +1416,8 @@ pub const Writer = struct {
             // A shadow has the letter's alpha, and its own colour.
             const shade = self.ink.fill.color;
             const silhouette: dl.Filter = .{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, shade.red, 0, 0, 0, 0, shade.green, 0, 0, 0, 0, shade.blue, 0, 0, 0, alpha, 0 } };
+            const colours: OwnColours = .{ .palettes = .of(file), .palette = letter.palette, .family = letter.family, .text = shade.withAlpha(1) };
             if (is_painted) {
-                const palettes = glyphs.coloured.Palettes.of(file);
-                const colours: OwnColours = .{ .palettes = if (palettes) |*own| own else null, .which = if (palettes) |*own| numberOf(own, letter.palette) else 0, .palette = letter.palette, .text = shade.withAlpha(1) };
                 const is_apart = self.is_shadow or alpha < 1;
                 if (is_apart) try to.add(.layer, .{ .bounds = everywhere, .opacity = if (self.is_shadow) 1 else alpha, .filters = if (self.is_shadow) try to.filtersOf(&.{silhouette}) else .{} });
                 _ = try glyphs.painted.write(writer.scratch, file, letter.id, number(letter.size), .{ .x = number(x), .y = number(y) }, .{ .context = &colours, .of = OwnColours.of }, to);
@@ -1387,13 +1438,11 @@ pub const Writer = struct {
             } else {
                 var each = layers.?;
                 run.text = try to.textOf("");
-                const palettes = glyphs.coloured.Palettes.of(file);
-                const which = if (palettes) |*own| numberOf(own, letter.palette) else 0;
                 while (each.next()) |layer| {
                     if (layer.glyph >= file.glyph_count) continue;
                     run.paint = self.ink.fill;
                     if (!self.is_shadow and layer.colour != glyphs.coloured.Layer.of_text) {
-                        const colour = overridden(letter.palette, layer.colour) orelse (palettes orelse continue).colourOf(which, layer.colour) orelse continue;
+                        const colour = colours.colourOf(letter.palette, layer.colour) orelse continue;
                         run.paint = .of(colour.withAlpha(colour.alpha * alpha));
                     }
                     var one = at;
@@ -1422,8 +1471,8 @@ pub const Writer = struct {
 
         fn end(self: *Run) Error!void {
             defer {
-                self.letters.clearRetainingCapacity();
-                self.text.clearRetainingCapacity();
+                dropping.all(&self.letters);
+                dropping.all(&self.text);
             }
             if (self.letters.items.len == 0) return;
             const to = self.writer.to;

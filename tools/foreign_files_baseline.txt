@@ -117,7 +117,7 @@
 0 1 src/devtools/style_sheet_ids.zig
 0 7 src/devtools/targets.zig
 0 3 src/devtools/websocket_server.zig
-0 4 src/devtools/worker_fetch_observer.zig
+0 3 src/devtools/worker_fetch_observer.zig
 0 1 src/devtools/worker_session.zig
 0 2 src/dom/abort_algorithms.zig
 1 7 src/dom/accessibility.zig
@@ -419,8 +419,6 @@
 2 1 src/mimesniff/pattern_matching.zig
 1 1 src/permissions/automation.zig
 0 1 src/permissions/override_store.zig
-0 2 src/picture/box/colors.zig
-0 1 src/picture/box/controls.zig
 1 1 src/picture/box/lines.zig
 1 2 src/picture/display_list/root.zig
 0 1 src/picture/glyphs/painted.zig

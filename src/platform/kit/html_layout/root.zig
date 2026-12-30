@@ -1315,6 +1315,10 @@ pub const Layout = struct {
             .canvas = canvas,
             .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
         };
+        var caret: platform.TextCaret = .{};
+        if (src.caret) |ask| if (ask(src.context, document, &caret)) {
+            painter.caret = caret;
+        };
         painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
     }
 
@@ -1374,13 +1378,13 @@ pub const Layout = struct {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
         const frame = self.frameOf(document, doc);
-        const size = fragments.sizes(&doc.tree, frame, index);
         if (builtin.mode == .debug) {
+            const size = fragments.sizes(&doc.tree, frame, index);
             const full = fragments.metrics(&doc.tree, frame, index);
             if (full.offset.width != size.offset.width or full.offset.height != size.offset.height or !std.meta.eql(full.client, size.client))
                 std.debug.panic("html_layout: boxSize of node {d} differs from layoutBox's sizes", .{node.id});
         }
-        return size;
+        return fragments.sizes(&doc.tree, frame, index);
     }
 
     /// Protocol 6.9 contentBox (fragments.contentOf): a size read, as `boxSize`

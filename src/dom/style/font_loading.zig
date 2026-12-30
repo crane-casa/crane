@@ -287,6 +287,11 @@ pub const Face = struct {
         return self.status == .failure or self.status == .loading and self.period() == .failure;
     }
 
+    /// Whether the texts that need it are not seen yet: it is in its block period.
+    pub fn isWaitedFor(self: *const Face) bool {
+        return self.status == .loading and !self.retired and !self.binary and self.period() == .block;
+    }
+
     /// Whether a text that needs it says something new: nobody asked for the file, or only a script did, and no period has begun.
     fn isNewToTexts(self: *const Face) bool {
         if (self.binary) return false;
@@ -995,13 +1000,14 @@ const FaceLoad = struct {
         const face = hooks.fontFaceOf(self.owner) orelse return;
         // A file that is there by now is in time, though its task is still to run.
         if (face.status != .loading or self.font != null) return;
-        const was_out = face.isOut();
+        const was = face.period();
         self.waited = waited;
-        if (face.isOut() == was_out) return;
+        const is = face.period();
+        if (is == was) return;
         const hold = engine.holdTeardowns(self.realm);
         defer hold.release();
-        for (face.memberships.items) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.faceIsOut(face);
-        face.fontsMoved(null);
+        for (face.memberships.items) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.periodBegins(face, is);
+        if (is == .failure) face.fontsMoved(null);
     }
     fn destroy(self: *FaceLoad) void {
         self.cancel();
@@ -3423,6 +3429,15 @@ pub const Set = struct {
         return false;
     }
 
+    /// Whether some text may have letters that nobody sees yet (`Face.isWaitedFor`).
+    pub fn isWaitedFor(self: *const Set) bool {
+        if (self.status != .loading) return false;
+        for (self.members.items) |member| if (member.state == .loading and member.face.isLive()) {
+            if ((hooks.fontFaceOf(member.face.instance) orelse continue).isWaitedFor()) return true;
+        };
+        return false;
+    }
+
     pub fn takeDescribed(self: *Set) Allocator.Error!*Described {
         if (self.described) |kept| if (!kept.stands()) self.forgetDescribed();
         const kept = self.described orelse return Described.of(self, true);
@@ -4001,8 +4016,11 @@ pub const Set = struct {
         if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
     }
 
-    /// The failure period of `face` has begun: the texts have another face of its family, or the next family, which may have been asked for by nobody.
-    fn faceIsOut(self: *Set, face: *const Face) void {
+    /// `face` has another period, while its file is on its way.
+    fn periodBegins(self: *Set, face: *const Face, period: FontPeriod) void {
+        // The letters that wait for it are seen from now on, in the next font.
+        if (period != .failure) return if (self.liveDocument()) |document| window_documents.requestRendering(document);
+        // The texts have another face of its family, or the next family, which may have been asked for by nobody.
         self.noteOut(face);
         self.othersMayBeNeeded(face);
         self.environmentChanged();

@@ -3877,7 +3877,7 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "png_writer" } },
 };
 
 fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
@@ -3886,7 +3886,12 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     var modules: [picture_parts.len]*std.Build.Module = undefined;
     // For the tests, and in the judge's own mode for its program.
     for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
-        const checks = if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode });
+        const checks = if (mode == null) invariant else b.createModule(.{
+            .root_source_file = b.path("src/base/invariant.zig"),
+            .target = target,
+            .optimize = mode,
+            .imports = &.{.{ .name = "copied", .module = copiedModule(b, false) }},
+        });
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
             module.*.addImport("invariant", checks);
@@ -5106,6 +5111,9 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    // Those of the fonts that Crane draws with, which are beside them.
+                    options.addOptionPath("fonts_license", b.path("src/picture/glyphs/faces/OFL.txt"));
+                    options.addOptionPath("symbol_fonts_license", b.path("src/picture/glyphs/faces/DEJAVU-LICENSE.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());

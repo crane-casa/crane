@@ -734,13 +734,19 @@ test "replaced elements and form controls: HTML's defaults where nothing sizes t
     const iframe = try f.tree.element(body, "iframe", test_tree.inlineBox());
     const canvas = try f.tree.element(body, "canvas", test_tree.inlineBox());
     try f.tree.setAttribute(canvas, "width", "64");
-    const checkbox = try f.tree.element(body, "input", test_tree.inlineBox());
+    // The browser's sheet gives it an appearance; without one it is a box as any.
+    var ticked = test_tree.inlineBox();
+    ticked.appearance_none = false;
+    const checkbox = try f.tree.element(body, "input", ticked);
     try f.tree.setAttribute(checkbox, "type", "checkbox");
+    const plain = try f.tree.element(body, "input", test_tree.inlineBox());
+    try f.tree.setAttribute(plain, "type", "checkbox");
     f.start();
     try expectRect(.{ .x = 0, .y = 0, .width = 300, .height = 150 }, try f.rect(iframe));
     try testing.expectEqual(@as(f64, 64), (try f.rect(canvas)).width);
     try testing.expectEqual(@as(f64, 150), (try f.rect(canvas)).height);
     try testing.expectEqual(@as(f64, 13), (try f.rect(checkbox)).width);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(plain)).width);
 }
 
 test "::before and ::after generate boxes of their content's text" {

@@ -359,6 +359,15 @@ pub const LoadDelay = struct {
     }
 };
 
+/// Whether a picture that the styles of `document` use is on its way.
+pub fn awaitsImage(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    const state = engine.resourceState() orelse return false;
+    var entries = state.cache.entries.valueIterator();
+    while (entries.next()) |entry| if (entry.*.status == .pending) return true;
+    return false;
+}
+
 /// Whether something that the styles of `document` use is on its way, and holds
 /// its load event back: an image, an SVG document or a face of its font set. A
 /// frame may have asked for it, when the load was about to come.

@@ -229,8 +229,7 @@ test "an agent's take_screenshot is of the window, of the whole page or of an el
     }
     {
         defer h.letGo();
-        // (How wide the server lets one be, `screenshot_max_width`, comes with the pictures.)
-        _ = h.hold();
+        h.hold().screenshot_max_width = 150;
     }
     const small = try taken(&h, "{\"pageId\":1}", "viewport");
     defer small.deinit();

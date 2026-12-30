@@ -590,6 +590,7 @@ body.cc chromium:open
 body_stream_buffer.cc chromium:open
 bootstrapper.cc node:open v8:open
 box_border_painter.cc chromium:open
+box_decoration_data.cc chromium:open
 broadcast_channel_service.cc chromium:open
 brotli_source_stream.cc chromium:open
 browser_context.h chromium:open
