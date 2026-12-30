@@ -42,9 +42,9 @@
 //!
 //! A suspended worker (HTML "run a worker" step 8, *suspending workers*:
 //! WorkerLink.suspended) runs nothing: at its next task boundary the loop
-//! parks - what other threads post joins the task queue unrun - until it is
-//! resumed or closing (`parkWhileSuspended`). Its timers' clock stands still
-//! meanwhile: HTML's timer initialization steps wait "until timeout
+//! parks - what other threads post joins the task queue unrun, its DevTools
+//! sessions' tasks alone run - until it is resumed or closing
+//! (`parkWhileSuspended`). Its timers' clock stands still meanwhile: HTML's timer initialization steps wait "until timeout
 //! milliseconds have passed with the worker not suspended (not necessarily
 //! consecutively)", and AbortSignal.timeout's "run steps after a timeout" the
 //! same (`SuspendClock`).
@@ -353,7 +353,9 @@ pub const WorkerEventLoop = struct {
     /// time as either the closing flag switches to true or worker global
     /// scope stops being suspendable." At a task boundary - nothing of the
     /// worker's runs while it waits: no task, no timer, no engine task, no
-    /// fetch pumped. What other threads post meanwhile joins the task queue
+    /// fetch pumped. Its DevTools sessions' commands are answered, and what one
+    /// of them evaluates runs, with its microtasks: Chrome 160 does so too
+    /// (docs/deviations.md). What other threads post meanwhile joins the task queue
     /// in order, unrun (a lock granted to it, a message: they run once it is
     /// resumed - web-locks: weblocks-worker.https.window.js). Its timers'
     /// clock stops for as long (`SuspendClock`). Whether it parked.
@@ -391,6 +393,10 @@ pub const WorkerEventLoop = struct {
             // its worker's flood still held (the A/B's bug-finding run,
             // GitHub #633).
             const wake_seen = self.sink.wakeWord();
+            // Its DevTools sessions are no part of what is suspended: a client that waits for
+            // each answer would stand still as long as the worker does (GitHub #1843).
+            _ = self.runInspectorTasks();
+            if (!self.link.isSuspended() or !self.link.runsTasks()) break;
             self.takePosted();
             if (self.sink.takeHoldTrip()) {
                 if (self.suspension) |hooks| hooks.hold_limit(hooks.context);
