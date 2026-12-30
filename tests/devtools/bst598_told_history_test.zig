@@ -64,6 +64,14 @@ const Two = struct {
         const most = self.teller.most_kept;
         if (all > most) now.entries = entries;
         try testing.expect(kept <= most);
+        // The numbers of a script's own frames are not told, and may be given again by the tab's next page: a client has heard of none of them.
+        try testing.expect(held.next_id <= now.next_id);
+        now.next_id = held.next_id;
+        for (held.entries) |*its| try testing.expect(its.id < held.next_id);
+        var listed: std.ArrayList(joint.NavigationEntry) = .empty;
+        defer listed.deinit(testing.allocator);
+        _ = try self.history.navigationEntries(testing.allocator, &listed);
+        for (listed.items) |*its| try testing.expect(its.id < held.next_id);
         var is: joint.Saved = try .of(testing.allocator, &now);
         defer is.deinit(testing.allocator);
         try testing.expectEqualDeep(try is.describe(arena), held);
