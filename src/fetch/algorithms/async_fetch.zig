@@ -646,10 +646,17 @@ pub const AsyncFetch = struct {
     /// blocked", the response's tainting - ran in `start`.
     pub fn takeStaticOutcome(self: *AsyncFetch) ?(FetchError!FetchResult) {
         if (!std.ascii.startsWithIgnoreCase(self.job.request.currentUrl(), "data:")) return null;
+        return self.takeOutcomeAtHand();
+    }
+
+    /// The same of any fetch that settled inside `start`: what a preload has brought and what the HTTP cache has and may give unasked are answers with no network too.
+    /// For a client that is to have what is there now rather than in a later task: the font of a text that is measured (dom.style.font_loading).
+    pub fn takeOutcomeAtHand(self: *AsyncFetch) ?(FetchError!FetchResult) {
         if (!self.collect or !self.deliverable() or self.transfer != null or self.job.hasNextManualRedirect()) return null;
         var outcome = self.outcome.?;
         self.outcome = null;
         outcome = AsyncFetch.settleCollected(outcome);
+        self.job.keepForDocument(&outcome);
         self.delivered = true;
         self.destroy();
         return outcome;
