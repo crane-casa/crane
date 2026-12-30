@@ -48,6 +48,9 @@
     },
     .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
 
+    // The lists of the web tests are made from the fork's commit. A new test that stands in none of them does not run anywhere.
+    .{ .name = "worklist", .program = "worklist", .when = .{ .paths = .{ "tests/wpt", "tests/wpt_0_1_*.txt", "tools/wpt_subset.py" } }, .minutes = 10 },
+
     .{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .within = 3, .minutes = 240 },
     .{
         .name = "release-mac",
