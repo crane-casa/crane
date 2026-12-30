@@ -164,6 +164,7 @@ fn sendObserved(allocator: Allocator, job: *FetchJob) NetworkError!NetworkRespon
     const request = job.pendingNetworkRequest() orelse return NetworkError.Unknown;
     var answer: NetworkError!NetworkResponse = own orelse network: {
         chain = 0;
+        if (job.takeCachedAnswer()) |answer| break :network answer;
         if (job.isOffLine(request)) break :network NetworkError.NetworkUnreachable;
         job.observeRequestSent();
         var answer = sendBlocking(allocator, job, request);

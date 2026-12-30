@@ -87,8 +87,9 @@ pub const HttpFetchOptions = struct {
     /// driver asks again every turn of its loop. A blocking fetch cannot.
     may_wait_for_cache: bool = false,
     /// Somebody may hold the request before it goes (Observer.may_hold): it
-    /// is refused as off line only once it has been let go (NetworkRequest.
-    /// offline; GitHub #1705).
+    /// is refused as off line (NetworkRequest.offline; GitHub #1705), and
+    /// answered from the HTTP cache (`Network.stored`; #2318), only once it
+    /// has been let go.
     may_be_held: bool = false,
 };
 
@@ -959,6 +960,10 @@ pub const HttpNetworkStart = union(enum) {
         /// network's answer: `cache.Transaction.afterNetwork`. OWNED
         /// (`deinit`).
         cache: ?http_cache.Transaction = null,
+        /// The stored response that answers the request once whoever holds
+        /// it has let it go as it is (`HttpFetchOptions.may_be_held`):
+        /// `cache` is null then. OWNED.
+        stored: ?*InternalResponse = null,
     };
 };
 
@@ -1009,11 +1014,11 @@ pub fn httpNetworkOrCacheFetchStart(
         .added = added.items,
     }, http_cache.clockNow(), .{ .may_wait = options.may_wait_for_cache });
     var validators: struct { etag: ?[]const u8 = null, date: ?[]const u8 = null } = .{};
+    var kept: ?*InternalResponse = null;
+    errdefer if (kept) |stored| stored.deinit();
     var transaction: ?http_cache.Transaction = switch (begun) {
         .bypass => null,
-        .response => |stored| {
-            // 26.2.2.3: no request is sent.
-            for (added.items) |header| allocator.free(header.value);
+        .response => |stored| answered: {
             // Local Network Access 3.1.1's step for a stored response: "Let
             // localNetworkAccessCheckResult be the result of running Local
             // Network Access check for request and response's IP address", or
@@ -1024,8 +1029,16 @@ pub fn httpNetworkOrCacheFetchStart(
             };
             if (!reach.has(stored.address_space orelse .public)) {
                 stored.deinit();
-                return .{ .response = try internal_response.networkErrorWith(allocator, .blocked_by_local_network_access_checks) };
+                const failed = try internal_response.networkErrorWith(allocator, .blocked_by_local_network_access_checks);
+                for (added.items) |header| allocator.free(header.value);
+                return .{ .response = failed };
             }
+            if (options.may_be_held) {
+                kept = stored;
+                break :answered null;
+            }
+            // 26.2.2.3: no request is sent.
+            for (added.items) |header| allocator.free(header.value);
             // Stated: no connection was made, so the final connection timing
             // info is one at the fetch's post-redirect start with no TLS
             // time, as Chrome, Firefox and Safari report a cache hit (Fetch
@@ -1095,6 +1108,7 @@ pub fn httpNetworkOrCacheFetchStart(
     // "transmit request body": the body's stream errors).
     if (request.body) |body| if (body == .body and body.body.lazy != null) {
         const failed = try internal_response.networkError(allocator);
+        if (kept) |stored| stored.deinit();
         if (transaction) |*t| t.deinit();
         for (added.items) |header| allocator.free(header.value);
         return .{ .response = failed };
@@ -1118,7 +1132,7 @@ pub fn httpNetworkOrCacheFetchStart(
         network_request.cache = cacheAskOf(request, options);
         network_request.password_ask = passwordAskOf(request, options, added.items);
     }
-    return .{ .network = .{ .request = network_request, .cache = transaction } };
+    return .{ .network = .{ .request = network_request, .cache = transaction, .stored = kept } };
 }
 
 /// Steps 24-26 as the browser's process runs them for `request` (network/relay_cache.zig).
