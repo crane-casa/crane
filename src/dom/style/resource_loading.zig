@@ -1325,6 +1325,7 @@ fn renderingSteps(context: ?*anyopaque) void {
     defer selection.deinit();
     defer {
         state.last_selection_reads = selection.style_reads;
+        @import("../work_counts.zig").addSome(.picture_styles, selection.style_reads);
         state.selection_reads += selection.style_reads;
     }
     select(state, &selection) catch {
