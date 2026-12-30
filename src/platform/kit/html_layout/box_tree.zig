@@ -54,7 +54,7 @@
 //! WebKit's LayoutBox::location is relative to its containing block; Gecko's
 //! nsIFrame::GetPosition to its parent frame. The boxes are slots in one
 //! list whose freed slots are reused (`free`); a node's box is found by its
-//! id (`by_node`, an array map: no tombstones as nodes come and go); each
+//! id (`by_node`, node_table.zig: no tombstones as nodes come and go); each
 //! distinct computed style is kept once, counted (`styles`); text is read
 //! from the source when laid out, never copied.
 
@@ -76,6 +76,7 @@ const columns_mod = @import("columns.zig");
 const sheets_mod = @import("sheets.zig");
 const Sheets = sheets_mod.Sheets;
 const Few = @import("few.zig").Few;
+const NodeTableWith = @import("node_table.zig").NodeTableWith;
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -1250,7 +1251,7 @@ pub const Tree = struct {
     /// The document's body element (source.zig `bodyAmong`): of another one that has a box the viewport has nothing.
     body: u64 = 0,
     /// Each node's box.
-    by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
+    by_node: NodeTableWith(Index, .{ .is_kept = true }) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
     /// level holds its children's boxes (`levelNode`). A removal read lazily
     /// finds them through it - by the read, the element may be freed and its
@@ -1517,7 +1518,8 @@ pub const Tree = struct {
             "spans",          "collapsing",   "node_styles", "captions",   "drawings",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
-        for (self.by_node.values()) |index| if (!self.isBox(index)) return "by_node";
+        var nodes = self.by_node.iterator();
+        while (nodes.next()) |entry| if (!self.isBox(entry.value)) return "by_node";
         return null;
     }
 
@@ -1942,7 +1944,7 @@ pub const Tree = struct {
         self.styles.release(allocator, box.style);
         self.freePart(allocator, index);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
-            if (at == index) _ = self.by_node.swapRemove(box.node.id);
+            if (at == index) _ = self.by_node.remove(box.node.id);
         };
         if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
         if (self.sticky.count() != 0) _ = self.sticky.swapRemove(index);
@@ -4485,7 +4487,7 @@ pub const Builder = struct {
     /// the box it left for its own skipped that box as unchanged, and Debug's
     /// check of the answer panicked (GitHub #671).
     fn noBox(self: *Builder, node: LayoutNode) void {
-        _ = self.tree.by_node.swapRemove(node.id);
+        _ = self.tree.by_node.remove(node.id);
     }
 
     /// Whether element `node` is replaced, a button or a line break: what a table's part is by its `display` is an inline box then (`kindOf`).
