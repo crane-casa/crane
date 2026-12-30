@@ -9,6 +9,7 @@ const give_up = @import("give_up");
 const html = @import("html");
 const ipc = @import("ipc");
 const platform = @import("platform");
+const runtime = @import("runtime");
 const away = html.shared_workers_away;
 const PortLink = dom.port_links.PortLink;
 const WorkerProcesses = html.worker_processes.WorkerProcesses;
@@ -76,7 +77,12 @@ const Process = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         try switch (said) {
-            .connect => |its| self.text.print(allocator, "{d} asks as {d} for {s}, ", .{ its.client, its.number, its.what.url }),
+            .connect => |its| {
+                try self.text.print(allocator, "{d} asks as {d} for {s}", .{ its.client, its.number, its.what.url });
+                const outside = &its.what.outside;
+                if (outside.time_zone != null or outside.locale != null or outside.is_off_line) try self.text.print(allocator, " with {s}, {s}, {s}", .{ outside.time_zone orelse "the machine's time zone", outside.locale orelse "its locale", if (outside.is_off_line) "no network" else "the network" });
+                try self.text.appendSlice(allocator, ", ");
+            },
             .owner => |its| self.text.print(allocator, "owner {d} of {d} is {t}, ", .{ its.owner, its.client, its.state }),
             .given => |its| self.text.print(allocator, "tab {d} of {?d} has {s}, ", .{ its.what.tab, its.frame_token, switch (its.what.what) {
                 .region => |region| region.time_zone orelse "the machine's time zone",
@@ -219,4 +225,159 @@ test "a home that goes by itself leaves nobody waiting, and a page that asks for
     try testing.expectError(error.Gone, page.process.call(.web_locks, "", allocator));
     try testing.expectEqual(ipc.End.malformed, page.browser.ended.load(.acquire));
     page.end();
+}
+
+/// What a page's process says of the tab 5: a client gave it this.
+fn gives(time_zone: ?[]const u8, locale: ?[]const u8) away.FromProcess {
+    return .{ .given = .{ .tab = 5, .what = .{ .region = .{ .time_zone = time_zone, .locale = locale } } } };
+}
+
+test "a worker that is asked for before its process is there begins with what a client has given its page meanwhile (GitHub #2346)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var maker: Maker = .{};
+    defer maker.said.deinit(allocator);
+    var processes: WorkerProcesses = .init(allocator);
+    defer processes.deinit();
+    processes.setMaker(maker.of());
+    var one: Process = undefined;
+    try one.init(&processes);
+    var other: Process = undefined;
+    try other.init(&processes);
+    var home: Process = undefined;
+    try home.init(&processes);
+    one.relay.frame_token = 11;
+    other.relay.frame_token = 22;
+    // The tab 5 of each: what the page of one is given is not the other's.
+    for ([_]*Process{ &one, &other }) |page| {
+        var words = asks(7, 2);
+        words.connect.what.outside.traversable = 5;
+        words.connect.what.outside.time_zone = "Europe/Paris";
+        try page.say(words);
+    }
+    try one.say(gives("Asia/Tokyo", null));
+    try one.say(gives("Asia/Tokyo", "de-DE"));
+    try one.say(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
+    try testing.expect(processes.began(4, home.relay));
+    try home.expect("1 asks as 7 for https://a.test/w.js with Asia/Tokyo, de-DE, no network, 2 asks as 7 for https://a.test/w.js with Europe/Paris, its locale, the network, tab 5 of 11 has Asia/Tokyo, tab 5 of 11 has Asia/Tokyo, tab 5 of 11 has no network, ");
+    home.end();
+    other.end();
+    one.end();
+}
+
+/// A process that has shared workers, whose Browser's thread is this test's: it comes to what waits for it when the test says so.
+const Home = struct {
+    const Manager = std.meta.Child(std.meta.Child(@FieldType(away.SharedWorkerChannel, "manager")));
+
+    browser: *ipc.Channel,
+    process: *ipc.Channel,
+    ports: *PortLink,
+    shared: *away.SharedWorkerChannel,
+    threads: [2]std.Thread,
+    scope: runtime.BrowserScope,
+    manager: Manager,
+    sink: *runtime.TaskSink,
+    /// What waits for the Browser's thread.
+    waiting: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty,
+
+    fn init(self: *Home) !void {
+        self.waiting = .empty;
+        const streams = try platform.newPageChannelPair();
+        self.browser = try .create(allocator, streams[0], .browser);
+        self.process = try .create(allocator, streams[1], .page);
+        self.ports = try .create(allocator, self.process);
+        self.shared = try .create(allocator, self.ports, self.process);
+        self.scope = .init(allocator);
+        self.manager = .init(allocator);
+        self.sink = try .create(allocator);
+        self.shared.serve(&self.manager, &self.scope, self.sink, null);
+        for (&self.threads, [_]*ipc.Channel{ self.browser, self.process }) |*thread, channel| thread.* = try .spawn(.{}, ipc.Channel.run, .{channel});
+    }
+
+    /// The page of the tab 5 in the process 11 is given `words`; its reading thread has heard them when this returns.
+    fn hears(self: *Home, words: away.FromProcess) !void {
+        const before = self.waiting.items.len;
+        _ = self.browser.tell(.workers, away.ToProcess, .{ .given = .{ .frame_token = 11, .what = words.given } });
+        // (The last that it does for a word is to leave one for the Browser's thread.)
+        const until: give_up.Deadline = .default();
+        while (self.waiting.items.len == before) {
+            if (!until.on("a word that is heard")) return error.NotHeard;
+            try self.sink.takeAll(&self.waiting, allocator);
+        }
+    }
+
+    /// A worker of the page of the tab `tab`, which had nothing of its own as it asked.
+    fn worker(self: *Home, tab: u64) !*html.WorkerLink {
+        const link = try html.WorkerLink.createIn(&self.scope, allocator, self.sink);
+        defer link.release();
+        link.tab = tab;
+        link.tab_token = 11;
+        try (try self.scope.of(html.WorkerRegistry)).register(link);
+        return link;
+    }
+
+    /// The Browser's thread does the next of what waits for it. False: nothing does.
+    fn step(self: *Home) bool {
+        if (self.waiting.items.len == 0) return false;
+        const task = self.waiting.orderedRemove(0);
+        task.run(task.data);
+        return true;
+    }
+
+    fn end(self: *Home) !void {
+        self.browser.close();
+        for (self.threads) |thread| thread.join();
+        const registry = try self.scope.of(html.WorkerRegistry);
+        while (registry.links.items.len != 0) registry.unregister(registry.links.items[0]);
+        self.waiting.deinit(allocator);
+        self.sink.close();
+        self.shared.destroy();
+        self.manager.deinit();
+        self.scope.deinit();
+        self.sink.release();
+        self.ports.release();
+        self.browser.release();
+        self.process.release();
+    }
+};
+
+fn expectRegion(link: *html.WorkerLink, time_zone: ?[]const u8, locale: ?[]const u8, off_line: bool) !void {
+    const now = link.regionNow();
+    try testing.expectEqualDeep(time_zone, if (now.time_zone) |*name| name.slice() else null);
+    try testing.expectEqualDeep(locale, if (now.locale) |*name| name.slice() else null);
+    try testing.expectEqual(off_line, link.tab_off_line.load(.acquire));
+}
+
+test "a running worker keeps the newest that its tab was given, however late the page's thread of its process comes to the older words (GitHub #2346)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.init();
+    const link = try home.worker(5);
+    const another = try home.worker(6);
+    try home.hears(gives("Asia/Tokyo", null));
+    try expectRegion(link, "Asia/Tokyo", null, false);
+    try home.hears(gives("Asia/Tokyo", "de-DE"));
+    try home.hears(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
+    try home.hears(.{ .given = .{ .tab = 5, .what = .{ .off_line = false } } });
+    try expectRegion(link, "Asia/Tokyo", "de-DE", false);
+    while (home.step()) try expectRegion(link, "Asia/Tokyo", "de-DE", false);
+    try expectRegion(another, null, null, false);
+    // And all of it is taken back.
+    try home.hears(gives(null, null));
+    while (home.step()) try expectRegion(link, null, null, false);
+    try home.end();
+}
+
+test "a worker that begins late begins with the newest that its tab was given, before the page's thread comes to those words (GitHub #2346)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.init();
+    try home.hears(gives("Asia/Tokyo", null));
+    try home.hears(gives("Asia/Tokyo", "de-DE"));
+    try home.hears(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
+    // (Its `connect` waited there ahead of them.)
+    const link = try home.worker(5);
+    try expectRegion(link, "Asia/Tokyo", "de-DE", true);
+    try expectRegion(try home.worker(6), null, null, false);
+    while (home.step()) try expectRegion(link, "Asia/Tokyo", "de-DE", true);
+    try home.end();
 }
