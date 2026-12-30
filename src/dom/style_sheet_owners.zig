@@ -207,6 +207,7 @@ test "the installed implementations answer" {
             popped += 1;
         }
     };
+    Test.popped = 0;
     installLoadDelay(.{ .delays = &testDelays, .blocks_scripts = &testDelays });
     installParserSteps(.{ .created = &testCreated, .popped = &Test.pop });
     var node: runtime.Instance = undefined;
