@@ -353,7 +353,7 @@ pub const Lander = struct {
             .conflict => {
                 // With another change of this round alone it waits for the next one, and meets it as a part of main.
                 if ((try self.git.run(arena, &.{ "merge-tree", "--write-tree", "--no-messages", main, b.commit })) != null) continue;
-                try self.sendBack(arena, state.number, b.change, b.commit, try std.fmt.allocPrint(arena, "it does not merge with main {s}; both changed {s}\n", .{ main[0..9], try std.mem.join(arena, ", ", b.files) }));
+                try self.sendBack(arena, state.number, b.change, b.commit, try std.fmt.allocPrint(arena, "it does not merge with main {s}; both changed {s}\n{s}", .{ main[0..9], try std.mem.join(arena, ", ", b.files), try self.additions(arena, main, b) }));
             },
         };
         if (joined.members.len == 0) {
@@ -372,6 +372,23 @@ pub const Lander = struct {
         for (joined.members) |m| try names.append(arena, m.change);
         try self.tell(arena, .{ .at = self.now, .what = .began, .round = s.number, .commit = s.round.head(), .text = try std.fmt.allocPrint(arena, "on {s}: {s}", .{ main[0..9], try std.mem.join(arena, " ", names.items) }) });
         return .again;
+    }
+
+    /// The files of a conflict in which neither side took a line away, in a sentence for the lane, or nothing.
+    fn additions(self: *Lander, arena: Allocator, main: []const u8, b: join.Back) ![]const u8 {
+        const base = (try self.git.run(arena, &.{ "merge-base", main, b.commit })) orelse return "";
+        var names: std.ArrayList([]const u8) = .empty;
+        next: for (b.files) |file| {
+            for ([_][]const u8{ main, b.commit }) |side| {
+                // "<added>\t<taken away>\t<file>"
+                var counts = std.mem.splitScalar(u8, (try self.git.run(arena, &.{ "diff", "--numstat", "--no-renames", base, side, "--", file })) orelse continue :next, '\t');
+                _ = counts.next();
+                if (!std.mem.eql(u8, counts.next() orelse continue :next, "0")) continue :next;
+            }
+            try names.append(arena, file);
+        }
+        if (names.items.len == 0) return "";
+        return std.fmt.allocPrint(arena, "In {s} both sides only add lines at one place: merge main, and keep the lines of both.\n", .{try std.mem.join(arena, ", ", names.items)});
     }
 
     /// "<commit> <branch>" for each change that is handed in and not in `main`. One question to
