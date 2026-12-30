@@ -202,6 +202,8 @@ pub const Channel = struct {
     heard: std.atomic.Value(u64) = .init(0),
     /// How often the system was given some of them: each wakes the other end, if it sleeps.
     writes: std.atomic.Value(u64) = .init(0),
+    /// How often the reading thread got some.
+    reads: std.atomic.Value(u64) = .init(0),
 
     pub const AfterRead = struct {
         context: *anyopaque,
@@ -586,6 +588,7 @@ pub const Channel = struct {
         while (true) {
             const got = platform.pageChannelRead(self.stream, buffer[have..]) catch return .gone;
             if (got == 0) return .gone;
+            _ = self.reads.fetchAdd(1, .monotonic);
             have += got;
             var at: usize = 0;
             var wants: usize = @sizeOf(Header);
