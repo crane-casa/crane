@@ -18,7 +18,8 @@
 //! the handler then ends the process with that signal. After the crash log
 //! entry and the opt-in report, which come first, it arms a deadline: any
 //! other hang (a lock another thread holds, a slow symbolization) ends with
-//! SIGALRM. The deadline first writes the report's first line, which the path
+//! SIGALRM. It counts the report's own processor time, and the alarms that
+//! found it standing still (GitHub #2155). The deadline first writes the report's first line, which the path
 //! kept before it armed it (GH #433), so a hang or stall before the report's
 //! first write still leaves the cause on stderr - even when the kernel holds
 //! that write past the deadline's one-second backstop (GH #457).
@@ -296,7 +297,7 @@ test "a crash whose report had no processor when the deadline's alarm came still
         const frame = std.mem.indexOfPos(u8, out, trace, "crash_fixture.zig:") orelse return error.NoFrame;
         // The report's last words come behind the trace, and the end is the crash's own.
         try testing.expect(std.mem.indexOfPos(u8, out, frame, "start a new discussion in Bugs") != null);
-        try testing.expect(std.mem.indexOf(u8, out, "deadline") == null);
+        try testing.expect(std.mem.indexOf(u8, out, "deadline ended the process") == null);
         try testing.expectEqual(@as(?u8, signalNumber(.ABRT)), e.signal);
     }
 }
@@ -312,7 +313,7 @@ test "a pool tool's fault whose report had no processor when the deadline's alar
     defer testing.allocator.free(out);
     errdefer printEnding(e, out);
     try testing.expect(std.mem.indexOf(u8, out, "crash_fixture.zig:") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "deadline") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "deadline ended the process") == null);
     try testing.expectEqual(@as(?u8, signalNumber(.ABRT)), e.signal);
 }
 

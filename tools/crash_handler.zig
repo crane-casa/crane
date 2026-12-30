@@ -87,7 +87,8 @@ pub const BuildInfo = struct {
     crash_log: LogStatus = .off,
     /// How long a crash's tail - the stderr banner and the symbolized stack
     /// trace, after the crash log entry and the opt-in report - may take
-    /// before SIGALRM ends the process (`armFatalDeadline`).
+    /// before SIGALRM ends the process: seconds of its own on a processor, or
+    /// of waiting without any (`armFatalDeadline`).
     fatal_deadline_s: u32 = 30,
     /// The program's build ID (lower-case hex: an ELF NT_GNU_BUILD_ID, a
     /// Mach-O LC_UUID), for the banner's "Build ID:" line: the key its
@@ -1548,45 +1549,158 @@ pub fn unblockFatalSignals() void {
     std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &set, null);
 }
 
-/// The deadline of a fatal path's tail: SIGALRM, whose default action ends
-/// the process (`unblockFatalSignals` gave it that action and unblocked it),
-/// in `seconds`. Any hang after it - a lock another thread holds, a slow
-/// symbolization - then ends there. Armed after the crash log entry and the
-/// opt-in report, which come first. When the path kept its report's first
-/// line (`keepDeadlineLine`), the deadline writes that line before it ends
-/// the process (`writeDeadlineLine`, GH #433). Async-signal-safe (sigaction,
-/// alarm, setitimer).
+/// The deadline of a fatal path's tail, the calling thread's: any hang after
+/// it - a lock another thread holds, a slow symbolization - ends there. Armed
+/// after the crash log entry and the opt-in report, which come first.
+///
+/// `seconds` are seconds of the handler's own (GitHub #2155), and not of the
+/// clock on the wall: on a machine whose processors are all busy a thread waits
+/// for one most of the time. The trace of a small program takes a tenth of a
+/// second of work - the symbols, of which a system library's are packed - and
+/// beside 100 busy programs on 20 processors more than a second went by for it.
+/// So SIGALRM comes `Deadline.checks` times in `seconds`, and each time the
+/// thread's processor time is read. The deadline is there when
+/// - the thread has used `seconds` of it: it goes round in circles; or
+/// - that many alarms in a row found it where it was: it waits for something
+///   that does not come. A machine that is only busy does not look so: the
+///   alarm's handler runs when the thread itself could, and the next alarm is
+///   set only then; or
+/// - there have been `Deadline.most_checks` alarms: a report that gets on by a
+///   hair at a time has an end too.
+/// Then the report's first line is written, where the path kept it
+/// (`keepDeadlineLine`), and the process ends by SIGALRM (`endAtDeadline`,
+/// GH #433). Async-signal-safe (sigaction, setitimer, clock_gettime or
+/// thread_info).
+///
+/// Chrome, Firefox and Safari have another process write the report, which this
+/// one may have too one day; how long they let it take was not looked up.
 pub fn armFatalDeadline(seconds: u32) void {
     if (comptime builtin.os.tag == .windows or !std.debug.have_segfault_handling_support) return;
     if (seconds == 0) return;
-    const len = deadline_line.len.load(.acquire);
-    if (len != 0 and len != DeadlineLine.claimed) {
-        // SA_RESETHAND: SIGALRM has its default action again while the
-        // handler runs, and SA_NODEFER leaves it unblocked, so the handler's
-        // hard backstop and its closing raise both end the process
-        // (`armBackstops`).
-        const act: std.posix.Sigaction = .{
-            .handler = .{ .handler = writeDeadlineLine },
-            .mask = std.posix.sigemptyset(),
-            .flags = std.posix.SA.RESETHAND | std.posix.SA.NODEFER,
-        };
-        std.posix.sigaction(.ALRM, &act, null);
+    // The first thread that crashes writes the report, and any other waits for it: the first is watched.
+    if (deadline.seconds.cmpxchgStrong(0, seconds, .acquire, .monotonic) == null) {
+        deadline.thread = thisThread();
+        deadline.began = processorTime(deadline.thread);
+        deadline.seen = deadline.began;
+        deadline.armed.store(true, .release);
     }
-    setAlarm(seconds);
+    // `unblockFatalSignals` has given SIGALRM its default action, whoever called it.
+    catchAlarm();
+    setAlarm(seconds * std.time.ms_per_s / Deadline.checks);
 }
 
-/// SIGALRM in `seconds` (whole seconds; replaces any alarm set before).
-fn setAlarm(seconds: u32) void {
-    if (comptime builtin.link_libc) {
-        _ = std.c.alarm(seconds);
-    } else if (comptime is_linux) {
+const Deadline = struct {
+    /// 0 until a fatal path arms it.
+    seconds: std.atomic.Value(u32) = .init(0),
+    /// Whether what stands below is written.
+    armed: std.atomic.Value(bool) = .init(false),
+    thread: ThreadId = undefined,
+    /// The thread's processor time, in nanoseconds, when the deadline was armed,
+    /// and where it had last got on.
+    began: u64 = 0,
+    seen: u64 = 0,
+    /// The alarms so far, and those since it last got on.
+    alarms: u32 = 0,
+    idle: u32 = 0,
+
+    const checks = 4;
+    const most_checks = 40;
+    /// What the alarm's own handler takes is no progress: some microseconds.
+    const progress_ns = std.time.ns_per_ms;
+
+    /// Whether this alarm is the last one.
+    fn isOver(self: *Deadline) bool {
+        self.alarms += 1;
+        if (!self.armed.load(.acquire)) return self.alarms >= most_checks;
+        const now = processorTime(self.thread);
+        if (now -| self.seen >= progress_ns) {
+            self.seen = now;
+            self.idle = 0;
+        } else self.idle += 1;
+        const allowed = @as(u64, self.seconds.load(.monotonic)) * std.time.ns_per_s;
+        return self.idle >= checks or self.alarms >= most_checks or now -| self.began >= allowed;
+    }
+};
+
+// process-wide: SIGALRM is process-directed, so the alarm's handler can run on any thread and reach only process-wide storage; the first fatal path claims it (cmpxchg of seconds from 0) and publishes it with a release store of armed, and after that the alarm's handler alone writes it, one alarm at a time (setitimer without an interval).
+var deadline: Deadline = .{};
+
+/// What another thread asks the system for a thread's processor time with: its port
+/// on macOS, and the number of its clock elsewhere (0: there is none).
+const ThreadId = if (is_darwin) std.c.mach_port_t else i32;
+
+extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
+
+extern "c" fn pthread_getcpuclockid(thread: std.c.pthread_t, clock: *i32) c_int;
+
+fn thisThread() ThreadId {
+    if (comptime is_darwin) return pthread_mach_thread_np(std.c.pthread_self());
+    if (comptime !is_linux or !builtin.link_libc) return 0;
+    var clock: i32 = 0;
+    return if (pthread_getcpuclockid(std.c.pthread_self(), &clock) == 0) clock else 0;
+}
+
+/// The nanoseconds that `thread` has been on a processor; 0 where the system does
+/// not say it, and there the deadline counts the time that goes by.
+fn processorTime(thread: ThreadId) u64 {
+    if (comptime is_darwin) {
+        var info: std.c.thread_basic_info = undefined;
+        var count = std.c.THREAD.BASIC.INFO_COUNT;
+        if (std.c.thread_info(thread, std.c.THREAD.BASIC.INFO, @ptrCast(&info), &count) != 0) return 0;
+        const seconds: u64 = @intCast(info.user_time.seconds + info.system_time.seconds);
+        const microseconds: u64 = @intCast(info.user_time.microseconds + info.system_time.microseconds);
+        return seconds * std.time.ns_per_s + microseconds * std.time.ns_per_us;
+    }
+    if (comptime !is_linux) return 0;
+    if (thread == 0) return 0;
+    const linux = std.os.linux;
+    var time: linux.timespec = undefined;
+    if (linux.errno(linux.syscall2(.clock_gettime, @as(u32, @bitCast(thread)), @intFromPtr(&time))) != .SUCCESS) return 0;
+    return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.nsec));
+}
+
+/// SIGALRM is `alarmCame`'s, once. SA_RESETHAND: it has its default action
+/// again while the handler runs, and SA_NODEFER leaves it unblocked, so the
+/// handler's hard backstop and its closing raise both end the process
+/// (`armBackstops`). SA_RESTART: the report goes on where the alarm met it.
+fn catchAlarm() void {
+    const act: std.posix.Sigaction = .{
+        .handler = .{ .handler = alarmCame },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESETHAND | std.posix.SA.NODEFER | std.posix.SA.RESTART,
+    };
+    std.posix.sigaction(.ALRM, &act, null);
+}
+
+/// The deadline's alarm, on whichever thread it reaches: the process ends, or the
+/// report goes on and the next alarm is set.
+fn alarmCame(_: std.posix.SIG) callconv(.c) void {
+    const errno = if (comptime builtin.link_libc) std.c._errno().* else {};
+    if (deadline.isOver()) endAtDeadline();
+    catchAlarm();
+    setAlarm(deadline.seconds.load(.monotonic) * std.time.ms_per_s / Deadline.checks);
+    if (comptime builtin.link_libc) std.c._errno().* = errno;
+}
+
+/// SIGALRM in `ms` milliseconds, once; it replaces any alarm set before.
+fn setAlarm(ms: u32) void {
+    const seconds = ms / std.time.ms_per_s;
+    const microseconds = ms % std.time.ms_per_s * std.time.us_per_ms;
+    if (comptime is_linux) {
         const linux = std.os.linux;
-        // Whole seconds only: std names the argument itimerspec, the kernel
-        // reads an itimerval, and the two agree in their first fields.
-        const value: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = seconds, .nsec = 0 } };
+        // std names the argument itimerspec, and the kernel reads an itimerval,
+        // whose second field counts microseconds.
+        const value: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = seconds, .nsec = microseconds } };
         _ = linux.setitimer(@backingInt(linux.ITIMER.REAL), &value, null);
+    } else if (comptime builtin.link_libc) {
+        const value: IntervalTimer = .{ .interval = .{ .sec = 0, .usec = 0 }, .value = .{ .sec = @intCast(seconds), .usec = @intCast(microseconds) } };
+        _ = setitimer(0, &value, null);
     }
 }
+
+/// POSIX's struct itimerval; ITIMER_REAL is 0.
+const IntervalTimer = extern struct { interval: std.c.timeval, value: std.c.timeval };
+extern "c" fn setitimer(which: c_int, value: *const IntervalTimer, before: ?*IntervalTimer) c_int;
 
 /// The first line of a fatal path's report, kept for its deadline (GH #433).
 /// Every fatal path armed its deadline before its report's first write, so a
@@ -1608,7 +1722,7 @@ const DeadlineLine = struct {
     const claimed = std.math.maxInt(usize);
 };
 
-// process-wide: SIGALRM is process-directed, so the deadline's handler can run on any thread and reach only process-wide storage; the first fatal path claims the line (cmpxchg of len from 0 to claimed), writes bytes, and publishes it with a release store of its length, which armFatalDeadline and the handler load (acquire).
+// process-wide: SIGALRM is process-directed, so the deadline's handler can run on any thread and reach only process-wide storage; the first fatal path claims the line (cmpxchg of len from 0 to claimed), writes bytes, and publishes it with a release store of its length, which the handler loads (acquire).
 var deadline_line: DeadlineLine = .{};
 
 /// What the deadline writes after the kept line: why the report stops there.
@@ -1654,15 +1768,14 @@ fn keepCrashLine(info: BuildInfo, kind: CrashKind) void {
     keepDeadlineLine("{s}\n", .{w.buffered()});
 }
 
-/// The deadline's SIGALRM handler (installed by `armFatalDeadline` when a
-/// line is kept), on whichever thread the signal reaches. It arms its
-/// backstops first (`armBackstops`), so nothing here waits without a bound;
-/// writes the kept line and the note only if stderr takes a write now - a
+/// The deadline is there (`alarmCame`), on whichever thread the alarm reached.
+/// It arms its backstops first (`armBackstops`), so nothing here waits without a
+/// bound; writes the kept line and the note only if stderr takes a write now - a
 /// full pipe loses the line but never holds the process; then raises
 /// SIGALRM, whose default action ends the process as the deadline always
-/// has. Async-signal-safe: sigaction, sigprocmask, alarm/setitimer,
+/// has. Async-signal-safe: sigaction, sigprocmask, setitimer,
 /// timer_create/timer_settime, poll, write, raise.
-fn writeDeadlineLine(_: std.posix.SIG) callconv(.c) void {
+fn endAtDeadline() void {
     armBackstops();
     const len = deadline_line.len.load(.acquire);
     if (len != 0 and len != DeadlineLine.claimed and stderrTakesAWrite()) {
@@ -1706,7 +1819,7 @@ fn writeDeadlineLine(_: std.posix.SIG) callconv(.c) void {
 /// THREAD_UNINT ones; a caught signal calls thread_abort_safely, which
 /// aborts abort-safe (PCATCH) sleeps only.
 fn armBackstops() void {
-    setAlarm(hard_backstop_s);
+    setAlarm(hard_backstop_s * std.time.ms_per_s);
     if (comptime is_linux) armSoftBackstop();
 }
 
