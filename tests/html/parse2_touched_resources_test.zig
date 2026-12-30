@@ -99,7 +99,9 @@ fn oneChangeReadsOneElement() !void {
             // Its style, those of what generates text or an image in it, and those of its ancestors, which may hide it.
             const read = try reads(page);
             if (read > 24) std.debug.print("read {d} styles\n", .{read});
-            try testing.expect(read > 0 and read <= 24);
+            // (A new element without a picture is none to look at, where every web font there is was asked for: GitHub #1975.)
+            const looked_at = comptime std.mem.indexOf(u8, change, "'span'") == null;
+            try testing.expect((read > 0) == looked_at and read <= 24);
         }
         try testing.expectEqual(@as(usize, 1), try images(page));
         // A new style that names no other image and no other font is none to look at (GitHub #1928).

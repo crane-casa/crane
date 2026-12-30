@@ -6151,7 +6151,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             if (engine.resourceState()) |resources| if (resources.interested()) {
                 const old = if (state.cached) |*old| old else null;
                 const below = resources.font_interested and if (old) |was| contentsSkipped(e, was.style) and !contentsSkipped(e, resolved.style) else false;
-                resources.styleMade(e, false, if (old) |was| was.style else null, resolved.style, if (old) |was| was.rendered != resolved.rendered or was.generated != res.generated else true, below);
+                resources.styleMade(e, false, if (old) |was| was.style else null, resolved.style, if (old) |was| was.rendered != resolved.rendered or was.generated != res.generated else true, res.generated.has("before") or res.generated.has("after"), below);
             };
             const deps: element_style.SingletonDeps = .{
                 .any_focus = reads.any_focus,
@@ -6780,7 +6780,7 @@ const Known = struct {
         if (laid_out and !outcome.layout_same) noteCounted(engine, node, before.style, outcome.style, before.generated != outcome.generated);
         if (engine.resourceState()) |resources| if (resources.interested()) {
             const shown = resources.font_interested and contentsSkipped(element, before.style) and !contentsSkipped(element, outcome.style);
-            resources.styleMade(element, false, before.style, outcome.style, before.generated != outcome.generated, shown);
+            resources.styleMade(element, false, before.style, outcome.style, before.generated != outcome.generated, false, shown);
         };
         const layout_was = state.layout;
         outcome.style.retain();
@@ -6872,7 +6872,7 @@ const Known = struct {
         if (outcome.layout_same) state.layout.restorePseudo(name, layout_was) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
         if (laid_out and before.rendered != .no and outcome.rendered == .no) state.layout.own = true;
         if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
-        if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false);
+        if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false, false);
     }
 
     /// The rules that `answers` has asked again, for `node`.
@@ -7677,7 +7677,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
-    if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false);
+    if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false, false);
     if (res.pseudo_path != match_sharing.unknown) if (state.pseudoCached(p)) |old| keepPseudoOutcome(res, p, state, own, &old.cached, &resolved, &reads, event != null, layout_same, is_moved);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
