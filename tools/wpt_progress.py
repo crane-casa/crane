@@ -6210,6 +6210,14 @@ def _check_test_bug_disposition():
     # Two subtests at once are no id drawn twice.
     assert loss_disposition(247, dict(one, after=5), parsed) is None
     assert loss_disposition(240, dict(one, after=5), parsed) is None
+    # A bug that fails them together says how many (GitHub #2326): a font that is there for all of a file's rows or for none.
+    together = parse_loss_dispositions(_TEST_BUG_ENTRY + 'at_once = 2\n', wl)
+    for after, explained in ((6, True), (5, True), (4, False), (0, False)):
+        assert (loss_disposition(247, dict(one, after=after), together) is not None) is explained, after
+    assert loss_disposition(239, dict(one, after=5), together) is None
+    for wrong in ('0', '1', '3', 'all', '-2'):
+        invalid(_TEST_BUG_ENTRY + f'at_once = {wrong}\n', 'at_once must be')
+    invalid(_LOSS_FIXTURE + 'at_once = 2\n', 'not evidence for flake')
     # The latest entry for the path decides, whatever its kind.
     later = parse_loss_dispositions(_TEST_BUG_ENTRY + _TEST_BUG_ENTRY.replace('240', '244'), wl)
     assert loss_disposition(245, one, later)['generation'] == '244'
