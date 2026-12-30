@@ -219,13 +219,22 @@ fn rootFontSize(element: ?*runtime.Instance) f64 {
 
 /// What a length in one of its units is made of (CSS Values 4 6.1.1), in ems, of the font of `element` or of the root element; `assumed` for an
 /// element without a style, as the style engine has it for one of a font that nobody knows.
-fn figure(element: ?*runtime.Instance, of_root: bool, metric: @import("css").font_size_adjust.Metric, assumed: f64) f64 {
-    return style_engine.fontFigureOf(element orelse return assumed, of_root, metric) orelse assumed;
+fn figure(ctx: Context, of_root: bool, metric: @import("css").font_size_adjust.Metric, assumed: f64) f64 {
+    const element = ctx.element orelse return assumed;
+    var own = style_engine.fontFigureOf(element, of_root, metric);
+    var rounds: u8 = 0;
+    // (Of a font that is at hand, as in a computed style: `style_engine.scriptStyle`.)
+    while (ctx.by_script and rounds < 3 and style_engine.takeFiguresForRead(element)) : (rounds += 1) own = style_engine.fontFigureOf(element, of_root, metric);
+    return own orelse assumed;
 }
 
 /// How high a line of `element` is, or of the root element, as the same length is in CSS; 1.2 em of the initial font for an element without a style.
-fn lineHeight(element: ?*runtime.Instance, of_root: bool) f64 {
-    return style_engine.lineHeightOf(element orelse return initial_font_size * 1.2, of_root) orelse initial_font_size * 1.2;
+fn lineHeight(ctx: Context, of_root: bool) f64 {
+    const element = ctx.element orelse return initial_font_size * 1.2;
+    var own = style_engine.lineHeightOf(element, of_root);
+    var rounds: u8 = 0;
+    while (ctx.by_script and rounds < 3 and style_engine.takeFiguresForRead(element)) : (rounds += 1) own = style_engine.lineHeightOf(element, of_root);
+    return own orelse initial_font_size * 1.2;
 }
 
 /// The document's viewport, for the viewport-percentage units.
@@ -243,16 +252,16 @@ fn unitPixels(unit: LengthUnit, ctx: Context, depth: u8) ?f64 {
         .percentage => (viewportBasis(ctx, depth) orelse return null) / 100,
         .em => fontSize(ctx.element),
         .rem => rootFontSize(ctx.element),
-        .ex => fontSize(ctx.element) * figure(ctx.element, false, .ex_height, 0.5),
-        .ch => fontSize(ctx.element) * figure(ctx.element, false, .ch_width, 0.5),
-        .rex => rootFontSize(ctx.element) * figure(ctx.element, true, .ex_height, 0.5),
-        .rch => rootFontSize(ctx.element) * figure(ctx.element, true, .ch_width, 0.5),
-        .ic => fontSize(ctx.element) * figure(ctx.element, false, .ic_width, 1),
-        .ric => rootFontSize(ctx.element) * figure(ctx.element, true, .ic_width, 1),
-        .cap => fontSize(ctx.element) * figure(ctx.element, false, .cap_height, 0.9),
-        .rcap => rootFontSize(ctx.element) * figure(ctx.element, true, .cap_height, 0.9),
-        .lh => lineHeight(ctx.element, false),
-        .rlh => lineHeight(ctx.element, true),
+        .ex => fontSize(ctx.element) * figure(ctx, false, .ex_height, 0.5),
+        .ch => fontSize(ctx.element) * figure(ctx, false, .ch_width, 0.5),
+        .rex => rootFontSize(ctx.element) * figure(ctx, true, .ex_height, 0.5),
+        .rch => rootFontSize(ctx.element) * figure(ctx, true, .ch_width, 0.5),
+        .ic => fontSize(ctx.element) * figure(ctx, false, .ic_width, 1),
+        .ric => rootFontSize(ctx.element) * figure(ctx, true, .ic_width, 1),
+        .cap => fontSize(ctx.element) * figure(ctx, false, .cap_height, 0.9),
+        .rcap => rootFontSize(ctx.element) * figure(ctx, true, .cap_height, 0.9),
+        .lh => lineHeight(ctx, false),
+        .rlh => lineHeight(ctx, true),
         .vw, .vi, .svw, .svi, .lvw, .lvi, .dvw, .dvi => viewportUnits(ctx.element)[0] / 100,
         .vh, .vb, .svh, .svb, .lvh, .lvb, .dvh, .dvb => viewportUnits(ctx.element)[1] / 100,
         .vmin, .svmin, .lvmin, .dvmin => @min(viewportUnits(ctx.element)[0], viewportUnits(ctx.element)[1]) / 100,
