@@ -2161,7 +2161,12 @@ pub const Server = struct {
         for (self.sessions.items) |s| {
             if (s.implicit and s.target == target) self.endTargetConnection(s);
         }
-        while (self.lastSessionWhere(target, sessionOnTarget)) |s| self.detach(s, true);
+        // With what each of them has made, whose ends the client hears before it (Chrome 160). An inner one first, each found afresh.
+        while (self.lastSessionWhere(target, sessionOnTarget)) |s| {
+            var last = s;
+            while (self.lastSessionWhere(last, sessionChildOf)) |child| last = child;
+            self.detach(last, true);
+        }
         for (self.sessions.items) |s| {
             const filter = s.discover orelse continue;
             if (filter.matches(target.type)) s.emit(protocol.Target.targetDestroyed, .{ .targetId = target.id.slice() });
