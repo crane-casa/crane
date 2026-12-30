@@ -502,3 +502,36 @@ test "the letters of a text are its own, where all the texts of its line are ask
     try testing.expectEqual(wanted.len, list.list.tables.glyphs.len);
     for (wanted, list.list.tables.glyphs) |want, *run| try testing.expectEqualStrings(want, list.list.textOf(run.text));
 }
+
+test "a box that is moved in each of its columns by itself is drawn once in each, and so is what is in it (GitHub #2311)" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    _, const body = try test_tree.page(&p.tree);
+    // Forty columns of 800 px, each with a row of 10 px in it.
+    const rows = 40;
+    var style = test_tree.block();
+    style.width = LayoutLength.fixed(800);
+    style.height = LayoutLength.fixed(10);
+    style.column_count = 1;
+    const columns = try p.tree.element(body, "div", style);
+    style = test_tree.block();
+    style.holds = .transformable;
+    style.stacks = true;
+    style.transformed = true;
+    const box = try p.tree.element(columns, "div", style);
+    p.tree.at(box).moves = .{ .own = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 3, 0, 1 } };
+    style = test_tree.block();
+    style.height = LayoutLength.fixed(10);
+    const first = try p.tree.element(box, "div", style);
+    for (1..rows) |_| _ = try p.tree.element(box, "div", style);
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var drawn: usize = 0;
+    for (box..first + rows) |node| {
+        var buffer: [16]u8 = undefined;
+        drawn += std.mem.count(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{node}));
+    }
+    errdefer std.debug.print("{d} rectangles for {d} pieces\n", .{ drawn, 2 * rows });
+    // (And in the columns beside it, for what may stand out of its own.)
+    try testing.expect(drawn >= 2 * rows and drawn <= 3 * 2 * rows);
+}
