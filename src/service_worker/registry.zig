@@ -88,6 +88,7 @@ pub const Refusal = enum {
     script_url_changed,
     script_not_fetched,
     script_moved,
+    update_moved,
     script_not_there,
     script_of_another_type,
     script_out_of_scope,
@@ -122,7 +123,7 @@ pub const Refusal = enum {
     /// Whether it is about what came for the worker's main script.
     pub fn isOfScript(self: Refusal) bool {
         return switch (self) {
-            .script_not_fetched, .script_moved, .script_not_there, .script_of_another_type, .script_out_of_scope => true,
+            .script_not_fetched, .script_moved, .update_moved, .script_not_there, .script_of_another_type, .script_out_of_scope => true,
             else => false,
         };
     }
@@ -144,7 +145,11 @@ pub const Refusal = enum {
             .no_registration => .{ .type_error, "No registration for this scope" },
             .script_url_changed => .{ .type_error, "The registration's script URL changed" },
             .script_not_fetched => .{ .type_error, "The script could not be fetched" },
-            .script_moved => .{ .type_error, "The script is behind a redirect" },
+            // The specification has a TypeError, a network error's, which tells a page that another try may help. A redirect is a refusal
+            // that no other try changes, as a wrong type is [ruling cmds1-71].
+            .script_moved => .{ .security_error, "The script is behind a redirect" },
+            // The specification's, for update(): the worker that there is goes on, and is looked at again by itself.
+            .update_moved => .{ .type_error, "The script is behind a redirect" },
             .script_not_there => .{ .type_error, "The server's answer for the script is an error" },
             .script_of_another_type => .{ .security_error, "The script's MIME type is not JavaScript's" },
             .script_out_of_scope => .{ .security_error, "The scope is not one that the script may have (Service-Worker-Allowed)" },
@@ -715,10 +720,10 @@ pub const FetchOutcome = struct {
         /// Step 16: the scope is not allowed. As step 7.
         scope,
 
-        fn refusal(self: Failure) Refusal {
+        fn refusal(self: Failure, of: JobType) Refusal {
             return switch (self) {
                 .network => .script_not_fetched,
-                .moved => .script_moved,
+                .moved => if (of == .update) .update_moved else .script_moved,
                 .status => .script_not_there,
                 .type => .script_of_another_type,
                 .scope => .script_out_of_scope,
@@ -1728,7 +1733,7 @@ pub const Registry = struct {
         // 8. If script is null: TypeError (nothing, after a SecurityError);
         // remove the registration when it has no newest worker; finish.
         if (outcome.failure) |failure| {
-            self.rejectJobFor(job, failure.refusal(), outcome.detail);
+            self.rejectJobFor(job, failure.refusal(job.job_type), outcome.detail);
             if (newest == null) self.removeFromMap(registration);
             self.finishJob(job);
             return;
@@ -2059,7 +2064,7 @@ pub const Registry = struct {
         }
         if (!ok) {
             // 16.1. Reject with a TypeError - or as step 7 or 8 says, for a script that was none.
-            if (worker.refusal) |failure| self.rejectJobFor(job, failure.refusal(), worker.refusal_detail) else self.rejectJob(job, .script_failed);
+            if (worker.refusal) |failure| self.rejectJobFor(job, failure.refusal(job.job_type), worker.refusal_detail) else self.rejectJob(job, .script_failed);
             // 16.2. If newestWorker is null, remove the registration.
             if (getNewestWorker(registration) == null and registration.in_map) self.removeFromMap(registration);
             // The worker that never installed is redundant.

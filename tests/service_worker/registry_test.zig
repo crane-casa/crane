@@ -493,6 +493,36 @@ test "a new worker whose thread finds no script rejects as its fetch says, and l
     }
 }
 
+test "update() of a worker whose script is behind a redirect now rejects with a TypeError, and the worker stays" {
+    var recorder: Recorder = .{ .allocator = testing.allocator };
+    defer recorder.deinit();
+    var registry = Registry.init(testing.allocator, recorder.effects(), 40);
+    defer registry.deinit();
+    const page = try addWindow(&registry, "https://example.com/page.html");
+    try registerJob(&registry, page, "https://example.com/sw.js", "https://example.com/", 1);
+    var plan = (try recorder.runQueuedJobs(&registry)).?;
+    try answerFetch(&registry, &plan, "x", true);
+    try registry.workerEvaluated(recorder.started.items[0], true, true);
+    try registry.lifecycleEventDone(recorder.lifecycle.items[0].op, false);
+    try registry.lifecycleEventDone(recorder.lifecycle.items[1].op, false);
+    for (recorder.log.items) |line| testing.allocator.free(line);
+    recorder.log.clearRetainingCapacity();
+    try registry.scheduleJob(try registry.createJob(.{
+        .job_type = .update,
+        .storage_key = "https://example.com",
+        .scope_url = "https://example.com/",
+        .script_url = "https://example.com/sw.js",
+        .client = .{ .environment = page.id, .promise = 2 },
+        .referrer = page.creation_url,
+    }));
+    var again = (try recorder.runQueuedJobs(&registry)).?;
+    defer again.deinit(testing.allocator);
+    var moved: reg.FetchOutcome = .{ .failure = .moved };
+    try registry.updateFetched(again.job, &moved);
+    try recorder.expectLog(&.{"1: reject type_error"});
+    try testing.expect(registry.getRegistration("https://example.com", "https://example.com/").?.active != null);
+}
+
 test "Register's security checks: an untrustworthy origin, a cross-origin script or scope" {
     var recorder: Recorder = .{ .allocator = testing.allocator };
     defer recorder.deinit();
