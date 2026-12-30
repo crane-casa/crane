@@ -2286,8 +2286,20 @@ pub const Server = struct {
     /// waitingForDebugger (a new target under waitForDebuggerOnStart).
     pub fn attach(self: *Server, parent: *targets.Session, target: *targets.Target, waiting: bool) !*targets.Session {
         const session = try self.announce(parent, target, waiting);
+        session.by_auto_attach = true;
         self.begin(session, target);
         return session;
+    }
+
+    /// Target.setAutoAttach is switched off on `parent`: every session that it
+    /// had made there ends, with a detachedFromTarget each, the last first;
+    /// one of Target.attachToTarget stays (GitHub #1522).
+    pub fn endAutoAttached(self: *Server, parent: *targets.Session) void {
+        while (self.lastSessionWhere(parent, sessionAutoAttachedBy)) |session| self.detach(session, true);
+    }
+
+    fn sessionAutoAttachedBy(s: *targets.Session, parent: *targets.Session) bool {
+        return s.parent == parent and s.by_auto_attach;
     }
 
     /// `attach` as far as the client's side: the session is there and has been
@@ -4414,8 +4426,10 @@ pub const Server = struct {
         };
     }
 
+    /// Whether `parent`'s auto-attaching has a session on `target`: one that its client asked for
+    /// (Target.attachToTarget) is another, as in Chrome 160.
     pub fn alreadyAttachedBy(self: *Server, parent: *targets.Session, target: *targets.Target) bool {
-        for (self.sessions.items) |s| if (s.parent == parent and s.target == target) return true;
+        for (self.sessions.items) |s| if (s.parent == parent and s.target == target and s.by_auto_attach) return true;
         return false;
     }
 };

@@ -390,6 +390,9 @@ pub const Session = struct {
     /// attachedToTarget and detachedFromTarget go there).
     parent: ?*Session = null,
     auto_attach: AutoAttach = .{},
+    /// Made by `parent`'s Target.setAutoAttach, which ends it when it is
+    /// switched off.
+    by_auto_attach: bool = false,
     /// Target.setDiscoverTargets: null when off.
     discover: ?Filter = null,
     /// Whether this session was told waitingForDebugger: true.
