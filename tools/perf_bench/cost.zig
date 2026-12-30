@@ -2295,6 +2295,42 @@ test "a pass: both sides' launches per row, read as the report's cells read them
     try testing.expectError(error.TwoTips, passOf(a, records.items));
 }
 
+test "the verdict names the form that each side ran in: every page in one process, or a process for each page (GitHub #691)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const Case = struct {
+        /// How many processes the two launches of a side had.
+        tip: [2]u32,
+        base: [2]u32,
+        says: []const u8,
+    };
+    for ([_]Case{
+        .{ .tip = .{ 1, 1 }, .base = .{ 1, 1 }, .says = "  forms: the tip ran with every page in one process, the base with every page in one process\n" },
+        .{ .tip = .{ 3, 2 }, .base = .{ 3, 3 }, .says = "  forms: the tip ran with a process for each page, the base with a process for each page\n" },
+        .{ .tip = .{ 3, 3 }, .base = .{ 1, 1 }, .says = "  forms: the tip ran with a process for each page, the base with every page in one process - NOT ONE FORM: a row is what the form costs, with what the change does\n" },
+        // One that lost its processes, or never had any.
+        .{ .tip = .{ 3, 1 }, .base = .{ 3, 3 }, .says = "  forms: the tip ran with BOTH FORMS among its launches, the base with a process for each page - NOT ONE FORM: a row is what the form costs, with what the change does\n" },
+    }) |case| {
+        var records: std.ArrayList(journal.Record) = .empty;
+        for ([_]journal.EngineName{ .crane, .crane_base }, [_][2]u32{ case.tip, case.base }) |engine, processes| for (processes, 0..) |count, run| {
+            var one = try testRecord(a, engine, @tagName(engine), "streams.reader", @intCast(run), 10, 1_000_000, 300 * mib, 400 * mib, null);
+            one.memory.?.processes = count;
+            try records.append(a, one);
+            // Some programs side by side have as many processes, whatever the form.
+            var several = try testRecord(a, engine, @tagName(engine), "memory.instances", @intCast(run), 10, 1_000_000, 300 * mib, 400 * mib, null);
+            several.kind = .instances;
+            several.memory.?.processes = 4 * count;
+            try records.append(a, several);
+        };
+        const pass = try passOf(a, records.items);
+        var out: Io.Writer.Allocating = .init(a);
+        _ = try write(&out.writer, a, &pass, null, .{});
+        errdefer std.debug.print("{s}\n", .{out.written()[0..@min(out.written().len, 600)]});
+        try testing.expect(std.mem.indexOf(u8, out.written(), case.says) != null);
+    }
+}
+
 test "the cost table: the rule's verdict stays the medians'; the levels and the collected figure stand beside it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

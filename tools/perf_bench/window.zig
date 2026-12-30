@@ -3663,6 +3663,14 @@ test "--tip-args: the tip's console run with more flags - its pin's args, a WIND
     try testing.expect(std.mem.startsWith(u8, try tipArgsLine(a, "--renderer-process-limit=2"), "tip_args=--renderer-process-limit=2\nconfiguration="));
 }
 
+test "--both-args: both consoles run with more flags, and the tip's own stand behind them (GitHub #691)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = [_][]const u8{ "--tip=/w/t", "--tip-commit=aa3c9ffd5", "--base=/w/b", "--base-commit=0d3ce3b39", "--out=/w/o" };
+    try testing.expect((try parseOptions(a, &(words ++ [_][]const u8{"--both-args=--single-process"}), true)) == .ok);
+}
+
 test "#692: --verdict=confirm - a drained Linux window of D and C at seven launches a side, its verdict the confirm's at the quiet bars, its WINDOW says so" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
