@@ -333,7 +333,11 @@ fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: r
     if ((try l.read(arena, struct { commit: []const u8 }, try outPath(arena, name))) != null) return .{ .name = name };
     const checkout = try l.checkoutAt(arena, "out", l.settings.main);
     const is_merge = !std.mem.eql(u8, m.commit, m.merge);
-    const reverted = try checkout.run(arena, if (is_merge) &.{ "revert", "--no-edit", "-m", "1", m.merge } else &.{ "revert", "--no-edit", m.merge });
+    // git's own title for it repeats the landing's, "(Fixes #7)" and all, and the repository's host closes the issue for that.
+    // The line below the title is git's: change_times knows a taken-out change by it.
+    const words = try std.fmt.allocPrint(arena, "{s} is taken out again: {s} fails with it\n\nThis reverts commit {s}, the landing of {s}.\n", .{ m.change, c.name, m.merge, m.commit });
+    const made = try checkout.run(arena, if (is_merge) &.{ "revert", "--no-commit", "-m", "1", m.merge } else &.{ "revert", "--no-commit", m.merge });
+    const reverted = if (made == null) null else try checkout.run(arena, &.{ "commit", "-q", "-m", words });
     if (reverted == null) {
         _ = try checkout.run(arena, &.{ "revert", "--abort" });
         return .{ .not = try std.fmt.allocPrint(arena, "it fails with {s}, which does not come out by itself, for later changes stand on it: {s}", .{ m.change, out.log }) };
@@ -346,7 +350,8 @@ fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: r
     const w = &message.writer;
     try w.print("Merge {s} ({s}): {s} is taken out again, {s} fails with it\n\n", .{ name, try refs(arena, numbers.items), m.change, c.name });
     try results.write(w, &.{out.failure});
-    try w.print("\n{s}\nRelease-note-category: Internal\n", .{try refs(arena, numbers.items)});
+    // The notes of a nightly leave that landing out (tools/release/changes.zig).
+    try w.print("\nTakes-out: {s}\n{s}\nRelease-note-category: Internal\n", .{ m.merge, try refs(arena, numbers.items) });
     try l.handIn(arena, name, commit, message.written(), true);
     try l.write(arena, try outPath(arena, name), .{ .commit = commit, .merge = m.merge });
     try l.tell(arena, .{ .at = l.now, .what = .takes_out, .change = m.change, .commit = m.commit, .text = try std.fmt.allocPrint(arena, "{s} failed {t}: {s}", .{ c.name, out.why, out.log }) });
@@ -581,6 +586,12 @@ test "what a check finds is taken out by a revert that lands first; the issue is
     const message = (try git.run(arena, &.{ "log", "-1", "--format=%B", "main~1" })).?;
     try testing.expect(std.mem.find(u8, message, "(Refs #8): bad is taken out again, web fails with it") != null);
     try testing.expect(std.mem.find(u8, message, "src/b.zig:1:1: error: no") != null);
+    // No commit that came with it says that the issue is repaired: the repository's host closes an issue for these words in any of them.
+    const words = (try git.run(arena, &.{ "log", "--format=%B", try std.fmt.allocPrint(arena, "{s}..main", .{landed}) })).?;
+    try testing.expect(std.mem.find(u8, words, "Fixes #8") == null);
+    try testing.expect(std.mem.find(u8, words, "This reverts") != null);
+    // The notes of a nightly leave out what it names.
+    try testing.expect(std.mem.find(u8, message, try std.fmt.allocPrint(arena, "\nTakes-out: {s}\n", .{landed})) != null);
     try testing.expect(std.mem.find(u8, try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/closed", .{here}), arena, .unlimited), "reopen 8\n") != null);
     // The times say it too, and the checks have passed what main is now.
     const events = (try change_times.parse(arena, try Io.Dir.cwd().readFileAlloc(testing.io, d.settings.events, arena, .unlimited))).records;
