@@ -148,11 +148,18 @@ const TimerWaits = struct {
     waits: u32 = 0,
     past_timer: u32 = 0,
     worst_ns: u64 = 0,
+    /// Have the thread stand still behind a wait's reckoning, once: a busy
+    /// machine takes the processor away there as anywhere.
+    stands_still: bool = false,
 
     fn run(context: *anyopaque, wait_ns: u64) void {
         const self: *TimerWaits = @ptrCast(@alignCast(context));
         const loop = self.loop orelse return;
         const mgr = loop.timer_manager orelse return;
+        if (self.stands_still and wait_ns >= 10 * std.time.ns_per_ms) {
+            self.stands_still = false;
+            std.testing.io.sleep(.fromMilliseconds(48), .awake) catch {};
+        }
         const due_ms = mgr.getNextTimerDeadline() orelse return;
         self.waits += 1;
         if (wait_ns > (due_ms + 1) * std.time.ns_per_ms) {
@@ -162,11 +169,11 @@ const TimerWaits = struct {
     }
 };
 
-fn timerFiresAtItsDeadline() !void {
+fn timerFiresAtItsDeadline(stands_still: bool) !void {
     const browser = try openPage();
     defer browser.deinit();
     const page = browser.current_context orelse return error.NoPage;
-    var timer_waits: TimerWaits = .{ .loop = browser.event_loop };
+    var timer_waits: TimerWaits = .{ .loop = browser.event_loop, .stands_still = stands_still };
     if (browser.event_loop) |loop| loop.before_wait = .{ .context = &timer_waits, .run = TimerWaits.run };
     defer if (browser.event_loop) |loop| {
         loop.before_wait = null;
@@ -237,7 +244,21 @@ fn timerFiresAtItsDeadline() !void {
 }
 
 test "a timer fires at its deadline - never before it, earliest first, and not at the caller's bound - while nothing is posted to the window" {
-    try helpers.onFreshThread(timerFiresAtItsDeadline);
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            try timerFiresAtItsDeadline(false);
+        }
+    }.run);
+}
+
+// GitHub #2350: once, on a busy machine, one of 15 waits was said to be past the
+// next timer - 19 ms, for timers of 20 - and the worst timer was 48.6 ms late.
+test "a wait that ends at its timer is not said to be past it where the thread stood still before the test looked at the clock" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            try timerFiresAtItsDeadline(true);
+        }
+    }.run);
 }
 
 fn loopWaitsThroughATimersLastMillisecond() !void {
