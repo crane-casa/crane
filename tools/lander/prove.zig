@@ -685,7 +685,8 @@ const Lane = struct {
     fn message(self: *Lane) ![]const u8 {
         const path = try std.fmt.allocPrint(self.arena, "{s}/message.txt", .{std.fs.path.dirname(self.settings.events).?});
         try Io.Dir.cwd().createDirPath(testing.io, std.fs.path.dirname(path).?);
-        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = "Merge lane/x: a change\n" });
+        const branch = (try self.repository.git.run(self.arena, &.{ "branch", "--show-current" })).?;
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = try std.fmt.allocPrint(self.arena, "Merge {s}: a change\n", .{branch}) });
         return path;
     }
 
@@ -730,7 +731,9 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     const paper = try std.json.parseFromSliceLeaky(Paper, arena, text, .{});
     try testing.expectEqualStrings("lane/x", paper.branch);
     try testing.expectEqualStrings(lane.tip, paper.commit);
-    try testing.expectEqualStrings(message, paper.message);
+    // The message as it was handed in: what is written into the lane's file later is the next change's.
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge lane/next: another change\n" });
+    try testing.expectEqualStrings("Merge lane/x: a change\n", try Io.Dir.cwd().readFileAlloc(testing.io, paper.message, arena, .unlimited));
     try testing.expectEqualStrings(lane.red, paper.red.?.commit);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"a_test.test.one"}), paper.red.?.tests);
     try testing.expectEqual(3, paper.logs.len);
@@ -830,6 +833,27 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     try lane.expectSaid("not clean:\nA  src/csp/b.zig");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqual(null, try git.commit(arena, "ready/x"));
+}
+
+test "a message that is another change's is refused, whichever branch it names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const message = try lane.message();
+    for ([_][]const u8{ "Merge lane/y @TIP@ (Fixes #1): y\n", "Merge lane/xy: y\n", "a change\n", "" }) |text| {
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = text });
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = message }));
+        // Before any job begins, for the lane's message is the first thing to be put right.
+        try testing.expectEqual(0, fake.started.items.len);
+        if (text.len > 0) try lane.expectSaid("the message begins with \"Merge <branch>\", and this branch is lane/x");
+        try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
+    }
 }
 
 test "text and the lists of the web tests can ride with the next round, without a job of their own; code cannot" {

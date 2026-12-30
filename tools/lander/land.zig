@@ -938,12 +938,16 @@ test "a conflict with main goes back, one with another change waits for the next
     try d.handIn("second", "main", "a", "second\n2\n3\n", 2);
     try d.handIn("silent", "main", "b", "x\n2\n3\n", 3);
     try d.paper(d.world.candidates.items[2], "no issue", 3);
+    // One that was handed in with the message of the change before it.
+    try d.handIn("mistaken", "main", "b", "y\n2\n3\n", 4);
+    try d.paper(d.world.candidates.items[3], "Merge lane/silent @TIP@ (Fixes #3): silent\n\nFixes #3\n", 4);
     try testing.expectEqual(.again, try d.lander.step(arena));
     // The second one meets the first as a part of main.
     try d.work();
-    try testing.expectEqualStrings("back silent\nbegan\nround_green\nlanded first\nback second\n", try d.told());
+    try testing.expectEqualStrings("back mistaken\nback silent\nbegan\nround_green\nlanded first\nback second\n", try d.told());
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/second.txt")).?, "both changed a") != null);
     try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/silent.txt")).?, "its message is not ready") != null);
+    try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/mistaken.txt")).?, "its message is another change's: it begins with \"Merge lane/silent @TIP@ (Fixes #3): silent\", and the branch is lane/mistaken") != null);
 }
 
 test "a failing test that did not fail, or not before the repair, is none" {
