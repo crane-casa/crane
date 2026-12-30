@@ -422,6 +422,9 @@ pub const Browser = struct {
     /// The tabs closed below a script (`closeTabLater`): gone for the host, and
     /// to go at the loop's next task boundary.
     closing_tabs: std.ArrayListUnmanaged(TabId) = .empty,
+    /// The tabs that were opened for an address and have shown nothing yet, not
+    /// even that there is nothing (`openedFor`).
+    awaiting_first_page: std.ArrayListUnmanaged(TabId) = .empty,
     /// The URL `createTab` is about to navigate the tab it is making to,
     /// for the call that makes it: the host hears its `tab_created` as the
     /// traversable is made, at about:blank, before that navigation starts
@@ -1121,6 +1124,8 @@ pub const Browser = struct {
         self.paused_tabs.deinit(self.allocator);
         self.closing_tabs.deinit(self.allocator);
         self.closing_tabs = .empty;
+        self.awaiting_first_page.deinit(self.allocator);
+        self.awaiting_first_page = .empty;
         // What the pages' end tells the host from here on reaches nobody.
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
@@ -2497,6 +2502,48 @@ pub const Browser = struct {
         self.releaseIfNoTabLeft();
     }
 
+    /// A tab that `milestone` is of may have been opened for a download alone (GitHub #1242): the first answer that its address gave
+    /// makes no page, but a file. It is closed as the user would close it, once the download has begun, which goes on. HTML leaves it to the
+    /// user agent (7.4.2.4 "close a top-level traversable"); Chrome 160 closes it too, but for a window that was given a size
+    /// (wpt-results/lanes/cmds1/t62-asked/evidence/blankdownload.txt), and so does Firefox. A tab that was opened with no address, or with
+    /// about:blank, is somebody's, who may go on with it, and stays.
+    fn openedFor(self: *Browser, milestone: *const html_mod.navigation.observer.Milestone) void {
+        const index = std.mem.indexOfScalar(TabId, self.awaiting_first_page.items, milestone.navigable_id) orelse return;
+        const downloads = switch (milestone.event) {
+            .ready_to_commit => |ready| ready.outcome == .download,
+            .stayed, .navigable_destroyed => false,
+            .committed => if (milestone.navigation_id == 0) return else false,
+            else => return,
+        };
+        _ = self.awaiting_first_page.swapRemove(index);
+        if (!downloads) return;
+        const event_loop = self.event_loop orelse return;
+        const closing = self.allocator.create(OpenedForDownload) catch return;
+        closing.* = .{ .allocator = self.allocator, .browser = self, .tab = milestone.navigable_id };
+        _ = event_loop.taskSink().postUrgent(.{ .run = OpenedForDownload.run, .drop = OpenedForDownload.drop, .data = closing, .source = .internal });
+    }
+
+    /// `openedFor`, behind what is said of the download.
+    const OpenedForDownload = struct {
+        allocator: std.mem.Allocator,
+        browser: *Browser,
+        tab: TabId,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *OpenedForDownload = @ptrCast(@alignCast(data.?));
+            const browser = self.browser;
+            const tab = self.tab;
+            self.allocator.destroy(self);
+            // Closed meanwhile, by its opener.
+            browser.closeTab(tab, .{}) catch {};
+        }
+
+        fn drop(data: ?*anyopaque) void {
+            const self: *OpenedForDownload = @ptrCast(@alignCast(data.?));
+            self.allocator.destroy(self);
+        }
+    };
+
     /// Whether a script stands below this call: a session's message runs in the
     /// debugger's pause, and in a window.open() that waits, which are on that
     /// script's stack (runtime.BrowserPause).
@@ -3188,6 +3235,7 @@ pub const Browser = struct {
         self.network_idleness.onMilestone(milestone);
         self.cache_reloads.onMilestone(milestone);
         const id = milestone.navigable_id;
+        self.openedFor(milestone);
         switch (milestone.event) {
             .navigable_created => |created| if (created.parent_id) |parent| {
                 self.listeners.emit(.{ .frame_created = .{ .navigable = id, .parent = parent } });
@@ -3215,6 +3263,7 @@ pub const Browser = struct {
                     .url = first_url,
                     .held = self.pausedIndex(id) != null,
                 } });
+                if (first_url.len > 0 and !std.mem.startsWith(u8, first_url, "about:")) self.awaiting_first_page.append(self.allocator, id) catch {};
             },
             .navigable_destroyed => {
                 self.forgetWorlds(id);
