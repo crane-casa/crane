@@ -85,6 +85,22 @@ pub fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Alloca
     return out;
 }
 
+/// Whether one of `placesOf` meets `area`.
+pub fn standsIn(tree: *const Tree, frame: Frame, index: Index, area: Rect) bool {
+    const box = tree.get(index);
+    const scroll = frame.scrolledBy(tree, index);
+    const is_on_lines = box.kind == .inline_box or box.kind == .text;
+    const pieces: []const Rect = tree.piecesOf(index) orelse if (is_on_lines) tree.fragmentsOf(box) else &.{};
+    if (pieces.len == 0) return meet(scrolled(tree.onPage(index), scroll), area);
+    const origin = if (tree.piecesOf(index) != null) tree.cornerOf(index) else tree.flowOrigin(index);
+    for (pieces) |own| if (meet(scrolled(origin.rect(own), scroll), area)) return true;
+    return false;
+}
+
+pub fn meet(a: Rect, b: Rect) bool {
+    return a.x <= b.x + b.width and b.x <= a.x + a.width and a.y <= b.y + b.height and b.y <= a.y + a.height;
+}
+
 /// `rects`, whose positions are from `origin`, on the page as it is scrolled.
 fn seenAt(origin: box_tree.Origin, rects: []const Rect, scroll: platform.Point, allocator: Allocator) Allocator.Error![]Rect {
     const out = try allocator.alloc(Rect, rects.len);

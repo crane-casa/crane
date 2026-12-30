@@ -127,7 +127,8 @@ pub const Copies = struct {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             if (!tree.get(at).isTransformed()) continue;
             const pieces = tree.piecesOf(at) orelse continue;
-            if (pieces.len > 1) out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
+            // APPROXIMATION: one in more than 256 columns or on more sheets is moved as one.
+            if (pieces.len > 1 and pieces.len <= 256) out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
         }
         return out;
     }
