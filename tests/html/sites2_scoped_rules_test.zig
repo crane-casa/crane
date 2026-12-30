@@ -134,7 +134,7 @@ const random_pages =
     \\      if (is !== should) throw new Error(`page ${seed}, ${when}: ${e.cloneNode(false).outerHTML}${pseudo} has ${is}, not ${should}\n${sheet}\n${document.body.outerHTML}`);
     \\    }
     \\  };
-    \\  globalThis.change = () => { const all = document.body.querySelectorAll('*'), e = all[r(all.length)]; if (r(5)) e.classList.toggle(pick(['a', 'b', 'c'])); else if (r(2)) e.toggleAttribute('title'); else if (all.length > 20) e.remove(); else grow(e, 1); };
+    \\  globalThis.change = () => { const all = document.body.querySelectorAll('*'), e = all[r(all.length)]; if (!e) grow(document.body, 3); else if (r(5)) e.classList.toggle(pick(['a', 'b', 'c'])); else if (r(2)) e.toggleAttribute('title'); else if (all.length > 20) e.remove(); else grow(e, 1); };
     \\};
 ;
 
