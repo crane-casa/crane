@@ -999,7 +999,12 @@ fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputT
 /// joining a detached tree without an owner does not trigger this rule.
 /// Two states have something to do where they come to, and most inputs are in neither of them.
 fn insertionStepsAreFor(node: *const NodeBase) bool {
-    return switch (typeIn(node)) {
+    const data = dom.element_data.ofElement(node);
+    const value = data.valueAt(data.indexOfLocal("type") orelse return false).?;
+    // Both words are of one length: the type of a list's every checkbox was compared with those of its own, letter by letter.
+    comptime std.debug.assert("image".len == "radio".len);
+    if (value.len != "image".len) return false;
+    return switch (InputType.fromAttribute(value)) {
         .image, .radio => true,
         else => false,
     };
