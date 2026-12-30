@@ -65,6 +65,8 @@ const Reader = struct {
         var members: std.json.ObjectMap = .empty;
         self.space();
         if (self.takes('}')) return members;
+        // A message has two to four, and so have most of their parameters.
+        try members.ensureTotalCapacity(self.arena, 4);
         while (true) {
             self.space();
             if (self.at == self.text.len or self.text[self.at] != '"') return error.NotHere;

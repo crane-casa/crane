@@ -846,7 +846,7 @@ pub const RemoteRenderer = struct {
     fn noteHeaders(self: *RemoteRenderer, arena: Allocator, raw: []const u8) void {
         const method = N.setExtraHTTPHeaders.method;
         if (std.mem.indexOf(u8, raw, method) == null) return;
-        const command = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return;
+        const command = json_rpc.messageValue(arena, raw) catch return;
         if (command != .object) return;
         const name = command.object.get("method") orelse return;
         const params = command.object.get("params") orelse return;
