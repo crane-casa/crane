@@ -98,7 +98,9 @@ pub fn formatIso(a: Allocator, epoch: i64) ![]u8 {
 /// 0x1f and records ended by 0x1e.
 pub const log_format = "--format=%H%x1f%s%x1f%b%x1e";
 
-/// Parse `git log --first-parent --reverse` output in `log_format`.
+/// Parse `git log --first-parent --reverse` output in `log_format`. What was
+/// taken out of main again within the window is not in it: nobody gets it. A
+/// change that landed once more has its later merge.
 pub fn parseLog(a: Allocator, raw: []const u8) ![]Commit {
     var commits: std.ArrayList(Commit) = .empty;
     var records = std.mem.splitScalar(u8, raw, 0x1e);
@@ -109,9 +111,33 @@ pub fn parseLog(a: Allocator, raw: []const u8) ![]Commit {
         const sha = fields.next() orelse continue;
         const subject = fields.next() orelse "";
         const body = fields.next() orelse "";
-        try commits.append(a, .{ .sha = sha, .subject = subject, .body = body });
+        const commit: Commit = .{ .sha = sha, .subject = subject, .body = body };
+        // Only what stands before it can have been taken out by it.
+        var i = commits.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (takesOut(commit, commits.items[i].sha)) _ = commits.orderedRemove(i);
+        }
+        try commits.append(a, commit);
     }
     return commits.toOwnedSlice(a);
+}
+
+/// Whether `commit` is the revert of the landing `sha` (tools/lander/behind.zig): a line
+/// "Takes-out: <commit>" says so, or its name, "Merge take-out-<change>-<commit>", as the
+/// first ones have it.
+fn takesOut(commit: Commit, sha: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, commit.body, '\n');
+    while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "Takes-out: ")) |named| {
+        if (isShaOf(std.mem.trim(u8, named, " \r"), sha)) return true;
+    };
+    const rest = std.mem.cutPrefix(u8, commit.subject, "Merge take-out-") orelse return false;
+    const name = rest[0 .. std.mem.findScalar(u8, rest, ' ') orelse rest.len];
+    return isShaOf(name[(std.mem.findScalarLast(u8, name, '-') orelse return false) + 1 ..], sha);
+}
+
+fn isShaOf(short_sha: []const u8, sha: []const u8) bool {
+    return short_sha.len >= 7 and std.mem.startsWith(u8, sha, short_sha);
 }
 
 /// `gh issue list --state all --json number,closedAt` (pull requests are not
