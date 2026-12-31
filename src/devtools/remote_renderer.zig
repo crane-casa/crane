@@ -79,6 +79,16 @@ pub const Program = struct {
     /// Firefox's preallocated processes and Safari's prewarmed one are the same.) For a browser
     /// that somebody opens tabs in, not for one that prints a page and ends.
     keeps_one_ready: bool = false,
+    /// How long that one stays, ms, where it is a program that was started and gives no copies, and nobody opens a tab. It has more than 5 MB of its own
+    /// there, on macOS, and saves the next tab 15 ms: a browser that works on in the tabs that it has gains nothing from it (GitHub #2331). The
+    /// next tab starts a process of its own then, and another one waits behind it. One that is copied stays: its copies have their memory from it.
+    /// Null: for good.
+    ///
+    /// The three browsers keep theirs for as long as there is memory. Chrome 160's spare renderer has an end by time where the program around it
+    /// gives one, which Chrome does on Android alone (SpareRenderProcessHostManagerImpl::StartDestroyTimer). Firefox 162 has its preallocated
+    /// processes two minutes after its last new page still (asked on December 30, 2026). WebKit as of that day has no end by time for its
+    /// prewarmed one (WebProcessPool::prewarmProcess); Safari 27.3 itself: not asked.
+    ready_stays_ms: ?u32 = 30_000,
     /// `startFirst`'s, which the program has started before all else, so that the two processes start
     /// beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,

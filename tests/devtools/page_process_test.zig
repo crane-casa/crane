@@ -213,7 +213,7 @@ const Look = struct {
     found: ?i64 = null,
     is_over: std.Io.Event = .unset,
 
-    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8, read_of: []const u8, is_pending: []const u8 };
+    const Of = union(enum) { page: []const u8, workers, ready, rests, said_to: []const u8, read_of: []const u8, is_pending: []const u8 };
 
     const Task = struct {
         look: *Look,
@@ -228,6 +228,7 @@ const Look = struct {
                     if (c.workers != 0 and !c.disposed) break c.side.remote.?.processId();
                 } else null,
                 .ready => if (server.ready) |ready| ready.process.runs else null,
+                .rests => @intCast(server.ready_rests),
                 .said_to => |target| for (server.target_list.items) |t| {
                     if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.sent.load(.monotonic));
                 } else null,
@@ -1379,6 +1380,115 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         // One that is copied stays for the next.
         if (is_copied) try testing.expectEqual(!killed, then.id == ready.id);
     }
+}
+
+/// What the devtools thread is told of the process that waits.
+const ReadyWord = struct {
+    word: Word,
+
+    const Word = enum {
+        /// The system gives no copies, as macOS, or a container that refuses them: each process is a program that is started.
+        no_copies,
+        /// It has waited for long enough.
+        rested,
+    };
+
+    pub fn run(self: *const ReadyWord, server: *devtools.Server) void {
+        switch (self.word) {
+            // (As one that gave none, and so many before it that no other is tried.)
+            .no_copies => if (server.ready) |ready| if (ready.copier) |copier| {
+                server.barren_copiers = std.math.maxInt(u8) - 1;
+                copier.given.store(0, .monotonic);
+                copier.is_over.store(true, .release);
+            },
+            .rested => server.readyRested(),
+        }
+    }
+
+    fn say(server: *devtools.Server, word: Word) !void {
+        if (!server.postTask(ReadyWord, .{ .word = word })) return error.OutOfMemory;
+    }
+};
+
+/// A server that starts each process, and copies none, and one of them waits.
+fn startedAlone(allocator: std.mem.Allocator, stays_ms: ?u32) !*Fixture {
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .ready_stays_ms = stays_ms });
+    errdefer fixture.stop();
+    try fixture.pagesAnswer();
+    (try fixture.heldReady()).release();
+    if (comptime devtools.remote_renderer.has_copies) {
+        try ReadyWord.say(fixture.server, .no_copies);
+        // (The next tab finds that it gives none, and one that was started takes its place.)
+        const tab: Tab = try .open(fixture.client, allocator);
+        defer tab.deinit();
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+    }
+    return fixture;
+}
+
+test "a process that waits and that nobody takes goes after a while where it was started, and the next tab brings one back (GitHub #2331)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try startedAlone(allocator, null);
+    defer fixture.stop();
+    for (0..2) |_| {
+        const waited = try fixture.waitsReady();
+        try ReadyWord.say(fixture.server, .rested);
+        try testing.expectEqual(null, try Look.at(fixture.server, .ready));
+        // The next tab has a process of its own, and the one after it the one that waited.
+        const next: Tab = try .open(fixture.client, allocator);
+        defer next.deinit();
+        try next.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expect(try processOf(fixture.server, next.target) != waited);
+        const waits = try fixture.waitsReady();
+        const last: Tab = try .open(fixture.client, allocator);
+        defer last.deinit();
+        try last.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expectEqual(waits, try processOf(fixture.server, last.target));
+    }
+}
+
+test "a process that waited goes to the tab that asks for it or goes away, whichever word comes first, and never both (GitHub #2331)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try startedAlone(allocator, null);
+    defer fixture.stop();
+    (try send(fixture.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+    for ([_]bool{ true, false }) |rests_first| {
+        const waited = try fixture.waitsReady();
+        if (rests_first) try ReadyWord.say(fixture.server, .rested);
+        const tab: Tab = try .open(fixture.client, allocator);
+        defer tab.deinit();
+        if (!rests_first) try ReadyWord.say(fixture.server, .rested);
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expectEqual(!rests_first, try processOf(fixture.server, tab.target) == waited);
+        // (What waited next may have been told the second word. The next round begins with one that waits.)
+        const another: Tab = try .open(fixture.client, allocator);
+        defer another.deinit();
+        try another.expect(fixture.client, "String(6 * 7)", "42");
+    }
+    try testing.expectEqual(0, fixture.client.dropQueued("Target.targetCrashed"));
+}
+
+test "a process that waits is let go by itself once its time is over, and one that is copied stays (GitHub #2331)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    // Its time is over as soon as it is there.
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .ready_stays_ms = 0 });
+    defer fixture.stop();
+    try fixture.pagesAnswer();
+    if (comptime devtools.remote_renderer.has_copies) {
+        const waits = try fixture.waitsReady();
+        try ReadyWord.say(fixture.server, .rested);
+        try testing.expectEqual(waits, try fixture.waitsReady());
+        try ReadyWord.say(fixture.server, .no_copies);
+    }
+    const before = (try Look.at(fixture.server, .rests)).?;
+    const tab: Tab = try .open(fixture.client, allocator);
+    defer tab.deinit();
+    try tab.expect(fixture.client, "String(6 * 7)", "42");
+    const until: give_up.Deadline = .default();
+    while ((try Look.at(fixture.server, .rests)).? == before or try Look.at(fixture.server, .ready) != null) if (!until.on("a process that waited and has gone")) return error.ItStays;
 }
 
 test "the profiler sees what a page does whose process is a copy of the one that waited" {
