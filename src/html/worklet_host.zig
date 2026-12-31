@@ -317,7 +317,8 @@ fn onRealm(_: ?*anyopaque, realm: runtime.Context) void {
     realm.report_exception = reportToConsole;
 }
 
-fn reportToConsole(_: *runtime.ContextData, info: *const runtime.ErrorInfo) void {
+fn reportToConsole(realm: *runtime.ContextData, info: *const runtime.ErrorInfo) void {
+    @import("report_exception.zig").reportToInspector(realm, info, false);
     log.info("uncaught in a worklet: {s} ({s}:{d}:{d})", .{ info.message, info.filename, info.lineno, info.colno });
 }
 
