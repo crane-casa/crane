@@ -47,6 +47,7 @@ const issues = @import("issues.zig");
 const dom = @import("dom");
 const platform = @import("platform");
 const trace_events = @import("trace_events.zig");
+const trace_pictures = @import("trace_pictures.zig");
 const console_stamps = dom.console_stamps;
 const console_messages = dom.console_messages;
 const page_domain = @import("domains/page.zig");
@@ -397,6 +398,8 @@ pub const BrowserSide = struct {
     tracer: dom.trace.Recorder,
     /// Its last recording (tracing.Asked's `thread`). Of the thread that says `record` alone.
     recording: u64 = 0,
+    /// The pictures of the trace that is written, on the Browser's thread.
+    pictures: ?trace_pictures.Pictures = null,
 
     pub const StyleStart = struct {
         generation: u64,
@@ -508,6 +511,7 @@ pub const BrowserSide = struct {
         if (self.browser) |b| {
             b.scope.trace.store(null, .release);
             self.host.engine_trace.drop(b);
+            trace_pictures.end(self);
         }
         self.tracer.stop();
         while (self.sessions.items.len > 0) {
@@ -545,12 +549,12 @@ pub const BrowserSide = struct {
             self.host.setTrace(null);
             // What the engine says it says on its page's thread, which may have to be asked to end.
             if (!self.tracer.wants(.profile_chunk) and !self.tracer.wants(.minor_gc)) self.tracer.stop();
-            return trace_events.EngineTask.post(self, self.recording, false);
+            return trace_events.EngineTask.post(self, self.recording, false, null);
         };
         self.recording = its.thread;
         self.tracer.start(.{ .process = platform.currentProcessNumber(), .thread = its.thread, .frames = self.token, .others = self.own_token }, its.kinds, .{ .context = self, .take = traced });
         self.host.setTrace(&self.tracer);
-        trace_events.EngineTask.post(self, its.thread, true);
+        trace_events.EngineTask.post(self, its.thread, true, if (its.pictures) |pictures| trace_pictures.of(pictures) else null);
         if (its.names_frames) trace_events.FramesTask.post(self);
     }
 

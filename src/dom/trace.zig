@@ -78,6 +78,8 @@ pub const Event = union(enum) {
     profile: OfProfile,
     profile_chunk: OfProfile,
     user_mark: struct { name: []const u8, start_ms: f64 },
+    /// How the page looked from then on: `file` is a JPEG.
+    screenshot: struct { number: u32, file: []const u8 },
     navigation_start: struct { frame: u64, navigation: u64, url: []const u8, is_main: bool },
     load_moment: struct { frame: u64, what: LoadMoment },
     frame_started_loading: InFrame,

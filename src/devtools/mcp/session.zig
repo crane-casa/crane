@@ -32,6 +32,7 @@ const tools_mod = @import("tools.zig");
 const downloads_mod = @import("downloads.zig");
 const happenings_mod = @import("happenings.zig");
 const Watcher = @import("watcher.zig").Watcher;
+const trace_report = @import("trace_report.zig");
 const Request = @import("protocol.zig").Request;
 const url_policy_mod = @import("url_policy.zig");
 const TickClock = @import("tick_clock.zig").TickClock;
@@ -595,6 +596,16 @@ pub const FileChooserWait = struct {
     backend_node_id: ?i64 = null,
 };
 
+/// A trace on its way.
+pub const Recording = struct {
+    /// The number of the page that it is of.
+    page: u32,
+    /// Tracing.tracingComplete has come: the stream to read, and whether nothing is lost.
+    stream: std.ArrayList(u8) = .empty,
+    is_over: bool = false,
+    is_whole: bool = true,
+};
+
 pub const Session = struct {
     allocator: Allocator,
     client: Client,
@@ -671,6 +682,9 @@ pub const Session = struct {
     categories: tools_mod.Categories = .{},
     /// Loaded and cached heap snapshots (HeapSnapshotManager).
     heap_snapshots: heap_snapshot_mod.Cache = .{},
+    /// The trace that a tool records (tools/performance.zig), and the last that one has recorded.
+    recording: ?Recording = null,
+    traced: ?trace_report.Report = null,
     /// How long performance_start_trace lets a page that has loaded go on, where it ends the trace by itself.
     trace_rest_ms: u32 = 5000,
     /// What the pages have downloaded.
@@ -782,6 +796,8 @@ pub const Session = struct {
         self.isolated_contexts.deinit(self.allocator);
         if (self.made_definitions) |*made| made.deinit(self.allocator);
         self.heap_snapshots.deinit(self.allocator);
+        self.forgetRecording();
+        if (self.traced) |*report| report.deinit();
         self.downloads.deinit(self.allocator);
         self.paths.deinit();
         self.url_policy.deinit();
@@ -1090,9 +1106,17 @@ pub const Session = struct {
     pub fn pageClosed(self: *Session, page: *Page) void {
         if (page.closed) return;
         page.closed = true;
+        // (Its trace went with its session.)
+        if (self.recording) |*its| if (its.page == page.id) self.forgetRecording();
         page.closed_at = self.calls;
         self.move(&self.list_state);
         self.move(&self.pages_state);
+    }
+
+    /// Nothing is recorded any more, or nobody waits for it.
+    pub fn forgetRecording(self: *Session) void {
+        if (self.recording) |*its| its.stream.deinit(self.allocator);
+        self.recording = null;
     }
 
     /// A read of one of the resources may give something else.
@@ -1268,6 +1292,14 @@ pub const Session = struct {
                     };
                 }
             }
+            return;
+        }
+        if (std.mem.eql(u8, method, "Tracing.tracingComplete")) {
+            if (self.recording) |*its| if (its.page == page.id) {
+                if (its.stream.items.len == 0) try its.stream.appendSlice(self.allocator, str(p.get("stream")));
+                its.is_whole = if (p.get("dataLossOccurred")) |lost| lost != .bool or !lost.bool else true;
+                its.is_over = true;
+            };
             return;
         }
         if (std.mem.eql(u8, method, "Page.javascriptDialogOpening")) {

@@ -130,6 +130,13 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the tools' behaviour and answer formats, translated statement by statement into Zig where the output must match (the differential suite compares the two servers); the evaluate_script wrapper function's JavaScript is copied; the path policy (paths.zig: validatePath, saveFile, ensureExtension, loadResource, validateAndResolvePathOrUrl) translated the same way.
 - License: Apache-2.0, text G below. Copyright line: Copyright 2025 Google LLC, Copyright 2026 Google LLC.
 
+### `src/devtools/mcp/tools/performance.zig`, `src/devtools/mcp/trace_report.zig`
+
+- Upstream project: chrome-devtools-mcp, https://github.com/ChromeDevTools/chrome-devtools-mcp, tag `chrome-devtools-mcp-v1.17.0` (commit `926947a31681`)
+- Upstream files: `src/tools/performance.ts` (`startTrace`, `stopTrace`, `analyzeInsight`, `stopTracingAndAppendOutput`), `src/processors/PerformanceTrace.ts` (`getTraceSummary`, `getInsightOutput`)
+- What was derived: the steps of the three tools, their sentences, and the headings of a trace's summary. What an insight says is Crane's own.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2025 The Chromium Authors.
+
 ### `src/devtools/mcp/source_map.zig`, `src/devtools/mcp/js_scopes.zig`, `src/devtools/mcp/logpoints.zig`, `src/devtools/mcp/heap_snapshot.zig`, `src/devtools/mcp/heap_formatter.zig`, `src/devtools/mcp/css_styles.zig` (reproduced)
 
 - Upstream project: Chrome DevTools Frontend (`devtools-frontend`, bundled in `chrome-devtools-mcp` v1.13.0), https://chromium.googlesource.com/devtools/devtools-frontend
@@ -403,12 +410,12 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the names of the permissions, the checks, their order, and the texts of the errors.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
 
-### `src/devtools/domains/tracing.zig`, `src/devtools/tracing.zig`, `src/devtools/trace_categories.zig`
+### `src/devtools/domains/tracing.zig`, `src/devtools/tracing.zig`, `src/devtools/trace_categories.zig`, `src/devtools/trace_pictures.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
 - Revision: commit `8b6a04becbc8`
 - Upstream files:
-  - `content/browser/devtools/protocol/tracing_handler.cc`: `TracingHandler`: `Start`, `End`, `CheckIsRecording`, `SetupTimer`, `EmitFrameTree`, `FillFrameData`
+  - `content/browser/devtools/protocol/tracing_handler.cc`: `TracingHandler`: `Start`, `End`, `CheckIsRecording`, `SetupTimer`, `EmitFrameTree`, `FillFrameData`, `OnFrameFromVideoConsumer`, `ResolveScreenshotParams`
   - `services/tracing/public/cpp/perfetto/perfetto_config.cc`: `GetDefaultPerfettoConfig`
   - `base/trace_event/trace_config_category_filter.cc`: `TraceConfigCategoryFilter`: `InitializeFromString`, `IsCategoryGroupEnabled`, `IsCategoryEnabled`
 - What was derived: the checks of a command, their order and the texts of the errors, when a client is told how full a trace is, the size of a trace that says none and what happens when it is reached, and which categories a client has asked for. Written anew; no line of it was copied.
