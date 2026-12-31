@@ -175,6 +175,8 @@ pub const FromBrowser = union(enum) {
         requests_sent: u32,
         /// It went through a proxy, whose failures are not the server's.
         by_proxy: bool,
+        /// `scheduler.StreamClient.Ended.framing`.
+        framing: u64,
     };
 };
 

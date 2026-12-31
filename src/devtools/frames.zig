@@ -347,7 +347,7 @@ pub fn describeAt(session: *const PageSession, arena: Allocator, bc: *BrowsingCo
         .id = try arena.dupe(u8, frame_id.slice()),
         .parentId = if (bc.parent) |parent| try arena.dupe(u8, session.frameId(parent.id).slice()) else null,
         .loaderId = try arena.dupe(u8, loader_id.slice()),
-        .name = if (bc.target_name.len > 0) try arena.dupe(u8, bc.target_name) else null,
+        .name = if (bc.target_name.len > 0) try arena.dupe(u8, bc.target_name) else if (bc.parent != null) try arena.dupe(u8, elementsId(bc)) else null,
         .url = if (hash) |i| url[0..i] else url,
         .urlFragment = if (hash) |i| url[i..] else null,
         .unreachableUrl = if (@import("html").window.unreachableUrl(bc)) |failed| try arena.dupe(u8, failed) else null,
@@ -361,6 +361,12 @@ pub fn describeAt(session: *const PageSession, arena: Allocator, bc: *BrowsingCo
         .crossOriginIsolatedContextType = if (bc.groupIsCrossOriginIsolated()) .Isolated else .NotIsolated,
         .gatedAPIFeatures = &.{},
     };
+}
+
+/// The id of the element that shows `bc`, which names a frame without a name for a client, as in Chrome 160 (GitHub #1317); "" for none. BORROWED.
+fn elementsId(bc: *BrowsingContext) []const u8 {
+    const element = dom.navigable_container.of(windowOf(bc) orelse return "") orelse return "";
+    return (dom.element_data.of(element) orelse return "").findValue(null, "id") orelse "";
 }
 
 /// Chrome's SecureLocalhost: a potentially trustworthy origin only because

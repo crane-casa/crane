@@ -218,6 +218,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: what `fetchpriority` and a block of the rendering do to the priority of a load, and which kinds of resources are of use as they arrive, translated into Zig.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2023 The Chromium Authors.
 
+### `src/fetch/network/host_rules.zig` (reproduced)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8`)
+- Upstream files: `net/base/host_mapping_rules.cc` and `net/dns/mapped_host_resolver.cc`
+- What was derived: the grammar of `--host-resolver-rules` and which of its rules counts for a host, written anew in Zig.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2010 The Chromium Authors (`host_mapping_rules.cc`), Copyright 2012 The Chromium Authors (`mapped_host_resolver.cc`).
+
 ### `src/fetch/network/header_map_order.zig` (`rapidhashFolded`; translated)
 
 - Upstream project: rapidhash, https://github.com/Nicoshev/rapidhash, as Chromium carries it

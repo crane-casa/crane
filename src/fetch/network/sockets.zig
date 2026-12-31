@@ -457,6 +457,7 @@ pub const RelayedSocket = struct {
                 .ca_bundle_path = .from(route.cert_options.ca_bundle_path orelse ""),
                 .has_ca_bundle = route.cert_options.ca_bundle_path != null,
                 .trust_store = route.cert_options.trust,
+                .connect_to = route.connect_to,
                 .may_reach = &mayReach,
                 .may_reach_context = self,
                 .proxy_has_credentials = username != null and secret != null,

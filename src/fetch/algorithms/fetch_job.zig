@@ -183,6 +183,10 @@ pub const FetchJob = struct {
     network_requests_sent: u32 = 0,
     /// And whether a proxy may be what failed it (`noteRequestsSent`).
     network_by_proxy: bool = false,
+    /// How many bytes the transfer coding of the network's last answer took beside
+    /// the body, the sizes and ends of its chunks, for an observer that hears the
+    /// details (StreamClient.Ended.framing): they came over the network too.
+    network_framing: u64 = 0,
     /// Why the client that held the waiting request, or its answer, failed it
     /// (`failedByClient`), until the failure is read.
     client_failure: ?internal_response.NetError = null,
@@ -863,6 +867,8 @@ pub const FetchJob = struct {
     }
 
     fn observeWillSend(self: *FetchJob) void {
+        // (A redirect's answer had its own.)
+        self.network_framing = 0;
         const o = self.observer() orelse return;
         if (self.depth == 0) if (o.bypass_cache) |bypass| {
             switch (bypass(o.context, self.request)) {
@@ -925,7 +931,7 @@ pub const FetchJob = struct {
                 if (internal.body orelse response.body) |b| if (b.pipe == null and b.getBytes().len > 0) data(o.context, self.request, b.getBytes());
             };
             self.observed_end = true;
-            if (o.loading_finished) |finished| finished(o.context, self.request, if (response.body) |b| b.length orelse 0 else 0);
+            if (o.loading_finished) |finished| finished(o.context, self.request, (if (response.body) |b| b.length orelse 0 else 0) + self.network_framing);
         }
     }
 
@@ -1124,7 +1130,7 @@ pub const FetchJob = struct {
         const o = self.observer() orelse return;
         if (failure) |reason| {
             if (o.loading_failed) |f| f(o.context, self.request, reason.text(), false);
-        } else if (o.loading_finished) |finished| finished(o.context, self.request, encoded_length);
+        } else if (o.loading_finished) |finished| finished(o.context, self.request, encoded_length + self.network_framing);
     }
 
     /// The driver's word, before it hands the network's answer to

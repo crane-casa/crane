@@ -162,6 +162,8 @@ pub const RealmEnvironment = struct {
     const PendingPromise = struct {
         id: u64,
         capability: engine.PromiseCapability,
+        /// What a refusal of it begins with (`nameRefusal`). OWNED.
+        named: []const u8 = "",
     };
 
     const Ready = struct {
@@ -255,10 +257,28 @@ pub const RealmEnvironment = struct {
         for (self.promises.items, 0..) |entry, i| {
             if (entry.id == id) {
                 _ = self.promises.swapRemove(i);
+                self.allocator.free(entry.named);
                 return entry.capability;
             }
         }
         return null;
+    }
+
+    /// A refusal of register()'s promise `id` says which one it was: whoever reads the log of
+    /// many pages has nothing else to go by (GitHub #2374). Chrome 160 names both addresses,
+    /// Firefox 162 in its TypeErrors, Safari 27.3 the script's.
+    fn nameRefusal(self: *RealmEnvironment, id: u64, scope_url: []const u8, script_url: []const u8) !void {
+        for (self.promises.items) |*entry| if (entry.id == id) {
+            entry.named = try std.fmt.allocPrint(self.allocator, "Failed to register a ServiceWorker for scope ('{s}') with script ('{s}'): ", .{ scope_url, script_url });
+        };
+    }
+
+    /// `text`, behind what the refusal of the promise `id` begins with. OWNED.
+    fn refusalOf(self: *const RealmEnvironment, id: u64, text: []const u8) ![]u8 {
+        const named = for (self.promises.items) |entry| {
+            if (entry.id == id) break entry.named;
+        } else "";
+        return std.mem.concat(self.allocator, u8, &.{ named, text });
     }
 
     /// The promise `id`, just made, is rejected before its method returns it.
@@ -552,14 +572,16 @@ pub const RealmEnvironment = struct {
             // Reject Job Promise: a new exception with errorData, in the
             // client's realm.
             .reject => |m| {
-                var capability = self.takePromise(m.promise) orelse return;
-                defer engine.releasePromiseCapability(&capability);
                 var buffer: [160]u8 = undefined;
                 const text = m.why.textOf(&m.detail, &buffer);
+                const refusal = try self.refusalOf(m.promise, text);
+                defer self.allocator.free(refusal);
+                var capability = self.takePromise(m.promise) orelse return;
+                defer engine.releasePromiseCapability(&capability);
                 // The page has no request of this script: whoever looks at it sees here why its worker is not there.
                 if (m.why.isOfScript()) if (globalOf(self.realm)) |window| if (dom.console_messages.listenerOf(window)) |console|
                     console.hears(console.context, window, &.{ .source = .network, .level = .@"error", .text = text });
-                const exception = try exceptionOf(self.realm, m.why.kind(), text);
+                const exception = try exceptionOf(self.realm, m.why.kind(), refusal);
                 defer exception.release();
                 try engine.rejectPromise(&capability, exception.borrow());
             },
@@ -873,7 +895,10 @@ pub const RealmEnvironment = struct {
         // The promises its jobs would have settled stay pending: their
         // capabilities go while the agent lives (the realm's end runs this
         // before the realm and its agent end).
-        for (self.promises.items) |*entry| engine.releasePromiseCapability(&entry.capability);
+        for (self.promises.items) |*entry| {
+            engine.releasePromiseCapability(&entry.capability);
+            self.allocator.free(entry.named);
+        }
         self.promises.clearAndFree(self.allocator);
         // The objects are no longer kept for it: script's hold, and a
         // registration object's edges to its workers', keep them now.
@@ -1715,7 +1740,7 @@ pub fn register(container: *runtime.Instance, script_url: []const u8, options: R
         error.TypeError => {
             var capability = environment.takePromise(made.id).?;
             defer engine.releasePromiseCapability(&capability);
-            const exception = try engine.createSimpleException(realm, .TypeError, "The script or scope URL is not a valid http(s) URL");
+            const exception = try engine.createSimpleException(realm, .TypeError, "Failed to register a ServiceWorker: The script or scope URL is not a valid http(s) URL");
             defer exception.release();
             try engine.rejectPromise(&capability, exception.borrow());
             return made.promise.take();
@@ -1748,6 +1773,7 @@ pub fn register(container: *runtime.Instance, script_url: []const u8, options: R
         try engine.rejectPromise(&capability, exception.borrow());
         return made.promise.take();
     }
+    try environment.nameRefusal(made.id, urls.scope_url, urls.script_url);
     // 10-15. The storage key (obtain a storage key given the client - its
     // environment's, partitioned), Create Job with the client's creation URL
     // as its referrer, its worker type and update via cache mode, and
