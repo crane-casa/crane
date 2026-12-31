@@ -2218,12 +2218,6 @@ pub const StyleEngine = struct {
         self.page_colors_dirty = true;
     }
 
-    /// A table came into the document (HTMLTableElement's own steps call it), which is in quirks mode.
-    pub fn quirkTableCame(self: *StyleEngine) void {
-        const rare = self.ensureRare() catch return;
-        rare.has_quirk_table = true;
-    }
-
     /// The colors that the document's body names for its links, as of the last
     /// style read that found `page_colors_dirty` set.
     pub fn linkColors(self: *const StyleEngine) css.color.LinkColors {
@@ -5656,9 +5650,13 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         rare.prepares += 1;
     };
     var active = try engine.ensureActive(document);
-    if (active.quirks) if (engine.rare) |rare| if (rare.has_quirk_table and !rare.asks_body) {
-        try settleTableColor(engine, rare, document);
-        active = try engine.ensureActive(document);
+    if (active.quirks) if (instance_bridge.getNodeBase(document)) |node| if (node.documentBits().table_seen) {
+        const rare = try engine.ensureRare();
+        rare.has_quirk_table = true;
+        if (!rare.asks_body) {
+            try settleTableColor(engine, rare, document);
+            active = try engine.ensureActive(document);
+        }
     };
     // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
     // the link colors of 15.3.2, when a body's did.
