@@ -18,6 +18,8 @@ pub const Request = struct {
     area: ?platform.Rect = null,
     /// How many pixels a CSS pixel has.
     scale: f64 = 1,
+    /// And how many the device has: the sides of boxes are on whole ones of those, and blended where the picture has fewer. Null: as many as the picture.
+    device_scale: ?f64 = null,
     /// What is under the page where it has no background; a colour that is see-through leaves the picture so.
     background: platform.display_list.Color = .white,
     mime_type: []const u8 = "image/png",
@@ -243,7 +245,7 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     const area: platform.Rect = request.area orelse .{ .width = @floatFromInt(try interfaces.Window.get_innerWidth(window)), .height = @floatFromInt(try interfaces.Window.get_innerHeight(window)) };
     var picture = (try html.page_picture.of(document, area, allocator)) orelse return error.NoDocument;
     defer picture.deinit();
-    var rows: html.page_picture.Rows = try .init(&picture, area, request.scale, request.background, allocator);
+    var rows: html.page_picture.Rows = try .init(&picture, area, request.scale, request.device_scale, request.background, allocator);
     defer rows.deinit();
     const file = try platform.encodeImage(allocator, .from(request.mime_type), .{ .width = rows.width, .height = rows.height, .rows = &rows.source() }, request.quality);
     return file.slice();

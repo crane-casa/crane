@@ -146,6 +146,12 @@ const Picture = struct {
         const before = canvas.now.matrix;
         canvas.now.matrix = own;
         defer canvas.now.matrix = before;
+        const grid = canvas.grid;
+        defer canvas.grid = grid;
+        if (canvas.grid) |*its| {
+            its.x -= @floatFromInt(area.left);
+            its.y -= @floatFromInt(area.top);
+        }
         canvas.scan.begin(small);
         // (On whole pixels it is already, where it should be.)
         const edges: dl.Edges = if (times == 1) .snapped else .exact;

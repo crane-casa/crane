@@ -285,8 +285,9 @@ pub const Player = struct {
             return .{ .pixels = self.canvas.endSheet(), .box = box, .repeats = false };
         }
         if (matrix.keepsRectangles() and matrix.m[1] == 0) {
-            const across: ?Period = .of(@abs(matrix.m[0]) * pattern.step.x, box.width());
-            const down: ?Period = .of(@abs(matrix.m[4]) * pattern.step.y, box.height());
+            const grain = if (self.canvas.grid) |grid| grid.grain else 1;
+            const across: ?Period = .of(@abs(matrix.m[0]) * pattern.step.x, box.width(), grain);
+            const down: ?Period = .of(@abs(matrix.m[4]) * pattern.step.y, box.height(), grain);
             if (across != null and down != null and (across.?.pixels < box.width() or down.?.pixels < box.height())) {
                 // Drawn once as large as it is until it begins again, and then the same over and over.
                 const all: Box = .{
@@ -342,8 +343,9 @@ pub const Player = struct {
     const Period = struct {
         pixels: i32,
 
-        /// `step` is that of one tile, in pixels, and `length` how long they are to go on. Null: never, or so late that it is the same to draw them all.
-        fn of(step: f64, length: usize) ?Period {
+        /// `step` is that of one tile, in pixels, and `length` how long they are to go on. `grain`: how long one of the pixels that the sides of boxes are on is (`geometry.Grid`),
+        /// of which it is to be so many too. Null: never, or so late that it is the same to draw them all.
+        fn of(step: f64, length: usize, grain: f64) ?Period {
             // (One alone, which does not begin again: as if the next one were beyond the end.)
             if (step == 0) return .{ .pixels = std.math.maxInt(i32) };
             if (!(step > 1.0 / 64.0 and step < 1 << 24)) return null;
@@ -352,6 +354,7 @@ pub const Player = struct {
                 const whole = @round(all);
                 // At the far end they are off by so little that no side of a box goes to another pixel for it.
                 const off = @abs(all - whole) * @as(f64, @floatFromInt(length)) / @max(1, all);
+                if (grain != 1 and !(@abs(all / grain - @round(all / grain)) < 1.0 / 4096.0)) continue;
                 if (whole >= 1 and off < 1.0 / 4096.0) return .{ .pixels = @intFromFloat(@min(whole, 1 << 28)) };
             }
             return null;
@@ -447,6 +450,10 @@ pub const Player = struct {
         const height = @max(1, @min(2048, @ceil(step_y * scales.y)));
         const small: Box = .{ .right = @intFromFloat(width), .bottom = @intFromFloat(height) };
         const own: Matrix = .{ .m = .{ width / step_x, 0, -pattern.tile.x * width / step_x, 0, height / step_y, -pattern.tile.y * height / step_y, 0, 0, 1 } };
+        // (On pixels of its own.)
+        const grid = canvas.grid;
+        canvas.grid = null;
+        defer canvas.grid = grid;
         try canvas.beginSheet(small, &own);
         try canvas.clipRect(&.{ .rect = pattern.tile }, .exact);
         try self.play(pattern.commands);
