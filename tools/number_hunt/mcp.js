@@ -14,7 +14,7 @@ const call = async (name, args) => {
   return error ? [false, error.message] : [!result.isError, result.content.map((c) => c.text ?? '').join(' ')];
 };
 const inPage = (expression) => call('evaluate_script', { pageId: page, function: '() => ' + expression });
-const snapshot = asked.get('dir') + '/of-it.heapsnapshot';
+const snapshot = asked.get('dir') + '/of-it-' + asked.get('share') + '.heapsnapshot';
 // A page with something on it, and the names of what is there.
 const prepare = async () => {
   await inPage(`{ ${PAGE.slice(0, PAGE.lastIndexOf(';'))}; console.log(1); fetch('/w.js'); }`);
