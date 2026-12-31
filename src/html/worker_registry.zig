@@ -38,6 +38,21 @@ pub const WorkerRegistry = struct {
     /// The number of the last subtree walk (`markSubtreeLocked`). Under
     /// `mutex`.
     walk: u64 = 0,
+    /// What tabs of other processes were given while a worker of theirs may
+    /// still wait to be made here (`giveAhead`), the newest of each. Under
+    /// `mutex`.
+    ahead: std.AutoArrayHashMapUnmanaged(Tab, Ahead) = .empty,
+    last_ahead: u64 = 0,
+
+    /// A tab: `WorkerLink.tab` and `WorkerLink.tab_token`.
+    const Tab = struct { tab: u64, token: ?u64 };
+
+    const Ahead = struct {
+        region: ?@FieldType(Given, "region") = null,
+        off_line: ?bool = null,
+        /// Of the last word that is in it.
+        number: u64 = 0,
+    };
 
     pub fn init(allocator: Allocator) WorkerRegistry {
         return .{ .allocator = allocator };
@@ -51,6 +66,7 @@ pub const WorkerRegistry = struct {
             link.release();
         }
         self.links.deinit(self.allocator);
+        self.ahead.deinit(self.allocator);
     }
 
     /// The registry of the Browser `realm` belongs to; null for a realm with
@@ -90,6 +106,10 @@ pub const WorkerRegistry = struct {
             link.tab_token = owner.tab_token;
             link.region = owner.regionNow();
             link.tab_off_line.store(owner.tab_off_line.load(.acquire), .release);
+        } else if (self.ahead.get(.{ .tab = link.tab, .token = link.tab_token })) |its| {
+            // Its page asked for it before it was given these, and they are here already.
+            if (its.region) |region| link.region = region;
+            if (its.off_line) |off_line| link.tab_off_line.store(off_line, .release);
         }
         self.links.appendAssumeCapacity(link.retain());
     }
@@ -110,6 +130,36 @@ pub const WorkerRegistry = struct {
     pub fn give(self: *WorkerRegistry, tab: u64, token: ?u64, given: Given) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.giveLocked(tab, token, given);
+    }
+
+    /// `give` for a tab of another process, on the thread that hears that process, in the order said: also for each worker that is registered from
+    /// here on, until `settled` is told the number that this gives. One lock is held for both, so no worker is between them, and none is
+    /// given the older of two words after the newer (GitHub #2346).
+    pub fn giveAhead(self: *WorkerRegistry, tab: u64, token: ?u64, given: Given) Allocator.Error!u64 {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const its = try self.ahead.getOrPutValue(self.allocator, .{ .tab = tab, .token = token }, .{});
+        self.last_ahead += 1;
+        its.value_ptr.number = self.last_ahead;
+        switch (given) {
+            .region => |region| its.value_ptr.region = region,
+            .off_line => |off_line| its.value_ptr.off_line = off_line,
+        }
+        self.giveLocked(tab, token, given);
+        return self.last_ahead;
+    }
+
+    /// Every worker that was asked for before the word `number` was given is registered: the ones that are asked for after it are asked for with what it
+    /// says. The table keeps nothing for a tab whose last word that was.
+    pub fn settled(self: *WorkerRegistry, tab: u64, token: ?u64, number: u64) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const key: Tab = .{ .tab = tab, .token = token };
+        if ((self.ahead.get(key) orelse return).number == number) _ = self.ahead.swapRemove(key);
+    }
+
+    fn giveLocked(self: *WorkerRegistry, tab: u64, token: ?u64, given: Given) void {
         for (self.links.items) |link| if (link.tab == tab and link.tab_token == token) switch (given) {
             .region => |region| link.setRegion(region),
             .off_line => |off_line| link.setTabOffLine(off_line),

@@ -103,9 +103,8 @@ pub const InteractionState = struct {
     /// this document, until its controls have taken them (saved_form_state).
     saved_form_state: ?*@import("saved_form_state.zig").Saved = null,
     /// The document's shared attribute blocks, while it has a cache: made by
-    /// its first parser run with an attribute, gone 10 s after its parse
-    /// (dom.attribute_block_cache: Blink's Document::element_data_cache_,
-    /// WebKit's Document::m_sharedObjectPool). The cache ends itself here.
+    /// its first parser run with an attribute, gone a while after its parse
+    /// (dom.attribute_block_cache). The cache ends itself here.
     attribute_blocks: ?*@import("attribute_block_cache.zig").DocumentCache = null,
 };
 

@@ -213,7 +213,7 @@ const Look = struct {
     found: ?i64 = null,
     is_over: std.Io.Event = .unset,
 
-    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8, read_of: []const u8, is_pending: []const u8 };
+    const Of = union(enum) { page: []const u8, workers, ready, rests, said_to: []const u8, read_of: []const u8, is_pending: []const u8 };
 
     const Task = struct {
         look: *Look,
@@ -228,6 +228,7 @@ const Look = struct {
                     if (c.workers != 0 and !c.disposed) break c.side.remote.?.processId();
                 } else null,
                 .ready => if (server.ready) |ready| ready.process.runs else null,
+                .rests => @intCast(server.ready_rests),
                 .said_to => |target| for (server.target_list.items) |t| {
                     if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.sent.load(.monotonic));
                 } else null,
@@ -716,6 +717,70 @@ test "a shared worker has the time zone and the locale that a client gives its p
         (try send(client, given[0], given[1], one.session)).deinit();
         try one.expect(client, "ask()", given[2]);
         try other.expect(client, "ask()", cdp.stringAt(machine.value, "result.result.value").?);
+    }
+}
+
+test "a shared worker has all that a client has set for its page from its first line on, and its script is asked for with it, in a process of its own as in the page's (GitHub #2346)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const first = "const first = [new Date(0).getHours(), (1234.5).toLocaleString(), navigator.onLine].join(' '); onconnect = (e) => e.ports[0].postMessage(first);";
+    const asks = "new Promise((r) => { const worker = new SharedWorker(";
+    const answers = "); worker.onerror = () => r('error'); worker.port.onmessage = (e) => r(e.data); })";
+    for ([_]bool{ false, true }) |own| {
+        errdefer std.debug.print("\n{s}\n", .{if (own) "a process each" else "one process"});
+        var fx: events.Fixture = .{ .own_processes = own };
+        try fx.start(.{}, &.{ .{ "/page", "a page", "" }, .{ "/shared.js", first, "Content-Type: text/javascript\r\n" } });
+        defer fx.stop();
+        fx.site.tells = &.{ "User-Agent", "Accept-Language", "X-Mine" };
+        try fx.navigate("/page");
+        const tab: Tab = .{ .allocator = allocator, .target = &.{}, .session = @constCast(fx.session) };
+        for ([_][2][]const u8{
+            .{ "Network.enable", "{}" },
+            .{ "Network.setExtraHTTPHeaders", "{\"headers\":{\"X-Mine\":\"here\"}}" },
+            .{ "Emulation.setUserAgentOverride", "{\"userAgent\":\"Mine/1\",\"acceptLanguage\":\"de-DE\"}" },
+            .{ "Emulation.setTimezoneOverride", "{\"timezoneId\":\"Asia/Tokyo\"}" },
+            .{ "Emulation.setLocaleOverride", "{\"locale\":\"de-DE\"}" },
+        }) |word| (try send(fx.client, word[0], word[1], fx.session)).deinit();
+        try tab.expect(fx.client, asks ++ "'/shared.js'" ++ answers, "9 1.234,5 true");
+        {
+            std.Io.Threaded.mutexLockUncancelable(&fx.site.lock);
+            defer std.Io.Threaded.mutexUnlock(&fx.site.lock);
+            const asked = fx.site.asked.items[std.mem.indexOf(u8, fx.site.asked.items, "/shared.js").?..];
+            errdefer std.debug.print("asked: {s}\n", .{asked});
+            for ([_][]const u8{ "Mine/1", "de-DE", "here" }) |its| try testing.expect(std.mem.indexOf(u8, asked, its) != null);
+        }
+        // (A blob's script needs no network, and no word of the browser's to begin.)
+        (try send(fx.client, "Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", fx.session)).deinit();
+        try tab.expect(fx.client, asks ++ "URL.createObjectURL(new Blob([\"" ++ first ++ "\"]))" ++ answers, "9 1.234,5 false");
+    }
+}
+
+test "a shared worker's client blocks an address before the first line runs, in a process of its own as in the page's (GitHub #2346)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    for ([_]bool{ false, true }) |own| {
+        errdefer std.debug.print("\n{s}\n", .{if (own) "a process each" else "one process"});
+        var fx: events.Fixture = .{ .own_processes = own };
+        try fx.start(.{}, &.{
+            .{ "/page", "a page", "" },
+            .{ "/data", "the data", "" },
+            .{ "/shared.js", "const answers = Promise.all(['/data?blocked', '/data'].map((url) => fetch(url).then(() => 'comes', () => 'is blocked'))); onconnect = (e) => answers.then((all) => e.ports[0].postMessage(all.join(', ')));", "Content-Type: text/javascript\r\n" },
+        });
+        defer fx.stop();
+        try fx.navigate("/page");
+        const client = fx.client;
+        const tab: Tab = .{ .allocator = allocator, .target = &.{}, .session = @constCast(fx.session) };
+        (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"shared_worker\"}]}", "")).deinit();
+        try tab.expect(client, "globalThis.said = new Promise((r) => { const worker = new SharedWorker('/shared.js'); worker.port.onmessage = (e) => r(e.data); }), 'made'", "made");
+        const attached = try client.waitEventOn("Target.attachedToTarget", "");
+        defer attached.deinit();
+        const worker = cdp.stringAt(attached.value, "params.sessionId").?;
+        for ([_][2][]const u8{
+            .{ "Network.enable", "{}" },
+            .{ "Network.setBlockedURLs", "{\"urls\":[\"*blocked*\"]}" },
+            .{ "Runtime.runIfWaitingForDebugger", "{}" },
+        }) |word| (try send(client, word[0], word[1], worker)).deinit();
+        try tab.expect(client, "said", "is blocked, comes");
     }
 }
 
@@ -1381,6 +1446,115 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+/// What the devtools thread is told of the process that waits.
+const ReadyWord = struct {
+    word: Word,
+
+    const Word = enum {
+        /// The system gives no copies, as macOS, or a container that refuses them: each process is a program that is started.
+        no_copies,
+        /// It has waited for long enough.
+        rested,
+    };
+
+    pub fn run(self: *const ReadyWord, server: *devtools.Server) void {
+        switch (self.word) {
+            // (As one that gave none, and so many before it that no other is tried.)
+            .no_copies => if (server.ready) |ready| if (ready.copier) |copier| {
+                server.barren_copiers = std.math.maxInt(u8) - 1;
+                copier.given.store(0, .monotonic);
+                copier.is_over.store(true, .release);
+            },
+            .rested => server.readyRested(),
+        }
+    }
+
+    fn say(server: *devtools.Server, word: Word) !void {
+        if (!server.postTask(ReadyWord, .{ .word = word })) return error.OutOfMemory;
+    }
+};
+
+/// A server that starts each process, and copies none, and one of them waits.
+fn startedAlone(allocator: std.mem.Allocator, stays_ms: ?u32) !*Fixture {
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .ready_stays_ms = stays_ms });
+    errdefer fixture.stop();
+    try fixture.pagesAnswer();
+    (try fixture.heldReady()).release();
+    if (comptime devtools.remote_renderer.has_copies) {
+        try ReadyWord.say(fixture.server, .no_copies);
+        // (The next tab finds that it gives none, and one that was started takes its place.)
+        const tab: Tab = try .open(fixture.client, allocator);
+        defer tab.deinit();
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+    }
+    return fixture;
+}
+
+test "a process that waits and that nobody takes goes after a while where it was started, and the next tab brings one back (GitHub #2331)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try startedAlone(allocator, null);
+    defer fixture.stop();
+    for (0..2) |_| {
+        const waited = try fixture.waitsReady();
+        try ReadyWord.say(fixture.server, .rested);
+        try testing.expectEqual(null, try Look.at(fixture.server, .ready));
+        // The next tab has a process of its own, and the one after it the one that waited.
+        const next: Tab = try .open(fixture.client, allocator);
+        defer next.deinit();
+        try next.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expect(try processOf(fixture.server, next.target) != waited);
+        const waits = try fixture.waitsReady();
+        const last: Tab = try .open(fixture.client, allocator);
+        defer last.deinit();
+        try last.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expectEqual(waits, try processOf(fixture.server, last.target));
+    }
+}
+
+test "a process that waited goes to the tab that asks for it or goes away, whichever word comes first, and never both (GitHub #2331)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try startedAlone(allocator, null);
+    defer fixture.stop();
+    (try send(fixture.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+    for ([_]bool{ true, false }) |rests_first| {
+        const waited = try fixture.waitsReady();
+        if (rests_first) try ReadyWord.say(fixture.server, .rested);
+        const tab: Tab = try .open(fixture.client, allocator);
+        defer tab.deinit();
+        if (!rests_first) try ReadyWord.say(fixture.server, .rested);
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+        try testing.expectEqual(!rests_first, try processOf(fixture.server, tab.target) == waited);
+        // (What waited next may have been told the second word. The next round begins with one that waits.)
+        const another: Tab = try .open(fixture.client, allocator);
+        defer another.deinit();
+        try another.expect(fixture.client, "String(6 * 7)", "42");
+    }
+    try testing.expectEqual(0, fixture.client.dropQueued("Target.targetCrashed"));
+}
+
+test "a process that waits is let go by itself once its time is over, and one that is copied stays (GitHub #2331)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    // Its time is over as soon as it is there.
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .ready_stays_ms = 0 });
+    defer fixture.stop();
+    try fixture.pagesAnswer();
+    if (comptime devtools.remote_renderer.has_copies) {
+        const waits = try fixture.waitsReady();
+        try ReadyWord.say(fixture.server, .rested);
+        try testing.expectEqual(waits, try fixture.waitsReady());
+        try ReadyWord.say(fixture.server, .no_copies);
+    }
+    const before = (try Look.at(fixture.server, .rests)).?;
+    const tab: Tab = try .open(fixture.client, allocator);
+    defer tab.deinit();
+    try tab.expect(fixture.client, "String(6 * 7)", "42");
+    const until: give_up.Deadline = .default();
+    while ((try Look.at(fixture.server, .rests)).? == before or try Look.at(fixture.server, .ready) != null) if (!until.on("a process that waited and has gone")) return error.ItStays;
+}
+
 test "the profiler sees what a page does whose process is a copy of the one that waited" {
     if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
@@ -1652,6 +1826,38 @@ test "pages whose processes are copies of one draw different random numbers, hav
     for ([_]Tab{ tabs[0], tabs[1], tabs[3] }) |tab| try tab.expect(client, "String(6 * 7)", "42");
     try tabs[2].navigateIn(client, site, "/");
     try tabs[2].expect(client, loaded ++ "'again')", "again");
+}
+
+/// What the heap of a page's Browser has drawn: read in the page's process.
+const Draws = extern struct {
+    /// Which of two buckets each kind of node goes to.
+    halves: [2]u64 = @splat(0),
+    /// Where its generator stands: which freed memory is let go next.
+    order: [4]u64 = @splat(0),
+
+    fn read(context: ?*anyopaque, page: *browser.Browser) void {
+        const self: *Draws = @ptrCast(@alignCast(context.?));
+        const heap = page.scope.existingHeapEngine().?;
+        self.* = .{ .halves = .{ heap.halves.factor, heap.halves.addend }, .order = heap.prng.s };
+    }
+};
+
+test "pages whose processes are copies of one have a random order of their own in Crane's heap (GitHub #2337)" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    var fx: events.Fixture = .{ .own_processes = true };
+    try fx.start(.{}, &.{});
+    defer fx.stop();
+    const made = try fx.rec.result(try fx.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""));
+    var draws: [2]Draws = .{ .{}, .{} };
+    for (&draws, [_][]const u8{ fx.target, made.object.get("targetId").?.string }) |*its, target| {
+        const process = try fx.processOf(target);
+        try testing.expect(try isCopy(process));
+        try fx.looker.look(process, its, Draws.read);
+    }
+    // (A generator that was never seeded stands at nothing.)
+    for (draws) |its| try testing.expect(!std.mem.allEqual(u64, &its.order, 0));
+    try testing.expect(draws[0].halves[0] != draws[1].halves[0] and draws[0].halves[1] != draws[1].halves[1]);
+    try testing.expect(!std.mem.eql(u64, &draws[0].order, &draws[1].order));
 }
 
 /// The sockets that a process has open, by the numbers that the kernel knows them by (Linux).

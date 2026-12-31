@@ -362,6 +362,8 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline) or !box_tree.Item.same(tree.baselineOf(index), baseline)) return false;
     if (tree.itemOf(index).?.lends_line != before.lends_line) return false;
+    // (Something in it has a percentage of its height now, and nothing had: it is offered what its line or its area is, and not what its contents held it to.)
+    if (!before.given.held and !std.math.isNan(before.given.height) and block.isHeldInside(tree, index)) return false;
     // The automatic ones are the container's to say.
     now.margin = box.margin;
     return true;

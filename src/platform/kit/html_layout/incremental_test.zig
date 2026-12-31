@@ -7383,3 +7383,44 @@ test "fuzz: transformed boxes whose place is one in what contains them, in colum
         for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
     }
 }
+
+test "a stretched item that its contents hold is laid out as high as its line or its area is once something with a percentage of its height came into it, or came to have one (GitHub #2345, #2349)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]platform.LayoutDisplay.Inner{ .flex, .grid }) |inner| for ([_]bool{ true, false }) |comes| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var row = sized(test_tree.block(), 200, 100);
+        row.display.inner = inner;
+        if (inner == .grid) try testing.expect(try test_grid.declare(arena.allocator(), &row, "grid-template-rows", "100px"));
+        const around = try f.tree.element(body, "div", row);
+        var held = test_tree.block();
+        held.max_height = .{ .kind = .min_content };
+        const item = try f.tree.element(around, "div", held);
+        _ = try f.tree.element(item, "div", sized(test_tree.block(), 30, 20));
+        const there = if (comes) null else try f.tree.element(item, "div", sized(test_tree.block(), 10, null));
+        try f.start();
+        try testing.expectEqual(@as(f64, 20), (try f.rect(item)).height);
+        var half = sized(test_tree.block(), 10, null);
+        half.height = LayoutLength.percentage(50);
+        const part = there orelse try f.tree.element(item, "div", half);
+        if (comes) f.inserted(item, part) else {
+            f.tree.at(part).style = half;
+            f.restyled(part);
+        }
+        try f.expectWhole();
+        // It is half of the 100 px that the item is stretched to, and the two hold that one: in Chrome 159. (So it is with the part in there from the first in each: Firefox 162 has 50 and an item of 100; Safari 27.3 50
+        // and 100 in the grid, 10 and 20 in the flex container.)
+        try testing.expectEqual(@as(f64, 50), (try f.rect(part)).height);
+        try testing.expectEqual(@as(f64, 70), (try f.rect(item)).height);
+    };
+}
+
+test "fuzz rounds that once differed (versions 28, 32 and 37): something with a percentage of its height came into an item that its contents hold (GitHub #2345, #2349)" {
+    for ([_]bool{ true, false }) |marks| {
+        try fuzzRoundWith(0xbed64a80a476f201, 28, .{ .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0x68007a636121651, 32, .{ .marks = marks, .changes = 40 });
+        try fuzzRoundWith(0xa60194d1a428338b, 37, .{ .marks = marks, .changes = 40 });
+    }
+}
