@@ -77,6 +77,9 @@ const StubHost = struct {
         _ = .{ self, asked };
         return false;
     }
+    pub fn setTrace(self: *StubHost, recorder: ?*@import("dom").trace.Recorder) void {
+        _ = .{ self, recorder };
+    }
     pub fn abortDocumentScript(self: *StubHost, tab: TabId, document: u64) void {
         _ = .{ self, tab, document };
     }

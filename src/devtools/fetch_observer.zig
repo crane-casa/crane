@@ -66,6 +66,7 @@ const N = protocol.Network;
 // The event builders pages and workers share (network_events.zig).
 const events = @import("network_events.zig");
 const initiators = @import("initiators.zig");
+const trace_events = @import("trace_events.zig");
 const Head = events.Head;
 const protocolOf = events.protocolOf;
 const isStaticData = events.isStaticData;
@@ -125,6 +126,8 @@ pub const RequestInfo = struct {
     pending_data: u64 = 0,
     /// A session's blocked URLs refused it (`refusesRequest`).
     refused: bool = false,
+    /// The bytes of its body so far.
+    received: u64 = 0,
     /// Whom the request is for, as `willSendRequest` attributed it while
     /// its client stood (`attributed`).
     who: KeptAttribution = .{},
@@ -510,6 +513,8 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.pending_data = 0;
     info.answered.begins(side.allocator);
     if (request.initiator == .download) return id;
+    info.received = 0;
+    if (request.preflight_of == null) trace_events.requestStarts(side, request, id, who.frame);
 
     var sessions = sessionsWith(side, who.tab, "Network");
     if (sessions.isEmpty()) return id;
@@ -709,10 +714,12 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     const info = requestInfo(side, request.request_id);
     var sessions = sessionsWith(side, who.tab, "Network");
     if (info) |i| i.response_seen = true;
-    if (sessions.isEmpty()) return;
+    const is_traced = !preflight and trace_events.wantsResponse(side);
+    if (sessions.isEmpty() and !is_traced) return;
     var head = Head.answering(side.allocator, request, response) catch return;
     defer head.deinit(side.allocator);
     if (info) |i| i.answered.giveTo(&head);
+    if (is_traced) trace_events.responded(side, request.request_id, who.frame, &head);
     var id_buffer: [48]u8 = undefined;
     var loader_buffer: [32]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
@@ -748,6 +755,8 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
     const info = requestInfo(side, request.request_id);
     const announce = if (info) |i| i.response_seen else true;
     if (!announce) info.?.pending_data += bytes.len;
+    if (info) |i| i.received += bytes.len;
+    trace_events.received(side, request.request_id, who.frame, bytes.len);
     var id_buffer: [48]u8 = undefined;
     var sessions = sessionsWith(side, who.tab, "Network");
     while (sessions.next()) |s| {
@@ -780,7 +789,9 @@ fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, mess
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return endRequest(side, request.request_id);
-    const came = if (requestInfo(side, request.request_id)) |info| info.answered.total(encoded_length) else encoded_length;
+    const info = requestInfo(side, request.request_id);
+    const came = if (info) |i| i.answered.total(encoded_length) else encoded_length;
+    trace_events.finished(side, request.request_id, false, came, if (info) |i| i.received else 0);
     endRequest(side, request.request_id);
     var id_buffer: [48]u8 = undefined;
     // Served from Blink's memory cache: nothing came over any wire.
@@ -803,6 +814,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
         return;
     };
     const refused = if (requestInfo(side, request.request_id)) |info| info.refused else false;
+    trace_events.finished(side, request.request_id, true, 0, 0);
     endRequest(side, request.request_id);
     var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
     defer arena_state.deinit();

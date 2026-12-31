@@ -12,12 +12,12 @@ const Allocator = std.mem.Allocator;
 pub const Streams = struct {
     lock: std.Io.Mutex = .init,
     list: std.ArrayListUnmanaged(Stream) = .empty,
-    /// The handles are numbers, from 1.
+    /// The handles are numbers, from 1, or behind the one that a list is made with.
     last: u64 = 0,
 
     const Stream = struct {
         handle: u64,
-        /// The tab whose sessions may read it.
+        /// The tab whose sessions may read it, or the one session that may (tracing.ownerOf).
         tab: u64,
         /// OWNED.
         bytes: []u8,
@@ -64,6 +64,13 @@ pub const Streams = struct {
         stream.at = from + bytes.len;
         const encoder = std.base64.standard.Encoder;
         return .{ .data = encoder.encode(try arena.alloc(u8, encoder.calcSize(bytes.len)), bytes), .base64 = true, .eof = false };
+    }
+
+    /// Whether `tab` has the stream.
+    pub fn has(self: *Streams, tab: u64, handle: []const u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        return self.find(tab, handle) != null;
     }
 
     /// Whether `tab` had the stream, which is gone now.

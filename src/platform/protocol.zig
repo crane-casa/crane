@@ -940,6 +940,12 @@ pub inline fn currentThreadToken() usize {
     return impl.currentThreadToken();
 }
 
+/// The number that the system knows this process by, for whoever reads a trace beside
+/// what the system says of its processes. 1 where there are none. Any thread.
+pub inline fn currentProcessNumber() u64 {
+    return impl.currentProcessNumber();
+}
+
 /// Give the calling thread an alternate signal stack: where the process's
 /// fault handler runs when the thread's own stack is what ran out, so a
 /// stack overflow is reported instead of ending the process silently (POSIX

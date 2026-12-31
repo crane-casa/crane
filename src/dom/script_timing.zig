@@ -40,6 +40,7 @@ const same_object = @import("same_object.zig");
 const agent_hosts = @import("agent_hosts.zig");
 const performance_timeline = @import("performance_timeline.zig");
 const long_tasks = @import("long_tasks.zig");
+const trace = @import("trace.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
 const Instance = runtime.Instance;
@@ -582,6 +583,8 @@ fn finishThePendingScript(found: frame_timing.Relevant, now: i64) void {
     const allocator = found.state.allocator;
     // 1. Let frameTimingInfo be root's current frame timing info.
     const info = found.info();
+    // (Where it stands: a copy that somebody points to costs every script.)
+    if (runtime.BrowserScope.ofInstance(found.root).trace.load(.acquire) != null) traceScript(allocator, found.root, &info.pending_script.?, now);
     // 2. Let scriptTimingInfo be frameTimingInfo's pending script.
     var pending = info.pending_script.?;
     // 3. Accumulate style and layout time given frameTimingInfo.
@@ -646,6 +649,9 @@ pub fn recordPauseDuration(realm: runtime.Context, duration_ms: f64) void {
 pub const StyleWork = struct {
     root: same_object.Link,
     kind: frame_timing.StyleOrLayoutKind,
+    /// Of which document it is, and since when, for a trace that a client records.
+    document: same_object.Link,
+    began_ns: i64,
 };
 
 /// §3.2.3 "begin style recalculation" (`.style`) / "begin layout"
@@ -657,11 +663,12 @@ pub fn beginStyleOrLayoutWork(document: *Instance, kind: frame_timing.StyleOrLay
     const found = frame_timing.relevantFrameTimingInfo(document) orelse return null;
     const info = found.info();
     // 3. Accumulate style and layout time given timingInfo.
-    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
+    const now = found.state.nowNs();
+    accumulateStyleAndLayoutTime(found.state, info, now);
     // 4. Push type onto timingInfo's style and layout stack.
     info.style_and_layout_stack.append(found.state.allocator, stackItem(kind)) catch return null;
     found.state.totals.count(kind);
-    return .{ .root = same_object.Link.to(found.root), .kind = kind };
+    return .{ .root = same_object.Link.to(found.root), .kind = kind, .document = .to(document), .began_ns = now };
 }
 
 /// §3.2.3 "begin style recalculation" given `document`, for a style a script
@@ -683,14 +690,16 @@ pub fn beginForcedStyleRecalculation(document: *Instance) ?StyleWork {
 pub fn beginLayoutAfterStyle(document: *Instance, style: ?StyleWork) ?StyleWork {
     const found = (if (style) |work| frame_timing.currentFrameTimingInfoOf(work.root) else frame_timing.relevantFrameTimingInfo(document)) orelse return null;
     const info = found.info();
-    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
-    if (style != null) {
+    const now = found.state.nowNs();
+    accumulateStyleAndLayoutTime(found.state, info, now);
+    if (style) |work| {
         const popped = info.style_and_layout_stack.pop();
         invariant.assert(popped != null and popped.? == .style, @src());
+        traceWork(found.root, &work, now);
     }
     info.style_and_layout_stack.append(found.state.allocator, .layout) catch return null;
     found.state.totals.count(.layout);
-    return .{ .root = same_object.Link.to(found.root), .kind = .layout };
+    return .{ .root = same_object.Link.to(found.root), .kind = .layout, .document = .to(document), .began_ns = now };
 }
 
 /// §3.2.3 "end style recalculation" / "end layout" of what `work` began:
@@ -706,10 +715,59 @@ pub fn endStyleOrLayoutWork(work: ?StyleWork) void {
     const found = frame_timing.currentFrameTimingInfoOf(w.root) orelse return;
     const info = found.info();
     // 3. Accumulate style and layout time given timingInfo.
-    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
+    const now = found.state.nowNs();
+    accumulateStyleAndLayoutTime(found.state, info, now);
     // 4-5. Pop from the stack; assert: what it pops is `kind`.
     const popped = info.style_and_layout_stack.pop();
     invariant.assert(popped != null and popped.? == stackItem(w.kind), @src());
+    traceWork(found.root, &w, now);
+}
+
+/// `work` is over, for a client that records a trace. `root` is of the same Browser.
+// inline: a page measures itself often, and as a rule nobody records.
+inline fn traceWork(root: *Instance, work: *const StyleWork, now: i64) void {
+    const recorder = trace.on(runtime.BrowserScope.ofInstance(root), if (work.kind == .style) .update_style else .layout) orelse return;
+    const frame = if (work.document.isLive()) trace.frameOf(work.document.instance) else 0;
+    recorder.span(if (work.kind == .style) .{ .update_style = .{ .frame = frame } } else .{ .layout = .{ .frame = frame } }, work.began_ns, now);
+}
+
+/// The script that ran from an entry point of the page of `root` until now, for a client that records a trace: every one, however
+/// short, where a long animation frame has those of 5 ms. What a promise calls is no part of it: that is the work of the
+/// microtasks (Chrome tells it so too).
+///
+/// The client is told what a page may not know of it: where a script of another site is, and one of a `file:` URL.
+noinline fn traceScript(allocator: Allocator, root: *Instance, pending: *const frame_timing.PendingScript, now: i64) void {
+    @branchHint(.cold);
+    const kind: trace.Kind = switch (pending.info.invoker_type) {
+        .classic_script => .evaluate_script,
+        .module_script => .evaluate_module,
+        .event_listener, .user_callback => .function_call,
+        .resolve_promise, .reject_promise => return,
+    };
+    const recorder = trace.on(runtime.BrowserScope.ofInstance(root), kind) orelse return;
+    const document = if (pending.info.window) |window| if (window.isLive()) interfaces.Window.get_document(window.instance) catch null else null else null;
+    const frame = trace.frameOf(document orelse root);
+    const its = &pending.info.attribution;
+    const event: trace.Event = switch (pending.inputs) {
+        .script_block => |block| if (kind == .evaluate_script)
+            .{ .evaluate_script = .{ .frame = frame, .url = block.url orelse "", .line = 1, .column = 1 } }
+        else
+            .{ .evaluate_module = .{ .frame = frame, .url = block.url orelse "" } },
+        .timer, .event_listener => {
+            const function: ?runtime.JSValue, const realm = if (pending.inputs == .timer) .{ pending.inputs.timer.function, pending.inputs.timer.realm } else .{ pending.inputs.event_listener.callback, pending.inputs.event_listener.realm };
+            const location = if (function) |callback| engine.functionDefinitionLocation(realm, callback, allocator) catch null else null;
+            defer if (location) |found| found.deinit(allocator);
+            const call: trace.Event = if (location) |found| .{ .function_call = .{ .frame = frame, .name = found.name, .url = found.url, .line = found.line, .column = found.column } } else .{ .function_call = .{ .frame = frame, .name = "", .url = "", .line = 0, .column = 0 } };
+            return recorder.span(call, pending.info.start_ns, now);
+        },
+        // Its attribution was taken when it began, or when its invocation returned.
+        .none, .callback, .promise => switch (kind) {
+            .evaluate_script => .{ .evaluate_script = .{ .frame = frame, .url = its.source_url, .line = 1, .column = 1 } },
+            .evaluate_module => .{ .evaluate_module = .{ .frame = frame, .url = its.source_url } },
+            else => .{ .function_call = .{ .frame = frame, .name = its.source_function_name, .url = its.source_url, .line = its.source_line, .column = its.source_column } },
+        },
+    };
+    recorder.span(event, pending.info.start_ns, now);
 }
 
 fn stackItem(kind: frame_timing.StyleOrLayoutKind) frame_timing.StackItem {
