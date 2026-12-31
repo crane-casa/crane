@@ -2,12 +2,15 @@
 //!
 //! - Guarded: a page with style sheets, pictures, a form, details, a dialog, a table and headings, and no script, is loaded, dumped and left without one.
 //! - Guarded: a page has one from its first script on, whatever came before it, and finds everything of the page.
+//! - Guarded: the fonts of its style sheets, read before there is one, are its fonts after it, through collections.
+//! - Guarded: so are the files that its user chose in it before.
 //! - Guarded: a frame without a script has none, in a page that has.
 
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("engine");
 const dom = @import("dom");
+const html_steps = @import("html");
 const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
@@ -17,6 +20,19 @@ fn contexts() !i64 {
     defer testing.allocator.free(counters);
     for (counters) |c| if (std.mem.eql(u8, c.name, "window_contexts_made")) return c.value;
     return error.CounterMissing;
+}
+
+/// What nothing keeps goes, and the engine has said so.
+fn collect(browser: *Browser) !void {
+    const Collect = struct {
+        fn steps(data: ?*anyopaque) void {
+            for (0..2) |_| engine.requestGarbageCollection(@ptrCast(@alignCast(data.?)));
+        }
+    };
+    const realm = browser.current_context.?.document_instance.?.ctx;
+    try engine.performMicrotaskCheckpoint(realm.agent.?);
+    try engine.runInRealm(realm, Collect.steps, realm.agent.?);
+    _ = try browser.runEventLoopUntilIdle(60_000);
 }
 
 fn load(browser: *Browser, html: []const u8) !void {
@@ -88,6 +104,53 @@ test "nor has one with a font of its own, which a script that comes later finds 
     const later = try page.evaluateScriptToString("said", testing.allocator);
     defer testing.allocator.free(later);
     try testing.expectEqualStrings("true loaded f error", later);
+}
+
+test "the fonts of a page's sheets are there after its first script and a collection" {
+    const browser = try Browser.init(testing.allocator, .{});
+    defer browser.deinit();
+    const before = try contexts();
+    try load(browser,
+        \\<style>
+        \\@font-face { font-family: a; src: url(data:font/woff2,x) } @font-face { font-family: b; src: url(data:font/woff2,x) }
+        \\@font-face { font-family: c; src: url(data:font/woff2,x) } @font-face { font-family: d; src: url(data:font/woff2,x) }
+        \\p { font-family: c }</style><p>one
+    );
+    try testing.expectEqual(before, try contexts());
+    const page = browser.current_context.?;
+    for (0..2) |_| {
+        const size = try page.evaluateScriptToString("document.fonts.size", testing.allocator);
+        defer testing.allocator.free(size);
+        try testing.expectEqualStrings("4", size);
+        try collect(browser);
+    }
+    const said = try page.evaluateScriptToString("[...document.fonts].map((f) => f.family + ' ' + f.status).join()", testing.allocator);
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings("a unloaded,b unloaded,c error,d unloaded", said);
+}
+
+test "and so are the files that its user chose before" {
+    var chosen = testing.tmpDir(.{});
+    defer chosen.cleanup();
+    var room: [3][std.Io.Dir.max_path_bytes]u8 = undefined;
+    var paths: [3][]const u8 = undefined;
+    for (&room, &paths, [_][]const u8{ "a.txt", "b.txt", "c.txt" }) |*buffer, *path, name| {
+        try chosen.dir.writeFile(testing.io, .{ .sub_path = name, .data = name });
+        path.* = buffer[0..try chosen.dir.realPathFile(testing.io, name, buffer)];
+    }
+    const browser = try Browser.init(testing.allocator, .{});
+    defer browser.deinit();
+    try load(browser, "<form><input type=file name=f multiple></form>");
+    const page = browser.current_context.?;
+    const input = (try dom.selector_matching.querySelector(page.document_instance.?, "input")) orelse return error.NoElement;
+    try html_steps.file_selection.setFilesFromPaths(input, &paths);
+    _ = try browser.runEventLoopUntilIdle(60_000);
+    for (0..2) |_| {
+        const said = try page.evaluateScriptToString("[...document.querySelector('input').files].map((f) => f && f.name).join() + ' ' + new FormData(document.forms[0]).getAll('f').length", testing.allocator);
+        defer testing.allocator.free(said);
+        try testing.expectEqualStrings("a.txt,b.txt,c.txt 3", said);
+        try collect(browser);
+    }
 }
 
 test "nor has one whose styles animate it, and a script that comes later finds the animations" {
