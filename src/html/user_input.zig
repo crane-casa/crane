@@ -1489,7 +1489,7 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
     if (pointer.arrow) |held| return held.move(pointer.point);
-    if (pointer.corner) |held| return held.move(pointer.point);
+    if (pointer.corner) |*held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
         .rows => |*own| own.move(there.get(), pointer.point),
