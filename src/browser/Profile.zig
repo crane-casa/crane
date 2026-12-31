@@ -70,6 +70,8 @@ pub const Profile = struct {
         /// ask for the same, or Browser.init refuses them
         /// (error.ProfileTestUtilsDiffers), as with `profile_dir`.
         enable_test_utils: bool = false,
+        /// TODO(GitHub #2373): its Browsers' too.
+        third_party_storage_partitioning: bool = true,
         /// Whether it hears from the system that memory runs short
         /// (platform.BrowserOptions.watches_memory). A test that says so itself wants no other word.
         watches_memory: bool = true,

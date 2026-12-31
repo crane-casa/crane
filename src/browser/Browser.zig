@@ -305,6 +305,8 @@ pub const BrowserConfig = struct {
     /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
+    /// TODO(GitHub #2373): off, a frame of another site has its site's own storage.
+    third_party_storage_partitioning: bool = true,
     /// The host's folder for what the pages download, and how much it may have
     /// (html.downloads.Store.Own): crane's `--download-path`. What a client
     /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
