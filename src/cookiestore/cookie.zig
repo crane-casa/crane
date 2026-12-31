@@ -51,14 +51,9 @@ pub const SourceScheme = enum { unset, non_secure, secure };
 
 /// A cookie's priority (Chromium's net::CookiePriority; the DevTools
 /// protocol's Network.CookiePriority). Only a DevTools client sets one other
-/// than `medium`: a `Priority` attribute in a set-cookie-string is ignored,
-/// as Firefox (mozilla-firefox/firefox 79ef9b8f93
-/// netwerk/cookie/CookieParser.cpp: no Priority attribute), WebKit
-/// (WebKit/WebKit 14ce3547c5 Source/WebCore/platform/Cookie.h: no priority
-/// field) and RFC 6265bis do - Chromium alone parses it (157.0.8103.78
-/// net/cookies/parsed_cookie.cc kPriorityTokenName) - and it changes no
-/// eviction (Chromium's priority-aware CookieMonster::GarbageCollect is its
-/// own policy) ([ruling cookie1-2]).
+/// than `medium`: RFC 6265bis has no `Priority` attribute, so one in a
+/// set-cookie-string is ignored as every unknown one, and which cookies go
+/// first when there are too many is said there without it ([ruling cookie1-2]).
 pub const Priority = enum { low, medium, high };
 
 /// A partitioned cookie's partition (CHIPS, specs/rfc/draft-cutler-httpbis-partitioned-cookies-01.md 2.2: "the site of the top-document"):
@@ -172,19 +167,17 @@ pub const Cookie = struct {
     /// See `Priority`: `medium` unless a DevTools client set another.
     priority: Priority = .medium,
 
-    /// The scheme and port of the URL that created the cookie (Chromium's
-    /// CanonicalCookie source_scheme_ and source_port_), recorded by "Store
+    /// The scheme and port of the URL that created the cookie, recorded by "Store
     /// a Cookie" from its caller's `StoreOptions.source`
     /// (http_integration.zig): `unset` and -1 when not known. Only reported
     /// (DevTools' Network.Cookie sourceScheme and sourcePort); no retrieval
-    /// reads them - Chromium binds cookies to them only behind its
-    /// scheme- and port-bound cookie features.
+    /// reads them.
     source_scheme: SourceScheme = .unset,
     source_port: i32 = -1,
 
     /// The last access time last written to the Browser's profile directory
     /// (cookiestore/storage_integration.zig): an access is written only
-    /// once it is Chromium's 60 s threshold past this one. Unused without a
+    /// once it is a day past this one (`access_step_ms` there). Unused without a
     /// profile.
     persisted_access_time: i64 = 0,
 

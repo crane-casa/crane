@@ -369,12 +369,12 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
             // the element there, and tells the page of no move.
             const over = pointer.currentTarget();
             if (over == null or over.? != hit or pointer.stream_ended) {
-                // The events that bring it there for a release say that the button is up.
-                const held = if (params.type == .mouseReleased) pointer.buttons & bit else 0;
-                pointer.buttons &= ~held;
+                // The events that bring it there say of the button what the press says, or the release.
+                const before = pointer.buttons;
+                defer pointer.buttons = before;
+                if (params.type == .mousePressed) pointer.buttons |= bit else pointer.buttons &= ~bit;
                 user_input.pointerFound(pointer, hit, modifiers);
-                pointer.buttons |= held;
-            }
+            } else if (!pointer.needs_over) html.still_pointer.placed(pointer, hit);
             if (button == null) return .{};
             if (params.type == .mousePressed) {
                 // The click count the press reports: its mousedown's,

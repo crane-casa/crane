@@ -2718,6 +2718,9 @@ pub const InspectorExceptionDetails = struct {
 /// `inspectorReleaseStack`.
 pub const InspectorStack = opaque {};
 
+/// An exception that waits for its report (`inspectorKeepException`).
+pub const InspectorException = opaque {};
+
 /// What a remote object id names (`inspectorUnwrap`): the value, OWNED, and
 /// the realm it is of.
 pub const InspectorUnwrapped = struct {
@@ -2913,6 +2916,26 @@ pub inline fn inspectorConsoleMessage(realm: Context, method: []const u8, args: 
 pub inline fn inspectorExceptionThrown(realm: Context, exception: JSValue, details: *const InspectorExceptionDetails) u32 {
     comptime gate(.inspector_protocol, "inspectorExceptionThrown");
     return impl.inspectorExceptionThrown(realm, exception, details);
+}
+
+/// What `inspectorExceptionThrown` would report, kept until it is known whether anybody is told of it: a worker's exception that its `Worker` object may
+/// still handle, on another thread. Everything BORROWED there is the engine's own here. OWNED - release with `inspectorReleaseException`, on the agent's
+/// thread and before the realm ends. Null when there is nobody to tell: no inspector, or the realm unregistered.
+pub inline fn inspectorKeepException(realm: Context, exception: JSValue, details: *const InspectorExceptionDetails) ?*InspectorException {
+    comptime gate(.inspector_protocol, "inspectorKeepException");
+    return impl.inspectorKeepException(realm, exception, details);
+}
+
+/// `inspectorExceptionThrown` of what `inspectorKeepException` kept.
+pub inline fn inspectorTellException(kept: *const InspectorException) u32 {
+    comptime gate(.inspector_protocol, "inspectorTellException");
+    return impl.inspectorTellException(kept);
+}
+
+/// Free what `inspectorKeepException` kept.
+pub inline fn inspectorReleaseException(kept: *InspectorException) void {
+    comptime gate(.inspector_protocol, "inspectorReleaseException");
+    impl.inspectorReleaseException(kept);
 }
 
 /// The running script's stack, as the inspector of `realm`'s agent would

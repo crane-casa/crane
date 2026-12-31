@@ -1952,7 +1952,8 @@ pub const Midway = struct {
         // Its container has said it.
         if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) {
             const said = level.specified_height.?;
-            return if (item.offered.held) withinHeight(level.style, said, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents)) else said;
+            // (By its own style: as a limit `stretch` is the line or the area here, which is what it is given, and no more the container that there was before these.)
+            return if (item.offered.held) withinHeight(box.style, said, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents)) else said;
         };
         if (box.part() == .cell) return contents;
         const style = level.style;

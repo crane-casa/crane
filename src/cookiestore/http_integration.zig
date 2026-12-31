@@ -143,8 +143,6 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
             // RFC 6265bis 5.6.3 / 5.7: the LAST Domain attribute wins,
             // including an empty value, which selects a host-only cookie.
             // This differs from layered-cookies 15.15's host-parse failure.
-            // Chromium ParsedCookie::SetupAttributes/GetCookieDomainWithString
-            // and Gecko CookieParser::ParseAttributes/FixDomain agree.
             if (attribute_value.len == 0) {
                 if (cookie.domain) |d| allocator.free(d);
                 cookie.domain = null;
@@ -160,8 +158,7 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
             }
         } else if (std.ascii.eqlIgnoreCase(attribute_name, "Path")) {
             // RFC 6265bis 5.6.4: each Path attribute selects its value or
-            // the default path. Chromium CanonPathWithString and Gecko
-            // CookieParser::FixPath do this for the last attribute, unlike
+            // the default path, and the last one stands, unlike
             // layered-cookies 15.16, which would retain the earlier path.
             if (attribute_value.len > 0 and attribute_value[0] == '/') {
                 try cookie.setPath(attribute_value);
@@ -178,9 +175,7 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
             cookie.http_only = true;
         } else if (std.ascii.eqlIgnoreCase(attribute_name, "SameSite")) {
             // RFC 6265bis 5.6.7 steps 1-5: an unknown last value selects
-            // Default. Chromium ParsedCookie::SameSite and Gecko
-            // CookieParser::ParseAttributes agree; layered-cookies 15.19
-            // instead leaves the previous value, which browsers do not.
+            // Default; layered-cookies 15.19 instead leaves the previous value.
             cookie.same_site = .unset;
             if (std.ascii.eqlIgnoreCase(attribute_value, "None")) cookie.same_site = .none;
             if (std.ascii.eqlIgnoreCase(attribute_value, "Strict")) cookie.same_site = .strict;
@@ -278,29 +273,26 @@ pub const StoreOptions = struct {
     memory: ?std.mem.Allocator = null,
 };
 
-/// The URL a cookie arrives from, as Chromium records it on the cookie
-/// (CanonicalCookie source_scheme_ / source_port_; lane cookie1, [ruling
-/// cookie1-1]). Each production caller of "Store a Cookie" names its own:
-/// `RequestUrl.source`.
+/// The URL a cookie arrives from, which a DevTools client reads as its
+/// sourceScheme and sourcePort (lane cookie1, [ruling cookie1-1]). Each production caller of
+/// "Store a Cookie" names its own: `RequestUrl.source`.
 pub const CookieSource = struct {
     /// The URL's scheme is https or wss (`RequestUrl.cryptographic`; a
     /// loopback http URL is deemed secure, but its scheme is not).
     secure_scheme: bool,
-    /// The URL's port, or its scheme's default when it names none (GURL
-    /// EffectiveIntPort; url::Origin's port).
+    /// The URL's port, or its scheme's default when it names none.
     port: u16,
-    /// Which of Chromium's two derivations applies:
-    /// - `network`, a response's Set-Cookie (fetch, a WebSocket handshake):
-    ///   CanonicalCookie::Create (net/cookies/canonical_cookie.cc, Chromium
-    ///   157.0.8103.78) takes a cookie with the Secure attribute as from a
-    ///   secure scheme, and an http or ws URL's port 80 as 443
-    ///   (GetAndAdjustPortForTrustworthyUrls), so a cookie a trustworthy
-    ///   http origin set Secure looks set by https;
-    /// - `script`, document.cookie and the Cookie Store API: the network
-    ///   service remakes a renderer's cookie with its origin's scheme and
-    ///   port as they are (services/network/restricted_cookie_manager.cc
-    ///   RestrictedCookieManager::SetCanonicalCookie, FromStorage(...,
-    ///   source_scheme, origin_.port(), ...)).
+    /// Who set it: `network`, a response's Set-Cookie (fetch, a WebSocket handshake), or
+    /// `script`, document.cookie and the Cookie Store API. Asked of Chrome 160 over the
+    /// protocol (December 30, 2026) on a trusted http address:
+    ///
+    /// | Cookie | http://localhost/ | http://localhost:8080/ |
+    /// |---|---|---|
+    /// | of a response, Secure | Secure, 443 | Secure, 8080 |
+    /// | of a script, Secure | NonSecure, 80 | NonSecure, 8080 |
+    /// | without Secure, of either | NonSecure, 80 | NonSecure, 8080 |
+    ///
+    /// (Firefox's and Safari's protocols say neither of a cookie.)
     api: enum { network, script },
 
     /// The scheme and port a cookie with the Secure attribute `secure`
@@ -398,8 +390,7 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
             if (startsWithLower(cookie.value, prefix)) return .ignored;
         }
     }
-    // The URL it came from, recorded on it (Chromium's source scheme and
-    // port; `StoreOptions.source`).
+    // The URL it came from, recorded on it (`StoreOptions.source`).
     if (options.source) |source| {
         const recorded = source.recorded(cookie.secure);
         cookie.source_scheme = recorded.scheme;
@@ -411,10 +402,7 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
         // 18.1. Only an HTTP API replaces an HttpOnly cookie.
         if (!options.http_only_allowed and old.http_only) return .ignored;
         // 18.2. Nothing to change. (The draft omits the value; a new value
-        //       is a change.) Chromium replaces such a cookie too, but as a
-        //       change no page observes (CookieMonster::
-        //       MaybeDeleteEquivalentCookieAndUpdateStatus: IsWebEquivalentTo,
-        //       kNotWebObservable): what no page reads - its priority and
+        //       is a change.) What no page reads - its priority and
         //       source - follows the new cookie, and no change is told.
         if (std.mem.eql(u8, old.value, cookie.value) and old.secure == cookie.secure and old.same_site == cookie.same_site and
             old.http_only == cookie.http_only and std.meta.eql(old.expiry_time, cookie.expiry_time))
@@ -649,20 +637,7 @@ pub const RequestUrl = struct {
     /// agent may take potentially trustworthy origins
     /// (httpwg/http-extensions#2759, merged 2024-03-13). whatwg/fetch#1827
     /// (open) proposes "is url potentially trustworthy" on the request's
-    /// current URL. All three browsers already deem these URLs secure:
-    /// - Chromium (9f722abca753, net/cookies/cookie_base.cc
-    ///   CookieBase::IncludeForRequestURL and IsSetPermittedInContext):
-    ///   cookie_util::ProvisionalAccessScheme answers kTrustworthy for
-    ///   net::IsLocalhost (a loopback IP, "localhost", ".localhost"), and
-    ///   services/network/cookie_access_delegate_impl.cc
-    ///   ShouldTreatUrlAsTrustworthy for IsUrlPotentiallyTrustworthy;
-    /// - Gecko (da311f31184c, netwerk/cookie/CookieValidation.cpp, the
-    ///   eRejectedSecureButNonHttps step; CookieService.cpp's retrieval):
-    ///   nsMixedContentBlocker::IsPotentiallyTrustworthyOrigin;
-    /// - WebKit (3a65493d1ca0, Source/WebCore/loader/CookieJar.cpp
-    ///   CookieJar::shouldIncludeSecureCookies):
-    ///   shouldTreatAsPotentiallyTrustworthy under
-    ///   HAVE(LOCALHOST_TIED_TO_LOOPBACK).
+    /// current URL. All three browsers already deem these URLs secure.
     /// A probe of Chrome 157, Firefox 161 and Safari 27 (2026-12-10, lane
     /// cookie2): each stores a Secure cookie from http://localhost,
     /// 127.0.0.1, [::1] and sub.localhost by Set-Cookie and by

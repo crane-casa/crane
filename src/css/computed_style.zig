@@ -713,10 +713,7 @@ pub const ComputedStyle = struct {
     /// the cascade allocated) is released, and `from`'s is held in its place
     /// (one more reference). No value a reader can see changes, so a style
     /// that computes the same values as another stops paying for its own copy
-    /// (Blink's MatchedPropertiesCache hit "allows us to reuse subgroups of
-    /// ComputedStyle so that we use less RAM", core/css/resolver/
-    /// style_resolver.cc; WebKit copyNonInheritedFrom on a
-    /// MatchedDeclarationsCache hit) - and its children see the same group
+    /// - and its children see the same group
     /// address as the children of every equal element, which is what the
     /// matched-properties cache keys on. Returns how many groups it shared.
     pub fn adoptEqualGroups(self: *ComputedStyle, from: *const ComputedStyle) usize {

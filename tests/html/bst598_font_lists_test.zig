@@ -29,15 +29,18 @@ fn costOf(comptime families: []const u8) !u64 {
     const its = html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoBrowserPlatform;
     const was = platform.adapter.setLayoutVerification(its, false);
     defer _ = platform.adapter.setLayoutVerification(its, was);
-    return instruction_count.perCall(4, 3, layOut, .{page});
+    // One layout at a time, and the fewest of twelve. Of three times four together one alone was without a layout behind which rectangles are freed that the script has let go of,
+    // which is 20 M to 80 M more, and on a Mac the count was then that of four layouts in a row, with whatever the system did beside them (GitHub #2338).
+    return instruction_count.perCall(1, 12, layOut, .{page});
 }
 
 fn byTheList() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const short = try costOf("Arial, sans-serif");
     const many = try costOf(long);
-    // Five names more, taken apart once and not for each of 750 texts, which took 39 M. (What is allowed is far above what two counts of the same differ by, some 25,000.)
-    const five_names = instruction_count.budget(1_000_000);
+    // Five names more, taken apart once and not for each of 750 texts, which took 39 M. Two counts of the same differ by some 0.02 M, and by up to 0.3 M on a Mac of eight cores beside eight and
+    // sixteen busy programs (12,000 for each time that another one has its turn; GitHub #2338).
+    const five_names = instruction_count.budget(5_000_000);
     if (many > short + five_names) std.debug.print("a layout of 750 paragraphs and a letter of each: {d} instructions with two families, {d} with seven\n", .{ short, many });
     try std.testing.expect(many <= short + five_names);
 }

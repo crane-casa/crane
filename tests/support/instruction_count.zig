@@ -25,8 +25,12 @@
 //!   work for it. macOS's per-thread counts (thread_selfcounts,
 //!   PROC_PIDTHREADCOUNTS) are private SPI, absent from the SDK's headers, so
 //!   the process count is the one public counter. It reads 0 in a virtual
-//!   machine. Under the many-Browsers variant the busy Browser runs on
-//!   another thread of the process, so a count skips there.
+//!   machine. Neither it nor the counts of a thread leave the kernel's work out (GitHub #2338: the two
+//!   differ by what the process's other threads do, on a quiet Mac and on a busy one). Each time that
+//!   another program has its turn is some 12,000 instructions of that work, so on a busy machine a long
+//!   count is a high one: where a call is some millions, count one at a time and take the fewest
+//!   (`perCall(1, n, ...)`). Under the many-Browsers variant the busy Browser runs on another thread of
+//!   the process, so a count skips there.
 //! The readers are perf_bench's own (module `perf_counters`,
 //! tools/perf_bench/counters.zig), not a copy.
 //!

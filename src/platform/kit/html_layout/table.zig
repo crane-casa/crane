@@ -183,6 +183,23 @@ pub fn gridOf(tree: *Tree, general: Allocator, scratch: Allocator, index: Index)
     return .{ .groups = maker.groups.items, .rows = maker.rows.items, .cells = maker.cells.items, .columns = maker.columns.items };
 }
 
+/// Whether table `index` has a row, or a cell that has one made for it: `GridMaker` finds one.
+pub fn hasRow(tree: *const Tree, index: Index) bool {
+    var it = tree.children(index);
+    while (it.next()) |child| switch (tree.get(child).part()) {
+        .row, .cell => return true,
+        .row_group => {
+            var rows = tree.children(child);
+            while (rows.next()) |row| switch (tree.get(row).part()) {
+                .row, .cell => return true,
+                else => {},
+            };
+        },
+        else => {},
+    };
+    return false;
+}
+
 /// Cell `index`, just laid out in `offer` with no height given, is so high.
 fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.Available, width: f64, restricted: bool) Allocator.Error!void {
     const box = ctx.tree.get(index);

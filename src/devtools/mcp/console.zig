@@ -660,6 +660,22 @@ test "Puppeteer's text: String() of each argument's value - an object as [type c
     try std.testing.expectEqual(@as(u32, 7), message.arg_count);
 }
 
+test "what the browser says of a page's worker is not among the page's messages, as in Puppeteer (GitHub #1381)" {
+    const allocator = std.testing.allocator;
+    for ([_]struct { []const u8, bool }{ .{ "worker", false }, .{ "javascript", true } }) |row| {
+        const source = try std.fmt.allocPrint(allocator, "{{\"entry\":{{\"source\":\"{s}\",\"level\":\"error\",\"text\":\"refused\"}}}}", .{row[0]});
+        defer allocator.free(source);
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, source, .{});
+        defer parsed.deinit();
+        const message = try fromLogEntry(allocator, parsed.value.object);
+        try std.testing.expectEqual(row[1], message != null);
+        if (message) |own| {
+            own.deinit(allocator);
+            allocator.destroy(own);
+        }
+    }
+}
+
 test "an uncaught exception's message: 'Uncaught' and the description's first part" {
     const allocator = std.testing.allocator;
     const source =

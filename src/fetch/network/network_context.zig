@@ -869,6 +869,8 @@ pub const NetworkContext = struct {
         switch (err) {
             error.DnsResolutionFailed,
             error.ConnectionRefused,
+            error.ProxyConnectionFailed,
+            error.SocksConnectionFailed,
             error.ConnectionTimeout,
             error.ConnectionReset,
             error.EmptyResponse,
