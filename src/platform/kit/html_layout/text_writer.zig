@@ -1831,6 +1831,8 @@ test "a text of 100,000 letters asks the machine once for each letter that it ha
         }
     };
     Own.data = try glyphs.made_fonts.han(arena.allocator(), "Sample", 1 << 17);
+    // (The test runs more than once in a process.)
+    Own.asked = 0;
     machine_fonts.beginWith(Own.find);
     defer machine_fonts.end();
     var to: dl.Builder = .init(allocator);
