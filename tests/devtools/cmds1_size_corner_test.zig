@@ -57,6 +57,20 @@ const rows = [_]Row{
     .{ .html = "<div style='resize: both; overflow: auto; width: 300px; height: 300px'><textarea id=box></textarea></div>", .says = "256x136|250px 130px|first|" },
 };
 
+const Back = struct { style: []const u8, by: []const [2]f64, says: []const u8 };
+
+const back = [_]Back{
+    .{ .style = "width: 50%; height: 50%", .by = &.{.{ 0, 0 }}, .says = "200x100|50% 50%||false" },
+    .{ .style = "width: 50%; height: 50%", .by = &.{ .{ 20, 20 }, .{ 0, 0 } }, .says = "200x100|50% 50%||true" },
+    .{ .style = "width: 50%; height: 50%", .by = &.{ .{ 20, 20 }, .{ 0, 10 } }, .says = "200x110|50% 110px||true" },
+    .{ .style = "width: 50% !important; height: 50%", .by = &.{ .{ 20, 0 }, .{ 0, 0 } }, .says = "200x100|50% 50%|important|true" },
+    .{ .style = "height: 50%", .by = &.{ .{ 20, 0 }, .{ 0, 0 } }, .says = "200x100| 50%||true" },
+    // As small as it gets already.
+    .{ .style = "width: 3.75%; height: 7.5%", .by = &.{.{ -100, -100 }}, .says = "15x15|3.75% 7.5%||false" },
+    // Too long to keep: it has the size.
+    .{ .style = "width: max(50%, 10px, 11px, 12px, 13px, 14px, 15px, 16px, 17px, 18px, 19px); height: 50%", .by = &.{ .{ 20, 0 }, .{ 0, 0 } }, .says = "200x100|200px 50%||true" },
+};
+
 fn mouse(page: Tab, kind: []const u8, x: f64, y: f64, button: []const u8) !void {
     const is_move = std.mem.eql(u8, kind, "mouseMoved");
     _ = try page.ok("Input.dispatchMouseEvent", .{ .type = kind, .x = x, .y = y, .button = button, .buttons = @as(i64, if (std.mem.eql(u8, button, "none") or std.mem.eql(u8, kind, "mouseReleased")) 0 else 1), .clickCount = @as(i64, if (is_move) 0 else 1) });
@@ -84,6 +98,31 @@ test "the corner of a box that may be resized changes its size, and nothing else
             try mouse(page, "mouseMoved", x, y, "none");
             try page.expect(row.says, "said()");
         }
+        // A size that the box has is not written, whatever its style says, and one that it has again is what its style said (GitHub #2425).
+        for (back) |row| {
+            errdefer std.debug.print("{s}, by {any}\n", .{ row.style, row.by });
+            try page.run(try page.format("show('<div style=\"width: 400px; height: 200px\"><div id=box style=\"overflow: hidden; resize: both; {s}\"></div></div>'); window.wrote = 0; new MutationObserver(() => wrote++).observe(box, {{ attributes: true }})", .{row.style}));
+            const corner = try page.says("(({ right, bottom }) => right + ' ' + bottom)(box.getBoundingClientRect())");
+            var sides = std.mem.splitScalar(u8, corner, ' ');
+            const x = try std.fmt.parseFloat(f64, sides.next().?) - 5;
+            const y = try std.fmt.parseFloat(f64, sides.next().?) - 5;
+            try mouse(page, "mouseMoved", x, y, "none");
+            try mouse(page, "mousePressed", x, y, "left");
+            for (row.by) |by| try mouse(page, "mouseMoved", x + by[0], y + by[1], "left");
+            try mouse(page, "mouseReleased", x + row.by[row.by.len - 1][0], y + row.by[row.by.len - 1][1], "left");
+            try page.expect(row.says, "[said().split('|').slice(0, 2).join('|'), box.style.getPropertyPriority('width'), wrote > 0].join('|')");
+        }
+        // One that the page has written meanwhile is the page's.
+        try page.run("show('<div id=box style=\"overflow: hidden; resize: both; width: 50%\"></div>')");
+        try mouse(page, "mouseMoved", 195, 95, "none");
+        const right = try std.fmt.parseFloat(f64, try page.says("String(box.getBoundingClientRect().right - 5)"));
+        try mouse(page, "mouseMoved", right, 95, "none");
+        try mouse(page, "mousePressed", right, 95, "left");
+        try mouse(page, "mouseMoved", right + 20, 95, "left");
+        try page.run("box.style.width = '70%'");
+        try mouse(page, "mouseMoved", right, 95, "left");
+        try mouse(page, "mouseReleased", right, 95, "left");
+        try page.expect("70%", "box.style.width");
         // The page hears of the press and the release as of any other.
         try page.run("show('<textarea id=box></textarea>')");
         try mouse(page, "mouseMoved", 201, 101, "none");
