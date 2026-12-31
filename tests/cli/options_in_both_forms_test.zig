@@ -16,6 +16,8 @@ const Run = struct {
     /// The rest of the command line. `*` in the option's own place: a file, which it writes.
     args: []const []const u8,
     path: []const u8 = "/",
+    /// In the address, in the place of the site's own.
+    host: ?[]const u8 = null,
     code: u8 = 0,
     /// Something that is printed, on either stream, because of it.
     prints: []const u8 = "",
@@ -43,6 +45,7 @@ const runs = [_]Run{
     .{ .option = "--timeout", .args = &.{ "--dump-dom", "--timeout=200" }, .path = "/never-loads", .prints = "not ready after 200 ms" },
     .{ .option = "--json", .args = &.{ "--html-dump=html,markdown,links", "--json" }, .prints = "\"links\":[" },
     .{ .option = "--fail-on-http-error", .args = &.{ "--dump-dom", "--fail-on-http-error" }, .path = "/is-not-there", .code = 1, .prints = "HTTP status 404" },
+    .{ .option = "--host-resolver-rules", .args = &.{ "--dump-dom", "--host-resolver-rules=MAP has-no-address.test 127.0.0.1" }, .host = "has-no-address.test", .prints = "<h1>A page</h1>" },
     // What the page is told, or lies in.
     .{ .option = "--viewport", .args = &.{ "--dump-dom", "--viewport=321x234" }, .path = "/says", .prints = "[321,234," },
     .{ .option = "--window-size", .args = &.{ "--dump-dom", "--window-size=321,234" }, .path = "/says", .prints = "[321,234," },
@@ -178,7 +181,8 @@ test "what an option prints or writes of a page is the same with every page in o
                 file = try std.fmt.allocPrint(arena, "file{s}", .{arg[at + 1 ..]});
                 out.* = try std.fmt.allocPrint(arena, "{s}{s}/{s}", .{ arg[0..at], folder, file.? });
             }
-            args[run.args.len] = try site.url(arena, run.path);
+            const url = try site.url(arena, run.path);
+            args[run.args.len] = if (run.host) |host| try std.mem.replaceOwned(u8, arena, url, "127.0.0.1", host) else url;
             var its = try dump_run.runDump(processes, args);
             defer its.deinit();
             errdefer std.debug.print("{t}, {s}: {d}\n{s}\n{s}\n", .{ processes, run.option, its.code, its.out.written(), its.err.written() });
