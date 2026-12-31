@@ -223,6 +223,30 @@ test "readText of this origin's data with no text/plain resolves the empty strin
     , "[]");
 }
 
+/// What each way of the clipboard is refused with.
+const refusals =
+    \\Promise.allSettled([navigator.clipboard.writeText('x'), navigator.clipboard.write([]), navigator.clipboard.readText(), navigator.clipboard.read()])
+    \\  .then(r => globalThis.result = r.map(s => s.reason?.message ?? 'done').join(' | '));
+;
+
+test "a refused read and a refused write say that they were denied, and why" {
+    const browser = try open(secure_url);
+    defer browser.deinit();
+    const no_activation = "permission denied for lack of user activation.";
+    try expectSettled(browser, refusals, "Write " ++ no_activation ++ " | Write " ++ no_activation ++ " | Read " ++ no_activation ++ " | Read " ++ no_activation);
+    activate(browser);
+    const store = try browser.scope.of(permissions.BrowserStore);
+    for ([_]permissions.PermissionDescriptor{ .simple(.clipboard_read), .simple(.clipboard_write) }) |permission| {
+        const denied = try store.set("https://web-platform.test:8443", permission, .denied);
+        denied.release();
+    }
+    try expectSettled(browser, refusals, "Write permission denied. | Write permission denied. | Read permission denied. | Read permission denied.");
+    const asks = try store.set("https://web-platform.test:8443", .simple(.clipboard_read), .prompt);
+    asks.release();
+    const prompt = "Read permission denied: the paste prompt cannot be shown.";
+    try expectSettled(browser, refusals, "Write permission denied. | Write permission denied. | " ++ prompt ++ " | " ++ prompt);
+}
+
 const read_both =
     \\Promise.allSettled([navigator.clipboard.readText(), navigator.clipboard.read()])
     \\  .then(r => globalThis.result = r.map(s => s.status + ':' + (s.status === 'rejected' ? s.reason.name :

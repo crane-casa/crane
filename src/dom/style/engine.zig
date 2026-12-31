@@ -796,6 +796,9 @@ pub const StyleEngine = struct {
         /// less the times that it is to read every style and the generation stays
         /// (`layoutGeneration`, `layoutReadsAll`).
         generations_told: @FieldType(StyleEngine, "generation") = 0,
+        /// The moves of the generation after which an element may match something else,
+        /// and what is made of the same rules is the same (`valuesGeneration`).
+        matches_moved: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
         /// user-agent sheet is matched only then (`observeFullscreen`).
@@ -2259,9 +2262,21 @@ pub const StyleEngine = struct {
         self.generation +%= 1;
         const rare = self.rare orelse return;
         // The layout has heard of each element that these reach (designations.zig).
-        if (cause == .top_layer) rare.generations_told +%= 1;
+        if (cause == .top_layer) {
+            rare.generations_told +%= 1;
+            rare.matches_moved +%= 1;
+        }
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
+    }
+
+    /// What a style stands for that is known by the rules it was made of, as of a read whose
+    /// key has `generation`. What is in the top layer says which rules an element matches, and
+    /// nothing of what they make: with the generation itself, a dialog that opened and closed
+    /// ran the cascade of every element of the page, twice. (What is made of one in the top
+    /// layer differs, and is asked for as that: matched_properties_cache.zig `Inputs`.)
+    fn valuesGeneration(self: *const StyleEngine, generation: u64) u64 {
+        return generation -% if (self.rare) |rare| rare.matches_moved else 0;
     }
 
     /// How often the generation has moved for what the layout is not told of element
@@ -8550,12 +8565,13 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     };
     // The entries' styles have numbers of these: a generation that moves lets go of
     // both.
-    cache.custom_reads.enter(res.key.generation);
+    const generation = res.engine.valuesGeneration(res.key.generation);
+    cache.custom_reads.enter(generation);
     var lookup: matched_properties_cache.Lookup = .{
         .key = 0,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
-        .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
+        .generation = generation +% (res.engine.rulesEpoch() -% res.engine.generation),
         .version = res.dom_version,
         .matched = res.matched.items,
         .parent = ctx.parent,
@@ -8568,15 +8584,12 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     // matched a block of the element's own is looked up by that block's
     // content (design 3.6; Blink MatchResult::AddMatchedProperties).
     const pseudo_slot = matched_properties_cache.Pseudo.of(pseudo);
-    // An element in the top layer neither (Position 4 §3.1's adjustments
-    // are an input no entry keys on; a top-layer change recomputes every
-    // style anyway, observeTopLayer).
-    const cacheable = (ctx.parent == null) == ctx.is_root and ctx.appearance_support == .none and
-        !ctx.top_layer and pseudo_slot != null;
+    const cacheable = (ctx.parent == null) == ctx.is_root and ctx.appearance_support == .none and pseudo_slot != null;
     // The key of the rules alone, where a style attribute may be computed over
-    // their style.
+    // their style. (Not in the top layer, where what the rules make is adjusted for a
+    // display that the attribute may have another word on.)
     var rules_key: ?u64 = null;
-    if (cacheable and res.own_blocks and pseudo == null and !ctx.is_root) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
+    if (cacheable and res.own_blocks and pseudo == null and !ctx.is_root and !ctx.top_layer) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
     lookup.rules = matched_properties_cache.rulesOf(res.matched.items, pseudo);
     lookup.key = matched_properties_cache.keyUnder(lookup.rules, ctx.parent);
     if (cacheable) {
@@ -10758,10 +10771,14 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
     // ::slotted() (CSS Scoping 3.2.2): the rules of the tree of each slot
     // the element is assigned to, after flattening - a slot assigned to a
     // slot of an outer shadow tree passes its slottables on - each in that
-    // slot's tree's (inner) context.
+    // slot's tree's (inner) context. A slot of a shadow tree is itself none of
+    // them: DOM 4.2.2.3 "find flattened slottables", step 5.1, takes what it
+    // passes on in its place (Chrome 160, Firefox 162 and Safari 27.3 too; one
+    // of the document's own is a node like another in Chrome and in Safari).
+    const passes_on = isShadowRoot(root) and slot_helpers.isSlot(node);
     var assigned = node;
     var hops: usize = 0;
-    while (true) : (hops += 1) {
+    while (!passes_on) : (hops += 1) {
         if (hops == 64) break;
         // DOM 4.2.2.3 "find a slot": only a shadow host's child has one -
         // the slottable state, behind the element's registry, is read only
@@ -10783,7 +10800,8 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         assigned = slot;
     }
     // CSS Shadow Parts §5.1: start with this element's part names, match
-    // each host in its own scope, then forward ONLY its exportparts names.
+    // each host from inside and in its own scope, then forward ONLY its
+    // exportparts names.
     if (isShadowRoot(root)) if (data.findAttribute(null, "part")) |part| part: {
         const parts = css.shadow_parts;
         var buffers = [_]parts.NameBuffer{ parts.nameBuffer(res.allocator), parts.nameBuffer(res.allocator) };
@@ -10795,6 +10813,18 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         while (names.items.len != 0 and isShadowRoot(part_root)) {
             const host = interfaces.ShadowRoot.get_host(instanceOf(part_root) orelse break :part) catch break :part;
             const host_node = instance_bridge.getNodeBase(host) orelse break :part;
+            // The rules of its own tree name it through their host, `:host::part(x)`: those of the tree that it is in, and none of a tree that it is handed on to by
+            // exportparts, though CSS Shadow 1 5's "part element map" of that one has it too. Chrome 160, Firefox 162 and Safari 27.3 leave these out, and a component
+            // that has a part and a component with one of that name was made with that (docs/deviations.md).
+            if (part_root == root) if (res.active.scopeOf(root)) |scope| {
+                var own_matcher: ?selector_matching.StyleMatcher = null;
+                for (scope.sheets.items) |*s| {
+                    if (s.contents.buckets.part.items.len == 0) continue;
+                    if (own_matcher == null) own_matcher = selector_matching.StyleMatcher.initForHost(host, instanceOf(root) orelse break :part, reads, res.has_cache) orelse break :part;
+                    generated = generated.with(s.facts.of_part);
+                    try matchAroundRules(res, &own_matcher.?, .host_part, element, host, names.items, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(root) } }, s);
+                }
+            };
             var host_root = host_node;
             while (host_root.parent_node) |p| host_root = p;
             var part_matcher = selector_matching.StyleMatcher.init(host, reads, res.has_cache) orelse break :part;
@@ -11073,22 +11103,30 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
     }
 }
 
-const AroundKind = enum { slotted, part };
+const AroundKind = enum { slotted, part, host_part };
 
 /// A sheet's ::slotted() or ::part() rules that match `element` through
-/// `outer` - the slot it is assigned to, the host whose part it is.
+/// `outer` - the slot it is assigned to, the host whose part it is; `host_part`:
+/// those of the host's own shadow tree, which see it from inside.
 fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, exposed: []const []const u8, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
     const candidates = switch (kind) {
         .slotted => contents.buckets.slotted.items,
-        .part => contents.buckets.part.items,
+        .part, .host_part => contents.buckets.part.items,
     };
     // A scoped ::slotted() or ::part() rule: the slot or host - the element
     // its selector's combinators start from, in the sheet's tree - is what
     // must be in scope, and its proximity is the rule's.
     var subject: ScopeRoot = undefined;
     if (contents.scopes.items.len != 0) {
-        subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
-        try beginScopes(res, contents, active_sheet, subject.node);
+        if (kind == .host_part) {
+            // (As in `matchHostRules`.)
+            subject = selector_matching.StyleMatcher.hostSubject(outer) orelse return;
+            const shadow = custom_elements.shadowRootOf(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
+        } else {
+            subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, subject.node);
+        }
     }
     const Args = struct { kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8, exposed: []const []const u8 };
     const Scoped = struct {
@@ -11096,6 +11134,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             return switch (args.kind) {
                 .slotted => m.matchesSlotted(args.element, args.outer, args.complex, args.pseudo),
                 .part => m.matchesPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
+                .host_part => m.matchesHostPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
             };
         }
     };
@@ -11115,11 +11154,12 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             const matched = switch (kind) {
                 .slotted => matcher.matchesSlotted(element, outer, rule.complex, pseudo),
                 .part => matcher.matchesPart(element, outer, rule.complex, pseudo, exposed),
+                .host_part => matcher.matchesHostPart(element, outer, rule.complex, pseudo, exposed),
             };
             if (!matched) continue;
         }
         var source = base;
-        source.tree_count_allowed = kind != .part;
+        if (kind == .part) source.tree_count_allowed = false;
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;

@@ -70,7 +70,7 @@ pub fn mayGoOn(cp: u21) callconv(hot) bool {
 /// Whether `cp` is shown as a letter or as a picture, whichever is asked for. (Of those that are letters of Latin 1, the digits, "#", "*", U+00A9 and U+00AE, a selector behind them alone says so: APPROXIMATION. By CSS Fonts 4, and in
 /// Chrome 160, `font-variant-emoji: emoji` makes a picture of each digit of a text. And of the signs that a font for emoji has not got, nothing comes of it.)
 pub fn hasTwoLooks(cp: u21) bool {
-    return isPicture(cp) or (cp >= 0x203C and cp <= 0x2139) or switch (cp) {
+    return isPicture(cp) or (cp >= 0x203C and cp <= 0x2139 and cp != key_cap) or switch (cp) {
         0x3030, 0x303D, 0x3297, 0x3299 => true,
         else => false,
     };
@@ -121,17 +121,24 @@ pub fn isInColours(all: []const u21) bool {
     return all[1] != as_text;
 }
 
-/// The one letter that `font` has for all of these; null where it has none.
-pub fn glyphOf(font: *const glyphs.Font, all: []const u21) ?u16 {
+/// How a font shows an emoji: by one letter, or by two halves of a picture, the right one of which stands on the left one as a mark does, `x` and `y` of the font's units from it. (The couples of macOS's own font.) Both together are as wide as the left one.
+pub const Shown = struct { glyph: u16, other: ?struct { glyph: u16, x: f32, y: f32 } = null };
+
+/// What `font` has for all of these together; null where it has nothing.
+pub fn glyphOf(font: *const glyphs.Font, all: []const u21) ?Shown {
     // (A font may have a letter for the selector and join that too, or none.)
-    return joined(font, all, true) orelse joined(font, all, false) orelse joinedByApple(font, all);
+    if (joined(font, all, true) orelse joined(font, all, false)) |glyph| return .{ .glyph = glyph };
+    return joinedByApple(font, all);
 }
 
-fn joinedByApple(font: *const glyphs.Font, all: []const u21) ?u16 {
+fn joinedByApple(font: *const glyphs.Font, all: []const u21) ?Shown {
     var room: [Sequence.most]u16 = undefined;
     for (all, room[0..all.len]) |cp, *glyph| glyph.* = font.glyphOf(cp);
     const count = font.shownAs(room[0..all.len]);
-    return if (count == 1 and room[0] != 0) room[0] else null;
+    if (count == 0 or count > 2 or room[0] == 0) return null;
+    if (count == 1) return .{ .glyph = room[0] };
+    const place = glyphs.marks.placeOf(font.table("GPOS") catch return null, room[0], room[1], .letter, null) orelse return null;
+    return .{ .glyph = room[0], .other = .{ .glyph = room[1], .x = place[0], .y = place[1] } };
 }
 
 fn joined(font: *const glyphs.Font, all: []const u21, with_selectors: bool) ?u16 {
@@ -199,6 +206,8 @@ test "the characters of an emoji go on with it, and no others" {
     try testing.expectEqualSlices(u21, &.{ 0x1FAE8, as_picture }, said(.unicode, &.{0x1FAE8}, &room));
     try testing.expectEqualSlices(u21, &.{ '3', as_picture, key_cap }, said(.emoji, &.{ '3', key_cap }, &room));
     try testing.expectEqualSlices(u21, &.{ '3', as_text, key_cap }, said(.unicode, &.{ '3', key_cap }, &room));
+    // The frame around a key is no emoji by itself ("Emoji_Component"): behind a digit that is to be text nothing is in colours.
+    try testing.expect(!hasTwoLooks(key_cap) and hasTwoLooks(0x2122));
     // What the text says itself, a letter that is no emoji, and one of several characters.
     for ([_][]const u21{ &.{ '5', as_text, key_cap }, &.{ 0x2764, as_text }, &.{'3'}, &.{'a'}, &.{ 0x1F44D, 0x1F3FD } }) |all| try testing.expectEqualSlices(u21, all, said(.emoji, all, &room));
     try testing.expectEqualSlices(u21, &.{0x2139}, said(.normal, &.{0x2139}, &room));

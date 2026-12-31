@@ -4,7 +4,8 @@
 //!
 //! A home is made when it is first asked for, and ends when it says that nothing runs in it any more and nothing is on its way there. One that ends by
 //! itself takes its workers with it, and no page; whoever waited for one of them hears that it could not start, and the next that is asked for is in a
-//! new one.
+//! new one. But a process that ends before it has said a word was told of none of them, and another one is started in its place, once (the
+//! remote end's `Server.beginsAgain`).
 //!
 //! In all three browsers such a worker is in a content process of its site: Chrome's and Safari's takes one that has a page of the site where there is one
 //! (content/browser/worker_host/shared_worker_service_impl.cc; Source/WebKit/UIProcess/WebProcessPool.cpp establishRemoteWorkerContextConnectionToNetworkProcess),
@@ -45,7 +46,7 @@ pub const WorkerProcesses = struct {
     /// Who starts processes: the remote end's server.
     pub const Maker = struct {
         context: *anyopaque,
-        /// Start a process for `home`: `WorkerProcesses.began` is to be called for it, or `failed`. Any thread; returns at once.
+        /// Start a process for `home`: `WorkerProcesses.began` is to be called for it once it has said something, or `failed`. Any thread; returns at once.
         start: *const fn (context: *anyopaque, processes: *WorkerProcesses, home: u64) void,
         /// Nothing runs in `home`'s any more: it can end.
         end: *const fn (context: *anyopaque, processes: *WorkerProcesses, home: u64) void,
@@ -55,9 +56,9 @@ pub const WorkerProcesses = struct {
         number: u64,
         /// OWNED.
         site: []u8,
-        /// The browser's end of its process; null: that is starting.
+        /// The browser's end of its process; null: that is starting, and has said nothing yet.
         relay: ?*SharedWorkerRelay = null,
-        /// What it is told once that is there, oldest first.
+        /// What it is told once it has, oldest first.
         waiting: std.ArrayListUnmanaged(SharedWorkerRelay.Waiting) = .empty,
         /// Who has asked it for a worker, and has no answer.
         unanswered: std.ArrayListUnmanaged(Asked) = .empty,
@@ -132,7 +133,7 @@ pub const WorkerProcesses = struct {
         return home;
     }
 
-    /// `relay` is the browser's end of the process that was started for `number`. False: nobody asks for it any more.
+    /// `relay` is the browser's end of the process that was started for `number`, and that has said its first word. False: nobody asks for it any more.
     pub fn began(self: *WorkerProcesses, number: u64, relay: *SharedWorkerRelay) bool {
         self.lock();
         defer self.unlock();
@@ -142,7 +143,7 @@ pub const WorkerProcesses = struct {
         return true;
     }
 
-    /// No process could be started for `number`.
+    /// No process could be started for `number`, or none said a word. (Nothing where its process had, and it has ended with that.)
     pub fn failed(self: *WorkerProcesses, number: u64) void {
         self.lock();
         defer self.unlock();

@@ -2613,7 +2613,7 @@ pub fn sharedWorkerOwnerStored(realm: runtime.Context) void {
 }
 
 /// `owner` is fully active no more (`sharedWorkerOwnerLeft`).
-pub fn sharedWorkerOwnerInactive(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
+fn sharedWorkerOwnerInactive(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
     var transitions = SharedWorkerManager.Transitions.init(manager.allocator, true);
     defer transitions.deinit();
     manager.ownerInactive(owner, &transitions);
@@ -2630,11 +2630,27 @@ pub fn sharedWorkerOwnerRestored(realm: runtime.Context) void {
 }
 
 /// `owner` is fully active again (`sharedWorkerOwnerLeft`).
-pub fn sharedWorkerOwnerActive(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
+fn sharedWorkerOwnerActive(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
     var transitions = SharedWorkerManager.Transitions.init(manager.allocator, false);
     defer transitions.deinit();
     manager.ownerActive(owner, &transitions);
     applySharedTransitions(manager, realm, &transitions);
+}
+
+/// `owner`, a Document of another process, is fully active or not from here on, for a manager with a home, on any thread. The workers that are not to
+/// stand still before their extended lifetime is over are the caller's, of `allocator`, for the home's thread (`suspendOnceTimeIsUp`).
+pub fn sharedWorkerOwnerElsewhereIs(manager: *SharedWorkerManager, allocator: Allocator, owner: *const anyopaque, active: bool) std.ArrayListUnmanaged(SharedWorkerManager.Inactive) {
+    var transitions = SharedWorkerManager.Transitions.init(allocator, !active);
+    defer transitions.deinit();
+    if (active) manager.ownerActive(owner, &transitions) else manager.ownerInactive(owner, &transitions);
+    transitions.apply(sharedRegistryOf(manager, null));
+    defer transitions.delayed = null;
+    return transitions.delayed orelse .empty;
+}
+
+/// The home's thread: the time of each of `later` (their references taken) is counted from now on. One whose page was shown again meanwhile goes on (its epoch).
+pub fn suspendOnceTimeIsUp(manager: *SharedWorkerManager, later: []const SharedWorkerManager.Inactive) void {
+    for (later) |item| ExtendedInactive.arm(manager, null, item);
 }
 
 /// Suspend and resume what the manager asked, with their nested workers, and

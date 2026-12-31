@@ -282,7 +282,7 @@ pub const NetworkChannel = struct {
             };
             unlock(&ex.mutex);
             if (ended) |end| {
-                sent.* = .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy };
+                sent.* = .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy, .framing = end.framing };
                 return end.result.complete;
             }
             port.waitBehind(seen, std.time.ms_per_s);
@@ -336,7 +336,7 @@ pub const NetworkChannel = struct {
                 };
                 ex.encoded = said.encoded;
                 // (Under one lock: the agent finds the end with what came with it.)
-                if (is_kept and is_over) setEnd(ex, said.end.?.result, .{ .at_ns = said.end.?.at_ns, .requests_sent = said.end.?.requests_sent, .by_proxy = said.end.?.by_proxy });
+                if (is_kept and is_over) setEnd(ex, said.end.?.result, .{ .at_ns = said.end.?.at_ns, .requests_sent = said.end.?.requests_sent, .by_proxy = said.end.?.by_proxy, .framing = said.end.?.framing });
                 unlock(&ex.mutex);
                 if (response) |*its| its.deinit();
                 if (!is_kept) return self.noMemory(ex, is_over);
@@ -423,7 +423,7 @@ pub const NetworkChannel = struct {
         return true;
     }
 
-    const Told = struct { at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };
+    const Told = struct { at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false, framing: u64 = 0 };
 
     /// `ex` is over, for its agent to hear.
     fn settle(ex: *Exchange, result: NetworkError!void, told: Told) void {
@@ -440,6 +440,7 @@ pub const NetworkChannel = struct {
             .at_ns = if (told.at_ns != 0) told.at_ns else platform.monotonicNow().ns,
             .requests_sent = told.requests_sent,
             .by_proxy = told.by_proxy,
+            .framing = told.framing,
         };
     }
 

@@ -10,13 +10,33 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
+const dom = @import("dom");
 
 pub const State = interfaces.ViewTransitionTypeSet.State;
 
 pub const InternalState = struct {
     /// The active types ("an ordered set of strings").
     values: webidl.setlike.Strings,
+    /// The view transition whose types these are, which a script that has the
+    /// set alone does not keep: weak, by its generation.
+    of: ?dom.view_transitions.Link = null,
 };
+
+pub fn installHooks() void {
+    dom.style.hooks.install(.{ .follow_view_transition_types = &follow });
+}
+
+fn follow(set: *runtime.Instance, transition: *runtime.Instance) void {
+    const internal = (set.stateAs(State) orelse return).own._internal orelse return;
+    internal.of = .to(transition);
+    internal.values.on_change = .{ .context = internal, .callback = &changed };
+}
+
+fn changed(context: *anyopaque) void {
+    const internal: *InternalState = @ptrCast(@alignCast(context));
+    const transition = (internal.of orelse return).get() orelse return;
+    dom.view_transitions.typesChanged(transition, &internal.values);
+}
 
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = args;

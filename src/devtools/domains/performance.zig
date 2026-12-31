@@ -15,6 +15,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
+const BrowserSide = @import("../browser_side.zig").BrowserSide;
 const PageSession = @import("../page_session.zig").PageSession;
 const frames = @import("../frames.zig");
 const protocol = @import("../protocol/root.zig");
@@ -48,10 +49,40 @@ pub fn disable(session: *PageSession, params: Perf.disable.Params) !Perf.disable
 }
 
 pub fn getMetrics(session: *PageSession, _: Perf.getMetrics.Params) !Perf.getMetrics.Result {
+    return .{ .metrics = if (session.states.Performance.enabled) try metricsOf(session, session.arena.?) else &.{} };
+}
+
+/// The Browser's `console.timeStamp()` listener: a session that has the domain enabled is told the tab's metrics, with the label for a
+/// title (InspectorPerformanceAgent::ConsoleTimeStamp).
+pub fn listener(side: *BrowserSide) dom.console_stamps.Listener {
+    return .{ .context = side, .wants = wants, .stamped = stamped };
+}
+
+fn wants(context: *anyopaque, window: *runtime.Instance) bool {
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    const tab = (dom.browser_state.browsingContextOf(window) orelse return false).getTop().id;
+    return for (side.sessions.items) |session| {
+        if (session.tab == tab and session.states.Performance.enabled) break true;
+    } else false;
+}
+
+fn stamped(context: *anyopaque, window: *runtime.Instance, label: []const u8) void {
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    const tab = (dom.browser_state.browsingContextOf(window) orelse return).getTop().id;
+    var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (side.sessions.items) |session| {
+        if (session.tab != tab or !session.states.Performance.enabled) continue;
+        session.emit(Perf.metrics, .{ .metrics = metricsOf(session, arena) catch return, .title = label });
+    }
+}
+
+/// What the domain knows of the tab, in `arena`.
+fn metricsOf(session: *PageSession, arena: std.mem.Allocator) ![]const Perf.Metric {
     const state = &session.states.Performance;
-    if (!state.enabled) return .{ .metrics = &.{} };
     const scope = session.browser.?.scope;
-    var out: Metrics = .{ .arena = session.arena.? };
+    var out: Metrics = .{ .arena = arena };
     try out.add("Timestamp", frames.monotonicSeconds());
     var counts: Counts = .{};
     scope.slab.forEachLive(&counts, Counts.visit);
@@ -70,18 +101,18 @@ pub fn getMetrics(session: *PageSession, _: Perf.getMetrics.Params) !Perf.getMet
     const tasks = spent.on(.task) + spent.on(.command);
     try out.add("TaskDuration", tasks);
     try out.add("TaskOtherDuration", @max(0, tasks - spent.on(.layout) - spent.on(.style) - spent.on(.command) - spent.on(.script)));
-    const realm = frames.mainRealmOf(frames.navigable(session, session.tab) orelse return out.result()) orelse return out.result();
+    const realm = frames.mainRealmOf(frames.navigable(session, session.tab) orelse return out.list.items) orelse return out.list.items;
     if (realm.agent) |agent| {
         const heap = engine.heapStatistics(agent);
         try out.add("JSHeapUsedSize", heap.used);
         try out.add("JSHeapTotalSize", heap.total);
     }
     // Both moments on Timestamp's clock.
-    const origin = originOf(realm) orelse return out.result();
+    const origin = originOf(realm) orelse return out.list.items;
     const loaded = if (dom.performance_timeline.loadTimingOf(realm)) |timing| timing.dom_content_loaded_event_start else 0;
     try out.add("DomContentLoaded", if (loaded != 0) origin + loaded / std.time.ms_per_s else 0);
     try out.add("NavigationStart", origin);
-    return out.result();
+    return out.list.items;
 }
 
 /// The time origin of `realm`'s global, which is when the navigation that made its document
@@ -109,10 +140,6 @@ const Metrics = struct {
     fn add(self: *Metrics, name: []const u8, value: anytype) !void {
         const number: f64 = if (@TypeOf(value) == f64) value else @floatFromInt(value);
         try self.list.append(self.arena, .{ .name = name, .value = number });
-    }
-
-    fn result(self: *const Metrics) Perf.getMetrics.Result {
-        return .{ .metrics = self.list.items };
     }
 };
 

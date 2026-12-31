@@ -3151,3 +3151,17 @@ kind = user-ruling
 why = 4 -> 3 in generation 294 (main af0814608), lost again in three of three: "Only a first-element-child button occupies the select button slot". The same cause as the one above, GitHub #2382.
 date = 2026-12-31
 decision = main, December 31, 7:46 AM ET: it is repaired, not accepted; the line goes with #2382
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 296
+kind = user-ruling
+why = 19 -> 18 in generation 296 (main ac7de84a4), as in generations 271, 282 and 284: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2026-12-31
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 298
+kind = user-ruling
+why = 19 -> 18 in generation 298 (main 01d15fded), as in generation 296: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2026-12-31
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

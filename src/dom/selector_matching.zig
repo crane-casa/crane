@@ -3584,7 +3584,7 @@ pub const StyleMatcher = struct {
     pub inline fn matchesSlotted(self: *StyleMatcher, element: *runtime.Instance, slot: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8) bool {
         const node = instance_bridge.getNodeBase(element) orelse return false;
         const slot_node = instance_bridge.getNodeBase(slot) orelse return false;
-        return self.matchesAround(node, slot_node, complex, "slotted", pseudo, &.{});
+        return self.matchesAround(node, .{ .node = slot_node }, complex, "slotted", pseudo, &.{});
     }
 
     /// Whether `complex`, a rule of the tree `host` is in (the matcher is
@@ -3597,22 +3597,37 @@ pub const StyleMatcher = struct {
     pub inline fn matchesPart(self: *StyleMatcher, element: *runtime.Instance, host: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8, exposed: []const []const u8) bool {
         const node = instance_bridge.getNodeBase(element) orelse return false;
         const host_node = instance_bridge.getNodeBase(host) orelse return false;
-        return self.matchesAround(node, host_node, complex, "part", pseudo, exposed);
+        return self.matchesAround(node, .{ .node = host_node }, complex, "part", pseudo, exposed);
+    }
+
+    /// `matchesPart` for a rule of the host's own shadow tree (`initForHost`):
+    /// what stands before ::part() matches the host as it is seen from inside,
+    /// featureless, so that `:host::part(x)` names a part and `::part(x)` none.
+    pub fn matchesHostPart(self: *StyleMatcher, element: *runtime.Instance, host: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8, exposed: []const []const u8) bool {
+        const node = instance_bridge.getNodeBase(element) orelse return false;
+        const host_node = instance_bridge.getNodeBase(host) orelse return false;
+        return self.matchesAround(node, .{ .node = host_node, .featureless = true }, complex, "part", pseudo, exposed);
     }
 
     /// ::slotted() and ::part(): the subject compound split at the
     /// pseudo-element named `name` - its left part matched against `outer`
     /// (the slot, the host) and its argument, part names and right part
     /// against `element` - then the combinators from `outer`.
-    fn matchesAround(self: *StyleMatcher, element: *NodeBase, outer: *NodeBase, complex: *const ComplexSelector, name: []const u8, pseudo: ?[]const u8, exposed: []const []const u8) bool {
-        if (element.node_type != ELEMENT_NODE or outer.node_type != ELEMENT_NODE) return false;
+    fn matchesAround(self: *StyleMatcher, element: *NodeBase, outer: Subject, complex: *const ComplexSelector, name: []const u8, pseudo: ?[]const u8, exposed: []const []const u8) bool {
+        if (element.node_type != ELEMENT_NODE or outer.node.node_type != ELEMENT_NODE) return false;
         const simples = complex.compound.simple_selectors;
         const at = for (simples, 0..) |*simple, i| {
             if (simple.* == .PseudoElement and std.mem.eql(u8, simple.PseudoElement.name, name)) break i;
         } else return false;
-        const outer_data = self.matcher.dataOfIn(outer) orelse return false;
-        for (simples[0..at]) |*simple| {
-            if (!self.matcher.matchesSimple(outer, outer_data, simple)) return false;
+        if (outer.featureless) {
+            var before = complex.compound;
+            before.simple_selectors = simples[0..at];
+            if (!self.matcher.matchesFeaturelessCompound(outer, &before)) return false;
+        } else {
+            const outer_data = self.matcher.dataOfIn(outer.node) orelse return false;
+            for (simples[0..at]) |*simple| {
+                if (!self.matcher.matchesSimple(outer.node, outer_data, simple)) return false;
+            }
         }
         // The pseudo-element's own condition, then the rest of the compound,
         // matched against `element` in its own tree.
@@ -3627,15 +3642,16 @@ pub const StyleMatcher = struct {
         if (own.part_names.len != 0 and !hasPartNames(exposed, own.part_names)) return false;
         // A sub-pseudo-element (::slotted(x)::before) is what `pseudo` asks
         // for, exactly when one is asked for.
-        var sub: ?[]const u8 = null;
+        var sub: ?*const selector.PseudoElementSelector = null;
         for (simples[at + 1 ..]) |*simple| switch (simple.*) {
-            .PseudoElement => |p| sub = p.name,
+            .PseudoElement => |p| sub = p,
             else => if (!inner.matchesSimple(element, data, simple)) return false,
         };
         if ((sub == null) != (pseudo == null)) return false;
-        if (sub) |own_sub| if (!std.ascii.eqlIgnoreCase(own_sub, pseudo.?)) return false;
+        // (A marker of a ::before is none of these.)
+        if (sub) |own_sub| if (std.mem.indexOf(u8, pseudo.?, "::") != null or !pseudoTargetMatches(pseudo.?, own_sub, element)) return false;
         if (complex.combinators.len == 0) return true;
-        return self.matcher.matchCombinators(complex, 0, .{ .node = outer }) == .matched;
+        return self.matcher.matchCombinators(complex, 0, outer) == .matched;
     }
 
     /// `matches` for a candidate rule of the element whose style is being
@@ -5425,6 +5441,10 @@ const Matcher = struct {
             .PopoverOpen => html_pseudo_classes.matches(element, .popover_open),
             .Modal => html_pseudo_classes.matches(element, .modal),
             .Fullscreen => html_pseudo_classes.matches(element, .fullscreen),
+            // Nothing is shown in a window of its own (`document.pictureInPictureEnabled` is false), and nothing by the time.
+            .PictureInPicture, .Past, .Future => false,
+            .ActiveViewTransition => isDocumentElement(node) and @import("style/hooks.zig").inViewTransition(element, null),
+            .ActiveViewTransitionType => |types| isDocumentElement(node) and @import("style/hooks.zig").inViewTransition(element, types),
             .Playing => html_pseudo_classes.matches(element, .playing),
             .Paused => html_pseudo_classes.matches(element, .paused),
             .Seeking => html_pseudo_classes.matches(element, .seeking),
@@ -5440,6 +5460,11 @@ const Matcher = struct {
             .InternalLastInCell => margin_quirks.isLastInCell(node),
             .InternalBlank => margin_quirks.isBlank(node),
         };
+    }
+
+    fn isDocumentElement(node: *const NodeBase) bool {
+        const parent = node.parent_node orelse return false;
+        return parent.node_type == DOCUMENT_NODE;
     }
 
     /// Selectors 4 8.4 :scope - the scoping root when it is an element. A

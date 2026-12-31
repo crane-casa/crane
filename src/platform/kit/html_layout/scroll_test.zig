@@ -382,3 +382,26 @@ test "what stands above a moved box with no size is reached to the left of a box
     const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
     try testing.expectEqual([2]f64{ 60, 50 }, [2]f64{ metrics.scroll_width, metrics.scroll_height });
 }
+
+test "a box counts for how far the one around it is scrolled from a 64th of a px on, in either direction: a narrower one is what adding up has left (GitHub #2312)" {
+    // An absolutely positioned one, whose own area says it. Chrome 159 and Safari 27.3 have this very width; in Firefox 162 half a 60th is the least.
+    const least = 1.0 / 64.0;
+    for ([_][3]f64{ .{ 0, 200, 50 }, .{ 2.8e-14, 200, 50 }, .{ 0.0156, 200, 50 }, .{ least, 200, 200 }, .{ 0.1, 200, 200 }, .{ 200, 2.8e-14, 50 }, .{ 200, 0.0156, 50 } }) |row| {
+        const width, const height, const scrolls = row;
+        errdefer std.debug.print("{d} by {d}\n", .{ width, height });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = scroller(50, 50);
+        style.position = .relative;
+        const box = try f.tree.element(body, "div", style);
+        var own = placed(.absolute, 0, 0);
+        own.width = LayoutLength.fixed(width);
+        own.height = LayoutLength.fixed(height);
+        _ = try f.tree.element(box, "div", own);
+        try f.start();
+        const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
+        try testing.expectEqual(scrolls, metrics.scroll_height);
+        if (height < 1) try testing.expectEqual(50, metrics.scroll_width);
+    }
+}

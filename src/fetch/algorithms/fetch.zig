@@ -304,6 +304,7 @@ fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.Ne
         var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
         const answer = channel.sendAndWait(request, job.options.blocking, &ended);
         job.noteRequestsSent(ended.requests_sent, ended.by_proxy);
+        job.network_framing = ended.framing;
         return answer;
     };
     const backend_impl = LibcurlBackend.init(allocator) catch {
@@ -317,6 +318,7 @@ fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.Ne
     // How many times it went out: libcurl's own resend is the one retry
     // (FetchJob.retryEmptyResponse).
     job.noteRequestsSent(backend_impl.requests_sent, false);
+    job.network_framing = backend_impl.framing;
     return answer;
 }
 
