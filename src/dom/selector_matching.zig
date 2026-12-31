@@ -3603,8 +3603,7 @@ pub const StyleMatcher = struct {
     /// `matchesPart` for a rule of the host's own shadow tree (`initForHost`):
     /// what stands before ::part() matches the host as it is seen from inside,
     /// featureless, so that `:host::part(x)` names a part and `::part(x)` none.
-    /// `inline`: as matchesHost.
-    pub inline fn matchesHostPart(self: *StyleMatcher, element: *runtime.Instance, host: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8, exposed: []const []const u8) bool {
+    pub fn matchesHostPart(self: *StyleMatcher, element: *runtime.Instance, host: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8, exposed: []const []const u8) bool {
         const node = instance_bridge.getNodeBase(element) orelse return false;
         const host_node = instance_bridge.getNodeBase(host) orelse return false;
         return self.matchesAround(node, .{ .node = host_node, .featureless = true }, complex, "part", pseudo, exposed);
