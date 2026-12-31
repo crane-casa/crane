@@ -60,6 +60,10 @@ pub const Resource = struct {
     /// A response was received (the body belongs to it).
     has_response: bool = false,
     finished: bool = false,
+    /// It has failed: nothing more comes.
+    failed: bool = false,
+    /// The client is told its bytes as they come (`stream`).
+    streamed: bool = false,
 
     /// How its body is read (body_text.told).
     pub fn textSource(self: *const Resource) body_text.Source {
@@ -184,6 +188,28 @@ pub const NetworkResources = struct {
         const r = self.by_id.getPtr(id) orelse return;
         r.finished = true;
         r.content.shrinkAndFree(self.allocator, r.content.items.len);
+    }
+
+    pub fn hasFailed(self: *NetworkResources, id: u64) void {
+        if (self.by_id.getPtr(id)) |r| r.failed = true;
+    }
+
+    /// What has come of the body, for a client that hears of the rest with each Network.dataReceived from now on
+    /// (Network.streamResourceContent; GitHub #1558); refused in Chrome's words.
+    pub fn stream(self: *NetworkResources, id: u64) union(enum) { came: []const u8, refused: []const u8 } {
+        const r = self.by_id.getPtr(id) orelse return .{ .refused = not_known };
+        if (r.finished or r.failed) return .{ .refused = "Request with the provided ID has already finished loading" };
+        r.streamed = true;
+        return .{ .came = r.content.items };
+    }
+
+    pub const not_known = "Request with the provided ID does not exists";
+
+    /// `bytes`, which came for request `id`, as a client that streams it is told them: base64, OWNED. Null for one that does not,
+    /// and without the memory.
+    pub fn told(self: *const NetworkResources, id: u64, bytes: []const u8) ?[]u8 {
+        const r = self.by_id.getPtr(id) orelse return null;
+        return if (r.streamed) body_text.base64(self.allocator, bytes) catch null else null;
     }
 
     pub fn body(self: *const NetworkResources, id: u64) Body {
