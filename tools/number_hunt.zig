@@ -287,7 +287,7 @@ fn overHttp(gpa: Allocator, io: Io, port: u16, method: std.http.Method, path: []
     const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(port) };
     const stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
-    try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&[2]c_int{ 1, 0 }));
+    try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&std.posix.linger{ .onoff = 1, .linger = 0 }));
     var out: [4096]u8 = undefined;
     var writer = stream.writer(io, &out);
     try writer.interface.print("{t} /{s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ method, path, port, body.len, body });
