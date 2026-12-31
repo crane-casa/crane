@@ -770,7 +770,7 @@ fn outdateIn(ctx: *const block.Context, index: Index) Allocator.Error!void {
     while (it.next()) |child| {
         // (Those are placed after this one, and look for themselves.)
         if (tree.get(child).out_of_flow.isPositioned()) {
-            if (tree.has_turned and outdateRooms(tree, child)) if (ctx.fresh) |fresh| try fresh.marks(child);
+            if (tree.has_turned) _ = try outdateRooms(ctx, child);
             continue;
         }
         tree.mark(child);
@@ -781,12 +781,17 @@ fn outdateIn(ctx: *const block.Context, index: Index) Allocator.Error!void {
 
 /// How long the lines are of a turned box in `index`, or of this one, may be of a height that is another one now, however far out (incremental.zig `markRooms`).
 /// Whether one is laid out again for that, with all that is around it in `index`.
-noinline fn outdateRooms(tree: *Tree, index: Index) bool {
+noinline fn outdateRooms(ctx: *const block.Context, index: Index) Allocator.Error!bool {
+    const tree = ctx.tree;
     var any = forgetRoom(tree, index);
     var it = tree.children(index);
-    while (it.next()) |child| any = outdateRooms(tree, child) or any;
-    if (any) tree.mark(index);
-    return any;
+    // counted recursion: the boxes of a tree, each once.
+    while (it.next()) |child| any = try outdateRooms(ctx, child) or any;
+    if (!any) return false;
+    tree.mark(index);
+    // (Positioned boxes are placed one by one, those in one another too.)
+    if (tree.get(index).out_of_flow.isPositioned()) if (ctx.fresh) |fresh| try fresh.marks(index);
+    return true;
 }
 
 fn forgetRoom(tree: *Tree, index: Index) bool {
