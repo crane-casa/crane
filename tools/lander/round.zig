@@ -1055,6 +1055,8 @@ test "a question asks the step of the build that has the suite, and the build kn
         // The build knows no such directory by itself, and would refuse to begin.
         .{ "tests-eventsource", "do zig build test-launch -Dtest-filter=" },
         .{ "src-raster", "do zig build test-launch -Dtest-filter=" },
+        // What a platform is made of has a suite for each part, and the build has them all by one name.
+        .{ blame_.suiteOf("test kit_html_layout 860 pass, 1 fail (861 total)"), "do zig build test-launch -Dspec=platform -Dtest-filter=" },
         .{ "", "do zig build test-launch -Dtest-filter=" },
         // `test-launch` has none of these.
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
