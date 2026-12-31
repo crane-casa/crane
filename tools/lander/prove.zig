@@ -578,11 +578,11 @@ pub const Paper = struct {
     web: []const u8 = "",
 };
 
-/// Whether a message is the one of `branch`: its first line says so. Whoever joins the change writes
-/// the branch and the commit into that line, so another change's words would land under its name.
+/// Whether a message may be the one of `branch`: its first line names no other one. Whoever joins the change
+/// writes the branch and the commit into that line, so another change's words would land under its name.
 pub fn isMessageOf(branch: []const u8, message: []const u8) bool {
     const first = message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len];
-    return std.mem.eql(u8, change_times.mergedBranch(first) orelse return false, branch);
+    return std.mem.eql(u8, change_times.mergedBranch(first) orelse return true, branch);
 }
 
 /// The change's paper, and its branch, by which whoever lands it finds it.
@@ -845,6 +845,11 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
 }
 
+test "a message without a branch in its first line is nobody else's: whoever joins the change writes it there" {
+    for ([_][]const u8{ "csp: a change (Refs #1)\n\nWhy.\n", "Merge lane/x @TIP@ (Refs #1): x\n", "Merge branch 'lane/x'\n" }) |text| try testing.expect(isMessageOf("lane/x", text));
+    for ([_][]const u8{ "Merge lane/y @TIP@ (Refs #1): y\n", "Merge branch 'lane/y'\n" }) |text| try testing.expect(!isMessageOf("lane/x", text));
+}
+
 test "a change that took main in after its failing test has that test alone to fail, not what came with main" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1043,7 +1048,7 @@ test "a message that is another change's is refused, whichever branch it names" 
     var lane: Lane = try .init(arena, &tmp.sub_path);
     defer lane.deinit();
     const message = try lane.message();
-    for ([_][]const u8{ "Merge lane/y @TIP@ (Fixes #1): y\n", "Merge lane/xy: y\n", "a change\n", "" }) |text| {
+    for ([_][]const u8{ "Merge lane/y @TIP@ (Fixes #1): y\n", "Merge lane/xy: y\n", "" }) |text| {
         try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = text });
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
         defer fake.deinit();
