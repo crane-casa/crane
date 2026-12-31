@@ -621,9 +621,7 @@ test "an armed unreferenced timer is no pending work: a loop run until idle ends
 
 /// A loop that waits wakes for an unreferenced timer, as for any timer: on
 /// a virtual clock a turn that may wait moves the clock to its next wake-up
-/// - the page's timer, then the unreferenced one, exactly, in firing order -
-/// where a background timer is no wake-up at all, and the wait would run to
-/// its give-up limit.
+/// - the page's timer, then the unreferenced one, exactly, in firing order.
 fn virtualClockMoves() !void {
     const b = try Browser.init(testing.allocator, .{ .snapshot_path = "", .platform = .{ .virtual_clock = true } });
     defer b.deinit();

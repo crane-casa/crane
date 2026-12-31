@@ -11,10 +11,10 @@ const platform = @import("platform");
 const testing = std.testing;
 const limits: platform.FontLimits = .{ .max_bytes = 128 << 20, .max_sfnt_bytes = 128 << 20 };
 
-/// A font of WPT's, by its path there, or `inter`.
+/// A font of WPT's, by its path there, or one of tests/platform/fixtures.
 fn readFont(path: []const u8) ![]u8 {
     var name: [256]u8 = undefined;
-    return std.Io.Dir.cwd().readFileAlloc(testing.io, if (path.ptr == inter.ptr) path else try std.fmt.bufPrint(&name, "tests/wpt/{s}", .{path}), testing.allocator, .limited(16 << 20));
+    return std.Io.Dir.cwd().readFileAlloc(testing.io, if (std.mem.startsWith(u8, path, "tests/")) path else try std.fmt.bufPrint(&name, "tests/wpt/{s}", .{path}), testing.allocator, .limited(16 << 20));
 }
 
 /// Of all numbers in the order of their characters.
@@ -336,7 +336,38 @@ fn askAll(advances: *const platform.FontAdvances, random: std.Random) !void {
     try testing.expectEqual(ligatures.words.len, ligatures.advances.len);
     if (ligatures.pairs.len > 1) for (ligatures.pairs[1..], ligatures.pairs[0 .. ligatures.pairs.len - 1]) |pair, before| try testing.expect(before.letters < pair.letters);
     for (0..200) |_| _ = ligatures.between(random.uintLessThan(u21, 0x3000), random.uintLessThan(u21, 0x3000));
+    // The words of the scripts that a font has rules for: each is as many widths as it said, and what they are is added up by who asked.
+    if (advances.syllables) |its| for (asked_words) |word| {
+        var characters: [64]u21 = undefined;
+        var each: [64]i32 = undefined;
+        var count: usize = 0;
+        var letters: std.unicode.Utf8Iterator = .{ .bytes = word, .i = 0 };
+        while (letters.nextCodepoint()) |character| : (count += 1) characters[count] = character;
+        try testing.expect(its.widths(its.context, characters[0..count], &each) <= count);
+    };
+    // As many letters as are read at once and more, and one with a pile of marks.
+    if (advances.syllables) |its| for ([_][2]u21{ .{ 0x628, 0x628 }, .{ 0x644, 0x627 }, .{ 0x628, 0x64E }, .{ 0x915, 0x94D } }, 0..) |two, nth| for ([_]usize{ 43, 44, 45, 64 }) |count| {
+        var characters: [64]u21 = undefined;
+        var each: [64]i32 = undefined;
+        for (&characters, 0..) |*own, i| own.* = two[if (nth == 2) @intFromBool(i != 0) else i % 2];
+        try testing.expect(its.widths(its.context, characters[0..count], &each) <= count);
+    };
 }
+
+/// Arabic with marks, a lam and an alef, and joiners; Persian, Urdu, Syriac, N'Ko and Mandaic; Hindi and Khmer.
+const asked_words = [_][]const u8{
+    "\u{627}\u{644}\u{633}\u{644}\u{627}\u{645}",
+    "\u{627}\u{644}\u{644}\u{651}\u{64E}\u{647}\u{650}",
+    "\u{200D}\u{628}\u{64E}\u{651}\u{628}\u{200C}\u{628}\u{200D}",
+    "\u{627}\u{654}\u{648}\u{654}\u{64A}\u{654}",
+    "\u{67E}\u{6CC}\u{634}\u{6AF}\u{641}\u{62A}",
+    "\u{679}\u{6BE}\u{6CC}\u{6A9}\u{6D2}",
+    "\u{712}\u{710}\u{715}\u{710}\u{712}",
+    "\u{7CA}\u{7DE}\u{7D0}\u{7EB}",
+    "\u{841}\u{840}\u{842}",
+    "\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947}",
+    "\u{1780}\u{17D2}\u{1798}\u{17C2}",
+};
 
 const fuzzed = [_][]const u8{
     inter,
@@ -349,7 +380,15 @@ const fuzzed = [_][]const u8{
     support ++ "Exo2-SemiBoldCondensed.otf",
     "fonts/Lato-Medium-Liga.ttf",
     "css/css-fonts/variations/resources/csstest-weights-full-w4-kerned.ttf",
+    // The rules of scripts whose letters are joined, and of one of India.
+    fixtures ++ "arabic-sans.ttf",
+    fixtures ++ "arabic-mada.ttf",
+    fixtures ++ "arabic-kufi.ttf",
+    fixtures ++ "arabic-amiri.ttf",
+    "fonts/noto/NotoSansDevanagari-Regular.ttf",
 };
+
+const fixtures = "tests/platform/fixtures/fonts/";
 
 const rounds = 80;
 

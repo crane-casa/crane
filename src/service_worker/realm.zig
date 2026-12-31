@@ -1161,6 +1161,7 @@ fn clientStorageKey(allocator: Allocator, kind: registry_mod.EnvironmentKind, gl
     const g = global orelse return topLevelStorageKey(allocator, origin);
     switch (kind) {
         .window => {
+            if (!dom.global_settings.dividesStorage(g.ctx)) return topLevelStorageKey(allocator, origin);
             const parent = interfaces.Window.get_parent(g) catch null;
             if (parent) |p| if (p != g) {
                 const container = (try dom.global_settings.storageKeyForNonStoragePurposesOf(p)) orelse
@@ -1177,7 +1178,7 @@ fn clientStorageKey(allocator: Allocator, kind: registry_mod.EnvironmentKind, gl
 /// document or global is final. A global with no key: its origin as a
 /// top-level client's. OWNED (`allocator`).
 fn ownStorageKey(allocator: Allocator, global: *runtime.Instance, origin: []const u8) ![]u8 {
-    const key = (try dom.global_settings.serializedStorageKeyOf(global)) orelse return topLevelStorageKey(allocator, origin);
+    const key = (try dom.global_settings.serializedSharingKeyOf(global)) orelse return topLevelStorageKey(allocator, origin);
     return allocator.dupe(u8, key);
 }
 
@@ -1212,6 +1213,10 @@ fn reservedStorageKeys(allocator: Allocator, creator: runtime.Context, kind: Cli
     const global = globalOf(creator) orelse return .{};
     const origin = scope_mod.originOf(allocator, url) catch return .{};
     defer allocator.free(origin);
+    if (!dom.global_settings.dividesStorage(creator)) return .{
+        .nested = try topLevelStorageKey(allocator, origin),
+        .top_level = if (kind == .window) try topLevelStorageKey(allocator, origin) else null,
+    };
     switch (kind) {
         .window => {
             var keys: ReservedKeys = .{ .top_level = try topLevelStorageKey(allocator, origin) };

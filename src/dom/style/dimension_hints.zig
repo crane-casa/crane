@@ -364,19 +364,23 @@ const Builder = struct {
 /// comes from its tree, and not from the order in which it was written. (Gecko
 /// has the colors of the body that it mapped last, and takes none back.)
 pub fn linkColors(document: *runtime.Instance) css.color.LinkColors {
-    const node = instance_bridge.getNodeBase(document) orelse return .{};
-    const root = node.firstElementChild() orelse return .{};
-    if (!isHtmlNamed(root, "html")) return .{};
-    var child = root.firstChild();
-    const body = while (child) |c| : (child = c.next_sibling) {
-        if (isHtmlNamed(c, "body")) break c;
-    } else return .{};
-    const data = element_data.of(body.registeredInstance() orelse return .{}) orelse return .{};
+    const data = element_data.of(bodyOf(document) orelse return .{}) orelse return .{};
     return .{
         .link = linkColor(data.findValue(null, "link")),
         .visited = linkColor(data.findValue(null, "vlink")),
         .active = linkColor(data.findValue(null, "alink")),
     };
+}
+
+/// The first body element that is a child of the root of `document`, an html element.
+pub fn bodyOf(document: *runtime.Instance) ?*runtime.Instance {
+    const node = instance_bridge.getNodeBase(document) orelse return null;
+    const root = node.firstElementChild() orelse return null;
+    if (!isHtmlNamed(root, "html")) return null;
+    var child = root.firstChild();
+    return while (child) |c| : (child = c.next_sibling) {
+        if (isHtmlNamed(c, "body")) break c.registeredInstance();
+    } else null;
 }
 
 fn linkColor(input: ?[]const u8) ?u24 {

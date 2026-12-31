@@ -20,6 +20,7 @@ const fragments = @import("fragments.zig");
 const gaps = @import("gaps.zig");
 const hit_test = @import("hit_test.zig");
 const inline_layout = @import("inline.zig");
+const markers = @import("markers.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -934,19 +935,7 @@ pub const Painter = struct {
 
     /// The border box of `index`, without the captions of a table.
     fn placeOf(self: *const Painter, index: Index) Allocator.Error!Rect {
-        const framed = self.tree.framedIn(index);
-        // (Its captions stand outside of the turned box then, which has the borders.)
-        if (framed != box_tree.none) return self.placeOf(framed);
-        var at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index));
-        const size = self.tree.sizeOf(index);
-        const above, const below = self.tree.captionsOf(index);
-        // (A turned box is as large as it is said to be where its own lines run.)
-        if (self.tree.get(index).html_role == .turned) {
-            const turn = self.tree.turnOf(index);
-            at = at.into(turn, turn.size(size));
-        }
-        // (One of several columns may be all that is left of a table, less high than its captions are.)
-        return at.rect(.{ .y = above, .width = size.width, .height = @max(0, size.height - above - below) });
+        return fragments.placeOf(self.tree, self.frame, index);
     }
 
     /// The same as the space sees it that the box is in (turn.zig): where a line has it, which runs from left to right there.
@@ -1643,7 +1632,7 @@ pub const Painter = struct {
         // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
-        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + @import("block.zig").loneLine(self.tree, index).above;
+        const baseline = try markers.firstBaseline(.{ .tree = self.tree, .frame = self.frame, .reader = self.reader }, index) orelse place.y + border[0] + padding[0] + @import("block.zig").loneLine(self.tree, index).above;
         const text = try self.scratch().dupe(u8, if (style.text_transform == .none) reader.text(node) else reader.shownText(node, .none).shown);
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
@@ -1663,37 +1652,6 @@ pub const Painter = struct {
         if (reader.source.textLook) |ask_look| if (!ask_look(reader.source.context, node, &look)) return;
         var line: page_text.Drawn = try .writtenBothWays(text, style, if (is_turned) start else start - font.width(text), baseline, style.direction == .rtl, self.scratch());
         return self.writeAlong(space, &line, &font, style, &look);
-    }
-
-    /// The baseline of the first line that is in box `index`, as its lines have it; null where it has none.
-    fn firstBaseline(self: *Painter, index: Index) Allocator.Error!?f64 {
-        const tree = self.tree;
-        const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
-        var at = tree.get(index).first_child;
-        while (at != box_tree.none) {
-            const box = tree.get(at);
-            const is_in_flow = box.out_of_flow == .no;
-            if (is_in_flow and box.kind == .text) {
-                const lines = try asked.linesOf(at);
-                if (lines.len != 0) return lines[0].top + lines[0].baseline;
-            } else if (is_in_flow and box.kind == .atomic_inline) {
-                // (It is on the line somewhere, not always on the baseline: that is what the block has whose line it is.)
-                var holder = box.parent;
-                while (holder != index and tree.get(holder).kind == .inline_box) holder = tree.get(holder).parent;
-                if (tree.get(holder).baselineOrNull()) |down| return (try self.seenPlaceOf(holder)).y + down;
-                const place = try self.seenPlaceOf(at);
-                return place.y + (box.baselineOrNull() orelse place.height);
-            } else if (is_in_flow and box.first_child != box_tree.none and (at == tree.turnedIn(index) or tree.turnedIn(at) == box_tree.none)) {
-                at = box.first_child;
-                continue;
-            }
-            while (tree.get(at).next_sibling == box_tree.none) {
-                at = tree.get(at).parent;
-                if (at == index or at == box_tree.none) return null;
-            }
-            at = tree.get(at).next_sibling;
-        }
-        return null;
     }
 
     /// The text in a field or a text area, and what a control says beside that, with the caret.
@@ -1869,7 +1827,7 @@ pub const Painter = struct {
             self.text.beside = self.lettersBeside(index, text.text.shown);
             text.beside = self.text.beside;
         }
-        defer self.text.beside = .{ 0, 0 };
+        defer self.text.beside = .{ 0, 0, 0 };
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)
@@ -2017,11 +1975,11 @@ pub const Painter = struct {
 
     /// The letters of other elements that stand right before `shown`, the text of box `index`, and right behind it, where one at that end of it may be joined to them: the layout has them joined
     /// (inline.zig `Collector.letter`, `emitEdge`).
-    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [2]u21 {
-        if (shown.len == 0) return .{ 0, 0 };
-        var out: [2]u21 = .{ 0, 0 };
-        for (&out, [_]bool{ false, true }) |*letter, is_behind| {
-            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind);
+    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [3]u21 {
+        if (shown.len == 0) return .{ 0, 0, 0 };
+        var out: [3]u21 = .{ 0, 0, 0 };
+        for (out[0..2], [_]bool{ false, true }) |*letter, is_behind| {
+            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind, &out[2]);
         }
         return out;
     }
@@ -2047,7 +2005,8 @@ pub const Painter = struct {
         return 0;
     }
 
-    fn letterBeside(self: *const Painter, index: Index, is_behind: bool) u21 {
+    /// `farther` is told what stands before the letter, where that is a lam before the text (letters.zig `Letters.beside`).
+    fn letterBeside(self: *const Painter, index: Index, is_behind: bool, farther: ?*u21) u21 {
         const tree = self.tree;
         const font = tree.fontOf(index);
         var at = index;
@@ -2069,7 +2028,14 @@ pub const Painter = struct {
             const other = tree.fontOf(next);
             if (other.face != font.face or other.size != font.size) return 0;
             const text = box_tree.shownOf(tree, self.reader, next);
-            if (text.shown.len != 0) return endOf(text.shown, !is_behind);
+            if (text.shown.len != 0) {
+                const letter = endOf(text.shown, !is_behind);
+                if (farther) |its| if (letter == joining.lam and !is_behind) {
+                    const before = endOf(text.shown[0..std.mem.lastIndexOf(u8, text.shown, "\u{644}").?], true);
+                    its.* = if (before != 0) before else self.letterBeside(next, false, null);
+                };
+                return letter;
+            }
             at = next;
         }
     }

@@ -30,7 +30,9 @@ const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
+const markers = @import("markers.zig");
 const moved_mod = @import("moved.zig");
+const page_text = @import("page_text.zig");
 const ClipPaths = @import("clip_paths.zig").ClipPaths;
 const Corners = @import("corners.zig").Corners;
 const Map = @import("hit_map.zig").Map;
@@ -319,6 +321,26 @@ fn checkLeftOut(tree: *const Tree, map: *const Map, asked: *const Map.Seen) void
 /// Less of a pixel than this is what the places of the boxes around a box leave when they are added. (Blink and WebKit count in 64ths of a px.)
 const hair = 1.0 / 128.0;
 
+/// The marker that stands beside list item `index`, where `pixel` may be on it: beside the item as far down as this goes, and on the side on which its lines begin.
+///
+/// (The source says what the marker shows, while the boxes are looked at: as of a corner, what it reads for that lays nothing out: `Moves.ask`.)
+noinline fn besideItem(asked: page_text.Asked, index: Index, origin: platform.Point, pixel: platform.Rect) Allocator.Error!?Parts {
+    const tree = asked.tree;
+    const box = tree.get(index);
+    if (!box.style.display.list_item) return null;
+    const x = origin.x + box.x;
+    const y = origin.y + box.y;
+    if (box.style.writing_mode == .horizontal_tb and box.style.space == 0) {
+        if (pixel.y + pixel.height <= y or pixel.y >= y + box.height) return null;
+        if (if (box.style.direction == .rtl) pixel.x + pixel.width <= x + box.width else pixel.x >= x) return null;
+    }
+    const moves = tree.moves orelse return null;
+    const outer = moves.ask();
+    defer moves.asking = outer;
+    const rect = try markers.reachOf(asked, index) orelse return null;
+    return .{ .all = .{.{ .x = box.x + rect.x, .y = box.y + rect.y, .width = rect.width, .height = rect.height }}, .each = null, .corner = origin, .pixel = pixel };
+}
+
 /// Whether a part of `pixel` is in `rect`, which is from `origin`. Nothing is in one of no size.
 ///
 /// (How far down first: nearly all boxes of a page are above the pixel or below it, and each is asked.)
@@ -456,12 +478,13 @@ pub fn hit(tree: *const Tree, reader: Reader, map: *Map, point: platform.Point, 
     // Where those of `out` are, while something is transformed.
     var places: std.ArrayList(moved_mod.Matrices.Place) = .empty;
     defer places.deinit(allocator);
+    const texts: page_text.Asked = .{ .tree = tree, .frame = frame, .reader = reader };
     var walk = asked.walk();
     boxes: while (walk.next()) |index| {
         const box = tree.get(index);
         if (box.style.pointer_events_none and targets != .all and box.replaced != .svg) continue;
         const seen = asked.of(index);
-        var parts = Parts.of(tree, index, map.points.items[index], seen.pixel) orelse continue;
+        var parts = Parts.of(tree, index, map.points.items[index], seen.pixel) orelse try besideItem(texts, index, map.points.items[index], seen.pixel) orelse continue;
         var part = parts.next() orelse continue;
         if (tree.isSuppressed(index)) continue;
         const element = tree.elementOf(index);

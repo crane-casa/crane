@@ -50,8 +50,8 @@ pub const Letters = struct {
     joins_lines: bool = false,
     ideographic: bool = false,
     in_none: bool = false,
-    /// The letters of other elements right before the text and right behind it that those at its ends are joined to (paint.zig `lettersBeside`); 0 for none.
-    beside: [2]u21 = .{ 0, 0 },
+    /// The letters of other elements right before the text and right behind it that those at its ends are joined to (paint.zig `lettersBeside`), and the one before the first of those, where that is a lam; 0 for none.
+    beside: [3]u21 = .{ 0, 0, 0 },
     /// Where the letters of a line begin, if they are those: what is before that and behind `end` is on others.
     line: ?usize = null,
 
@@ -125,8 +125,9 @@ pub const Letters = struct {
         const shown = self.text.shownFor(from, len);
         const last = text_metrics.lastLetter(shown);
         const next_letter = self.letterAt(after);
-        var width = (if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
-        if (joining.isJoining(last)) {
+        const joined_width = if (own[from] >= 0xD8 and joining.isJoining(last)) self.widthOfJoined(from, len, next_letter) else null;
+        var width = joined_width orelse (if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
+        if (joined_width == null and joining.isJoining(last)) {
             const face = self.font.face;
             const own_before = self.letterBefore(from);
             const before = own_before orelse self.beside[0];
@@ -163,6 +164,34 @@ pub const Letters = struct {
         const units = syllabic.unitsIn(self.font.face, own, from, from + len) orelse return null;
         const width = @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
         return if (syllabic.isOne(next_letter)) width else width + self.font.between(text_metrics.lastLetter(own[from..][0..len]), next_letter);
+    }
+
+    /// The width of the letter at `from`, which is joined by the rules of its font (syllabic.zig `Joined`): its part of the word that it is in, as far as that is on its line. Null for any other.
+    noinline fn widthOfJoined(self: *const Letters, from: usize, len: usize, next_letter: u21) ?f64 {
+        const face = self.font.face;
+        if (face.page == null and face.base == null) return null;
+        const own = self.text.own;
+        const least = self.line orelse 0;
+        const most = if (self.line != null) @max(self.end, from + len) else own.len;
+        var start = from;
+        while (start > least) {
+            var before = start - 1;
+            while (before > least and own[before] & 0xC0 == 0x80) before -= 1;
+            var end = before;
+            if (!syllabic.Joined.isAmong(text_metrics.decoded(own, &end))) break;
+            start = before;
+        }
+        var beyond = self.letterBefore(start) orelse self.beside[0];
+        while (true) {
+            const run = syllabic.Joined.at(face, own, start, most, self.beside[2], beyond, if (most >= own.len) self.beside[1] else self.letterAt(most)) orelse return null;
+            if (from >= run.end) {
+                beyond = run.last()[0];
+                start = run.end;
+                continue;
+            }
+            const width = @as(f64, @floatFromInt(run.unitsIn(from, from + len))) * self.font.size / text_metrics.units_per_em;
+            return if (joining.isJoining(next_letter)) width else width + self.font.between(text_metrics.lastLetter(own[from..][0..len]), next_letter);
+        }
     }
 
     /// The joiner or the non-joiner that a letter ends with, which are of the letter before them (UAX #29); 0 for one with neither.
