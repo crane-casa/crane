@@ -17,8 +17,8 @@
 //!
 //! A viewport pointerMove, and one from where the pointer is, go to the element
 //! that the renderer's hit test finds at the point (html.pointer_point; GitHub
-//! #525); an element origin targets what the element has at the point, or the
-//! element itself (user_input.hitTest), whatever lies over it. With no renderer a viewport
+//! #525), and so does one from an element, whose centre says the point and no more (GitHub #643). With no
+//! renderer that one goes to the element (user_input.hitTest), and a viewport
 //! pointerMove targets the document root at every coordinate (the user's ruling
 //! of 2026-10-27), and a move from the pointer needs zero offsets (anything
 //! else is "unsupported operation").
@@ -719,15 +719,18 @@ fn targetAt(ctx: DispatchContext, action: *const Action, over: f64) Target {
     return viewportTarget(ctx, .{ .x = from.x + (to.x - from.x) * over, .y = from.y + (to.y - from.y) * over }, true);
 }
 
-/// The element at the in-view centre of `element` plus the offset: what the element has there, or itself. A place before the start of the page
+/// What is at the in-view centre of `element` plus the offset: "let x and y be the result of calculating the element's in-view center point", and no more (WebDriver
+/// 15.2.3), so what lies over the element is under the pointer, as in Chrome 159, Firefox 162 and Safari 27.3. The element itself where nothing says what is there, and for
+/// Element Click (`is_click`), which presses the element that it was asked for (docs/deviations.md). A place before the start of the page
 /// is outside of every window; one beyond its end is taken, where a browser refuses what is not in view: how far down an element is, Crane
 /// guesses (docs/deviations.md).
-fn elementTarget(element: *Instance, action: *const Action) Target {
+fn elementTarget(element: *Instance, action: *const Action, is_click: bool) Target {
     const at: user_input.Position = .{ .origin = Weak.of(element), .x = action.x, .y = action.y };
     if (at.point()) |on_page| {
         const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{ .failure = noSuchWindow() };
         const point = html.pointer_point.fromPage(document, on_page);
         if (point.x < 0 or point.y < 0) return .{ .failure = out_of_bounds };
+        if (!is_click) if (html.pointer_point.elementAt(html.focus.topLevelDocumentOf(document), on_page)) |hit| return .{ .target = .{ .hit = hit, .at = at } };
     }
     return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = at } };
 }
@@ -741,11 +744,11 @@ fn moveTarget(ctx: DispatchContext, action: *const Action) Target {
                 .element => |e| e,
                 .failure => |f| return .{ .failure = f },
             };
-            return elementTarget(element, action);
+            return elementTarget(element, action, false);
         },
         .element => |weak| {
             const element = knownElement(weak) orelse return .{ .failure = staleElement() };
-            return elementTarget(element, action);
+            return elementTarget(element, action, true);
         },
         .pointer => {
             if (action.x == 0 and action.y == 0) return .stay;

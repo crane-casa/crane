@@ -8839,6 +8839,22 @@ fn counterStyleIn(active: *const Active, sheets: []const ActiveSheet, name: []co
     return best;
 }
 
+/// The serial of the tree around the one whose serial is `scope` in the document of `element`: 0 for the document's own, and where there is none such any more.
+pub fn treeAround(element: *runtime.Instance, scope: u64) u64 {
+    const node = instance_bridge.getNodeBase(element) orelse return 0;
+    // (Most are said by the tree that the element is in, or by that which it is the host of.)
+    const own = treeRoot(node);
+    const root = if (isShadowRoot(own) and scopeSerial(own) == scope) own else among: {
+        const engine = hooks.engineOf(node.documentInstance() orelse return 0) orelse return 0;
+        const active = if (engine.active) |*active| active else return 0;
+        break :among for (active.scopes.keys()) |root| {
+            if (scopeSerial(root) == scope) break root;
+        } else return 0;
+    };
+    const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse return 0) catch return 0;
+    return treeScopeOf(host);
+}
+
 /// The serial of the tree that `element` is in: 0 in its document's own.
 pub fn treeScopeOf(element: *runtime.Instance) u64 {
     const root = treeRoot(instance_bridge.getNodeBase(element) orelse return 0);

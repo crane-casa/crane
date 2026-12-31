@@ -830,7 +830,7 @@ pub const TestTree = struct {
         for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker => if (self.isEarly(c)) return true,
+                .backdrop, .before, .after, .marker, .picker => if (self.isEarly(c)) return true,
                 else => {},
             }
         }
@@ -903,7 +903,7 @@ pub const TestTree = struct {
         if (n.kind == .element and !self.isContainer(n)) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker => {
+                .backdrop, .before, .after, .marker, .picker => {
                     hasher.update(std.mem.asBytes(&child));
                     self.mix(&hasher, c);
                 },
@@ -956,6 +956,30 @@ pub const TestTree = struct {
 
 /// Styles the tests build trees from: UA-like defaults in Ahem, so text
 /// measures exactly (every glyph 1 em).
+/// `anchors` of the ::picker(select) of `select`, as HTML's style sheet has them (15.5.16), and the style of it: beside the select, on the side where there is
+/// room, and as wide as that at the least.
+pub fn picker(select: u64, anchors: *platform.LayoutAnchors) LayoutStyle {
+    const itself = struct {
+        const question = [1]platform.LayoutAnchors.Question{.{ .what = .self_inline }};
+        const steps = [1]platform.LayoutStep{.{ .kind = .question }};
+        const options: [3]platform.LayoutAnchors.Option = all: {
+            @setEvalBranchQuota(20_000);
+            break :all .{ .{ .area = .of("self-start", "span-self-end") }, .{ .area = .of("self-end", "span-self-start") }, .{ .area = .of("self-start", "span-self-start") } };
+        };
+    };
+    anchors.* = .{ .default = .auto, .implicit = .{ .id = select }, .area = .of("self-end", "span-self-end"), .order = .most_block_size, .questions = &itself.question, .question_count = 1, .options = &itself.options, .option_count = 3 };
+    var style = block();
+    style.position = .fixed;
+    style.top_layer = true;
+    style.anchors = anchors;
+    style.steps = &itself.steps;
+    style.step_count = 1;
+    style.min_width = .{ .kind = .length, .has_percent = true, .step_count = 1 };
+    style.max_height = .{ .kind = .stretch };
+    style.width = .{ .kind = .fit_content };
+    return style;
+}
+
 pub fn block() LayoutStyle {
     var style: LayoutStyle = .{};
     style.display = .{ .outer = .block };

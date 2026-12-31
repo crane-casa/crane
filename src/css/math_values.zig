@@ -390,6 +390,8 @@ pub const Context = struct {
     /// Conditional 5 §7: borrowed only during synchronous computation.
     /// Null preserves the no-eligible-container viewport fallback.
     container: ?ContainerInput = null,
+    /// The tree of the declaration, for a value that has the name of an anchor (`Expression.namesAnchor`).
+    tree_scope: u64 = 0,
 
     pub const ContainerAxis = enum { width, height, inline_axis, block_axis };
     /// The query container of an axis, for a unit: none, which leaves the small
@@ -493,6 +495,8 @@ pub const Context = struct {
 const Anchor = struct {
     size: bool = false,
     name: []const u8 = "",
+    /// The tree that the name was said in, computed: its serial (cascade.TreeScopeRef).
+    tree: u64 = 0,
     side: ?Side = null,
     percentage: bool = false,
     percentage_math: bool = false,
@@ -539,7 +543,7 @@ const Anchor = struct {
     };
 
     fn eql(a: Anchor, b: Anchor) bool {
-        return a.size == b.size and std.mem.eql(u8, a.name, b.name) and
+        return a.size == b.size and std.mem.eql(u8, a.name, b.name) and a.tree == b.tree and
             a.side == b.side and a.percentage == b.percentage and
             a.percentage_math == b.percentage_math and a.fallback == b.fallback and
             a.fallback_math == b.fallback_math;
@@ -636,6 +640,18 @@ pub const Node = struct {
         return false;
     }
 
+    fn asksAnchor(self: *const Node) bool {
+        if (self.tag == .anchor) return true;
+        for (self.children) |child| if (child.asksAnchor()) return true;
+        return false;
+    }
+
+    fn namesAnchor(self: *const Node) bool {
+        if (self.tag == .anchor and self.anchor.name.len > 0) return true;
+        for (self.children) |child| if (child.namesAnchor()) return true;
+        return false;
+    }
+
     /// Its type where a percentage is no length: null where the two are added or compared.
     fn typeWithoutHint(self: *const Node) ?Type {
         if (self.typ.is(null)) return .{};
@@ -702,6 +718,16 @@ pub const Expression = struct {
 
     pub fn needsTreeCounts(self: *const Expression) bool {
         return self.root.needsTreeCounts();
+    }
+
+    /// Whether there is an anchor() or an anchor-size() in it.
+    pub fn asksAnchor(self: *const Expression) bool {
+        return self.root.asksAnchor();
+    }
+
+    /// Whether an anchor() or an anchor-size() in it has a name, which is one of the tree that it was said in (CSS Anchor Positioning 1 3.2).
+    pub fn namesAnchor(self: *const Expression) bool {
+        return self.root.namesAnchor();
     }
 
     /// Whether it is a percentage and nothing else, `calc(50% * 2)` and not `calc(100% + 0px)`, where a length may stand too.
@@ -1615,7 +1641,10 @@ const Builder = struct {
         };
         const node = try owned_room.create(Node, self.allocator);
         node.* = .{ .tag = old.tag, .typ = old.typ, .anchor = old.anchor, .function_kind = old.function_kind, .rounding = old.rounding, .no_clamp = old.no_clamp, .symbol = old.symbol, .children = try self.allocator.alloc(*Node, old.children.len) };
-        if (old.tag == .anchor and old.anchor.name.len > 0) node.anchor.name = try self.allocator.dupe(u8, old.anchor.name);
+        if (old.tag == .anchor and old.anchor.name.len > 0) {
+            node.anchor.name = try self.allocator.dupe(u8, old.anchor.name);
+            if (self.context) |context| node.anchor.tree = context.tree_scope;
+        }
         if (old.tag == .random) {
             const data = try self.allocator.create(Random);
             data.* = .{

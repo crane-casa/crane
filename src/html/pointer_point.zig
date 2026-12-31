@@ -92,7 +92,7 @@ pub fn screenOrigin(document: *Instance) Point {
 }
 
 /// WebDriver "in-view center point" of `element`, in the page's viewport: the middle of what its document's viewport shows of its first
-/// box, or of that box when nothing of it is shown. Null when it has no box.
+/// box that has a size, or of that box when nothing of it is shown. Null when it has no box.
 pub fn centreOf(element: *Instance) ?Point {
     const document = ownerDocument(element) orelse return null;
     const box = borderBox(element) orelse return null;
@@ -248,6 +248,9 @@ fn borderBox(element: *Instance) ?platform.Rect {
     const allocator = element.ctx.allocator;
     const rects = layout_reads.clientRects(element, allocator) catch return null;
     defer allocator.free(rects);
+    // The text takes "the first DOMRect" (WebDriver 12.1). That of a link with a block in it is the line before the block, which is empty: the middle of that is
+    // outside of the link, so Chrome 159 (chromedriver) and Firefox 162 go on to the first one that has a size. Safari 27.3 was not asked.
+    for (rects) |rect| if (rect.width != 0 and rect.height != 0) return rect;
     return if (rects.len != 0) rects[0] else null;
 }
 

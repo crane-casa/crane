@@ -1448,28 +1448,59 @@ test "an empty editing host keeps one line, its out-of-flow children being no co
     try testing.expectEqual(@as(f64, 0), (try f.rect(not_editable)).height);
 }
 
-test "a customizable select lays out its button; its picker's content only while open, out of flow below it (HTML 15.5.16)" {
+test "a customizable select lays out its button; its picker's content only while open, beside it where there is more room and no narrower (HTML 15.5.16; GitHub #643)" {
+    for ([_]?f64{ null, 0, 500 }) |above| {
+        const from = above orelse 0;
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        _ = try f.tree.element(body, "div", sized(test_tree.block(), 10, from));
+        var select_style = test_tree.block();
+        select_style.width = .fixed(40);
+        select_style.base_select = true;
+        select_style.picker_open = above != null;
+        const select = try f.tree.element(body, "select", select_style);
+        _ = try f.tree.element(select, "button", sized(test_tree.block(), 40, 20));
+        const first = try f.tree.element(select, "option", sized(test_tree.block(), null, 10));
+        const second = try f.tree.element(select, "option", sized(test_tree.block(), 30, 10));
+        const below = try f.tree.element(body, "div", sized(test_tree.block(), 100, 100));
+        var anchors: platform.LayoutAnchors = undefined;
+        const picker = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
+        if (above != null) try f.tree.top_layer.append(testing.allocator, picker);
+        f.start();
+        // The picker never sizes the select: 40 x 20 either way.
+        try expectRect(.{ .x = 0, .y = from, .width = 40, .height = 20 }, try f.rect(select));
+        if (above == null) {
+            try testing.expectError(error.NoBox, f.rect(first));
+            continue;
+        }
+        // (The window is 600 px high.)
+        const at: f64 = if (from == 0) 20 else from - 20;
+        try expectRect(.{ .x = 0, .y = at, .width = 40, .height = 20 }, try f.rect(picker));
+        try expectRect(.{ .x = 0, .y = at, .width = 40, .height = 10 }, try f.rect(first));
+        try expectRect(.{ .x = 0, .y = at + 10, .width = 30, .height = 10 }, try f.rect(second));
+        // It is over what comes after the select.
+        try testing.expectEqual(@as(?u64, second), try f.hit(5, at + 15));
+        _ = below;
+    }
+}
+
+test "a button of a customizable select that is not its first element is in its picker (HTML 15.5.16; GitHub #643)" {
     for ([_]bool{ false, true }) |open| {
         var f = try Fixture.init();
         defer f.deinit();
         _, const body = try test_tree.page(&f.tree);
-        var select_style = test_tree.inlineBlock();
+        var select_style = sized(test_tree.block(), 40, 20);
         select_style.base_select = true;
         select_style.picker_open = open;
         const select = try f.tree.element(body, "select", select_style);
-        _ = try f.tree.element(select, "button", sized(test_tree.block(), 40, 20));
-        const first = try f.tree.element(select, "option", sized(test_tree.block(), null, 10));
-        _ = try f.tree.element(select, "option", sized(test_tree.block(), null, 10));
+        _ = try f.tree.element(select, "span", test_tree.inlineBox());
+        const later = try f.tree.element(select, "button", sized(test_tree.block(), 30, 10));
+        var anchors: platform.LayoutAnchors = undefined;
+        const picker = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
+        if (open) try f.tree.top_layer.append(testing.allocator, picker);
         f.start();
-        // The picker never sizes the select: 40 x 20 either way.
-        const r = try f.rect(select);
-        try testing.expectEqual(@as(f64, 40), r.width);
-        try testing.expectEqual(@as(f64, 20), r.height);
-        if (open) {
-            try testing.expectEqual(@as(f64, 20), (try f.rect(first)).y);
-        } else {
-            try testing.expectError(error.NoBox, f.rect(first));
-        }
+        if (open) try expectRect(.{ .x = 0, .y = 20, .width = 30, .height = 10 }, try f.rect(later)) else try testing.expectError(error.NoBox, f.rect(later));
     }
 }
 

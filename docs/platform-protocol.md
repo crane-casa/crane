@@ -845,6 +845,17 @@ block whatever is around it, nothing around it clips or moves it, and it is pain
 the source's optional `topLayer(document)` says: a change of that moves no box and is reported by nobody, so a
 renderer asks each time that it needs the order.
 
+**Boxes that are placed by others** (CSS Anchor Positioning 1; GitHub #1749, #643). `LayoutStyle.anchors`, null for most boxes, has
+the names that a box has as an anchor (`anchor-name`) and those that it keeps to what is in it (`anchor-scope`), each with the
+number of the tree of nodes that says it; and what an absolutely positioned box is placed by: its default anchor, as a name or as
+the node that shows it (`implicit`), its `position-area`, and what is tried where it has no room (`position-try-fallbacks`). An
+`anchor()` or `anchor-size()` is a step of the calculation of its length (`LayoutStep.Kind.question`, whose `px` is a number in
+`questions`): what the anchor is and where it is only the renderer knows, so it answers the step where the box is placed, and goes
+on with the rest. A question that has no answer has the fallback that is said, or the length has its initial value. The renderer
+lays an anchor out before the box that asks for it, and a box with a default anchor again when something around that is scrolled:
+nothing else is laid out for a scroll. `usedBox` says what became of the lengths (`limits`). What is in a drop-down select's popover is in a node of
+its own (`LayoutNodeKind.picker`), which `topLayer` names, and whose anchor is the select.
+
 **Size containers** (CSS Conditional 5 5.1; GitHub #1046). `@container (width > 400px)` and `10cqw` are answered by the
 content box of a container, which is laid out by the styles around it and decides those in it. Nothing in the container
 makes its box another one (`size_containment` holds the axes that can be asked for), so there is an order, and a

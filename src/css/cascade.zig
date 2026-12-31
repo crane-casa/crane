@@ -3226,6 +3226,15 @@ const Builder = struct {
                 self.record("tree_scope");
                 if (source.tree_scope.serial != 0) return .{ .scoped_name = try @import("list_values.zig").ScopedName.create(self.ctx.allocator, v.text, source.tree_scope) };
             },
+            // CSS Anchor Positioning 1 2.1, 2.2 and 2.4: the names, and `anchor-scope: all`, are of the tree that says them (list_values.ScopedName).
+            .anchor_name, .anchor_scope, .position_anchor => if (v == .text or v == .keyword and v.keyword == .all) {
+                self.record("tree_scope");
+                if (source.tree_scope.serial != 0) {
+                    const said = if (v == .text) v.text else try values.SharedText.create(self.ctx.allocator, "all");
+                    defer if (v != .text) said.unref();
+                    return .{ .scoped_name = try @import("list_values.zig").ScopedName.create(self.ctx.allocator, said, source.tree_scope) };
+                }
+            },
             // SVG 2 §13.5.6: "numbers converted to absolute lengths first".
             .stroke_dasharray => if (v == .number) return Value.px(v.number),
             // Borders 4 §3.7: "the corresponding superellipse() value".
@@ -3376,6 +3385,10 @@ const Builder = struct {
     /// including every nested expression (`TreeCounts.alone`). No inherited value is recomputed.
     fn computationContext(self: *Builder, l: Longhand, v: Value, source: ValueSource) @import("math_values.zig").Context {
         var context = self.mathContext(l);
+        if (v == .calculation and v.calculation.namesAnchor()) {
+            self.record("tree_scope");
+            context.tree_scope = source.tree_scope.serial;
+        }
         if (v.needsTreeCounts()) {
             if (!source.tree_count_allowed) {
                 context.tree_counts = .alone;

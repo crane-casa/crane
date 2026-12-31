@@ -193,6 +193,9 @@ pub const Step = extern struct {
         /// The last three: the least, the value, the most.
         clamp,
         function,
+        /// What a layout knows alone and a list of answers has (`answer`): the one of the number `px`. `count` is 1 where the last value is what it is
+        /// instead when there is none, and 0 where nothing is said for that.
+        question,
     };
 };
 
@@ -216,7 +219,7 @@ noinline fn evaluateIn(comptime room: usize, steps: []const Step, basis: f64) f6
             .negate, .invert => 1,
             .add, .multiply, .min, .max => 2,
             .clamp => 3,
-            .function => step.count,
+            .function, .question => step.count,
         };
         count -= taken;
         const last = values[count..][0..taken];
@@ -231,6 +234,8 @@ noinline fn evaluateIn(comptime room: usize, steps: []const Step, basis: f64) f6
             // Values 4 10.2: "clamp(MIN, VAL, MAX) ... is resolved exactly as max(MIN, min(VAL, MAX))".
             .clamp => maximum(last[0], minimum(last[1], last[2])),
             .function => apply(step.function, step.options, last),
+            // (Nobody has answered: what is said for that.)
+            .question => if (taken == 1) last[0] else 0,
         };
         count += 1;
     }
@@ -316,6 +321,52 @@ pub const List = struct {
     pub fn clamp(self: *List) Error!void {
         self.waiting -= 2;
         try self.steps.append(self.allocator, .{ .kind = .clamp });
+    }
+
+    /// Question `number` (`Step.Kind.question`), `instead`: the last value is what it is without an answer.
+    pub fn ask(self: *List, number: usize, instead: bool) Error!void {
+        if (!instead) {
+            if (self.waiting == max_waiting) return error.TooDeep;
+            self.waiting += 1;
+        }
+        try self.steps.append(self.allocator, .{ .kind = .question, .px = @floatFromInt(number), .count = @intFromBool(instead) });
+    }
+
+    /// `steps`, whose questions have `answers` by their numbers, NaN for one that has none: false where nothing is said for that.
+    pub fn answer(self: *List, steps: []const Step, answers: []const f64) Error!bool {
+        // Where what each of the waiting values is made of begins.
+        var begins: [max_waiting]usize = undefined;
+        for (steps) |*step| {
+            const at = self.steps.items.len;
+            switch (step.kind) {
+                .value => {
+                    try self.value(step.px, step.percent);
+                    begins[self.waiting - 1] = at;
+                },
+                .add => try self.add(),
+                .multiply => try self.multiply(),
+                .min, .max => try self.compare(step.kind),
+                .negate => try self.negate(),
+                .invert => try self.invert(),
+                .clamp => try self.clamp(),
+                .function => try self.call(step.function, step.options, step.count),
+                .question => {
+                    const own = answers[@trunc(step.px)];
+                    if (std.math.isNan(own)) {
+                        if (step.count == 0) return false;
+                        continue;
+                    }
+                    if (step.count != 0) {
+                        self.waiting -= 1;
+                        self.steps.shrinkRetainingCapacity(begins[self.waiting]);
+                    }
+                    const from = self.steps.items.len;
+                    try self.value(own, 0);
+                    begins[self.waiting - 1] = from;
+                },
+            }
+        }
+        return true;
     }
 
     pub fn call(self: *List, function: Function, options: Options, count: u8) Error!void {
