@@ -86,3 +86,24 @@ fn numbers() !void {
 test "the marker beside a list item is as wide as the number that the item has now" {
     try helpers.onFreshThread(numbers);
 }
+
+/// A pointer that moves beside a long list has the elements styled anew that it is on: their numbers are not counted again for that.
+fn counted() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run("document.body.innerHTML = '<style>body { margin: 0 } ol { margin: 0; padding: 0 0 0 200px; font: 20px/30px monospace } .red { color: red }</style><ol id=list>' + '<li>x</li>'.repeat(300) + '</ol>'; globalThis.list = document.getElementById('list'); globalThis.on = (i) => document.elementFromPoint(190, 30 * i + 15) === list.children[i];");
+    const first = try page.evaluate("String(on(3) && on(4))");
+    defer testing.allocator.free(first);
+    try testing.expectEqualStrings("true", first);
+    const engine = @import("dom").style.engine.engineOf(page.browser.current_context.?.document_instance.?).?;
+    const before = engine.rare.?.marker_text.?.counts;
+    const all = try page.evaluate("(() => { let k = 0; for (let i = 0; i < 40; i++) { list.children[i % 15].classList.toggle('red'); k += on(i % 15); } return String(k); })()");
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("40", all);
+    try testing.expectEqual(before, engine.rare.?.marker_text.?.counts);
+}
+
+test "a point beside a list item counts the numbers of the list once, whatever color the items have" {
+    try helpers.onFreshThread(counted);
+}

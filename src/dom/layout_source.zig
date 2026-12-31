@@ -1416,7 +1416,8 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
         .number => {
             const counted = try countedText(source, id, resolved.node);
             if (counted.len != 0) return counted;
-            return (source.picturing orelse return "").markerText(documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "", id.id);
+            const document = documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "";
+            return if (source.picturing) |picturing| picturing.markerText(document, id.id) else try generated_text.markerText(document, id.id);
         },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);

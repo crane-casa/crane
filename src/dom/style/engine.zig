@@ -954,6 +954,8 @@ pub const StyleEngine = struct {
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
+        /// The same of the markers that stand beside their items, which no layout asks for (generated_text.zig `markerText`). Null until a point does.
+        marker_text: ?*generated_text.GeneratedText = null,
         /// A layout asked for the language of a text, whose `line-break` goes by it
         /// (layout_source.zig `elementState`).
         language_laid_out: bool = false,
@@ -1135,6 +1137,7 @@ pub const StyleEngine = struct {
             if (self.snaps) |snaps| snaps.destroy();
             if (self.timeline_names) |names| names.destroy();
             if (self.generated_text) |texts| texts.destroy();
+            if (self.marker_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
             self.restyles.deinit();
@@ -7746,8 +7749,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
 /// element is shown now and was not, or the other way round, or has another pseudo-element.
 inline fn noteCounted(engine: *StyleEngine, node: *NodeBase, old: ?*const ComputedStyle, new: *const ComputedStyle, boxes: bool) void {
     const rare = engine.rare orelse return;
-    const texts = rare.generated_text orelse return;
-    if (boxes or if (old) |was| generated_text.readsDiffer(was, new) else generated_text.takesPart(new)) texts.unsettle(node);
+    if (rare.generated_text == null and rare.marker_text == null) return;
+    if (boxes or if (old) |was| generated_text.readsDiffer(was, new) else generated_text.takesPart(new)) generated_text.unsettleIn(rare, node);
 }
 
 /// Whether the author origin - the document's and its shadow trees' style
