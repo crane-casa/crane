@@ -9597,6 +9597,57 @@ test "a column ends where it does before a box that clips what is below a float 
     });
 }
 
+test "a float below another one has the room of the column that it is in, and not that of the text beside them (GitHub #2411)" {
+    // What a box clips is not parted behind the end of that: there it has all the room that it takes. (Chrome 160, Firefox 162 and Safari 27.3 the same.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "below one that is not parted",
+            .page =
+            \\<div style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=c style="height:150px;overflow-y:clip"><div t=w style="display:flow-root"><div t=a style="float:left;width:100px;height:300px"></div><div t=b style="float:left;width:100px;height:50px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 + 100,0,100,50 | w=0,0,100,100 + 100,0,100,250 | a=0,0,100,100 + 100,0,100,200 | b=100,200,100,50",
+        },
+        .{
+            .what = "with a block that ends in that column",
+            .page =
+            \\<div style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=c style="height:150px;overflow-y:clip"><div t=w style="display:flow-root"><div t=a style="float:left;width:100px;height:300px"></div><div t=b style="float:left;width:100px;height:50px"></div><div t=n style="height:120px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 + 100,0,100,50 | w=0,0,100,100 + 100,0,100,250 | a=0,0,100,100 + 100,0,100,200 | b=100,200,100,50 | n=0,0,100,100 + 100,0,100,20",
+        },
+    });
+    // In a container in columns the later ones have more room than the first. (Chrome 160 and Firefox 162; Safari 27.3 has both containers in one another as if the outer one had no columns.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "below one, in columns that are higher",
+            .page =
+            \\<div style="columns:2;column-gap:0;width:400px;height:100px;column-fill:auto"><div style="height:60px"></div><div style="columns:2;column-gap:0;column-fill:auto"><div t=a style="float:left;width:100px;height:150px"></div><div t=b style="float:left;width:100px;height:60px"></div></div></div>
+            ,
+            .browser = "a=0,60,100,40 + 100,60,100,40 + 200,0,100,70 | b=200,70,100,30 + 300,0,100,30",
+        },
+    });
+}
+
+test "a box that goes on as far as the floats in it is in each column down to the end of that (GitHub #2411, #2412)" {
+    try test_page.expectPieces(&.{
+        // (Chrome 160 and Firefox 162.)
+        .{
+            .what = "the later columns are higher",
+            .page =
+            \\<div style="columns:2;column-gap:0;width:400px;height:100px;column-fill:auto"><div style="height:60px"></div><div style="columns:2;column-gap:0;column-fill:auto"><div t=w style="display:flow-root"><div t=a style="float:left;width:100px;height:230px"></div></div></div></div>
+            ,
+            .browser = "w=0,60,100,40 + 100,60,100,40 + 200,0,100,100 + 300,0,100,50 | a=0,60,100,40 + 100,60,100,40 + 200,0,100,100 + 300,0,100,50",
+        },
+        // (Safari 27.3. Chrome 160 and Firefox 162 do not see the float outside in what is clipped, and have `b` right below `w` in its column.)
+        .{
+            .what = "a line in a box that clips is cleared of a float outside",
+            .page =
+            \\<div style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=f style="float:left;width:10px;height:250px"></div><div t=a style="height:110px"></div><div style="overflow-y:clip;height:0"><div t=w>X<br style="clear:left"></div><div t=b style="height:5px"></div></div></div>
+            ,
+            .browser = "f=0,0,10,100 + 100,0,10,100 + 200,0,10,50 | a=0,0,100,100 + 100,0,100,10 | w=100,10,100,90 + 200,0,100,50 | b=200,50,100,5",
+        },
+    });
+}
+
 test "the margin above an item of a lane is gone where a column ends before it, and not where a break is asked for (CSS Fragmentation 3 5.2)" {
     // (WPT css/css-break/grid/grid-lanes/column-forced-breaks-margins.html.)
     try test_page.expectBrowser(&.{

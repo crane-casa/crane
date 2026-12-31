@@ -437,6 +437,10 @@ pub fn wallSeconds() f64 {
     return @as(f64, @floatFromInt(platform.wallNow().ns_since_epoch)) / std.time.ns_per_s;
 }
 
+pub fn priorityOf(request: *const InternalRequest) N.ResourcePriority {
+    return if (request.mode == .navigate or request.destination == .style) .VeryHigh else if (request.destination == .script) .High else .Low;
+}
+
 pub fn resourceTypeOf(request: *const InternalRequest) N.ResourceType {
     if (request.mode == .navigate) return .Document;
     // Chrome 157 reports both <link rel="icon"> and default /favicon.ico as
@@ -568,7 +572,7 @@ fn describedWith(arena: Allocator, request: *const InternalRequest, headers: std
         .urlFragment = if (hash) |at| url[at..] else null,
         .method = request.method,
         .headers = .{ .object = headers },
-        .initialPriority = if (request.mode == .navigate or request.destination == .style) .VeryHigh else if (request.destination == .script) .High else .Low,
+        .initialPriority = priorityOf(request),
         .referrerPolicy = referrerPolicyOf(request),
         .hasPostData = if (request.body != null) true else null,
     };

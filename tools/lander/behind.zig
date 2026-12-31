@@ -138,15 +138,16 @@ fn minuteOfDay(now: i64) i64 {
     return @mod(@divFloor(now, 60) + change_times.common.easternOffsetHours(now) * 60, 24 * 60);
 }
 
-/// The commit that this evening chose, from eight o'clock until the nightly has begun.
+/// The commit that this evening chose, from eight o'clock until the nightly has begun. The integrator may write
+/// one of main's into night.json with the day before that: where the slow checks need more than an evening, they take it earlier.
 fn nightOf(l: *Lander, arena: Allocator, chain: []const []const u8) !?[]const u8 {
     if (l.settings.proven.len == 0) return null;
     const minute = minuteOfDay(l.now);
     const known = try l.read(arena, Night, "night.json");
     if (minute < its_begin) return if (known) |n| n.commit else null;
-    if (minute < evening) return null;
     const day = try land.dayOf(arena, l.now);
     if (known) |n| if (std.mem.eql(u8, n.day, day)) return n.commit;
+    if (minute < evening) return null;
     try l.write(arena, "night.json", Night{ .day = day, .commit = chain[0], .had = if (known) |n| n.had else "", .asked = if (known) |n| n.asked else "" });
     return chain[0];
 }
@@ -1230,6 +1231,49 @@ test "a check that may take its time takes the newest commit that the quick ones
     try testing.expectEqualStrings("3", lastGood(&chain, &later).?);
     const newest = [_]Pass{.{ .check = "slow", .passed = &.{"5"} }};
     try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false, &.{}));
+}
+
+test "the integrator names the night's commit in the afternoon: each check takes it next, and eight o'clock leaves it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    // December 31, 2026, 6:00 PM ET.
+    const six = 1_798_765_200 - 2 * std.time.s_per_hour;
+    d.lander.now = six;
+    d.fake.slow = &.{"mac"};
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const named = try d.at("main");
+    try d.lander.write(arena, "night.json", Night{ .day = "2026-12-31", .commit = named, .had = named });
+    try d.handIn("three", "main", "src/c.zig", "3", 7);
+    try t.work(arena);
+    const macAt = struct {
+        fn macAt(desk: *const land.Desk) []const u8 {
+            var last: []const u8 = "";
+            for (desk.fake.started.items) |a| if (std.mem.eql(u8, a.name, "mac")) {
+                last = a.commit;
+            };
+            return last;
+        }
+    }.macAt;
+    d.fake.slow = &.{try std.fmt.allocPrint(arena, "mac@{s}", .{named[0..12]})};
+    try t.work(arena);
+    try testing.expectEqualStrings(named, macAt(d));
+    d.lander.now = six + 3 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqualStrings(named, (try d.lander.read(arena, Night, "night.json")).?.commit);
+    // Yesterday's says nothing of today.
+    d.fake.slow = &.{};
+    d.lander.now = six + std.time.s_per_day;
+    try t.work(arena);
+    try testing.expectEqualStrings(try d.at("main"), macAt(d));
 }
 
 test "in the evening every check takes one and the same commit next, for the nightly; without one the nightly has what stands in front and the web tests" {

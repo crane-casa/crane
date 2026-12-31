@@ -154,6 +154,39 @@ test "CE agent: rejected microtask scheduling drops work and permits reschedulin
     try testing.expectEqual(counts.held, counts.released);
 }
 
+test "CE agent: a place in the current element queue is one that a scope around it, one inside it, or the backup queue does not give" {
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var counts = Counts{};
+    var log = Log{ .state = &state, .counts = &counts };
+    try testing.expect(!state.waitsHere(1));
+    state.begin();
+    _ = try state.enqueue(&counts, 1, 10, .{ .value = 1, .counts = &counts }, acquire);
+    try testing.expect(state.waitsHere(1) and !state.waitsHere(2));
+    // A scope inside it has a queue of its own, which has the element when it is put there.
+    state.begin();
+    try testing.expect(state.waitsFor(1) and !state.waitsHere(1));
+    _ = try state.enqueue(&counts, 1, 10, .{ .value = 2, .counts = &counts }, acquire);
+    try testing.expect(state.waitsHere(1));
+    // What waits goes to the backup queue with the scope: no other scope as deep as that one has it.
+    try testing.expect(try state.deferCurrent());
+    try testing.expect(state.waitsFor(1) and !state.waitsHere(1));
+    state.begin();
+    try testing.expect(!state.waitsHere(1));
+    state.end(&log, Log.invoke);
+    state.end(&log, Log.invoke);
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, log.values[0..log.len]);
+    try testing.expect(!state.waitsHere(1));
+    // With no scope open the current one is the backup queue.
+    _ = try state.enqueue(&counts, 1, 10, .{ .value = 3, .counts = &counts }, acquire);
+    try testing.expect(state.waitsHere(1));
+    state.begin();
+    try testing.expect(!state.waitsHere(1));
+    state.end(&log, Log.invoke);
+    state.invokeBackup(&log, Log.invoke);
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, log.values[0..log.len]);
+}
+
 test "CE agent: deferring a scope keeps its roots until the backup invocation" {
     var state = State.init(testing.allocator);
     defer state.deinit();

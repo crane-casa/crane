@@ -302,6 +302,7 @@ pub const protocol = struct {
     pub const joinThread = posix.joinThread;
     pub const detachThread = posix.detachThread;
     pub const currentThreadToken = posix.currentThreadToken;
+    pub const currentProcessNumber = posix.currentProcessNumber;
     pub const attachSignalStack = posix.attachSignalStack;
     pub const detachSignalStack = posix.detachSignalStack;
     // 6.11 Address space: kit/posix's, which takes this OS's own path
@@ -407,6 +408,7 @@ pub const protocol = struct {
     pub const measureText = layout_ops.measureText;
     pub const textInk = layout_ops.textInk;
     pub const textGlyphs = layout_ops.textGlyphs;
+    pub const withLetterWriter = layout_ops.withLetterWriter;
     pub const clientRects = layout_ops.clientRects;
     pub const mapRect = layout_ops.mapRect;
     pub const stickyBoxes = layout_ops.stickyBoxes;

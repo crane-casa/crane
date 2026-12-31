@@ -35,10 +35,10 @@ fn until(page: Page, source: []const u8) !void {
 fn stylesIn(page: Page, counts: *const dom.work_counts.Counts, count: usize) !u64 {
     const text = try std.fmt.allocPrint(testing.allocator, "globalThis.left = {d}; (function go() {{ if (left-- > 0) requestAnimationFrame(go); }})()", .{count});
     defer testing.allocator.free(text);
-    const before = counts.animated_styles;
+    const before = counts.animated_styles + counts.styles_moved;
     try page.run(text);
     try until(page, "left < 0");
-    return counts.animated_styles - before;
+    return counts.animated_styles + counts.styles_moved - before;
 }
 
 const Moving = struct { what: []const u8, sheet: []const u8, makes: bool = false };

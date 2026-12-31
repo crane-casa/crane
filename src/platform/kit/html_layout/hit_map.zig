@@ -38,6 +38,8 @@ pub const Map = struct {
     planes: std.ArrayList(Plane) = .empty,
     /// The boxes that a point may be on, in painting order.
     order: std.ArrayList(Index) = .empty,
+    /// One of them is a list item, which may have a marker beside it (hit_test.zig `besideItem`).
+    has_items: bool = false,
     /// Around each `few` of them, and around each `few` of those.
     groups: [2]std.ArrayList(Group) = @splat(.empty),
     areas: std.ArrayList(Area) = .empty,
@@ -136,7 +138,11 @@ pub const Map = struct {
         if (tree.root != box_tree.none) try maker.visit(tree.root, .{ .x = page.x, .y = page.y }, &page.turn, 0, &none);
         self.order.clearRetainingCapacity();
         try self.order.ensureTotalCapacity(allocator, painted.len);
-        for (painted) |index| if (canBeHit(tree, index)) self.order.appendAssumeCapacity(index);
+        self.has_items = false;
+        for (painted) |index| if (canBeHit(tree, index)) {
+            self.order.appendAssumeCapacity(index);
+            self.has_items = self.has_items or tree.get(index).style.display.list_item;
+        };
         self.areas.clearRetainingCapacity();
         const boxes = self.order.items;
         const near = &self.groups[0];

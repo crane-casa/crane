@@ -1075,8 +1075,7 @@ const InsertSteps = enum {
 /// no script has seen. Every step of "insert" runs except 7.7: the custom element steps
 /// (7.7.1-7.7.2) and the insertion steps (7.7.3) for the shadow-including inclusive
 /// descendants of `node`. They do nothing here, so skipping them is not observable:
-/// - 7.7.1-7.7.2 act only when the node is connected (and the parser makes no custom
-///   element: its names have no hyphen, no `is` attribute).
+/// - 7.7.1-7.7.2 act only when the node is connected.
 /// - 7.7.3: the R2 audit of every registered hook (lane parse1, 2026-12-20). For the kinds
 ///   the fast parser makes (`fast_parser_audited_kinds`), each insertion hook returns at its
 ///   first test while the node is disconnected - the generic ones (resource_loading,
@@ -1086,6 +1085,7 @@ const InsertSteps = enum {
 ///   own (GitHub #1972): an img's are for a picture parent, and an input's for an Image Button, which the fast parser does not
 ///   make, and for a checked Radio Button that a document or a form holds, which nothing in a new fragment is. (A content run, whose target may
 ///   be in a form of a template's contents, has no Radio Button.)
+/// An element with a custom element's name is an HTMLElement or an HTMLUnknownElement, for which no hook acts.
 /// The steps run once, for the whole subtree, when the fragment's children are inserted in
 /// their target (replace all / pre-insert of the fragment: insert step 7.7 over each child's
 /// shadow-including inclusive descendants), as they do for the full parser's tree.

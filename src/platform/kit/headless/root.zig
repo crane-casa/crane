@@ -216,6 +216,11 @@ pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.Layo
     return false;
 }
 
+pub fn withLetterWriter(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), to: *platform.display_list.Builder, context: *anyopaque, draw: *const fn (context: *anyopaque, writer: *const platform.LetterWriter) callconv(.c) bool) bool {
+    _ = .{ browser, font_file, to, context, draw };
+    return false;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};
@@ -1192,6 +1197,10 @@ pub fn devtoolsTlsClose(stream: *platform.DevtoolsTlsStream) void {
 // ---------------------------------------------------------------------------
 
 pub fn currentThreadToken() callconv(hot) usize {
+    return 1;
+}
+
+pub fn currentProcessNumber() u64 {
     return 1;
 }
 

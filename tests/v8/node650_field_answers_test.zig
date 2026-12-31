@@ -59,6 +59,11 @@ const rows = [_]Row{
     .{ .interface = "AbortSignal", .member = "reason", .of_the_page = true, .make = "(() => { const c = new AbortController(), s = c.signal; c.abort(c); return s; })()" },
     .{ .interface = "AbortSignal", .member = "reason", .of_the_page = true, .make = "(() => { const c = new AbortController(), s = AbortSignal.any([c.signal]); c.abort(globalThis); return s; })()" },
     .{ .interface = "AbortSignal", .member = "reason", .of_the_page = true, .make = "new AbortController().signal" },
+    .{ .interface = "MessageChannel", .member = "port1", .make = "new MessageChannel()" },
+    .{ .interface = "MessageChannel", .member = "port2", .make = "new MessageChannel()" },
+    .{ .interface = "MessageChannel", .member = "port1", .make = "(() => { const c = new MessageChannel(); c.port2.postMessage(1); return c; })()" },
+    .{ .interface = "MessageChannel", .member = "port2", .make = "(() => { const c = new MessageChannel(); c.port1.onmessage = () => {}; c.port2.close(); return c; })()" },
+    .{ .interface = "MessageChannel", .member = "port1", .make = "new (class extends MessageChannel { constructor() { super(); this.mine = this.port2; } })()" },
     // By the record of the object that the owner is tied to.
     .{ .interface = "Response", .member = "headers", .make = "new Response(null, { headers: { a: 'b' } })" },
     .{ .interface = "Request", .member = "headers", .make = "new Request('https://evt657.test/', { headers: { a: 'b' } })" },
@@ -111,7 +116,7 @@ comptime {
             const attribute = attribute: {
                 if (std.mem.startsWith(u8, name, "first_")) {
                     const first = @field(Interface, name);
-                    // hasdecl: the one impl that says so (AbortController's `first_signal`) declares it pub
+                    // hasdecl: the impls that say so (AbortController's `first_signal`, MessageChannel's ports) declare it pub
                     if (@TypeOf(first) == type and first != void and @hasDecl(first, "inOwner")) break :attribute name["first_".len..];
                 }
                 if (std.mem.startsWith(u8, name, "direct_")) {
@@ -177,7 +182,10 @@ fn tellTruth(comptime row: Row, object: *runtime.Instance, realm: runtime.Contex
 }
 
 fn nameOf(comptime i: usize) []const u8 {
-    return comptime std.fmt.comptimePrint("object{d}", .{i});
+    return comptime name: {
+        @setEvalBranchQuota(100_000);
+        break :name std.fmt.comptimePrint("object{d}", .{i});
+    };
 }
 
 /// `row`'s member of `object`, read by a script of the isolated world `world`.
