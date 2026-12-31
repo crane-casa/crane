@@ -685,22 +685,22 @@ fn domNames(allocator: Allocator, node: std.json.Value, out: *std.ArrayList(u8))
 /// Chrome's user-agent shadow trees inside form controls and details.
 /// Crane, with no such trees, answers a menu-list select's pop-up as a
 /// nodeless object (Blink keeps it while closed: "keep structure of
-/// <select size=1>") and has no other object for them; so in Chrome's
-/// answer the pop-up loses its DOM node (and gets a generated id), and every
-/// other user-agent node goes, its page-DOM descendants (options, slotted
+/// <select size=1>"), and what a text field shows the same way: a container
+/// and the text in it (the inner editor's; GitHub #1560). It has no other
+/// object for them; so in Chrome's answer these lose their DOM node (and get
+/// a generated id), and every other user-agent node goes, its page-DOM descendants (options, slotted
 /// content) given to its nearest kept ancestor, its nodeless ones (a text's
 /// inline boxes) going with it. Applied to both sides with each side's own
 /// list (Crane's is empty).
-fn userAgentNodes(arena: Allocator, nodes: *std.json.Array, ua: *const std.AutoHashMapUnmanaged(i64, void), known: *Known) !void {
+fn userAgentNodes(arena: Allocator, nodes: *std.json.Array, ua: *const UserAgent, known: *Known) !void {
     if (ua.count() == 0) return;
     // This answer's nodes join what the page's answers told so far (a
     // partial answer names parents only by id).
     for (nodes.items) |n| {
         const id = n.object.get("nodeId").?.string;
         var fate: Fate = .keep;
-        if (n.object.get("backendDOMNodeId")) |backend| if (ua.contains(backend.integer)) {
-            const role = if (n.object.get("role")) |r| (if (r.object.get("value")) |v| v.string else "") else "";
-            fate = if (std.mem.eql(u8, role, "MenuListPopup")) .nodeless else .drop;
+        if (n.object.get("backendDOMNodeId")) |backend| if (ua.get(backend.integer)) |is_shown| {
+            fate = if (is_shown) .nodeless else .drop;
         };
         // Copied: `known` outlives this answer's parsed text.
         const parent = if (n.object.get("parentId")) |p| try arena.dupe(u8, p.string) else null;
@@ -764,19 +764,69 @@ const Known = std.StringHashMapUnmanaged(KnownNode);
 fn renamedId(arena: Allocator, known: *const Known, id: []const u8) ![]const u8 {
     const k = known.get(id) orelse return id;
     if (k.fate != .nodeless) return id;
+    return generatedId(arena, id);
+}
+
+fn generatedId(arena: Allocator, id: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "-9{s}", .{id});
+}
+
+/// A page's user-agent nodes by their ids, and whether Crane answers a
+/// nodeless object for each.
+const UserAgent = std.AutoHashMapUnmanaged(i64, bool);
+
+/// What some answer of a page says of a node.
+const Said = struct { role: []const u8, parent: ?i64, is_ignored: bool };
+
+/// Into `said`, each node of `value`, an answer, that has a DOM node.
+fn hearNodes(arena: Allocator, value: std.json.Value, said: *std.AutoHashMapUnmanaged(i64, Said)) !void {
+    switch (value) {
+        .array => |list| for (list.items) |item| try hearNodes(arena, item, said),
+        .object => |object| {
+            if (object.get("backendDOMNodeId")) |id| if (object.get("nodeId") != null) {
+                const role = if (object.get("role")) |role| (if (role.object.get("value")) |name| name.string else "") else "";
+                const parent = if (object.get("parentId")) |parent| std.fmt.parseInt(i64, parent.string, 10) catch null else null;
+                try said.put(arena, id.integer, .{ .role = try arena.dupe(u8, role), .parent = parent, .is_ignored = object.get("ignored").?.bool });
+            };
+            var fields = object.iterator();
+            while (fields.next()) |field| try hearNodes(arena, field.value_ptr.*, said);
+        },
+        else => {},
+    }
+}
+
+/// Whether Crane has a nodeless object for user-agent node `id`: a menu-list
+/// select's pop-up, a text field's inner editor, and the text in one.
+fn isShown(ua: *const UserAgent, said: *const std.AutoHashMapUnmanaged(i64, Said), id: i64) bool {
+    const own = said.get(id) orelse return false;
+    if (std.mem.eql(u8, own.role, "MenuListPopup")) return true;
+    if (own.is_ignored) return false;
+    if (std.mem.eql(u8, own.role, "StaticText")) return if (own.parent) |parent| ua.contains(parent) and !std.mem.eql(u8, said.get(parent).?.role, "StaticText") and isShown(ua, said, parent) else false;
+    if (!std.mem.eql(u8, own.role, "generic")) return false;
+    // The field, through the containers of a number's and a search's, which are ignored.
+    var at = own.parent;
+    while (at) |parent| {
+        const its = said.get(parent) orelse return false;
+        if (!ua.contains(parent)) return for ([_][]const u8{ "textbox", "searchbox", "spinbutton", "combobox" }) |field| {
+            if (std.mem.eql(u8, its.role, field)) break true;
+        } else false;
+        if (!its.is_ignored) return false;
+        at = its.parent;
+    }
+    return false;
 }
 
 /// `id` in a childIds list: itself, its generated name, or - dropped - its
 /// own kept children in its place.
-fn flatChild(arena: Allocator, known: *const Known, ua: *const std.AutoHashMapUnmanaged(i64, void), id: []const u8, out: *std.json.Array) !void {
+fn flatChild(arena: Allocator, known: *const Known, ua: *const UserAgent, id: []const u8, out: *std.json.Array) !void {
     const k = known.get(id) orelse {
         // A child no answer has shown yet: a user-agent node by its id (an
         // AX id is its node's backendNodeId), whose own children no answer
         // names either.
         const number = std.fmt.parseInt(i64, id, 10) catch return out.append(.{ .string = id });
-        if (ua.contains(number)) return;
-        return out.append(.{ .string = id });
+        const is_shown = ua.get(number) orelse return out.append(.{ .string = id });
+        if (is_shown) try out.append(.{ .string = try generatedId(arena, id) });
+        return;
     };
     switch (k.fate) {
         .keep => try out.append(.{ .string = id }),
@@ -897,21 +947,31 @@ fn canonicalTrace(allocator: Allocator, raw: []const u8) ![]u8 {
     var scratch = std.heap.ArenaAllocator.init(allocator);
     defer scratch.deinit();
     // Each page's user-agent nodes, from its `ua` line (after its steps).
-    var ua_by_page: std.StringHashMapUnmanaged(std.AutoHashMapUnmanaged(i64, void)) = .empty;
+    var ua_by_page: std.StringHashMapUnmanaged(UserAgent) = .empty;
     {
         var page: []const u8 = "";
+        var said: std.AutoHashMapUnmanaged(i64, Said) = .empty;
         var scan = std.mem.splitScalar(u8, raw, '\n');
         while (scan.next()) |line| {
-            if (std.mem.startsWith(u8, line, "page ")) page = line["page ".len..];
+            if (std.mem.startsWith(u8, line, "page ")) {
+                page = line["page ".len..];
+                said = .empty;
+            }
+            if (std.mem.startsWith(u8, line, "step ")) if (std.mem.indexOfScalar(u8, line, '{')) |at| {
+                const answer = std.json.parseFromSliceLeaky(std.json.Value, scratch.allocator(), line[at..], .{}) catch continue;
+                try hearNodes(scratch.allocator(), answer, &said);
+            };
             if (!std.mem.startsWith(u8, line, "ua")) continue;
-            var set: std.AutoHashMapUnmanaged(i64, void) = .empty;
+            var set: UserAgent = .empty;
             var ids = std.mem.tokenizeScalar(u8, line["ua".len..], ' ');
-            while (ids.next()) |id| try set.put(scratch.allocator(), std.fmt.parseInt(i64, id, 10) catch continue, {});
+            while (ids.next()) |id| try set.put(scratch.allocator(), std.fmt.parseInt(i64, id, 10) catch continue, false);
+            var each = set.iterator();
+            while (each.next()) |entry| entry.value_ptr.* = isShown(&set, &said, entry.key_ptr.*);
             try ua_by_page.put(scratch.allocator(), page, set);
         }
     }
-    const empty: std.AutoHashMapUnmanaged(i64, void) = .empty;
-    var ua: *const std.AutoHashMapUnmanaged(i64, void) = &empty;
+    const empty: UserAgent = .empty;
+    var ua: *const UserAgent = &empty;
     var known: Known = .empty;
     var lines = std.mem.splitScalar(u8, raw, '\n');
     while (lines.next()) |line| {
@@ -980,7 +1040,7 @@ fn canonicalTrace(allocator: Allocator, raw: []const u8) ![]u8 {
 /// (Blink sends a document's dirty nodes from a hash set, and how a page's
 /// changes split between events is timing; which nodes and what each says
 /// is the answer).
-fn canonicalEvents(allocator: Allocator, arena: Allocator, names: *Names, events: *std.json.Value, ua: *const std.AutoHashMapUnmanaged(i64, void), known: *Known, out: *std.ArrayList(u8)) !void {
+fn canonicalEvents(allocator: Allocator, arena: Allocator, names: *Names, events: *std.json.Value, ua: *const UserAgent, known: *Known, out: *std.ArrayList(u8)) !void {
     var updated: std.ArrayList([]const u8) = .empty;
     defer {
         for (updated.items) |line| allocator.free(line);
