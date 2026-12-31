@@ -49,6 +49,9 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
+pub const Answer = @import("selector").answer.Answer;
+pub const Shared = @import("selector").answer.Shared;
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.node_holds);
@@ -1129,10 +1132,13 @@ pub const ListNodes = struct {
     const Way = enum(u2) {
         /// A hold for each, here.
         few,
-        /// The tree of the node that was searched, which is held; an array of the nodes.
-        tree,
         /// An array of a hold for each.
         each,
+        /// The tree of the node that was searched, which is held; an array of the nodes.
+        tree,
+        /// `tree`, with an array that another list, or the answer that a document remembers, was given first: that one tells the
+        /// collector of it.
+        lent,
     };
 
     const Kept = extern union {
@@ -1167,23 +1173,58 @@ pub const ListNodes = struct {
         return each;
     }
 
-    /// Be `found`, the elements that a search of `searched` found below it, for `list`, which has none yet. The list takes its array,
-    /// but one that is `borrowed`.
+    /// Whether a tree keeps the nodes.
+    fn inTree(self: *const ListNodes) callconv(hot) bool {
+        return @backingInt(self.how.way) >= @backingInt(Way.tree);
+    }
+
+    /// Whoever fills an array for `take` begins it with this in `Shared.head_words` places, which are no finds (selector.answer.Shared).
+    pub const no_find: *NodeBase = @ptrFromInt(@alignOf(NodeBase));
+
+    /// Be `found`, the elements that a search of `searched` found below it, behind `Shared.head_words` of `no_find`, for `list`, which
+    /// has none yet. The list takes its array, but one that is `borrowed`.
     pub fn take(self: *ListNodes, allocator: Allocator, list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) Allocator.Error!void {
         invariant.assert(self.len == 0, @src());
-        const count = found.items.len;
-        if (count <= most_few) return self.holdNodes(allocator, found.items);
+        const finds = found.items[Shared.head_words..];
+        const count = finds.len;
+        if (count <= most_few) return self.holdNodes(allocator, finds);
         // Of no document that is alive, or with no memory to be remembered in, nobody would say when a node leaves the tree.
-        const document = searched.getNodeDocument() orelse return self.holdNodes(allocator, found.items);
-        const lists = TreeLists.of(document) orelse return self.holdNodes(allocator, found.items);
-        lists.add(list, self) catch return self.holdNodes(allocator, found.items);
+        const document = searched.getNodeDocument() orelse return self.holdNodes(allocator, finds);
+        const lists = TreeLists.of(document) orelse return self.holdNodes(allocator, finds);
+        lists.add(list, self) catch return self.holdNodes(allocator, finds);
         const nodes = if (borrowed) try allocator.dupe(*NodeBase, found.items) else found.allocatedSlice();
         if (!borrowed) found.* = .empty;
-        self.* = .{
-            .kept = .{ .tree = .{ .searched = .{}, .nodes = nodes.ptr } },
-            .len = @intCast(count),
-            .how = .{ .way = .tree, .room = @intCast(nodes.len) },
-        };
+        self.standIn(document, searched, @ptrCast(Shared.begin(@ptrCast(nodes))), count, .{ .way = .tree, .room = @intCast(nodes.len) });
+    }
+
+    /// Be what `answer` remembers of a search of `searched`, whose document is `document`, for `list`, which has none yet.
+    pub fn takeAgain(self: *ListNodes, allocator: Allocator, list: *runtime.Instance, searched: *NodeBase, answer: *const Answer) Allocator.Error!void {
+        invariant.assert(self.len == 0, @src());
+        const finds: []const *NodeBase = @ptrCast(answer.addresses());
+        if (!answer.isShared()) return self.holdNodes(allocator, finds);
+        const document = searched.getNodeDocument() orelse return self.holdNodes(allocator, finds);
+        const lists = TreeLists.of(document) orelse return self.holdNodes(allocator, finds);
+        lists.add(list, self) catch return self.holdNodes(allocator, finds);
+        Shared.hold(answer.found.shared);
+        self.standIn(document, searched, @ptrCast(answer.found.shared), finds.len, .{ .way = .lent });
+    }
+
+    /// What the list was given of a search, for an answer to remember: the nodes themselves or their array. Null where each is held.
+    pub fn lend(self: *const ListNodes) ?Answer {
+        var out: Answer = .{ .len = self.len, .whole = true };
+        switch (self.how.way) {
+            .few => for (self.kept.few[0..self.len], out.found.few[0..self.len]) |*held, *address| {
+                address.* = @intFromPtr(Hold.treeNodeOf(held.get() orelse return null));
+            },
+            .tree, .lent => out.found = .{ .shared = @ptrCast(self.kept.tree.nodes) },
+            .each => return null,
+        }
+        return out;
+    }
+
+    /// The tree of `searched` keeps the `count` nodes at `nodes`.
+    fn standIn(self: *ListNodes, document: *NodeBase, searched: *NodeBase, nodes: [*]*NodeBase, count: usize, how: @FieldType(ListNodes, "how")) void {
+        self.* = .{ .kept = .{ .tree = .{ .searched = .{}, .nodes = nodes } }, .len = @intCast(count), .how = how };
         self.kept.tree.searched.link(searched.instance(), searched);
         const bits = document.documentBits();
         bits.tree_lists = true;
@@ -1192,16 +1233,11 @@ pub const ListNodes = struct {
 
     /// The tree keeps the nodes: hold each from here on, and not the tree.
     fn holdEach(self: *ListNodes, allocator: Allocator) Allocator.Error!void {
-        const nodes = self.array();
+        const nodes = self.kept.tree.nodes;
         var searched = self.kept.tree.searched;
         try self.holdNodes(allocator, nodes[0..self.len]);
-        allocator.free(nodes);
+        Shared.letGo(@ptrCast(nodes), allocator);
         searched.unlink();
-    }
-
-    /// The array of the nodes that a tree keeps.
-    fn array(self: *const ListNodes) []*NodeBase {
-        return self.kept.tree.nodes[0..self.how.room];
     }
 
     /// The hold of each node, where it has one.
@@ -1209,7 +1245,7 @@ pub const ListNodes = struct {
         return switch (self.how.way) {
             .few => self.kept.few[0..self.len],
             .each => self.kept.each[0..self.len],
-            .tree => invariant.fail(@src(), "the nodes that a tree keeps have no holds"),
+            .tree, .lent => invariant.fail(@src(), "the nodes that a tree keeps have no holds"),
         };
     }
 
@@ -1220,7 +1256,7 @@ pub const ListNodes = struct {
 
     /// The node at `index`, or null past the last (and see `Hold.get`).
     pub inline fn baseAt(self: *const ListNodes, index: usize) ?*NodeBase {
-        if (self.how.way == .tree) {
+        if (self.inTree()) {
             const nodes = self.treeNodes();
             return if (index < nodes.len) nodes[index] else null;
         }
@@ -1234,7 +1270,7 @@ pub const ListNodes = struct {
 
     /// The nodes from `from` on, in order: as many as `nodes` has room for, and how many there were before one that `get` has none of.
     pub fn run(self: *const ListNodes, from: usize, nodes: []*const NodeBase) u32 {
-        if (self.how.way == .tree) {
+        if (self.inTree()) {
             const all = self.treeNodes();
             const rest = all[@min(from, all.len)..];
             const count = @min(rest.len, nodes.len);
@@ -1250,7 +1286,7 @@ pub const ListNodes = struct {
 
     /// The first index from `from` on whose node is `node`.
     pub fn placeOf(self: *const ListNodes, node: *const NodeBase, from: usize) ?u32 {
-        if (self.how.way == .tree) {
+        if (self.inTree()) {
             const all = self.treeNodes();
             const start = @min(from, all.len);
             for (all[start..], start..) |one, at| if (one == node) return @intCast(at);
@@ -1265,43 +1301,43 @@ pub const ListNodes = struct {
         return null;
     }
 
-    /// The bytes of the array (`Holder.outsideBytes`).
+    /// The bytes of the array (`Holder.outsideBytes`); of one that is `lent`, none.
     pub fn outsideBytes(self: *const ListNodes) usize {
-        return self.how.room * @as(usize, if (self.how.way == .tree) @sizeOf(*NodeBase) else @sizeOf(Hold));
+        return self.how.room * @as(usize, if (self.inTree()) @sizeOf(*NodeBase) else @sizeOf(Hold));
     }
 
-    /// Whether the list has nothing to end but the holds of its nodes: it has no array (runtime.VTable.ends_plainly).
-    pub inline fn endsPlainly(self: *const ListNodes) bool {
-        return self.how.way == .few and !keeps_node_edges;
+    /// Whether the list has nothing to end but a hold or two, and an array that it alone names or lets others keep
+    /// (runtime.VTable.ends_plainly).
+    pub fn endsPlainly(self: *const ListNodes) callconv(hot) bool {
+        return self.how.way != .each and !keeps_node_edges;
     }
 
-    /// The nodes of a list that `endsPlainly` go: what that leaves with no hold is `queue`'s to end with the others of the run, or
+    /// What a list that `endsPlainly` holds goes: what that leaves with no hold is `queue`'s to end with the others of the run, or
     /// waits in the agent's.
-    pub fn letGo(self: *ListNodes, queue: ?*runtime.gc.DeferredTeardown) void {
+    pub fn letGo(self: *ListNodes, list: *const runtime.Instance, queue: ?*runtime.gc.DeferredTeardown) void {
+        if (self.inTree()) return self.letTreeGo(runtime.allocatorOf(list), queue);
         for (self.kept.few[0..self.len]) |*held| held.leave(queue);
+        self.* = .{};
+    }
+
+    fn letTreeGo(self: *ListNodes, allocator: Allocator, queue: ?*runtime.gc.DeferredTeardown) void {
+        Shared.letGo(@ptrCast(self.kept.tree.nodes), allocator);
+        self.kept.tree.searched.leave(queue);
         self.* = .{};
     }
 
     /// Let every node go: the list is going. No engine call, so safe in any teardown.
     pub fn release(self: *ListNodes, allocator: Allocator) void {
-        switch (self.how.way) {
-            .few => return self.letGo(null),
-            .each => {
-                const each = self.kept.each[0..self.len];
-                for (each) |*held| held.unlink();
-                allocator.free(each);
-            },
-            .tree => {
-                allocator.free(self.array());
-                self.kept.tree.searched.unlink();
-            },
-        }
+        if (self.inTree()) return self.letTreeGo(allocator, null);
+        const holds_of = if (self.how.way == .few) self.kept.few[0..self.len] else self.kept.each[0..self.len];
+        for (holds_of) |*held| held.unlink();
+        if (self.how.way == .each) allocator.free(holds_of);
         self.* = .{};
     }
 
     /// The collector's pause: every node's wrappers (`TreesNamed`), or those of the tree that keeps them.
     pub fn trace(self: *const ListNodes, tracer: *engine.Tracer) void {
-        if (self.how.way == .tree) return self.kept.tree.searched.trace(tracer);
+        if (self.inTree()) return self.kept.tree.searched.trace(tracer);
         var named: TreesNamed = .{};
         for (self.holds()) |*held| named.trace(held, tracer);
     }
@@ -1343,7 +1379,7 @@ pub const TreeLists = struct {
 
         /// The list's nodes while a tree keeps them.
         fn standing(self: Entry) ?*ListNodes {
-            return if (nodeStillLive(self.list, self.generation) and self.nodes.how.way == .tree) self.nodes else null;
+            return if (nodeStillLive(self.list, self.generation) and self.nodes.inTree()) self.nodes else null;
         }
     };
 
@@ -1384,7 +1420,7 @@ pub const TreeLists = struct {
             if (nodes.holdEach(runtime.allocatorOf(entry.list))) engine.instanceStorageChanged(entry.list) else |_| {
                 // A removal cannot fail for a list that it knows nothing of. The references need no memory, and what gives one back does:
                 // each node has one that nobody ends.
-                for (nodes.array()[0..nodes.len]) |node| refcount.holderRef(node);
+                for (nodes.kept.tree.nodes[0..nodes.len]) |node| refcount.holderRef(node);
                 self.kept_for_good += nodes.len;
                 log.warn("no memory to hold the {d} nodes of a static list one by one: they stay until the Browser ends", .{nodes.len});
             }
