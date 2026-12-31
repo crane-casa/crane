@@ -1122,6 +1122,10 @@ test "a job that its machine ended is given again, and three such ends are the i
     try testing.expectEqualStrings("tests@words repeated@words tests-2@words tests-3@words", try t.started(arena));
     const stuck = try t.verdict(arena, &.{ killed, never, .{ .name = "tests-3", .exit = 124, .log = "crane-remote: tree {commit} clean\nWALL LIMIT\n" } });
     try testing.expect(std.mem.startsWith(u8, stuck.stuck, "tests did not run to its end three times"));
+    // Each time in a tree of another name: that of the one before may be on the machine that is closed.
+    var places: std.ArrayList([]const u8) = .empty;
+    for (t.fake.started.items) |j| if (std.mem.startsWith(u8, j.name, "tests")) try places.append(arena, j.place);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "land-tests", "land-tests-2", "land-tests-3" }), places.items);
     // The machines let what stands in front of a landing go first, by the name of its tree.
     for (t.fake.started.items) |j| try testing.expect(std.mem.startsWith(u8, j.place, "land-"));
     const d: Desk = .{ .arena = arena, .io = testing.io, .git = t.world.repository.git, .jobs = t.fake.jobs(), .settings = &t.settings, .checks = t.checks, .behind = true };
