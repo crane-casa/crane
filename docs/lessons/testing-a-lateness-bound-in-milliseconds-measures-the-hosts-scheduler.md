@@ -16,5 +16,6 @@ Two things that looked like findings and were not:
 2. Instrument the wait itself: asked and taken, and what else the turn did. Pair each late event with its row. If every late event follows a stretched wait, the bound measured the host.
 3. Replace the bound with assertions the code decides: no timer fires before its deadline; timers armed latest-first fire earliest-first; and the timer fires at its deadline, not at the caller's bound, with the two set ten seconds apart so that the line between them is nowhere near any scheduler's delay.
 4. Say in the test what was measured and why no millisecond bound holds.
+5. Hold the length that the code asked for against a clock reading made BEFORE the code's own. The test's look comes after it, and the thread may stand still in between: a right wait of 19 ms for a timer of 20 was called too long on a busy machine (GitHub #2350, December 30, 2026). At an earlier reading the timer was only farther away, so a wait that is longer than that is wrong on any machine (tests/html/timer_waits.zig).
 
 **Takeaway**: **A wait's length belongs to the kernel; a test can only own the length the code asks for. Bound a timing test by the alternative behaviour it must exclude, placed seconds away, not by a delay that is fine on a quiet host.**

@@ -2728,6 +2728,42 @@ test "a page whose root element has no box is laid out once more where what is t
     }
 }
 
+test "a page goes by its body as long as that has no containment, and by its root element alone after it, whichever of the two is heard of first and whichever way the lines run (CSS Writing Modes 4 8; GitHub #2378)" {
+    const Row = struct { mode: LayoutStyle.WritingMode, direction: LayoutStyle.Direction, x: f64 };
+    for ([_]Row{
+        .{ .mode = .horizontal_tb, .direction = .rtl, .x = 500 },
+        .{ .mode = .vertical_rl, .direction = .ltr, .x = 500 },
+        .{ .mode = .vertical_rl, .direction = .rtl, .x = 500 },
+        .{ .mode = .vertical_lr, .direction = .ltr, .x = 0 },
+    }) |row| for ([_]bool{ true, false }) |body_first| {
+        errdefer std.debug.print("{t} {t}, the body first: {}\n", .{ row.mode, row.direction, body_first });
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.width = LayoutLength.fixed(300);
+        f.tree.at(body).style.writing_mode = row.mode;
+        f.tree.at(body).style.direction = row.direction;
+        _ = try f.tree.element(body, "div", sized(test_tree.block(), 100, 20));
+        try f.start();
+        try testing.expectEqual(row.x, (try f.rect(html)).x);
+        for ([_]bool{ true, false, true }) |contained| {
+            const whole = f.layout.full_passes;
+            f.tree.at(body).style.contained = contained;
+            // (The root element is made anew too, and is as it was.)
+            for ([_]u64{ if (body_first) body else html, if (body_first) html else body }) |node| f.restyled(node);
+            try f.expectWhole();
+            try testing.expectEqual(@as(f64, if (contained) 0 else row.x), (try f.rect(html)).x);
+            // All of it is laid out again for that.
+            try testing.expectEqual(whole + 1, f.layout.full_passes);
+        }
+        // What the root element says itself is looked at all the same.
+        f.tree.at(html).style.direction = .rtl;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 500), (try f.rect(html)).x);
+    };
+}
+
 test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -7382,6 +7418,14 @@ test "fuzz: transformed boxes whose place is one in what contains them, in colum
     for ([_]u8{ 23, 25, 27, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
         for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
     }
+}
+
+test "a fuzz round that once differed (version 53): how far down the last line of a vertical item of a grid is was taken from when it was asked how wide its contents make it, though it says its width (GitHub #2368)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0x4eac0f31348e220a, 53, .{ .marks = marks, .changes = 1 });
+}
+
+test "a fuzz round that once differed (version 32): a subgrid with other lines than the grid that it is in was laid out by itself after a change in it (GitHub #2369)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xa12b74ead5709c91, 32, .{ .subgrids = true, .marks = marks, .changes = 1 });
 }
 
 test "a stretched item that its contents hold is laid out as high as its line or its area is once something with a percentage of its height came into it, or came to have one (GitHub #2345, #2349)" {

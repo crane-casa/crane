@@ -140,7 +140,7 @@ test "a list of a node or two has their holds in itself, and nobody is told of i
     }
     const three = try page.findFew(3);
     defer runtime.gc.onObjectFreed(three);
-    try testing.expect(nodesOf(three).how.way == .tree and !nodesOf(three).endsPlainly() and document.documentBits().tree_lists);
+    try testing.expect(nodesOf(three).how.way == .tree and nodesOf(three).endsPlainly() and document.documentBits().tree_lists);
 }
 
 test "a run of a collection's links is what an index at a time gives" {

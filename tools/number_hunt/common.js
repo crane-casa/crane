@@ -2,29 +2,32 @@
 'use strict';
 const NUMBERS = [NaN, Infinity, -Infinity, 1.7976931348623157e308, 1e300, 3.5e38, 1e38, 3e9, -1e300, 5e-324, 1e-300, 1e-7, -0, 0, 0.5, -0.5, -1, 30000, 65535, 65536, 2 ** 31 - 1, 2 ** 31, -(2 ** 31), 2 ** 32 - 1, 2 ** 32, 2 ** 53 - 1, 2 ** 53, 2 ** 63, -(2 ** 63), 2 ** 64, 1e18, 8.64e15];
 const text = (v) => Object.is(v, -0) ? '-0' : String(v);
-const stage = document.body.appendChild(document.createElement('div'));
+// (A worker has no document: what is laid out here is nothing there.)
+const stage = self.document ? document.body.appendChild(document.createElement('div')) : { offsetWidth: 0, textContent: '' };
 const realTimeout = setTimeout, rest = (ms) => new Promise((r) => realTimeout(r, ms));
-const say = (line) => { const x = new XMLHttpRequest(); x.open('POST', '/said', false); x.send(line); };
+// (A service worker has no XMLHttpRequest: what it says is waited for.)
+const say = self.document === undefined && self.XMLHttpRequest === undefined ? (line) => fetch('/said', { method: 'POST', body: line }) : (line) => { const x = new XMLHttpRequest(); x.open('POST', '/said', false); x.send(line); };
 const asked = new URLSearchParams(location.search);
 
 // The page takes each block of a hundred tasks whose number is `share` by `shares`, from `first` on. It says each task before it does it: what it said last is what ended the browser.
 const run = async (tasks, open = []) => {
   const first = +asked.get('first'), share = +asked.get('share'), shares = +asked.get('shares'), only = asked.get('only'), patience = +asked.get('patience');
-  say('count ' + tasks.length + (open.length ? '\nopen ' + open.join(' ') : ''));
+  await say('count ' + tasks.length + (open.length ? '\nopen ' + open.join(' ') : ''));
   let ran = 0, threw = 0;
   const thrown = {}, note = (e) => { threw++; const what = String(e).slice(0, 80).replace(/-?[\d.]+(e[-+]?\d+)?|NaN|-?Infinity/g, '#'); thrown[what] = (thrown[what] ?? 0) + 1; };
   for (let n = first; n < tasks.length; n++) {
     if (only ? n !== +only : Math.floor(n / 100) % shares !== share) continue;
-    say('try ' + n + ' ' + tasks[n][0]);
+    const told = say('try ' + n + ' ' + tasks[n][0]);
+    if (told) await told;
     ran++;
     try { const r = tasks[n][1](); if (r && typeof r.then === 'function') await Promise.race([r, rest(patience)]).catch(note); } catch (e) { note(e); }
     // What it changed is laid out, and the tasks of its own that it queued have a turn.
-    stage.offsetWidth; stage.textContent = ''; for (const a of document.getAnimations?.() ?? []) a.cancel();
+    stage.offsetWidth; stage.textContent = ''; for (const a of self.document?.getAnimations?.() ?? []) a.cancel();
     if (n % 16 === 0) await rest(0);
   }
   await rest(200);
-  say('ran ' + ran + ' threw ' + threw + Object.entries(thrown).map(([what, n]) => '\n' + n + ' ' + what).join(''));
-  say('done');
+  await say('ran ' + ran + ' threw ' + threw + Object.entries(thrown).map(([what, n]) => '\n' + n + ' ' + what).join(''));
+  await say('done');
 };
 
 // ---- an object of each interface ----
@@ -35,9 +38,9 @@ const make={};
 for(const t of htmlTags)make['<'+t+'>']=()=>{const e=document.createElement(t);if(!['script','base','link','meta','frame','frameset'].includes(t)){e.append(['br','hr','img','input','col','area'].includes(t)?'':'some text');stage.append(e);}return e;};
 for(const t of svgTags)make['<svg:'+t+'>']=()=>{const s=document.createElementNS(SVG,'svg');s.setAttribute('viewBox','0 0 100 100');const e=t==='svg'?s:document.createElementNS(SVG,t);if(t==='path')e.setAttribute('d','M0 0C1 2 3 4 5 6A5 5 0 0 1 9 9L20 20Z');if(t.startsWith('poly'))e.setAttribute('points','0,0 5,5 9,1');if(t==='text'||t==='tspan'||t==='textPath')e.textContent='some text';if(e!==s)s.append(e);stage.append(s);return e;};
 for(const t of ['date','month','week','time','datetime-local','number','range','text','color','file','checkbox'])make['<input '+t+'>']=()=>{const e=document.createElement('input');e.type=t;stage.append(e);return e;};
-const path=()=>make['<svg:path>'](),svg=()=>make['<svg:svg>'](),div=()=>make['<div>'](),canvas=()=>make['<canvas>']();
+const path=()=>make['<svg:path>'](),svg=()=>make['<svg:svg>'](),div=()=>make['<div>'](),canvas=()=>self.document?make['<canvas>']():new OffscreenCanvas(300,150);
 const textNode=()=>{const d=div();return d.firstChild;};
-Object.assign(make,{window:()=>window,
+Object.assign(make,{window:()=>self,
   document:()=>document,
   'new document':()=>document.implementation.createHTMLDocument('x'),
   text:textNode,
@@ -55,9 +58,9 @@ Object.assign(make,{window:()=>window,
   offscreen:()=>new OffscreenCanvas(10,10),
   'offscreen 2d':()=>new OffscreenCanvas(10,10).getContext('2d'),
   path2d:()=>new Path2D('M0 0L5 5'),
-  gradient:()=>document.createElement('canvas').getContext('2d').createLinearGradient(0,0,5,5),
-  conic:()=>document.createElement('canvas').getContext('2d').createConicGradient(0,0,5),
-  pattern:()=>{const c=document.createElement('canvas');return c.getContext('2d').createPattern(c,'repeat');},
+  gradient:()=>canvas().getContext('2d').createLinearGradient(0,0,5,5),
+  conic:()=>canvas().getContext('2d').createConicGradient(0,0,5),
+  pattern:()=>{const c=canvas();return c.getContext('2d').createPattern(c,'repeat');},
   imagedata:()=>new ImageData(4,4),
   matrix:()=>new DOMMatrix([1,2,3,4,5,6]),
   'matrix ro':()=>new DOMMatrixReadOnly([1,2,3,4,5,6]),
@@ -84,6 +87,8 @@ Object.assign(make,{window:()=>window,
   blob:()=>new Blob(['abcdef']),
   file:()=>new File(['abc'],'a'),
   reader:()=>new FileReader(),
+  'reader sync':()=>new FileReaderSync(),
+  names:()=>new Promise((r)=>{const o=indexedDB.open('names');o.onupgradeneeded=()=>o.result.createObjectStore('s');o.onsuccess=()=>r(o.result.objectStoreNames);}),
   formdata:()=>new FormData(),
   headers:()=>new Headers(),
   request:()=>new Request('/tasks.js'),
@@ -132,7 +137,7 @@ Object.assign(make,{window:()=>window,
   scheduler:()=>scheduler,
   css:()=>CSS,
   registry:()=>customElements,
-  fonts:()=>document.fonts,
+  fonts:()=>self.document?document.fonts:self.fonts,
   face:()=>new FontFace('x','url(/x)'),
   sheet:()=>{const s=document.createElement('style');s.textContent='a{color:red;width:1px} @media all{b{color:red}} @keyframes k{from{width:1px}to{width:2px}} @font-face{font-family:x;src:url(/x)}';stage.append(s);return s.sheet;},
   'new sheet':()=>new CSSStyleSheet(),
@@ -148,22 +153,22 @@ Object.assign(make,{window:()=>window,
   rules:()=>make.sheet().cssRules,
   mediaList:()=>make.sheet().media,
   mql:()=>matchMedia('(width>1px)'),
-  unit:()=>CSS.px(5),
-  sum:()=>new CSSMathSum(CSS.px(1),CSS.em(2)),
+  unit:()=>new CSSUnitValue(5,'px'),
+  sum:()=>new CSSMathSum(new CSSUnitValue(1,'px'),new CSSUnitValue(2,'em')),
   invert:()=>new CSSMathInvert(2),
   negate:()=>new CSSMathNegate(2),
   min:()=>new CSSMathMin(1,2),
   product:()=>new CSSMathProduct(1,2),
   clamp:()=>new CSSMathClamp(1,2,3),
-  translate:()=>new CSSTranslate(CSS.px(1),CSS.px(2)),
-  rotate:()=>new CSSRotate(CSS.deg(1)),
+  translate:()=>new CSSTranslate(new CSSUnitValue(1,'px'),new CSSUnitValue(2,'px')),
+  rotate:()=>new CSSRotate(new CSSUnitValue(1,'deg')),
   scale:()=>new CSSScale(1,2),
-  skew:()=>new CSSSkew(CSS.deg(1),CSS.deg(1)),
-  skewX:()=>new CSSSkewX(CSS.deg(1)),
-  skewY:()=>new CSSSkewY(CSS.deg(1)),
-  perspective:()=>new CSSPerspective(CSS.px(1)),
+  skew:()=>new CSSSkew(new CSSUnitValue(1,'deg'),new CSSUnitValue(1,'deg')),
+  skewX:()=>new CSSSkewX(new CSSUnitValue(1,'deg')),
+  skewY:()=>new CSSSkewY(new CSSUnitValue(1,'deg')),
+  perspective:()=>new CSSPerspective(new CSSUnitValue(1,'px')),
   cssmatrix:()=>new CSSMatrixComponent(new DOMMatrix()),
-  transformValue:()=>new CSSTransformValue([new CSSRotate(CSS.deg(1))]),
+  transformValue:()=>new CSSTransformValue([new CSSRotate(new CSSUnitValue(1,'deg'))]),
   unparsed:()=>new CSSUnparsedValue(['a']),
   keyword:()=>new CSSKeywordValue('auto'),
   walker:()=>document.createTreeWalker(div()),
@@ -251,6 +256,22 @@ Object.assign(make,{window:()=>window,
   userActivation:()=>navigator.userActivation,
   idle:()=>new IdleDetector(),
   videoframe:()=>new VideoFrame(canvas(),{timestamp:0}),
+  // Those that come from a longer way. (Of these a page of Crane's has none to give: WebGLRenderingContext and WebGL2RenderingContext, no canvas makes one;
+  // AnimationNodeList and CSSPseudoElement, there is no GroupEffect and no Element.pseudo(); HTMLInstallElement and HTMLModelElement, their tags are unknown elements.)
+  'audio tracks':()=>make['<video>']().audioTracks,
+  'video tracks':()=>make['<video>']().videoTracks,
+  'unload event':()=>document.createEvent('BeforeUnloadEvent'),
+  'feature values':()=>{const s=document.createElement('style');s.textContent='@font-feature-values x{@styleset{a:1}}';stage.append(s);return s.sheet.cssRules[0].styleset;},
+  all:()=>document.all,
+  'math a':()=>stage.appendChild(document.createElementNS('http://www.w3.org/1998/Math/MathML','a')),
+  plugin:()=>navigator.plugins[0],
+  // (At a scope of its own: at '/' it would take the place of the service worker that asks.)
+  registration:()=>navigator.serviceWorker.register('/sw.js',{scope:'/sw/'}),
+  'service worker':async()=>{const r=await make.registration();return r.active??r.waiting??r.installing;},
+  preload:async()=>(await make.registration()).navigationPreload,
+  'cookie manager':async()=>(await make.registration()).cookies,
+  precommit:()=>new Promise((r)=>{navigation.addEventListener('navigate',(e)=>e.intercept({precommitHandler:async(c)=>{r(c);await rest(5);}}),{once:true});navigation.navigate('#'+Math.random(),{history:'replace'}).committed.catch(()=>0);}),
+  'time event':()=>new Promise((r)=>{const s=svg(),a=document.createElementNS(SVG,'animate');a.setAttribute('attributeName','x');a.setAttribute('begin','0s');a.setAttribute('dur','1s');a.onbegin=r;s.append(a);}),
 });
 
 // Those that come from a longer way.

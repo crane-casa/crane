@@ -165,7 +165,7 @@ fn attributeValuesAreCounted() !void {
     for (0..4) |_| try page.collect();
     // The document's cache of shared lists keeps the block it last made for
     // the parsed elements - one; the three before it went with their last
-    // elements - for 10 s after its last parse (dom.attribute_block_cache).
+    // elements - while it lives (dom.attribute_block_cache).
     try expectBytes("after the elements' teardown", before + 16, live(page));
 }
 

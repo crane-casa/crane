@@ -72,6 +72,23 @@ test "GH784: V8 is told what a static list keeps for each of its nodes" {
     try testing.expectEqual(none, wrapper_cache.instanceHeldBytes(live));
 }
 
+test "GH784: V8 is told once of the nodes that the lists of one search share" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, make_nodes);
+    const none = wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "globalThis.kept = document.querySelectorAll('i')"));
+
+    // The same search with nothing changed between: each call has a list of its own, and all have the array of the first.
+    try fixture.ok(page.realm, "globalThis.lists = []; for (let i = 0; i < 50; i++) lists.push(document.querySelectorAll('b')); 'ok'");
+    try fixture.ok(page.realm, "new Set(lists).size === 50 && lists.every((list) => list instanceof NodeList && list.length === 1000) ? 'ok' : 'one list twice'");
+    try testing.expect(wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "lists[0]")) >= none + nodes * address_bytes);
+    inline for (.{ "lists[1]", "lists[49]" }) |other| try testing.expectEqual(none, wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, other)));
+
+    // A list that lets its tree go holds each node by itself, and that is its own.
+    try fixture.ok(page.realm, "document.body.appendChild(document.createElement('u')).remove(); 'ok'");
+    inline for (.{ "lists[0]", "lists[49]" }) |each| try testing.expectEqual(none + nodes * hold_bytes, wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, each)));
+}
+
 test "GH784: a record's byte keeps a large share to within an eighth, never more than the share" {
     // Every share up to 127 units of 8 bytes is kept exactly.
     var bytes: usize = 0;
@@ -92,32 +109,48 @@ test "GH784: a record's byte keeps a large share to within an eighth, never more
 }
 
 test "GH784: dropping large results makes the engine collect" {
+    // The page changes between two searches: each looks for its nodes and has an array of its own.
+    try expectCollected("for (let i = 0; i < 200; i++) { document.body.id = i; document.querySelectorAll('b'); } 'ok'", .full);
+}
+
+test "GH784: the large results of different searches that are dropped go" {
+    // Nothing changes, and no search is one of the last few hundred: a document keeps the last answer for a text
+    // (selector.answer, GitHub #2354), as many as have room in four words a node, and the rest is the lists' alone. The texts fill V8's young generation, so a small collection may come first.
+    try expectCollected("globalThis.asked ??= 0; for (let i = 0; i < 200; i++) document.querySelectorAll(`b:not(.x${asked++})`); 'ok'", .any);
+}
+
+/// Results of 1,000 nodes, each of a search that no other was like and dropped at once, 200 to a run of `drop`: 8 KB of
+/// addresses and a few hundred bytes of V8's own heap each. V8 collects for
+/// memory that an embedder tells it once its limit is passed by a margin
+/// (heap.cc Heap::UpdateExternalMemory, AllocationLimitOvershotByLargeMargin),
+/// so the page goes on until it has, and no further than the 288 MB that
+/// 12,000 results kept when nobody told it (24 bytes for a node then). It
+/// was told of 98 MB when it did, of 131: the newest 32 MB may wait
+/// (runtime.gc.ExternalMemory.untold_most).
+/// `.any`: until a collection of any kind has ended some of them.
+fn expectCollected(drop: []const u8, which: enum { full, any }) !void {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm, make_nodes);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
-    // Results of 1,000 nodes, each dropped at once, 200 to a script: 8 KB of
-    // addresses and a few hundred bytes of V8's own heap each. V8 collects for
-    // memory that an embedder tells it once its limit is passed by a margin
-    // (heap.cc Heap::UpdateExternalMemory, AllocationLimitOvershotByLargeMargin),
-    // so the page goes on until it has, and no further than the 288 MB that
-    // 12,000 results kept when nobody told it (24 bytes for a node then). It
-    // was told of 98 MB when it did, of 131: the newest 32 MB may wait
-    // (runtime.gc.ExternalMemory.untold_most).
-    const most = 288 * 1000 * 1000;
+    const most = 288 * 1000 * 1000 / (nodes * address_bytes);
     const before = fullCollections(isolate);
     var results: usize = 0;
     var live: u64 = 0;
     var told: u64 = 0;
-    while (fullCollections(isolate) == before and live < most) : (results += 200) {
-        live = @max(live, ffi.v8_Debug_WrappedInstanceBytes(isolate, false));
+    var gone = false;
+    while (fullCollections(isolate) == before and results < most) : (results += 200) {
+        const now = ffi.v8_Debug_WrappedInstanceBytes(isolate, false);
+        gone = now + 100 * address_bytes * nodes < live;
+        if (which == .any and gone) break;
+        live = @max(live, now);
         told = @max(told, ffi.v8_Debug_WrappedInstanceBytes(isolate, true));
-        try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
+        try fixture.ok(page.realm, drop);
     }
     const ran = fullCollections(isolate) - before;
     std.debug.print("GH784: {d} dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B were behind live wrappers and {d} B told\n", .{ results, ran, live, told });
     // V8 heard of them: all but what may wait.
     try testing.expect(told + runtime.gc.ExternalMemory.untold_most + 200 * 2 * address_bytes * nodes >= live);
-    try testing.expect(ran >= 1);
+    try testing.expect(ran >= 1 or (which == .any and gone));
 }

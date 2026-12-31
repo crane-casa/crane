@@ -73,6 +73,7 @@ pub const table = [_]Row{
     .{ "dom.event-ctor", "new Event()" },
     .{ "dom.event-ctor-dict", "new Event() with its options" },
     .{ "dom.find-all", "querySelectorAll('*') that finds 2,000 elements" },
+    .{ "dom.find-all-changed", "Finding 2,000 elements after a change of the page" },
     .{ "dom.find-remove-each", "Finding 1,000 elements and removing each of them" },
     .{ "dom.first-attributes", "A new element’s first attributes" },
     .{ "dom.first-by-class", "A new element’s first getElementsByClassName()" },

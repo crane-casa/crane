@@ -1445,10 +1445,13 @@ const Pass = struct {
         if (index == tree.root) {
             // (By a body that has no box now: `markBodies` finds what it is by.)
             if (tree.lines_of.node != 0 and tree.of(.{ .id = tree.lines_of.node }) == null) return;
-            value = box_tree.Builder.rootStyle(&value);
+            // How its lines run is by its body too, which may have been read already in this pass, and come to have containment or have none any more: that is looked at once all have been read (`markBodies`,
+            // GitHub #2378). What the element says itself is what the tree has of it.
+            if (!tree.lines_of.root.eql(.of(&value))) std.debug.panic("html_layout: styleChanged answered unchanged for the root element, whose lines run in another way", .{});
             const flow = tree.principal();
+            value = box_tree.Builder.rootStyle(&value);
             value.writing_mode = flow.lines;
-            value.direction = flow.direction;
+            value.direction = if (tree.has_turned) flow.direction else tree.nodeStyle(index).direction;
         }
         if (tree.has_turned or value.writing_mode != .horizontal_tb) {
             const seated = try self.builder.seat(&value, @bitCast(tree.get(index).style.space), tree.get(index).html_role, tree.get(index).replaced);
@@ -2606,6 +2609,11 @@ const Pass = struct {
                     return;
                 }
                 x = container;
+                continue;
+            }
+            // A subgrid whose lines run in another way than those around it, by its turned box: its tracks are those of the grid that it is in, which hands them to it.
+            if (box.html_role == .turned and tree.subgridNumber(x) != 0) {
+                x = try self.upTo(x, box.parent);
                 continue;
             }
             const bfc = block.establishesBfc(tree, box);
