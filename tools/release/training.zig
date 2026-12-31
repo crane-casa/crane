@@ -931,13 +931,22 @@ test "the list has a run for each of the first uses, and one for each training p
     var fronts: [by_use.Use.fronts]usize = @splat(0);
     var names: std.StringHashMapUnmanaged(void) = .empty;
     var pages: usize = 0;
+    var files: usize = 0;
     for (runner.jobs.items) |job| {
         try testing.expectEqualStrings(lists, job.group);
+        switch (job.kind) {
+            .page => |page| for (page.urls) |url| if (std.mem.startsWith(u8, url, "file:///")) {
+                files += 1;
+            },
+            else => {},
+        }
         // Two runs of one name would write one file.
         try testing.expect(!(try names.getOrPut(arena, job.what)).found_existing);
         if (frontOf(job.what)) |front| fronts[front] += 1 else pages += 1;
     }
-    try testing.expectEqualSlices(usize, &.{ 1, 3, 1, 1, 1 }, &fronts);
+    try testing.expectEqualSlices(usize, &.{ 1, 4, 1, 1, 1 }, &fronts);
+    // A first page is one from the disk as well: a command that prints a file.
+    try testing.expectEqual(1, files);
     // The two of tests/profile; each document opened, read by an agent, and one of them printed twice.
     try testing.expectEqual(2 + 2 * documents.len + 2, pages);
     try testing.expectEqual(0, frontOf("at-rest"));

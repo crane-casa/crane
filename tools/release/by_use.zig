@@ -712,6 +712,33 @@ test "the listed functions are marked, and their neighbours are not" {
     try testing.expectEqual(object.len, at + len);
 }
 
+test "the way into a function from a cold part stands with that function" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const functions = try functionsNamed(arena, &.{ "main", "walk__func_70", "walk__func_300", "rest" });
+    const list = [_]Listed{
+        .{ .use = .start, .name = "main", .of = 1 },
+        .{ .use = .half, .name = "walk__func_", .rank = 1, .of = 2 },
+        .{ .use = .one, .name = "gone", .of = 1 },
+    };
+    var wanted: Wanted = try .init(arena, &list, &functions);
+    const object = try objectWith(arena, 5, 16, &.{
+        .{ .name = "main.entrance", .section = 1 },
+        .{ .name = "walk__func_300.entrance", .section = 2 },
+        .{ .name = "walk__func_70.entrance", .section = 3 },
+        .{ .name = "rest.entrance", .section = 4 },
+        .{ .name = "main", .section = 5 },
+    });
+    try mark(arena, &wanted, object);
+    try testing.expectEqual(Use.start, (try useOf(object, 1)).?);
+    try testing.expectEqual(Use.half, (try useOf(object, 2)).?);
+    try testing.expectEqual(null, try useOf(object, 3));
+    try testing.expectEqual(null, try useOf(object, 4));
+    // The program has a listed function where it has that function, not its entrance alone.
+    try testing.expectEqualSlices(bool, &.{ true, false, false }, wanted.found);
+}
+
 test "a function of a library that was made anew is known without its file's number" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
