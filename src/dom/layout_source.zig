@@ -3450,6 +3450,31 @@ pub const effect_longhands = [_]Longhand{
 /// The longhands that `transform` makes its matrices of.
 pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .scale, .transform_origin, .transform_box, .perspective, .perspective_origin, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
 
+/// What is made by the values of a property as they move, of an element whose animation or transition of it runs.
+pub const Made = enum {
+    /// Nothing that a layout reads.
+    nothing,
+    /// Where the box is seen, and not the box (InvalidationReason.transform).
+    place,
+    /// The box itself, or it may be.
+    boxes,
+};
+
+const made_by: std.EnumArray(Longhand, Made) = made: {
+    @setEvalBranchQuota(100_000);
+    var out: std.EnumArray(Longhand, Made) = .initFill(.nothing);
+    for (layout_longhands ++ effect_longhands) |l| out.set(l, .boxes);
+    for (transform_longhands) |l| out.set(l, .place);
+    // Such an element is a stacking context while its effect runs, whatever the value is, and holds what is fixed in it by a filter (`Effects.of`).
+    for ([_]Longhand{ .opacity, .filter, .backdrop_filter }) |l| out.set(l, .nothing);
+    for (std.enums.values(Longhand)) |l| if (l.logical() != null) out.set(l, .boxes);
+    break :made out;
+};
+
+pub fn madeBy(l: Longhand) Made {
+    return made_by.get(l);
+}
+
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)
 pub const Effects = packed struct(u15) {
@@ -3480,8 +3505,12 @@ pub const Effects = packed struct(u15) {
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             // (One with a name makes one too: CSS View Transitions 1 3.1.)
-            .stacks = is_one_picture or !isKeyword(style_values, .view_transition_name, .none),
-            .transformed = moves or seen_through,
+            // (By an `opacity` or a filter that an animation moves it is one all the same, whatever the value is, and the animation says it: `animatedLayers`.
+            // Nothing is told of the frames in which the value comes to 1 or `none`, or goes from there; GitHub #1269.)
+            .stacks = is_seen_through and !style_values.about.animated.fades or filtered and !style_values.about.animated.filters or !isKeyword(style_values, .mix_blend_mode, .normal) or
+                isKeyword(style_values, .isolation, .isolate) or clips or !isKeyword(style_values, .mask_image, .none) or !isKeyword(style_values, .view_transition_name, .none),
+            // (While an animation of it runs its value may be `none` for some frames, of which the layout hears that it is seen somewhere else.)
+            .transformed = moves or seen_through or style_values.about.animated.moves,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
             .hides_back = isKeyword(style_values, .backface_visibility, .hidden),

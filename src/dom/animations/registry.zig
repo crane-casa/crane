@@ -452,7 +452,7 @@ pub fn effectChanged(effect: *model.Effect) void {
         registry.targets.give(registry.allocator, effect);
         registry.valuesMoved(effect.instance.ctx);
     }
-    targetMoves(effect);
+    targetMoves(effect, .given);
 }
 
 /// `valuesChanged` for an animation with no effect, which moves nobody. (One that lets its effect go says so: `Animation.setEffect`.)
@@ -471,13 +471,15 @@ pub fn noEffectChanged(animation: *model.Animation) void {
 /// itself (`Animation.settle`). (Blink's KeyframeEffect::ApplyEffects, Gecko's
 /// EffectCompositor::RequestRestyle and WebKit's KeyframeEffect::invalidate mark
 /// the target's style, and that asks for the frame.)
-pub fn targetMoves(effect: *const model.Effect) void {
+///
+/// `by`: whether the time alone moved them, in a frame, or it may have other keyframes, another timing or another target.
+pub fn targetMoves(effect: *const model.Effect, by: enum { given, time }) void {
     const target = effect.targetElement() orelse return;
     const node = bridge.getNodeBase(target) orelse return;
     const document = (node.getNodeDocument() orelse return).registeredInstance() orelse return;
     update_the_rendering.boxesMayMove(document);
     // What it brings to a style: an image, a web font.
-    if (hooks.effectOf(effect.instance)) |own| @import("../style/animated_resources.zig").moved(document, own);
+    if (hooks.effectOf(effect.instance)) |own| @import("../style/animated_resources.zig").moved(document, own, by == .time);
 }
 
 /// `animation` takes the next position in the global animation list: a CSS

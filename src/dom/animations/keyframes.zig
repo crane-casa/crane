@@ -156,7 +156,11 @@ pub const Brings = packed struct(u8) {
     numbers: bool = false,
     /// The element has a box, or has none, by them (`display`).
     boxes: bool = false,
-    _: u4 = 0,
+    /// `images` for a var() alone: whether it stands for one is known where the custom properties of an element are.
+    images_by_name: bool = false,
+    /// Custom properties take values that may name something.
+    names: bool = false,
+    _: u2 = 0,
 };
 
 /// A keyframe effect's keyframes, loosely sorted by offset.

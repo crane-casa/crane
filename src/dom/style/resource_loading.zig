@@ -1503,6 +1503,9 @@ fn auditSelection(state: *State) !void {
     // A large document's selections would cost what they did: a test counts what one reads there.
     if ((@import("../refcount.zig").documentCounts(state.document) orelse return).referencing_nodes > 4096) return;
     if (animated_resources.numbersMove(state.document)) return;
+    // (Nor is what this reads what a selection does.)
+    const aside: @import("../work_counts.zig").Aside = .begin();
+    defer aside.end();
     var selection = ResourceSelection.init(state.allocator);
     defer selection.deinit();
     state.auditing = true;
