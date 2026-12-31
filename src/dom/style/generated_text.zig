@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const css = @import("css");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const bridge = @import("../instance_bridge.zig");
 const details_contents = @import("../details_contents.zig");
@@ -411,6 +412,30 @@ pub fn textFor(document: *Instance, number: u64, reader: *Reader) Error!?[]const
     return kept.bytes(text.now);
 }
 
+/// The text of the ::marker whose number is `number`, that of a list item which stands outside of it, where a point is asked for beside the item or how large the marker is: no layout has a use for it. All of
+/// the document's are counted where the first one is asked for, and stand until something that a count reads is another. Valid until the next count.
+pub fn markerText(document: *Instance, number: u64) Error![]const u8 {
+    const engine = hooks.engineOf(document) orelse return "";
+    const rare = try engine.ensureRare();
+    const kept = rare.marker_text orelse made: {
+        const made = try GeneratedText.create(engine.allocator);
+        made.parts = true;
+        made.everywhere = true;
+        rare.marker_text = made;
+        break :made made;
+    };
+    if (kept.isStale(engine)) {
+        var reader: Reader = .init(engine.allocator);
+        defer reader.deinit();
+        const scope = reader.open(document);
+        defer scope.close();
+        try kept.count(engine, document, scope.reader() orelse return error.OutOfMemory);
+        // (The layout is current when these are asked for, and hears of a style by itself.)
+        dropping.all(&kept.gone_by);
+    }
+    return kept.textOf(number);
+}
+
 /// How much of what `textFor` answered for the pseudo-element whose number is `number` is before the item `item` of its `content`, a picture.
 pub fn placeOf(document: *Instance, number: u64, item: usize) usize {
     const engine = hooks.engineOf(document) orelse return 0;
@@ -465,7 +490,13 @@ fn check(engine: *engine_mod.StyleEngine, kept: *GeneratedText, document: *Insta
 pub fn treeMoved(document: *Instance, node: *NodeBase) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
+    unsettleIn(rare, node);
+}
+
+/// What counts in the element `node` or below it may be something else.
+pub fn unsettleIn(rare: *engine_mod.StyleEngine.Rare, node: *NodeBase) void {
     if (rare.generated_text) |kept| kept.unsettle(node);
+    if (rare.marker_text) |kept| kept.outdated = true;
 }
 
 /// How many elements the counts of `document` came to: for the tests that count what a change costs.

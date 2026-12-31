@@ -509,7 +509,9 @@ INCLUDE = [
     ('css/css-pseudo/highlight-cascade/highlight-pseudos-inheritance-computed-001.html', 'pseudo computed style and inheritance; no rendered box assertions'),
     ('css/css-pseudo/highlight-cascade/highlight-pseudos-visited-computed-001.html', 'pseudo computed style and inheritance; no rendered box assertions'),
     ('css/css-pseudo/marker-computed-content.html', 'pseudo computed style and inheritance; no rendered box assertions'),
+    ('css/css-pseudo/marker-computed-size.html', 'how large getComputedStyle says that a ::marker is, which the layout knows (GitHub #1292)'),
     ('css/css-pseudo/marker-display-computed.html', 'pseudo computed style and inheritance; no rendered box assertions'),
+    ('css/css-pseudo/marker-hit-testing.html', 'a point on a ::marker is on its list item (GitHub #1750)'),
     ('css/css-pseudo/marker-variable-computed-style.html', 'pseudo computed style and inheritance; no rendered box assertions'),
     ('css/css-scrollbars/scrollbar-color-parsing.html', 'scrollbars syntax and value parsing outside the parsing directory'),
     ('css/css-scrollbars/scrollbar-width-parsing.html', 'scrollbars syntax and value parsing outside the parsing directory'),
@@ -1192,7 +1194,6 @@ EXCLUDE = [
     ('css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-withcontent.tentative.html', 'all resolved track counts/sizes require intrinsic grid-lanes layout'),
     ('css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-implicit-track.tentative.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
     # Computed-looking files reviewed with group (f), but asserting boxes.
-    ('css/css-pseudo/marker-computed-size.html', 'asserts resolved marker width/height from generated text and image boxes'),
     ('css/css-writing-modes/forms/checkbox-switch-input-computed-style.tentative.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
 
     ('mathml/relations/html5-tree/canvas-visited-privacy.html', 'asserts rendered canvas getImageData pixels'),

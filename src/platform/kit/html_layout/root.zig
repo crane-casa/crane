@@ -65,6 +65,7 @@ const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const markers = @import("markers.zig");
 const paint = @import("paint.zig");
 const NodeTable = @import("node_table.zig").NodeTable;
 const scratch_arena = @import("scratch_arena.zig");
@@ -1398,9 +1399,23 @@ pub const Layout = struct {
 
     /// Protocol 6.9 usedBox (fragments.usedBox), another of them.
     pub fn usedBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
-        const doc, const index = self.boxOf(document, node) orelse return null;
+        const doc, const index = self.boxOf(document, node) orelse return self.usedMarker(document, node);
         self.size_reads += 1;
         return fragments.usedBox(&doc.tree, self.frameOf(document, doc), index);
+    }
+
+    /// The same of `node` where that is the marker which stands beside a list item (markers.zig): it has no box of its own.
+    noinline fn usedMarker(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+        const src = self.sourceNow() orelse return null;
+        const ask_marker = src.markerOf orelse return null;
+        const item = src.parent(src.context, node);
+        if (item.id == 0 or ask_marker(src.context, item).id != node.id) return null;
+        const doc, const index = self.boxOf(document, item) orelse return null;
+        self.size_reads += 1;
+        const own = markers.of(.{ .tree = &doc.tree, .frame = self.frameOf(document, doc), .reader = .{ .source = src, .scratch = doc.scratch.allocator() } }, index) orelse return null;
+        const none: [4]f64 = @splat(0);
+        const size = doc.tree.spaceOf(doc.tree.insideOf(index)).size(.{ .width = own.width, .height = own.above + own.below });
+        return .{ .content = size, .margin = none, .border = none, .padding = none, .inset = none, .inline_box = false };
     }
 
     /// Protocol 6.9 gridTracks (grid.tracksOf).
