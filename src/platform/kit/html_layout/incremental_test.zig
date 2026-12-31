@@ -38,6 +38,8 @@ pub const Fixture = struct {
     points: [3]platform.Point = @splat(.{ .x = -1, .y = -1 }),
     /// The whole layout that `expectWhole` made last, and the number that the kept one had then.
     last: ?struct { whole: *root.Layout, boxes: *root.DocumentLayout, number: u32 } = null,
+    /// The source was asked to paint a box that is none (`Painting`).
+    has_wrong_box: bool = false,
 
     pub fn init() !Fixture {
         var f: Fixture = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -5468,8 +5470,12 @@ fn columnBreak(r: std.Random) LayoutStyle.ColumnBreak {
 /// What is seen of a random page, as it is and on paper: the list is a good one each time, whatever its source leaves open, and nothing of a layout for paper is left in the page's own, which
 /// `Fixture.expectWhole` compares next.
 const Painting = struct {
-    fn paint(_: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
-        return write(node, what, to) catch -1;
+    fn paint(context: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+        return write(node, what, to) catch |err| {
+            const f: *Fixture = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
+            f.has_wrong_box = f.has_wrong_box or err == error.WrongBox;
+            return -1;
+        };
     }
 
     fn write(node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !i32 {
@@ -5501,7 +5507,12 @@ const Painting = struct {
         return @floatCast(std.math.clamp(n, -1e9, 1e9));
     }
 
+    /// (To the layout every error of its source is a want of memory: a box that is none has its own name here.)
     fn check(f: *Fixture, r: std.Random, on_paper: bool) !void {
+        return draw(f, r, on_paper) catch |err| if (f.has_wrong_box) error.WrongBox else err;
+    }
+
+    fn draw(f: *Fixture, r: std.Random, on_paper: bool) !void {
         f.layout.source.?.paint = paint;
         {
             var to: platform.display_list.Builder = .init(testing.allocator);
@@ -5532,6 +5543,8 @@ test "pages of random rounds that were painted, and laid out in another way than
         try fuzzRoundWith(0xa175a30aedba5d15, 53, .{ .paints = true, .marks = marks, .changes = 3 });
         // #2310: on paper a row in a box that clips below its end went down to the end of a column that has none.
         try fuzzRoundWith(0x379695df510a1385, 53, .{ .paints = true, .marks = marks, .changes = 3 });
+        // #2411: a float below another one in a box that clips was on a sheet too far, and the box around them without an end on the one before.
+        try fuzzRoundWith(0xa64704583fc9509b, 17, .{ .paints = true, .marks = marks, .changes = 3 });
         // #2311: a box that is moved in each of its columns by itself, on paper.
         try fuzzRoundWith(0x44972abb56b84545, 31, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 40 });
         try fuzzRoundWith(0x1364d245c227e13, 47, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 3 });
