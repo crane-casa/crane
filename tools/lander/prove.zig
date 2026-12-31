@@ -286,9 +286,20 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
         const is_ours = for (commits) |c| {
             if (std.mem.eql(u8, c, commit)) break true;
         } else false;
-        if (is_ours or !try r.jobs.busy(r.arena, commit)) continue;
-        try r.jobs.end(r.arena, commit);
-        try r.say("lander: ended what an earlier call left at {s}", .{commit[0..@min(9, commit.len)]});
+        if (is_ours) continue;
+        const short = commit[0..@min(9, commit.len)];
+        if (try r.jobs.busy(r.arena, commit)) {
+            try r.jobs.end(r.arena, commit);
+            if (try r.jobs.busy(r.arena, commit))
+                try r.say("lander: what an earlier call left at {s} did not end, and this one may have to wait for its places", .{short})
+            else
+                try r.say("lander: ended what an earlier call left at {s}", .{short});
+        }
+        // The checkout that its jobs were sent from: who was stopped could not take it away.
+        const left = try std.fmt.allocPrint(r.arena, "{s}/{s}-{s}", .{ r.settings.checkouts, place, short });
+        if (Io.Dir.cwd().access(r.io, left, .{})) |_| {
+            _ = try r.git.run(r.arena, &.{ "worktree", "remove", "--force", left });
+        } else |_| {}
     }
     try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
