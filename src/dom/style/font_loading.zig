@@ -4092,7 +4092,12 @@ pub const Set = struct {
             // Follow the observed majority, including an unrelated slow img.
             if ((interfaces.Document.get_readyState(document) catch return) != ._complete_) return;
             if (@import("../style_sheet_owners.zig").delaysLoadEvent(document)) return;
-            if (@import("resource_loading.zig").hasPending(document)) return;
+            // The look that is over now has work for the next frame: a font that it had loaded at once is in the lengths that are made of its figures. That frame may
+            // find no element to look at, and none looks for the set's sake unless this says so: `ready` was never settled then.
+            if (self.resourcesOf(document)) |resources| if (resources.pending) {
+                resources.set_waits = true;
+                return;
+            };
         }
         self.environment_pending = false;
         const was_loading = self.status == .loading;

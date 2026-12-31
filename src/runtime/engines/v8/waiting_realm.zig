@@ -66,19 +66,60 @@ pub const WaitingRealm = struct {
         count: u32,
     };
 
+    /// A slot that is kept beyond the call that it was passed to. The name that is passed is the caller's, who writes it for the call as often as not ("rect.3", in
+    /// memory of its stack), so what is kept is a copy: an edge that kept the name as it came had the name of whatever was there later, which was the next one's of the
+    /// same maker, and only the last thing that an object kept was kept (GitHub #2363). It is no engine.TracedSlot, so that no passed one can be put in its place.
+    const KeptSlot = struct {
+        /// The realm's.
+        name: []u8,
+        /// All but the name.
+        rest: engine.TracedSlot,
+
+        fn of(allocator: std.mem.Allocator, slot: engine.TracedSlot) error{OutOfMemory}!KeptSlot {
+            var kept: KeptSlot = .{ .name = try allocator.dupe(u8, slot.name), .rest = slot };
+            kept.rest.name = "";
+            return kept;
+        }
+
+        fn deinit(self: *const KeptSlot, allocator: std.mem.Allocator) void {
+            allocator.free(self.name);
+        }
+
+        /// It is `slot`'s from here. One of the same name has the memory for it.
+        fn become(self: *KeptSlot, allocator: std.mem.Allocator, slot: engine.TracedSlot) error{OutOfMemory}!void {
+            if (!std.mem.eql(u8, self.name, slot.name)) {
+                const name = try allocator.dupe(u8, slot.name);
+                allocator.free(self.name);
+                self.name = name;
+            }
+            self.rest = slot;
+            self.rest.name = "";
+        }
+
+        fn is(self: *const KeptSlot, slot: engine.TracedSlot) bool {
+            return self.rest.same_object == slot.same_object and std.mem.eql(u8, self.name, slot.name);
+        }
+
+        /// To pass on, for as long as this is kept.
+        fn passed(self: *const KeptSlot) engine.TracedSlot {
+            var slot = self.rest;
+            slot.name = self.name;
+            return slot;
+        }
+    };
+
     /// An object that another one keeps for a script. Both are of the realm.
     const Edge = struct {
         /// Null once its owner let go of it: a wrapper that nothing keeps would be the
         /// collector's to find.
         owner: ?*Instance,
         owner_generation: u64,
-        slot: engine.TracedSlot,
+        slot: KeptSlot,
         child: *Instance,
         child_generation: u64,
 
         fn isIn(self: *const Edge, owner: *Instance, slot: engine.TracedSlot) bool {
-            return self.owner == owner and self.owner_generation == runtime.SlabAllocator.generationOf(owner) and
-                self.slot.same_object == slot.same_object and std.mem.eql(u8, self.slot.name, slot.name);
+            return self.owner == owner and self.owner_generation == runtime.SlabAllocator.generationOf(owner) and self.slot.is(slot);
         }
 
         fn standing(self: *const Edge) ?*Instance {
@@ -98,6 +139,7 @@ pub const WaitingRealm = struct {
     }
 
     fn destroy(self: *WaitingRealm) void {
+        for (self.edges.items) |*edge| edge.slot.deinit(self.allocator);
         self.edges.deinit(self.allocator);
         self.keeps.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -109,6 +151,7 @@ pub const WaitingRealm = struct {
     pub fn end(self: *WaitingRealm) void {
         const lifecycle = runtime.instance_lifecycle;
         while (self.edges.pop()) |edge| {
+            edge.slot.deinit(self.allocator);
             // A node goes when nothing holds it (dom.refcount), and its Window has let go
             // of the document.
             if (!edge.hasChild() or edge.child.vtable.counted != null) continue;
@@ -234,7 +277,7 @@ fn makeContext(realm: Context, waiting: *WaitingRealm) !void {
     try protocol_realms.bindWindowToGlobal(isolate, context, realm, global, window, waiting.allocator);
     // Before anything is wrapped that one of them keeps: a wrapper that no edge holds is
     // the collector's to take, and its object with it.
-    for (waiting.edges.items) |*edge| if (edge.standing()) |owner| if (edge.hasChild()) try protocol_tracing.traceChildChecked(owner, edge.child, edge.slot);
+    for (waiting.edges.items) |*edge| if (edge.standing()) |owner| if (edge.hasChild()) try protocol_tracing.traceChildChecked(owner, edge.child, edge.slot.passed());
     for (waiting.keeps.items) |keep_| if (runtime.SlabAllocator.generationOf(keep_.instance) == keep_.generation) {
         for (0..keep_.count) |_| try wrapper_cache.holdForPendingActivity(keep_.instance);
     };
@@ -260,27 +303,33 @@ pub fn trace(owner: *Instance, child: *Instance, slot: engine.TracedSlot) error{
     const here = of(owner.ctx) orelse return false;
     if (child.ctx != owner.ctx) return false;
     var left: ?*WaitingRealm.Edge = null;
-    for (here.edges.items) |*edge| {
+    var replaced: ?usize = null;
+    for (here.edges.items, 0..) |*edge, at| {
         const same = edge.child == child and edge.hasChild();
         if (edge.isIn(owner, slot)) {
             if (same) return true;
-            edge.owner = null;
+            replaced = at;
         }
         if (left == null and same and edge.standing() == null) left = edge;
     }
     // An owner that is gone, or let go of it, leaves its edge to the next one that keeps the same object: a storage has another owner in each event that says of a
-    // change, and its page hears of thousands.
+    // change, and its page hears of thousands. (Nothing is changed where there is no memory: engine.traceChildChecked.)
     if (left) |edge| {
+        try edge.slot.become(here.allocator, slot);
+        if (replaced) |at| here.edges.items[at].owner = null;
         edge.owner = owner;
         edge.owner_generation = runtime.SlabAllocator.generationOf(owner);
-        edge.slot = slot;
         return true;
     }
+    // (With its context it lets go of what the slot kept until now, as any other.)
     const waiting = withRoom(owner.ctx) orelse return false;
-    try waiting.edges.append(waiting.allocator, .{
+    try waiting.edges.ensureUnusedCapacity(waiting.allocator, 1);
+    const kept: WaitingRealm.KeptSlot = try .of(waiting.allocator, slot);
+    if (replaced) |at| waiting.edges.items[at].owner = null;
+    waiting.edges.appendAssumeCapacity(.{
         .owner = owner,
         .owner_generation = runtime.SlabAllocator.generationOf(owner),
-        .slot = slot,
+        .slot = kept,
         .child = child,
         .child_generation = runtime.SlabAllocator.generationOf(child),
     });
@@ -304,7 +353,7 @@ pub fn own(instance: *Instance) error{OutOfMemory}!bool {
     try waiting.edges.append(waiting.allocator, .{
         .owner = null,
         .owner_generation = 0,
-        .slot = .{ .name = "" },
+        .slot = .{ .name = &.{}, .rest = .{ .name = "" } },
         .child = instance,
         .child_generation = runtime.SlabAllocator.generationOf(instance),
     });
