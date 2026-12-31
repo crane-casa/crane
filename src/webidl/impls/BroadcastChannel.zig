@@ -82,7 +82,7 @@ fn register(instance: *runtime.Instance) !void {
     const sink = instance.ctx.task_sink orelse return;
     const internal = getInternal(instance) orelse return;
     const global = relevantGlobal(instance) orelse return;
-    const key = (try dom.global_settings.storageKeyForNonStoragePurposesOf(global)) orelse return;
+    const key = (try dom.global_settings.sharingKeyOf(global)) orelse return;
     const name = try registry.allocator.dupe(u8, internal.name);
     errdefer registry.allocator.free(name);
     const storage_key = try key.serialize(registry.allocator);
@@ -250,7 +250,7 @@ pub fn call_postMessage(instance: *runtime.Instance, message: runtime.JSValue) a
     const source_global = relevantGlobal(instance) orelse return;
     const source_origin = originOf(source_global) orelse return;
     defer source_global.ctx.allocator.free(source_origin);
-    const source_key = (try dom.global_settings.storageKeyForNonStoragePurposesOf(source_global)) orelse return;
+    const source_key = (try dom.global_settings.sharingKeyOf(source_global)) orelse return;
     // "6. Let destinations be a list of BroadcastChannel objects that match
     // the following criteria: They are eligible for messaging. [Their storage
     // key] equals sourceStorageKey. Their channel name is this's channel

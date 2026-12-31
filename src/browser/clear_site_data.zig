@@ -112,7 +112,9 @@ fn clearProfile(context: *anyopaque, site: Site, types: Types) void {
     const profile_scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
     logClear(site, types);
     if (types.cache) clearCaches(profile_scope, site);
-    const key = storageKeyOf(site) orelse return;
+    var kept: ?[]u8 = null;
+    defer if (kept) |text| profile_scope.allocator.free(text);
+    const key = storageKeyOf(profile_scope, site, &kept) orelse return;
     if (!types.storage and !types.cache) return;
     if (types.storage) clearShared(profile_scope, key, .full);
     const browsers = profile_scope.existing(ProfileBrowsers) orelse return;
@@ -134,7 +136,9 @@ fn clear(context: *anyopaque, site: Site, types: Types) void {
     const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
     logClear(site, types);
     if (types.cache) clearCaches(scope, site);
-    const key = storageKeyOf(site) orelse return;
+    var kept: ?[]u8 = null;
+    defer if (kept) |text| scope.allocator.free(text);
+    const key = storageKeyOf(scope, site, &kept) orelse return;
     if (!types.storage and !types.cache) return;
     if (types.storage) clearShared(scope, key, .full);
     clearInWindow(scope, key, .{ .sessions = types.storage, .local = types.storage, .pages = types.cache });
@@ -184,10 +188,14 @@ fn logClear(site: Site, types: Types) void {
 }
 
 /// The key of the storages that a page of `site` has (dom.global_settings
-/// storageKeyOf). BORROWED from it.
-fn storageKeyOf(site: Site) ?storage.StorageKey {
+/// storageKeyOf) in the Browser or Profile of `scope`. BORROWED from it, or from `kept`, which the caller frees. Null
+/// for a site without one, and without the memory to say it.
+fn storageKeyOf(scope: *runtime.BrowserScope, site: Site, kept: *?[]u8) ?storage.StorageKey {
     const partition = site.partition orelse return null;
-    return .initBorrowed(site.origin, partition.top_level_site, partition.has_cross_site_ancestor);
+    const key: storage.StorageKey = .initBorrowed(site.origin, partition.top_level_site, partition.has_cross_site_ancestor);
+    if (scope.divides_storage) return key;
+    kept.* = dom.global_settings.undividedKey(scope.allocator, key) catch return null;
+    return .parse(kept.*.?);
 }
 
 /// The storages of a site that are under a lock of their own, but for its cookies and its local storage.

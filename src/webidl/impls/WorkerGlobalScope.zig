@@ -165,6 +165,8 @@ pub const InternalState = struct {
     /// The settings object's storage key for non-storage purposes,
     /// serialized, made on first use (`settingsStorageKey`). OWNED.
     storage_key: ?[]u8 = null,
+    /// `settingsUndividedKey`'s, kept as long.
+    undivided_storage_key: ?[]u8 = null,
 
     /// Cross-origin isolated
     cross_origin_isolated: bool = false,
@@ -191,6 +193,8 @@ pub const InternalState = struct {
         self.storage_top_level_site = null;
         if (self.storage_key) |key| self.allocator.free(key);
         self.storage_key = null;
+        if (self.undivided_storage_key) |key| self.allocator.free(key);
+        self.undivided_storage_key = null;
         self.reporting.deinit(self.allocator);
         // Its fetch group's deferred fetch records still pending go unsent
         // (dom.deferred_fetches: the unloading cleanup steps sent them).
@@ -332,6 +336,7 @@ pub fn installHooks() void {
         .top_level_site = &settingsTopLevelSite,
         .top_level_origin = &settingsTopLevelOrigin,
         .storage_key = &settingsStorageKey,
+        .undivided_storage_key = &settingsUndividedKey,
         // HTML 8.6: a worker's timers are the host's that runs it.
         .set_timer = &@import("html").worker_host.setTimerOf,
         .clear_timer = &@import("html").worker_host.clearTimerOf,
@@ -370,6 +375,16 @@ fn settingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u
     key.top_level_nonce = if (internal.storage_top_level_site != null) internal.storage_top_level_nonce else key.origin_nonce;
     internal.storage_key = try key.serialize(allocator);
     return internal.storage_key;
+}
+
+/// The key that a tab of this scope's own origin has
+/// (dom.global_settings.undividedKey), kept as `settingsStorageKey`'s.
+fn settingsUndividedKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u8 {
+    const internal = (instance.stateAs(State) orelse return null).own._internal orelse return null;
+    if (internal.undivided_storage_key) |key| return key;
+    const own = @import("storage").StorageKey.parse((try settingsStorageKey(instance)) orelse return null) orelse return null;
+    internal.undivided_storage_key = try @import("dom").global_settings.undividedKey(internal.allocator, own);
+    return internal.undivided_storage_key;
 }
 
 /// The settings object's top-level site, as the scope captured it at set-up

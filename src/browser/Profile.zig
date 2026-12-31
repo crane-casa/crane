@@ -70,6 +70,8 @@ pub const Profile = struct {
         /// ask for the same, or Browser.init refuses them
         /// (error.ProfileTestUtilsDiffers), as with `profile_dir`.
         enable_test_utils: bool = false,
+        /// Its Browsers' too (BrowserConfig.third_party_storage_partitioning).
+        third_party_storage_partitioning: bool = true,
         /// Whether it hears from the system that memory runs short
         /// (platform.BrowserOptions.watches_memory). A test that says so itself wants no other word.
         watches_memory: bool = true,
@@ -106,6 +108,7 @@ pub const Profile = struct {
         // The testing APIs of the realms it hosts (GitHub #601): set before
         // any, and its Browsers ask for the same (Browser.init).
         scope.test_utils = options.enable_test_utils;
+        scope.divides_storage = options.third_party_storage_partitioning;
         // Its own heap, with no Browser's platform state (its seed the
         // OS's, a test's in a test build), and its general allocator when
         // the platform selects Crane's pools and the reservation has them -
@@ -208,7 +211,7 @@ pub const Profile = struct {
     /// Null: `config` names one, or asks for none.
     pub fn ofItsOwn(allocator: std.mem.Allocator, config: *@import("Browser.zig").BrowserConfig) !?*Profile {
         if (!config.own_profile or config.profile != null) return null;
-        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils, .send_wait_ms = config.send_wait_ms });
+        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils, .third_party_storage_partitioning = config.third_party_storage_partitioning, .send_wait_ms = config.send_wait_ms });
         config.profile = profile;
         return profile;
     }

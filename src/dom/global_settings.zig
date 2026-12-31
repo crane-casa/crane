@@ -156,6 +156,10 @@ pub const Settings = struct {
     /// keeps its document (a Window) or lives (a worker). Null where this
     /// kind of global keeps none.
     storage_key: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!?[]const u8 = null,
+    /// The key that a tab of the settings object's own origin has
+    /// (`undividedKey`), kept as `storage_key` is and BORROWED alike. Asked
+    /// for in a Browser that does not divide storage.
+    undivided_storage_key: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!?[]const u8 = null,
     /// HTML 8.6, setTimeout() (`repeat` false) and setInterval(): the timer
     /// initialization steps with this global, `handler`, `timeout`,
     /// `arguments` and `repeat`, and no previousId - the handle, or 0 when
@@ -201,6 +205,43 @@ pub fn storageKeyForNonStoragePurposesOf(global: *runtime.Instance) error{OutOfM
     return storage.StorageKey.parse(serialized);
 }
 
+/// `serializedStorageKeyOf`, for what `global` shares with others of its
+/// origin and what it stores: the same key, unless the Browser does not divide
+/// storage (runtime.BrowserScope.divides_storage; blink::StorageKey::Create's
+/// answer without ThirdPartyStoragePartitioning) - then that of a tab of its
+/// own origin, wherever `global` is. Where it is stands in the other key alone:
+/// for cookies, their partition, blob URLs and agent clusters.
+pub fn serializedSharingKeyOf(global: *runtime.Instance) error{OutOfMemory}!?[]const u8 {
+    if (dividesStorage(global.ctx)) return serializedStorageKeyOf(global);
+    const settings = of(global) orelse return null;
+    const key_of = settings.undivided_storage_key orelse return serializedStorageKeyOf(global);
+    return key_of(global);
+}
+
+/// `serializedSharingKeyOf`, read.
+pub fn sharingKeyOf(global: *runtime.Instance) error{OutOfMemory}!?storage.StorageKey {
+    return storage.StorageKey.parse((try serializedSharingKeyOf(global)) orelse return null);
+}
+
+/// Whether a frame of another site has a storage of its own in the Browser of `ctx`.
+pub fn dividesStorage(ctx: runtime.Context) bool {
+    return (ctx.browserScope() orelse return true).divides_storage;
+}
+
+/// The key of a tab of `key`'s own origin, serialized: its site at the top and
+/// no cross-site ancestor. An opaque origin is its own site. OWNED (`allocator`).
+pub fn undividedKey(allocator: std.mem.Allocator, key: storage.StorageKey) error{OutOfMemory}![]u8 {
+    const site: ?[]u8 = if (std.mem.eql(u8, key.origin, "null")) null else @import("html").agent_clusters.siteOf(allocator, key.origin) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null,
+    };
+    defer if (site) |own| allocator.free(own);
+    var undivided: storage.StorageKey = .initBorrowed(key.origin, site orelse "null", false);
+    undivided.origin_nonce = key.origin_nonce;
+    if (site == null) undivided.top_level_nonce = key.origin_nonce;
+    return undivided.serialize(allocator);
+}
+
 /// HTML 8.1.3.2, `global`'s settings object's "has cross-site ancestor": the
 /// bit its storage key for non-storage purposes records (a Window's from its
 /// navigable's parents, Window.zig hasCrossSiteAncestor; a worker's from its
@@ -242,7 +283,7 @@ pub fn cookiePartitionOfKey(key: storage.StorageKey) ?cookiestore.PartitionKey {
 /// is found by: localStorage's and sessionStorage's shelves, and IndexedDB's.
 /// https://storage.spec.whatwg.org/#obtain-a-storage-key
 pub fn storageKeyOf(global: *runtime.Instance) error{OutOfMemory}!?storage.StorageKey {
-    const key = (try storageKeyForNonStoragePurposesOf(global)) orelse return null;
+    const key = (try sharingKeyOf(global)) orelse return null;
     if (storage.obtainStorageKey(key)) |obtained| return obtained;
     // A file: document's: the spec's path is failure - a file: URL's origin
     // is opaque here (URL "origin": "left as an exercise to the reader ...

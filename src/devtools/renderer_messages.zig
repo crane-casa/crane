@@ -109,6 +109,7 @@ pub const Settings = struct {
     unix_epoch: ?i64 = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
+    third_party_storage_partitioning: bool = true,
 
     /// BORROWS from `given`.
     pub fn of(given: *const browser.BrowserConfig) Settings {
@@ -124,6 +125,7 @@ pub const Settings = struct {
             .unix_epoch = given.unix_epoch,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
+            .third_party_storage_partitioning = given.third_party_storage_partitioning,
         };
     }
 
@@ -148,6 +150,7 @@ pub const Settings = struct {
             .unix_epoch = self.unix_epoch,
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
+            .third_party_storage_partitioning = self.third_party_storage_partitioning,
         };
     }
 };
