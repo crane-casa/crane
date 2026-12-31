@@ -1416,6 +1416,30 @@ pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
     pointerMoveSteps(pointer, hit, modifiers, .found);
 }
 
+/// `pointer`, no button of which is down, has left the tab's page: each page that it was in
+/// hears of it, from the inside out, and it is over nothing until its next move there.
+pub fn pointerLeft(pointer: *Pointer, modifiers: Modifiers) void {
+    var buffer: [frame_depth]*Instance = undefined;
+    const old = pointer.elementsOver(&buffer);
+    if (old.len == 0) return;
+    const task = beginInputTask(old[old.len - 1]);
+    defer dom.script_timing.endDocumentTask(task);
+    still_pointer.gone(pointer);
+    for (old) |element| if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, null);
+    const resumes = pointer.stream_ended;
+    const lost = pointer.needs_over;
+    pointer.needs_over = false;
+    pointer.hit = null;
+    pointer.hit_document = null;
+    pointer.around_count = 0;
+    var i = old.len;
+    while (i > 0) {
+        i -= 1;
+        const is_innermost = i + 1 == old.len;
+        fireBoundaries(pointer, old[i], null, modifiers, resumes and is_innermost, lost and is_innermost);
+    }
+}
+
 /// `hit` is under `pointer`, which did not move: the page did
 /// (still_pointer.zig).
 pub fn pointerIsOver(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
