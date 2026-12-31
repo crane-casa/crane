@@ -21,7 +21,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>pseudo/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.44</span><code>css/<wbr>css-<wbr>pseudo/</code></h1>
 <div class="figures" role="group" aria-label="css/css-pseudo/">
-<p class="figures-main"><span class="fg-pass">355</span><span class="fg-of"> / 362</span> <span class="fg-label">WPT subtests passing</span></p>
+<p class="figures-main"><span class="fg-pass">383</span><span class="fg-of"> / 390</span> <span class="fg-label">WPT subtests passing</span></p>
 <dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>7</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>15</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>359</b> / 362 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">2 without a result</span></p>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-pseudo/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">15 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="10 clean, 3 with failures, 0 blocking, 0 with no subtests, 2 not run, of 15 files"><span class="m-clean" style="width:66.667%"></span><span class="m-partial" style="width:20.000%"></span><span class="m-unrun" style="width:13.333%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>10</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-unrun"></span>Not run</dt><dd>2</dd></div></dl>
+<div class="meter" role="img" aria-label="12 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, of 15 files"><span class="m-clean" style="width:80.000%"></span><span class="m-partial" style="width:20.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>12</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -58,14 +58,16 @@
 </div>
 </div>
 </details>
-<details class="tf" id="marker-computed-size.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>marker-<wbr>computed-<wbr>size.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="marker-computed-size.html" data-gate="clean" data-pass="8" data-of="8" data-failed="0"><summary><span class="tf-name"><code>marker-<wbr>computed-<wbr>size.<wbr>html</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-pseudo/marker-computed-size.html"><code>css/<wbr>css-<wbr>pseudo/<wbr>marker-<wbr>computed-<wbr>size.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>Decimal ::marker</li><li>Decimal ::marker with custom value</li><li>String ::marker</li><li>::marker with no box due to &#39;list-style&#39;</li><li>::marker with custom string contents</li><li>::marker with custom image contents</li><li>::marker with custom string and image contents</li><li>::marker with no box due to &#39;content&#39;</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="marker-display-computed.html" data-gate="partial" data-pass="4" data-of="8" data-failed="4" data-ref-pass="8" data-ref-of="8"><summary><span class="tf-name"><code>marker-<wbr>display-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>4</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>8</b> / 8</span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
@@ -86,14 +88,16 @@
 </div>
 </div>
 </details>
-<details class="tf" id="marker-hit-testing.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>marker-<wbr>hit-<wbr>testing.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="marker-hit-testing.html" data-gate="clean" data-pass="20" data-of="20" data-failed="0"><summary><span class="tf-name"><code>marker-<wbr>hit-<wbr>testing.<wbr>html</code></span><span class="tf-n"><b>20</b> / 20<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-pseudo/marker-hit-testing.html"><code>css/<wbr>css-<wbr>pseudo/<wbr>marker-<wbr>hit-<wbr>testing.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>20 passing subtests</summary><ol class="pass-list"><li>outside image ::marker&#39;s content</li><li>outside image ::marker</li><li>outside string ::marker&#39;s content</li><li>outside string ::marker</li><li>outside marker ::marker&#39;s content</li><li>outside marker ::marker</li><li>outside nested image ::marker&#39;s content</li><li>outside nested image ::marker</li><li>outside nested string ::marker&#39;s content</li><li>outside nested string ::marker</li><li>inside image ::marker&#39;s content</li><li>inside image ::marker</li><li>inside string ::marker&#39;s content</li><li>inside string ::marker</li><li>inside marker ::marker&#39;s content</li><li>inside marker ::marker</li><li>inside nested image ::marker&#39;s content</li><li>inside nested image ::marker</li><li>inside nested string ::marker&#39;s content</li><li>inside nested string ::marker</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="marker-variable-computed-style.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>marker-<wbr>variable-<wbr>computed-<wbr>style.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -138,7 +142,7 @@
 <li class="toc-suite"><a href="../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,874 test files">2,874</span></a></li>
 <li class="toc-suite"><a href="../../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,542 test files">6,542</span></a></li>
+<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,543 test files">6,543</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>

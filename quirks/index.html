@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../">Crane WPT results</a></li><li aria-current="page"><code>quirks/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">51</span><code>quirks/</code></h1>
 <div class="figures" role="group" aria-label="quirks/">
-<p class="figures-main"><span class="fg-pass">6,976</span><span class="fg-of"> / 6,984</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>8</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>21</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">6,977</span><span class="fg-of"> / 6,984</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>7</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>21</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>6,886</b> / 6,886 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">10 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of quirks/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">21 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="17 clean, 3 with failures, 1 blocking, 0 with no subtests, 0 not run, of 21 files"><span class="m-clean" style="width:80.952%"></span><span class="m-partial" style="width:14.286%"></span><span class="m-blocking" style="width:4.762%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>17</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="18 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, of 21 files"><span class="m-clean" style="width:85.714%"></span><span class="m-partial" style="width:14.286%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>18</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -182,17 +182,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="tables-inherit-color-from-body-quirk-first-body-removed.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>tables-<wbr>inherit-<wbr>color-<wbr>from-<wbr>body-<wbr>quirk-<wbr>first-<wbr>body-<wbr>removed.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="tables-inherit-color-from-body-quirk-first-body-removed.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>tables-<wbr>inherit-<wbr>color-<wbr>from-<wbr>body-<wbr>quirk-<wbr>first-<wbr>body-<wbr>removed.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/quirks/tables-inherit-color-from-body-quirk-first-body-removed.html"><code>quirks/<wbr>tables-<wbr>inherit-<wbr>color-<wbr>from-<wbr>body-<wbr>quirk-<wbr>first-<wbr>body-<wbr>removed.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-c3d7e08e029b"><details><summary><span class="mark">FAIL</span><span class="sub-name">Removing the first body updates an existing table to the remaining body color</span></summary><pre class="msg">assert_equals: expected &quot;rgb(255, 0, 0)&quot; but got &quot;rgb(0, 0, 0)&quot;</pre></details><a class="self" href="#s-c3d7e08e029b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Removing the first body updates an existing table to the remaining body color</li></ol></details>
 </div>
 </div>
 </details>
@@ -226,7 +224,7 @@
 <li class="toc-suite"><a href="../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,874 test files">2,874</span></a></li>
 <li class="toc-suite"><a href="../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../css/"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,542 test files">6,542</span></a></li>
+<li class="toc-suite"><a href="../css/"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,543 test files">6,543</span></a></li>
 <li class="toc-suite"><a href="../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>

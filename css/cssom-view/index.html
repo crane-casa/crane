@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>cssom-<wbr>view/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.68</span><code>css/<wbr>cssom-<wbr>view/</code></h1>
 <div class="figures" role="group" aria-label="css/cssom-view/">
-<p class="figures-main"><span class="fg-pass">2,294</span><span class="fg-of"> / 2,524</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>230</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div class="blk"><dt>Blocking files</dt><dd>6</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">2,299</span><span class="fg-of"> / 2,524</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>225</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div class="blk"><dt>Blocking files</dt><dd>6</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>7</b> / 7 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">218 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/cssom-view/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">221 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="189 clean, 26 with failures, 6 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:85.520%"></span><span class="m-partial" style="width:11.765%"></span><span class="m-blocking" style="width:2.715%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>189</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>26</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>6</dd></div><p class="kinds"><b>6</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="190 clean, 25 with failures, 6 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:85.973%"></span><span class="m-partial" style="width:11.312%"></span><span class="m-blocking" style="width:2.715%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>190</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>25</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>6</dd></div><p class="kinds"><b>6</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -645,37 +645,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="elementFromPoint-list-001.html" data-gate="partial" data-pass="5" data-of="10" data-failed="5"><summary><span class="tf-name"><code>elementFromPoint-<wbr>list-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>5</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">5</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="elementFromPoint-list-001.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>elementFromPoint-<wbr>list-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/elementFromPoint-list-001.html"><code>css/<wbr>cssom-<wbr>view/<wbr>elementFromPoint-<wbr>list-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a0199f587443"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;li&gt;Outside 1&lt;/li&gt;</span></summary><pre class="msg">assert_equals: expected Element node &lt;li&gt;Outside 1&lt;/li&gt; but got Element node &lt;ul&gt;
-    &lt;li&gt;Outside 1&lt;/li&gt;
-    &lt;li&gt;Outside 2&lt;/li&gt;
-    &lt;l...</pre></details><a class="self" href="#s-a0199f587443" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1194865180fd"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;li&gt;Outside 2&lt;/li&gt;</span></summary><pre class="msg">assert_equals: expected Element node &lt;li&gt;Outside 2&lt;/li&gt; but got Element node &lt;ul&gt;
-    &lt;li&gt;Outside 1&lt;/li&gt;
-    &lt;li&gt;Outside 2&lt;/li&gt;
-    &lt;l...</pre></details><a class="self" href="#s-1194865180fd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-67901f6ae9f0"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;li&gt;Outside 3&lt;/li&gt;</span></summary><pre class="msg">assert_equals: expected Element node &lt;li&gt;Outside 3&lt;/li&gt; but got Element node &lt;ul&gt;
-    &lt;li&gt;Outside 1&lt;/li&gt;
-    &lt;li&gt;Outside 2&lt;/li&gt;
-    &lt;l...</pre></details><a class="self" href="#s-67901f6ae9f0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7791faed237e"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;li&gt;Image Outside 1&lt;/li&gt;</span></summary><pre class="msg">assert_equals: expected Element node &lt;li class=&quot;image&quot;&gt;Image Outside 1&lt;/li&gt; but got Element node &lt;ul&gt;
-    &lt;li&gt;Outside 1&lt;/li&gt;
-    &lt;li&gt;Outside 2&lt;/li&gt;
-    &lt;l...</pre></details><a class="self" href="#s-7791faed237e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-950713ecbb15"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;li&gt;Image Outside 2&lt;/li&gt;</span></summary><pre class="msg">assert_equals: expected Element node &lt;li class=&quot;image&quot;&gt;Image Outside 2&lt;/li&gt; but got Element node &lt;ul&gt;
-    &lt;li&gt;Outside 1&lt;/li&gt;
-    &lt;li&gt;Outside 2&lt;/li&gt;
-    &lt;l...</pre></details><a class="self" href="#s-950713ecbb15" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>&lt;li&gt;Inside 1&lt;/li&gt;</li><li>&lt;li&gt;Inside 2&lt;/li&gt;</li><li>&lt;li&gt;Inside 3&lt;/li&gt;</li><li>&lt;li&gt;Image Inside 1&lt;/li&gt;</li><li>&lt;li&gt;Image Inside 2&lt;/li&gt;</li></ol></details>
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>&lt;li&gt;Outside 1&lt;/li&gt;</li><li>&lt;li&gt;Outside 2&lt;/li&gt;</li><li>&lt;li&gt;Outside 3&lt;/li&gt;</li><li>&lt;li&gt;Image Outside 1&lt;/li&gt;</li><li>&lt;li&gt;Image Outside 2&lt;/li&gt;</li><li>&lt;li&gt;Inside 1&lt;/li&gt;</li><li>&lt;li&gt;Inside 2&lt;/li&gt;</li><li>&lt;li&gt;Inside 3&lt;/li&gt;</li><li>&lt;li&gt;Image Inside 1&lt;/li&gt;</li><li>&lt;li&gt;Image Inside 2&lt;/li&gt;</li></ol></details>
 </div>
 </div>
 </details>
@@ -3008,7 +2986,7 @@
 <li class="toc-suite"><a href="../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,874 test files">2,874</span></a></li>
 <li class="toc-suite"><a href="../../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,542 test files">6,542</span></a></li>
+<li class="toc-suite"><a href="../../css/" aria-current="page"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,543 test files">6,543</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
