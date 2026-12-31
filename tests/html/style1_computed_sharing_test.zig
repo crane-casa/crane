@@ -5,12 +5,8 @@
 //! computed style was 3,008 B per element on the jQuery page - its 232-B
 //! header and a private copy of every group of values the element's cascade
 //! wrote (24 + 15 x 32 = 504 B each), even when 1,000 elements wrote the same
-//! values. The browsers share those groups between elements: Blink's
-//! MatchedPropertiesCache and WebKit's MatchedDeclarationsCache key a cached
-//! style by the declarations that matched and copy its groups by reference
-//! into the next element that matches the same ones (Stylo shares whole
-//! ComputedValues through its style sharing cache and the reset structs
-//! through its rule cache). Crane's dom.style engine does the same
+//! values. Crane's dom.style engine keeps a style by the declarations that
+//! matched, and the next element that matches the same ones takes its groups
 //! (matched_properties_cache.zig).
 //!
 //! The bytes are counted from the styles themselves: every distinct header

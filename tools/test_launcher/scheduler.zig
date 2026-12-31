@@ -162,6 +162,9 @@ pub const Executor = struct {
         start: *const fn (ptr: *anyopaque, worker: u32, tests: []const u32, diag: *Io.Writer) anyerror!void,
         run: *const fn (ptr: *anyopaque, worker: u32, test_index: u32) anyerror!RunResult,
         stop: *const fn (ptr: *anyopaque, worker: u32) void,
+        /// What is added to the seed of the processes that the worker starts from here on, where the
+        /// tests are repeated (verify.zig).
+        seed: ?*const fn (ptr: *anyopaque, worker: u32, offset: u32) void = null,
     };
 
     fn start(e: Executor, w: u32, tests: []const u32, diag: *Io.Writer) anyerror!void {

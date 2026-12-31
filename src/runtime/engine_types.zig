@@ -134,6 +134,10 @@ pub const ErrorInfo = struct {
     /// The engine's own record of the throw (`ThrowSite`), for the agent's
     /// inspector. Null: the information is of a value, not of a throw.
     thrown_at: ?*const ThrowSite = null,
+    /// It was thrown in a worker, whose own inspector is told of it: the
+    /// global that owns the worker reports it to script, and tells no
+    /// DevTools client again (GitHub #1476).
+    of_a_worker: bool = false,
 };
 
 /// Where an exception was thrown, as the engine keeps it: which script threw,

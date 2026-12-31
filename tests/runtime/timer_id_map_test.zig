@@ -1,8 +1,7 @@
 //! runtime.native_timer.TimerIdMap (lane timerheap1): the map keyed by timer
 //! id behind the manager's armed timers, a window's map of active timers and
 //! a worker global's. It rehashes away its tombstones (TombstoneGuard) and
-//! rebuilds itself smaller once fewer than a sixth of its slots are in use
-//! (WTF HashTable's minLoad) - both only before an insert, never on removal
+//! rebuilds itself smaller once few of its slots are in use - both only before an insert, never on removal
 //! or during a walk, since owners remove entries while they walk the map.
 
 const std = @import("std");

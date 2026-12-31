@@ -131,3 +131,13 @@ test "fails with an error its own thread returned" {
     thread.join();
     if (run.failure) |err| return err;
 }
+
+/// The seeds that the test below has had in this process.
+var seeds_seen: [16]u32 = undefined;
+var seeds_count: usize = 0;
+
+test "draws something else each time that it runs in a process" {
+    for (seeds_seen[0..seeds_count]) |seed| try std.testing.expect(seed != std.testing.random_seed);
+    seeds_seen[seeds_count] = std.testing.random_seed;
+    seeds_count += 1;
+}

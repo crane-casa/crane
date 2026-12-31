@@ -47,9 +47,6 @@ test "a client that decides about requests, blocks an address or has the network
     var kept: Server = undefined;
     try kept.start();
     defer kept.stop();
-    var made: Server = undefined;
-    try made.start();
-    defer made.stop();
 
     var buffer: [512]u8 = undefined;
     const link = struct {
@@ -67,13 +64,18 @@ test "a client that decides about requests, blocks an address or has the network
         .{ .{ "Fetch.enable", "{}" }, .{ "Fetch.disable", "{}" } },
         .{ .{ "Network.setBlockedURLs", block }, .{ "Network.setBlockedURLs", "{\"urls\":[]}" } },
         .{ .{ "Network.emulateNetworkConditions", offline }, .{ "Network.emulateNetworkConditions", online } },
-    }, 1..) |row, n| {
+    }) |row| {
         errdefer std.debug.print("{s}\n", .{row[0][0]});
+        // A server for each: of a connection that is still on its way to a server, though that has taken it, a page needs no other
+        // (src/fetch/network/scheduler.zig; GitHub #2347).
+        var made: Server = undefined;
+        try made.start();
+        defer made.stop();
         try fx.ok(row[0][0], row[0][1], session);
         try link.append(&fx, &kept);
         try fx.ok(row[1][0], row[1][1], session);
         try link.append(&fx, &made);
-        try made.untilAccepted(@intCast(n));
+        try made.untilAccepted(1);
         // (The other came first, and would have been made by now.)
         try testing.expectEqual(@as(u32, 0), kept.accepted.load(.acquire));
     }

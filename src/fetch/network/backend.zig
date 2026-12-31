@@ -496,6 +496,13 @@ pub const NetworkError = error{
     DnsResolutionFailed,
     /// Connection refused by server
     ConnectionRefused,
+    /// The proxy was not reached: nobody listens there, or its name has no
+    /// address (Chromium's ERR_PROXY_CONNECTION_FAILED).
+    ProxyConnectionFailed,
+    /// The SOCKS proxy is there and did not connect to the site: it refused,
+    /// wanted a password, closed, or is no SOCKS proxy (Chromium's
+    /// ERR_SOCKS_CONNECTION_FAILED).
+    SocksConnectionFailed,
     /// Connection timed out
     ConnectionTimeout,
     /// Request timed out

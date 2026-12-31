@@ -308,18 +308,18 @@ test "prescan2: a meta only the tree builder sees, after the scan ended, changes
     // characters after <body>), so its bytes are parsed at once.
     var pad: [1100]u8 = undefined;
     @memset(&pad, 'x');
-    network.source.push("<!doctype html><head><title>m3</title></head><body><p id=p>\xE6</p><p>");
+    network.source.push("<!doctype html><head><title>m3</title></head><body><p id=p>caf\xE9</p><p>");
     network.source.push(&pad);
     network.source.push("</p>");
     parser.readNetworkInput();
-    try expectText(document, "p", "\u{E6}");
+    try expectText(document, "p", "caf\u{E9}");
 
     // All three browsers ignore this meta (HTML 13.2.6.4.4's "change the
     // encoding" is not taken: tree_builder.zig states it).
-    network.source.push("<meta charset=\"windows-1251\"><p id=q>\xE6</p>");
+    network.source.push("<meta charset=\"windows-1251\"><p id=q>caf\xE9</p>");
     network.source.finish();
     parser.readNetworkInput();
     try expectCharset(document, "windows-1252");
-    try expectText(document, "p", "\u{E6}");
-    try expectText(document, "q", "\u{E6}");
+    try expectText(document, "p", "caf\u{E9}");
+    try expectText(document, "q", "caf\u{E9}");
 }

@@ -133,7 +133,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
-        const about: checks_.About = .{ .paths = paths, .tests = try reaches.testFiles(arena, l.git, next, paths), .commit = next, .base = range.main };
+        const files = try reaches.testFiles(arena, l.git, next, paths);
+        const about: checks_.About = .{ .paths = paths, .tests = files, .touched = try reaches.touched(arena, l.git, range.main, next, files), .commit = next, .base = range.main };
         const only_text = for (paths) |path| {
             if (!reaches.isText(path)) break false;
         } else paths.len > 0;
@@ -569,7 +570,10 @@ fn comeAgain(l: *Lander, arena: Allocator, m: join.Member, onto: []const u8) !vo
         return l.sendBack(arena, 0, m.change, m.commit, "main went back to a commit from before it, and it does not come again by itself: hand it in anew on main\n");
     }
     const message = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse "";
-    try l.handIn(arena, try std.fmt.allocPrint(arena, "again-{s}", .{m.change}), (try checkout.commit(arena, "HEAD")).?, message, false);
+    // It has a name of its own now, and the first line of its message says it.
+    const name = try std.fmt.allocPrint(arena, "again-{s}", .{m.change});
+    const commit = (try checkout.commit(arena, "HEAD")).?;
+    try l.handIn(arena, name, commit, try join.withCommit(arena, message, name, commit), false);
 }
 
 const testing = std.testing;
@@ -1023,7 +1027,7 @@ test "no check takes a commit that has what was taken out again, and what measur
     try d.handIn("fast", "main", "src/a.zig", "1", 7);
     try d.work();
     const slow = try d.at("main");
-    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }});
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{ .{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }, .{ .name = try std.fmt.allocPrint(arena, "again-pair-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "dom.many")))}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" } });
     // What lands with the revert is of speed too, and so is the revert, by the issue that it names.
     try d.handIn("other", "main", "src/c.zig", "3", 9);
     try t.work(arena);

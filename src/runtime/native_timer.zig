@@ -53,7 +53,7 @@
 //!
 //! A background timer (`setBackgroundTimeout`, runtime.TimerVTable) is the
 //! engine's own housekeeping: a Document dropping its shared attribute
-//! blocks 10 s after its parse, as Blink's and WebKit's Documents do
+//! blocks a while after its parse
 //! (dom.attribute_block_cache). It fires as any timer does - in firing
 //! order with the others, when a poll finds it due - but an armed one is not
 //! pending work. So it is kept in a heap of its own (`background`), which the
@@ -138,10 +138,10 @@ pub const clampTimeout = runtime.timer.clampTimeout;
 // Giving back what a burst took
 // ============================================================================
 
-/// The load below which a table is rebuilt smaller: WTF's HashTable shrinks
-/// when keyCount * minLoad < tableSize, minLoad 6 (Source/WTF/wtf/HashTable.h,
-/// `shouldShrink`, called from `remove`). With std's growth at 80% that
-/// leaves a wide band where neither happens, so a table never ping-pongs.
+/// The load below which a table is rebuilt smaller. std's map grows at 80%
+/// full, and there is a wide band between the two where neither happens, so a
+/// table is not rebuilt back and forth. To be counted on Crane's own timers
+/// (GitHub #2343).
 const min_load = 6;
 /// No table is shrunk to fewer slots than this, nor shrunk at all at this
 /// size or below: small tables cost little, and a page arming and clearing a
@@ -166,8 +166,7 @@ const shrink_floor = 64;
 /// Both act only BEFORE AN INSERT - in `ensureUnusedCapacity` and `put`, the
 /// points where std's map may grow - never on removal: owners remove entries
 /// while they iterate, and an insert during an iteration is already invalid,
-/// since it can grow the map. Unlike WTF, which shrinks on removal: its
-/// iterators are invalidated by any mutation. A shrink is a fresh table, so
+/// since it can grow the map. A shrink is a fresh table, so
 /// it resets the guard; a failed allocation skips it.
 ///
 /// The operations are std's AutoHashMapUnmanaged's, by name and signature,

@@ -1031,15 +1031,11 @@ pub const SourceMemo = struct {
 ///
 /// The key is the CONTENT, compared in full: the entries' bytes, which are
 /// the name and value ids - one id per distinct name and value in a Browser,
-/// so equal sets are equal bytes (WebKit DocumentSharedObjectPool compares
-/// the atomized attribute spans the same way; Blink compares the attribute
-/// vectors). The hash only picks the slot.
+/// so equal sets are equal bytes. The hash only picks the slot.
 ///
 /// LIFETIME: its owner's. A Document owns the one its parsers share
-/// through, from its first parser run with an attribute until 10 s after
-/// its parse (dom.attribute_block_cache, lane nd2 batch 5: Blink's
-/// Document::element_data_cache_ and its element_data_cache_clear_timer_,
-/// WebKit's Document::m_sharedObjectPool). Batch 4 gave every parser run a
+/// through, from its first parser run with an attribute until a while after
+/// its parse (dom.attribute_block_cache, lane nd2 batch 5). Batch 4 gave every parser run a
 /// table of its own, freed with the run; measured over the node-memory
 /// walker's 17 pages, that lost 3,136 B (load-news) and 4,128 B (grid)
 /// against the Document's - their innerHTML calls after the parse - and
@@ -1180,9 +1176,7 @@ pub const SharingCache = struct {
     /// go (one holder: the cache alone): they serve nothing, and a cache
     /// that outlives its parser run - a Document's (dom.
     /// attribute_block_cache) - would otherwise keep every set a page
-    /// parsed and dropped for as long as it lives, the "huge caches" Blink
-    /// and WebKit name as the reason their document cache's timer is never
-    /// restarted (Document::FinishedParsing, Document::finishedParsing).
+    /// parsed and dropped for as long as it lives.
     /// THEN the table the blocks still held need: at most half full, so a
     /// table that lost nothing is four times as long (16 -> 64 -> 256 ->
     /// 1,024: a run with many distinct sets grows it few times) and one that

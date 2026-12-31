@@ -13,6 +13,6 @@
 3. Check the count for overflow in every build, and a release with nothing kept; check the owner thread in Debug (an off-thread reach of Blink's lockless name cache became a use-after-free).
 4. List every structure that keeps a record beyond one call - here one, ElementData.name, written only through `rename` - and every non-owning cache to clear on free (none). The strings a record hands out are borrowed for the element's life; audit the readers that used to receive copies (60 native calls in 25 files, every one inside its call).
 5. Take records from the general allocator, never the arena node blocks come from; intern once, with the prefix, where create-an-element sets all three names.
-6. Shrink the map as names leave (WTF's HashTable shrinks below a sixth full) and drop tombstones (infra.tombstones), or a churn of names leaves a big, slow map behind.
+6. Shrink the map as names leave, and drop tombstones (infra.tombstones), or a churn of names leaves a big, slow map behind.
 
 **Takeaway**: **Interning page-chosen names is only a saving while each record dies with its last holder: count the dynamic ones, keep the table weak, free at zero on the owning thread, and never let a record share a free list with the objects a stale pointer can reach.**

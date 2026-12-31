@@ -1,7 +1,6 @@
 //! Attribute-block sharing: the paths a parser run ENDS by (lane nd2 batch 4,
 //! plan-v2 A3; the Document's cache, batch 5). A parser shares through its
-//! DOCUMENT's cache (dom.attribute_block_cache: Blink's Document::
-//! element_data_cache_, WebKit's DocumentSharedObjectPool), which holds every
+//! DOCUMENT's cache (dom.attribute_block_cache), which holds every
 //! block it handed out, one holder each, until 10 s after the document's
 //! parse. Every path a run ends by - finished, replaced by document.open(),
 //! aborted by window.stop(), navigated away from, or failed - must leave the

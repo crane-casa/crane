@@ -1,9 +1,7 @@
 //! Lane style1 batch 5 (step 2): a resolution that matched a block of the
 //! element's own - its style attribute's, a presentational hint's - is looked
-//! up in the matched-properties cache by the block's CONTENT (Blink:
-//! CSSPropertyValueSet::ComputeHash in MatchResult's key, Equals() in
-//! CachedMatchedProperties::CorrespondsTo), and the entry keeps a snapshot of
-//! the block, so an owner that rewrites its block in place changes nothing
+//! up in the matched-properties cache by the block's CONTENT, and the
+//! entry keeps a snapshot of the block, so an owner that rewrites its block in place changes nothing
 //! the entry holds (design tmp/redesign/style-memory-design.md 3.6).
 //!
 //! RED at 11e1c6a8b86: a resolution with an own block was never looked up

@@ -966,6 +966,24 @@ pub const Filling = struct {
         for (self.inner) |*inner| inner.counts(work);
     }
 
+    /// How high the columns are for who asks the runner.
+    const Seen = struct { height: f64, folds: []const f64, per_fold: u32, row: u32 };
+
+    fn seen(self: *const Filling) Seen {
+        return .{ .height = self.runner.height, .folds = self.runner.folds, .per_fold = self.runner.per_fold, .row = self.runner.row };
+    }
+
+    fn see(self: *Filling, those: Seen) void {
+        self.runner.height, self.runner.folds, self.runner.per_fold, self.runner.row = .{ those.height, those.folds, those.per_fold, those.row };
+    }
+
+    /// Once all rows are filled the runner has the columns of the last one: those of row `row` from here on.
+    fn seeRow(self: *Filling, row: u32) void {
+        if (row >= self.rows.items.len) return;
+        const own = &self.rows.items[row];
+        self.see(.{ .height = own.height, .folds = own.folds, .per_fold = self.shape.count, .row = row });
+    }
+
     fn setHeights(self: *Filling, row: u32, heights: []const f64) void {
         self.runner.row = row;
         self.runner.folds = heights;
@@ -1637,6 +1655,9 @@ const Moving = struct {
         var here = runner.places[i];
         // (Those around it that have their borders in each column have them around its piece there.)
         const framesIn = breaks.Runner.framesIn;
+        const before = self.filling.seen();
+        defer self.filling.see(before);
+        if (self.filling.list.repeats.count() != 0) self.filling.seeRow(here.row);
         // One that says how high it is, and has a box in it that stands across, is no higher for the columns above and below that.
         const rest = &units[unit.link - 1];
         var remains = if (rest.kind == .rest and rest.fills) box.height else inf;
@@ -1670,9 +1691,14 @@ const Moving = struct {
         const list = &self.filling.list;
         const units = list.units.items;
         for (list.repeats.keys(), list.repeats.values()) |table, *own| {
+            const before = self.filling.seen();
+            defer self.filling.see(before);
+            self.filling.seeRow(runner.places[table].row);
             var seen: std.AutoArrayHashMapUnmanaged([2]u32, void) = .empty;
             // A break in one of its rows, or between two of them: the column behind it has the header, and that before it the footer.
             for (list.flows.items) |*own_flow| for (own_flow.breaks.items) |*one| {
+                // (Behind the last thing of a flow there is a break too, and the unit there is of another flow, or none.)
+                if (one.unit >= own_flow.last) continue;
                 var child = one.unit;
                 var at = units[child].parent;
                 while (at != column_units.no_unit and at != table) : (at = units[at].parent) child = at;

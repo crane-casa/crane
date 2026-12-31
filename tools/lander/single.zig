@@ -278,7 +278,12 @@ test "a loss that the shared measurement hid is told; two of them on two Sundays
     for ([_][]const u8{ "a", "b", "c", "d" }, 7..) |name, issue| {
         try d.handIn(name, "main", try std.fmt.allocPrint(arena, "src/{s}.zig", .{name}), "1", @intCast(issue));
         try d.work();
-        if (issue < 9) try ends.append(arena, try Trial.lost(arena, "instructions", try d.at("main")));
+        if (issue < 9) {
+            const over = try Trial.lost(arena, "instructions", try d.at("main"));
+            // And over the bar again when that row is asked for alone.
+            const again = try std.fmt.allocPrint(arena, "again-single-instructions-{x:0>8}@{s}", .{ @as(u32, @truncate(std.hash.Wyhash.hash(0, "url.parse"))), (try d.at("main"))[0..12] });
+            try ends.appendSlice(arena, &.{ over, .{ .name = again, .exit = over.exit, .log = over.log } });
+        }
     }
     d.fake.ends = ends.items;
     try t.work(arena, .{});
