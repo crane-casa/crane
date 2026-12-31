@@ -720,6 +720,70 @@ test "a shared worker has the time zone and the locale that a client gives its p
     }
 }
 
+test "a shared worker has all that a client has set for its page from its first line on, and its script is asked for with it, in a process of its own as in the page's (GitHub #2346)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const first = "const first = [new Date(0).getHours(), (1234.5).toLocaleString(), navigator.onLine].join(' '); onconnect = (e) => e.ports[0].postMessage(first);";
+    const asks = "new Promise((r) => { const worker = new SharedWorker(";
+    const answers = "); worker.onerror = () => r('error'); worker.port.onmessage = (e) => r(e.data); })";
+    for ([_]bool{ false, true }) |own| {
+        errdefer std.debug.print("\n{s}\n", .{if (own) "a process each" else "one process"});
+        var fx: events.Fixture = .{ .own_processes = own };
+        try fx.start(.{}, &.{ .{ "/page", "a page", "" }, .{ "/shared.js", first, "Content-Type: text/javascript\r\n" } });
+        defer fx.stop();
+        fx.site.tells = &.{ "User-Agent", "Accept-Language", "X-Mine" };
+        try fx.navigate("/page");
+        const tab: Tab = .{ .allocator = allocator, .target = &.{}, .session = @constCast(fx.session) };
+        for ([_][2][]const u8{
+            .{ "Network.enable", "{}" },
+            .{ "Network.setExtraHTTPHeaders", "{\"headers\":{\"X-Mine\":\"here\"}}" },
+            .{ "Emulation.setUserAgentOverride", "{\"userAgent\":\"Mine/1\",\"acceptLanguage\":\"de-DE\"}" },
+            .{ "Emulation.setTimezoneOverride", "{\"timezoneId\":\"Asia/Tokyo\"}" },
+            .{ "Emulation.setLocaleOverride", "{\"locale\":\"de-DE\"}" },
+        }) |word| (try send(fx.client, word[0], word[1], fx.session)).deinit();
+        try tab.expect(fx.client, asks ++ "'/shared.js'" ++ answers, "9 1.234,5 true");
+        {
+            std.Io.Threaded.mutexLockUncancelable(&fx.site.lock);
+            defer std.Io.Threaded.mutexUnlock(&fx.site.lock);
+            const asked = fx.site.asked.items[std.mem.indexOf(u8, fx.site.asked.items, "/shared.js").?..];
+            errdefer std.debug.print("asked: {s}\n", .{asked});
+            for ([_][]const u8{ "Mine/1", "de-DE", "here" }) |its| try testing.expect(std.mem.indexOf(u8, asked, its) != null);
+        }
+        // (A blob's script needs no network, and no word of the browser's to begin.)
+        (try send(fx.client, "Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", fx.session)).deinit();
+        try tab.expect(fx.client, asks ++ "URL.createObjectURL(new Blob([\"" ++ first ++ "\"]))" ++ answers, "9 1.234,5 false");
+    }
+}
+
+test "a shared worker's client blocks an address before the first line runs, in a process of its own as in the page's (GitHub #2346)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    for ([_]bool{ false, true }) |own| {
+        errdefer std.debug.print("\n{s}\n", .{if (own) "a process each" else "one process"});
+        var fx: events.Fixture = .{ .own_processes = own };
+        try fx.start(.{}, &.{
+            .{ "/page", "a page", "" },
+            .{ "/data", "the data", "" },
+            .{ "/shared.js", "const answers = Promise.all(['/data?blocked', '/data'].map((url) => fetch(url).then(() => 'comes', () => 'is blocked'))); onconnect = (e) => answers.then((all) => e.ports[0].postMessage(all.join(', ')));", "Content-Type: text/javascript\r\n" },
+        });
+        defer fx.stop();
+        try fx.navigate("/page");
+        const client = fx.client;
+        const tab: Tab = .{ .allocator = allocator, .target = &.{}, .session = @constCast(fx.session) };
+        (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"shared_worker\"}]}", "")).deinit();
+        try tab.expect(client, "globalThis.said = new Promise((r) => { const worker = new SharedWorker('/shared.js'); worker.port.onmessage = (e) => r(e.data); }), 'made'", "made");
+        const attached = try client.waitEventOn("Target.attachedToTarget", "");
+        defer attached.deinit();
+        const worker = cdp.stringAt(attached.value, "params.sessionId").?;
+        for ([_][2][]const u8{
+            .{ "Network.enable", "{}" },
+            .{ "Network.setBlockedURLs", "{\"urls\":[\"*blocked*\"]}" },
+            .{ "Runtime.runIfWaitingForDebugger", "{}" },
+        }) |word| (try send(client, word[0], word[1], worker)).deinit();
+        try tab.expect(client, "said", "is blocked, comes");
+    }
+}
+
 fn expectNoWorkersProcess(server: *devtools.Server) !void {
     const ending: give_up.Deadline = .default();
     while (try Look.at(server, .workers) != null) if (!ending.on("the end of the workers' process with its last page")) return error.StillThere;
