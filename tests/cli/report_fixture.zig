@@ -64,6 +64,23 @@ extern "c" fn malloc_default_zone() *MallocZone;
 
 extern "c" fn pthread_atfork(prepare: ?*const fn () callconv(.c) void, parent: ?*const fn () callconv(.c) void, child: ?*const fn () callconv(.c) void) c_int;
 
+/// The mode `panic-fault-in-names`: the first file that the crash opens through std's debug Io, the program's own, for the
+/// names of its frames, cannot be read without a fault (crash_fixture.zig has the same).
+// process-wide: set once by main before the mode's crash, read by the debug Io on the crashing thread.
+var fault_in_names = false;
+const base_debug_io = std.Io.Threaded.global_single_threaded.io();
+const faulting_debug_vtable: std.Io.VTable = vtable: {
+    var vtable = base_debug_io.vtable.*;
+    vtable.dirOpenFile = faultingOpenFile;
+    break :vtable vtable;
+};
+pub const std_options_debug_io: std.Io = .{ .userdata = base_debug_io.userdata, .vtable = &faulting_debug_vtable };
+
+fn faultingOpenFile(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+    if (fault_in_names) @as(*allowzero volatile u8, @ptrFromInt(0x10)).* = 0;
+    return base_debug_io.vtable.dirOpenFile(userdata, dir, path, options);
+}
+
 /// A fork handler that never returns, as one waiting on a lock held by a
 /// thread that will never release it.
 fn blockForever() callconv(.c) void {
@@ -104,6 +121,10 @@ pub fn main(init: std.process.Init) !u8 {
     crash_report.armAtStart(a, log_dir, front);
 
     if (std.mem.eql(u8, mode, "panic")) triggerPanic();
+    if (std.mem.eql(u8, mode, "panic-fault-in-names")) {
+        fault_in_names = true;
+        triggerPanic();
+    }
     if (std.mem.eql(u8, mode, "panic-atfork-blocked")) {
         if (pthread_atfork(blockForever, null, null) != 0) return error.AtforkFailed;
         triggerPanic();

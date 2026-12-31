@@ -39,7 +39,14 @@ var tool_path = false;
 /// holds the deadline's own write of the report's first line
 /// (`crash_handler_deadline_write`, GH #457), and `.deadline_write_held`
 /// follows it: the deadline's later writes are recorded.
-const Stall = enum { none, report, report_and_deadline_write, deadline_write_held };
+/// `.no_processor` (the `*-late-report` modes, GitHub #2155): the deadline's
+/// alarm comes before the report has had any processor time, as on a machine
+/// whose processors were all given to others since the alarm was set. The
+/// fixture sends it, once. `.spinning` (`fault-spinning-report`): the report
+/// takes processor time without end. `.fault_in_names` (`panic-fault-in-names`):
+/// the file that the frames' names are in cannot be read without a fault, as
+/// one that lies on a disk that went away.
+const Stall = enum { none, report, report_and_deadline_write, deadline_write_held, no_processor, spinning, fault_in_names };
 // process-wide: set once by main before the mode's crash, read by the debug Io's lockStderr and the deadline's write (one thread: the deadline's handler runs on the crashing thread, inside its stall).
 var stall: Stall = .none;
 
@@ -47,6 +54,7 @@ const base_debug_io = std.Io.Threaded.global_single_threaded.io();
 const stalling_debug_vtable: std.Io.VTable = vtable: {
     var vtable = base_debug_io.vtable.*;
     vtable.lockStderr = stallingLockStderr;
+    vtable.dirOpenFile = faultingOpenFile;
     break :vtable vtable;
 };
 /// std's debug Io (std.Options.debug_io: the one std.debug.lockStderr
@@ -54,8 +62,23 @@ const stalling_debug_vtable: std.Io.VTable = vtable: {
 pub const std_options_debug_io: std.Io = .{ .userdata = base_debug_io.userdata, .vtable = &stalling_debug_vtable };
 
 fn stallingLockStderr(userdata: ?*anyopaque, terminal_mode: ?std.Io.Terminal.Mode) std.Io.Cancelable!std.Io.LockedStderr {
-    if (stall != .none) stallSeconds(3);
+    switch (stall) {
+        .none => {},
+        .no_processor => {
+            stall = .none;
+            std.posix.raise(.ALRM) catch {};
+        },
+        .spinning => while (true) std.atomic.spinLoopHint(),
+        .fault_in_names => {},
+        else => stallSeconds(3),
+    }
     return base_debug_io.vtable.lockStderr(userdata, terminal_mode);
+}
+
+/// The first file that the crash opens through std's debug Io is the program's own, for its names.
+fn faultingOpenFile(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+    if (stall == .fault_in_names) triggerNullRead();
+    return base_debug_io.vtable.dirOpenFile(userdata, dir, path, options);
 }
 
 /// The deadline's writes (tools/crash_handler.zig `deadlineWrite`: a root
@@ -74,7 +97,7 @@ pub fn crash_handler_deadline_write(fd: std.posix.fd_t, bytes: [*]const u8, len:
             record("fixture: the deadline's next write: {d} bytes\n", .{len});
             return std.c.write(fd, bytes, len);
         },
-        .none, .report => return std.c.write(fd, bytes, len),
+        .none, .report, .no_processor, .spinning, .fault_in_names => return std.c.write(fd, bytes, len),
     }
 }
 
@@ -424,6 +447,18 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, args[1], "fault-deadline-write-held") or std.mem.eql(u8, args[1], "tool-fault-deadline-write-held")) {
         stall = .report_and_deadline_write;
         triggerNullRead();
+    } else if (std.mem.eql(u8, args[1], "fault-late-report") or std.mem.eql(u8, args[1], "tool-fault-late-report")) {
+        stall = .no_processor;
+        triggerNullRead();
+    } else if (std.mem.eql(u8, args[1], "panic-late-report")) {
+        stall = .no_processor;
+        cliPanicAtShortDeadline();
+    } else if (std.mem.eql(u8, args[1], "fault-spinning-report")) {
+        stall = .spinning;
+        triggerNullRead();
+    } else if (std.mem.eql(u8, args[1], "panic-fault-in-names")) {
+        stall = .fault_in_names;
+        triggerPanic();
     } else if (std.mem.eql(u8, args[1], "panic-stalled-report")) {
         stall = .report;
         cliPanicAtShortDeadline();
