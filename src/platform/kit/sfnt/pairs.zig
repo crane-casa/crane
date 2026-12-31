@@ -26,9 +26,12 @@ const i16At = bytes.i16At;
 const u32At = bytes.u32At;
 const from = bytes.from;
 
-/// Of the kerning of one face. (That of all characters of Exo 2 has 78 KB, Lato's 320 KB, and that of Lato's European letters 55 KB; the European ones of Spotify's
+/// Of the kerning of one face, where it is that of all its characters. (That of all characters of Exo 2 has 78 KB, Lato's 320 KB, and that of Lato's European letters 55 KB; the European ones of Spotify's
 /// titles have 109 KB, and 141 KB with the pairs that are there at another weight alone.)
 pub const most_bytes = 160 << 10;
+/// Of that of its European letters alone, where all take more. There are 402 of them at most, so none has more than this, and no font is set without its kerning for having much of it
+/// (GitHub #2386). (The font of one start page's headings has 249 KB: 62,179 pairs of 316 letters, and half as much again for what moves with its axes.)
+pub const most_european_bytes = 640 << 10;
 /// What the kerning of one face may take to read, in looks at a pair or at a glyph.
 const most_steps = 6_000_000;
 /// How many rules the first letters of a face may have together. (24 bytes each, as long as they are read.)
@@ -122,7 +125,7 @@ pub const Moves = struct {
 /// much. None of a face that says of it what cannot be. `axes`: how many a variable font has, 0 for none.
 pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize) error{OutOfMemory}!Kerning {
     if (characters.len == 0 or face.find(tag("GPOS")) == null and face.find(tag("kern")) == null) return .{};
-    if (readOf(arena, gpa, face, units, num_glyphs, characters, axes)) |kerning| return kerning else |err| switch (err) {
+    if (readOf(arena, gpa, face, units, num_glyphs, characters, axes, most_bytes)) |kerning| return kerning else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Corrupt => return .{},
         error.TooMuch => {},
@@ -133,10 +136,10 @@ pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_g
         0...0x017F, 0x2010...0x203F, 0x20AC, 0x2122 => try european.append(gpa, one),
         else => {},
     };
-    // Where these are too many with what the axes do to them, they are taken as the font is drawn itself.
+    // Where these take too much to read with what the axes do to them, they are taken as the font is drawn itself.
     for ([_]usize{ axes, 0 }, 0..) |by_axes, i| {
         if (i == 1 and axes == 0) break;
-        if (readOf(arena, gpa, face, units, num_glyphs, european.items, by_axes)) |kerning| return kerning else |err| switch (err) {
+        if (readOf(arena, gpa, face, units, num_glyphs, european.items, by_axes, most_european_bytes)) |kerning| return kerning else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Corrupt => break,
             error.TooMuch => {},
@@ -154,10 +157,10 @@ fn storeOf(face: sfnt.Face, axes: usize) ?[]const u8 {
     return if (at == 0) null else from(table, at) catch null;
 }
 
-fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize) Error!Kerning {
+fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize, most: usize) Error!Kerning {
     var room: std.heap.ArenaAllocator = .init(gpa);
     defer room.deinit();
-    var reader: Reader = try .init(room.allocator(), units, num_glyphs, characters);
+    var reader: Reader = try .init(room.allocator(), units, num_glyphs, characters, most);
     if (face.find(tag("GPOS"))) |table| {
         const store = storeOf(face, axes);
         if (store != null) {
@@ -173,7 +176,7 @@ fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_gly
         } else |err| switch (err) {
             error.OutOfMemory, error.TooMuch => |its| return its,
             // Its table `kern` may be sound.
-            error.Corrupt => reader = try .init(room.allocator(), units, num_glyphs, characters),
+            error.Corrupt => reader = try .init(room.allocator(), units, num_glyphs, characters, most),
         }
     }
     if (face.find(tag("kern"))) |table| try reader.readKern(table);
@@ -195,6 +198,8 @@ const Reader = struct {
     first_of: []u16,
     next_of: []u16,
     steps: usize = most_steps,
+    /// How many bytes may be kept (`bytesKept`).
+    most: usize,
     /// Of the first letter that is read, by the place of the second: what is between the two; which of these are not 0; and for which lookup that was said.
     between: []i32,
     is_between: []u64,
@@ -215,12 +220,13 @@ const Reader = struct {
     const Row = struct { first: u16, row: u16 };
     const none = std.math.maxInt(u16);
 
-    fn init(room: Allocator, units: u16, num_glyphs: u16, characters: []const Character) error{OutOfMemory}!Reader {
+    fn init(room: Allocator, units: u16, num_glyphs: u16, characters: []const Character, most: usize) error{OutOfMemory}!Reader {
         const scripts = try room.alloc(Script, characters.len);
         for (scripts, characters) |*its, one| its.* = .of(one.character);
         var self: Reader = .{
             .room = room,
             .units = units,
+            .most = most,
             .characters = characters,
             .scripts = scripts,
             .first_of = try room.alloc(u16, num_glyphs),
@@ -313,7 +319,7 @@ const Reader = struct {
             if (self.moves_of.len != 0) self.moves.appendAssumeCapacity(move);
         };
         if (self.seconds.items.len == start) return none;
-        if (self.bytesKept() > most_bytes) return error.TooMuch;
+        if (self.bytesKept() > self.most) return error.TooMuch;
         const row = std.math.cast(u16, self.starts.items.len - 1) orelse return error.TooMuch;
         if (row == none) return error.TooMuch;
         try self.starts.append(self.room, @intCast(self.seconds.items.len));
@@ -326,7 +332,7 @@ const Reader = struct {
     }
 
     fn finish(self: *Reader, arena: Allocator) Error!Pairs {
-        if (self.bytesKept() > most_bytes) return error.TooMuch;
+        if (self.bytesKept() > self.most) return error.TooMuch;
         if (self.rows.items.len == 0) return .{};
         const firsts = try arena.alloc(u16, self.rows.items.len);
         const rows = try arena.alloc(u16, self.rows.items.len);

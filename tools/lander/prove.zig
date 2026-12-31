@@ -133,7 +133,17 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
-    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents) "zig build lints -j4 --summary line" else "zig build crane-check lints -j4 --summary line" });
+    // The tests of tests/infra read all sources, as the lints do, and take seconds. On December 31, 2026 one of
+    // them sent a change back from a landing, 23 minutes after a proof that had not run it.
+    const has_infra = for (directories.items) |d| {
+        if (std.mem.eql(u8, d, "infra")) break true;
+    } else false;
+    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents)
+        "zig build lints -j4 --summary line"
+    else if (has_infra)
+        "zig build crane-check lints -j4 --summary line"
+    else
+        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line" });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
     // A test that never ends is no reason to wait for it fifteen times.
     if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });
@@ -301,7 +311,6 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
             _ = try r.git.run(r.arena, &.{ "worktree", "remove", "--force", left });
         } else |_| {}
     }
-    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
 }
 
@@ -462,7 +471,20 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
-    try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
+    const of_mine = try std.fmt.allocPrint(arena, "{s}/last/{s}", .{ r.settings.runs, place });
+    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(of_mine).?);
+    // Held until this call ends, however it ends. On December 31, 2026 a second branch was proven in the same checkout
+    // while the first one's jobs ran, and ended them, for they looked like what a stopped call had left.
+    const under_way: ?Io.File = Io.Dir.cwd().createFile(r.io, try std.fmt.allocPrint(arena, "{s}.lock", .{of_mine}), .{ .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+        error.WouldBlock => null,
+        else => return err,
+    };
+    defer if (under_way) |file| file.close(r.io);
+    if (under_way == null) {
+        const theirs = Io.Dir.cwd().readFileAlloc(r.io, try std.fmt.allocPrint(arena, "{s}.txt", .{of_mine}), arena, .limited(1 << 16)) catch "";
+        if (std.mem.find(u8, theirs, tip) == null)
+            return refuse(r, "another proof is under way in this checkout, at {s}, and this one would end its jobs: wait until it has ended, stop it if nobody needs it, or prove {s} in a checkout of its own", .{ theirs[0..@min(9, theirs.len)], branch });
+    } else try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
     // For each commit its own: another command may be under way for the same tree.
     const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
@@ -672,6 +694,11 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("zig build test-browser -j4 --summary line", engine[0].command);
     try testing.expectEqualStrings("zig build test-launch -Dspec=dom -j4 --summary line", engine[1].command);
     try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig,tests/v8/a_test.zig -j4 --summary line", engine[5].command);
+    // The tests that read all sources are part of the check, as the lints are; where they have a job of their own, once is enough.
+    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line", engine[4].command);
+    const infra = try plan(arena, .{ .paths = &.{"tests/infra/a_test.zig"} });
+    try testing.expectEqualStrings("tests-infra check", try listOf(arena, infra));
+    try testing.expectEqualStrings("zig build crane-check lints -j4 --summary line", infra[1].command);
     const text = try plan(arena, .{ .paths = &.{ "docs/x.md", "README.md" } });
     try testing.expectEqualStrings("check", try listOf(arena, text));
     try testing.expectEqualStrings("zig build lints -j4 --summary line", text[0].command);
@@ -990,6 +1017,35 @@ test "a call ends what an earlier one left at another commit of the same checkou
     lane.tip = try lane.repository.commit("best", 1_700_000_500);
     _ = try lane.prove_(&fake, .{ .no_red = "x" });
     try testing.expectEqual(2, fake.ended.items.len);
+}
+
+test "a call in a checkout where another one is under way for another commit is refused, and ends none of its jobs" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const first = lane.tip;
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{first} };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    // The first one goes on: it has this until it ends, however it ends.
+    const place = std.fs.path.basename((try lane.repository.git.run(arena, &.{ "rev-parse", "--show-toplevel" })).?);
+    const under_way = try Io.Dir.cwd().createFile(testing.io, try std.fmt.allocPrint(arena, "{s}/last/{s}.lock", .{ lane.settings.runs, place }), .{ .lock = .exclusive });
+    // Whoever asks about the same commit finds its jobs, and needs nothing ended.
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try lane.write("src/csp/a.zig", "// better\n");
+    lane.tip = try lane.repository.commit("better", 1_700_000_400);
+    const started = fake.started.items.len;
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = lane.red }));
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "another proof is under way in this checkout, at {s}", .{first[0..9]}));
+    try testing.expectEqual(0, fake.ended.items.len);
+    try testing.expectEqual(started, fake.started.items.len);
+    under_way.close(testing.io);
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try testing.expectEqualStrings(first, fake.ended.items[0]);
 }
 
 test "a failing test whose machine ended it has not been seen to fail, and is asked again" {

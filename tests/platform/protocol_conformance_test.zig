@@ -164,8 +164,9 @@ test "conformance: the bound platform matches every operation" {
     // stick, for where they are at any scroll position; GitHub #2228); 318 since
     // localFontFile (6.10: the font that a rule names with local(); GitHub
     // #1725); 319 since lastScrollPosition (6.9: where a page was, with nothing
-    // laid out for the question; GitHub #2249).
-    try testing.expectEqual(@as(usize, 319), count);
+    // laid out for the question; GitHub #2249); 320 since lineEnds (6.9: whether a line
+    // is cut off, or ends within a word; GitHub #2370).
+    try testing.expectEqual(@as(usize, 320), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

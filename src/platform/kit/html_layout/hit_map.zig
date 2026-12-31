@@ -200,6 +200,13 @@ pub const Map = struct {
         } else if (box.kind == .inline_box or box.kind == .text) {
             for (tree.shownFragments(index)) |*piece| out.takeRect(piece, from);
         } else out.takeRect(&.{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, from);
+        // (What stands beside a list item is known when a point is there: hit_test.zig `besideItem`. It may be as wide as it likes.)
+        if (box.style.display.list_item and out.end_y > out.y) {
+            const is_level = box.style.writing_mode == .horizontal_tb and box.style.space == 0;
+            if (!is_level or box.style.direction != .rtl) out.x = -std.math.inf(f64);
+            if (!is_level or box.style.direction == .rtl) out.end_x = std.math.inf(f64);
+            if (!is_level) out.y, out.end_y = .{ -std.math.inf(f64), std.math.inf(f64) };
+        }
         return out;
     }
 

@@ -11,7 +11,7 @@ The design asked, before any code, who reads the timer manager: "is a timer arme
 
 Two lifetime facts came out of reading `Browser.deinit`, not from a test. The event loop - and its timer manager - ends BEFORE the teardown sweeps that free orphaned Documents, so a timer interface copied into a Document's state can outlive its manager; the cache keeps one only while its timer is armed, and the manager's end drops what is armed (the owned-timer contract). And a retired realm's `ctx.timer` is null while its `Context` stays valid until the agent ends, so the timer is read from `document.ctx` at the moment of arming.
 
-**Since December 31, 2026** (GitHub #2343) the attribute blocks' cache has no timer at all: the step in which an idle loop gives memory back ends it (attribute_block_cache.zig). Housekeeping that nobody waits for belongs in that step first; a timer is for what has a moment of its own.
+**Since December 31, 2026** (GitHub #2343) the attribute blocks' cache has no timer at all: the step in which an idle loop gives memory back ends it (attribute_block_cache.zig). Housekeeping that nobody waits for belongs in that step. It was the last user of the background timer (`setBackgroundTimeout`), which went with it: what is left beside a page's own timers is the unreferenced one (`setUnreferencedTimeout`), for work that a host may wait for.
 
 **Fix**:
 1. Before arming a timer for the engine's own work, list every reader of the timer manager: the idle check, the turn's wait, the idle-period deadline, the virtual clock. If neither a page nor a host waits for the timer, it is a background timer.

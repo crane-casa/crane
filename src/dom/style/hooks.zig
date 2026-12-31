@@ -49,6 +49,10 @@ pub const Hooks = struct {
     /// HTML's: what the styles that ask how large a container is ask of the
     /// layout of their document (container_sizes.zig).
     layout_of: ?*const fn (document: *runtime.Instance, question: LayoutQuestion) bool = null,
+    /// What the lines of an element or a text end with that no text has (html.layout_reads `lineEnds`).
+    line_ends: ?*const fn (node: *runtime.Instance) platform.LineEnds = null,
+    /// Which layout of the document says how it is now; 0 where none does yet.
+    layout_number: ?*const fn (document: *runtime.Instance) u32 = null,
     /// Element: the slot its style state lives in (its state holds it).
     element_style_slot: ?*const fn (element: *runtime.Instance) ?*?*element_style.ElementStyle = null,
     /// Element: how far that slot is from the Node.State nested in the same
@@ -206,6 +210,18 @@ pub fn textMetrics(document: *runtime.Instance, family: []const u8, generic: pla
 pub fn layoutOf(document: *runtime.Instance, question: LayoutQuestion) bool {
     const f = hooks.read().layout_of orelse return false;
     return f(document, question);
+}
+
+/// None, before HTML installed its own.
+pub fn layoutNumber(document: *runtime.Instance) u32 {
+    const f = hooks.read().layout_number orelse return 0;
+    return f(document);
+}
+
+/// Nothing, before HTML installed its own.
+pub fn lineEnds(node: *runtime.Instance) platform.LineEnds {
+    const f = hooks.read().line_ends orelse return .{};
+    return f(node);
 }
 
 pub fn elementStyleSlot(element: *runtime.Instance) ?*?*element_style.ElementStyle {

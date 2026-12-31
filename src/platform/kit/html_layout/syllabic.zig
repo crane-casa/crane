@@ -2,7 +2,9 @@
 //! (text_metrics.zig, letters.zig) and what is drawn (text_writer.zig) are asked of the same ones, so that the two agree.
 
 const std = @import("std");
-const syllables = @import("glyphs").syllables;
+const glyphs = @import("glyphs");
+const joining = glyphs.joining;
+const syllables = glyphs.syllables;
 const machine_fonts = @import("machine_fonts.zig");
 const text_metrics = @import("text_metrics.zig");
 
@@ -128,6 +130,121 @@ pub fn widthsOf(face: *const Face, run: *const Run, out: *Widths) bool {
     out.count = if (face.page) |page| page.syllables(run.all(), &out.each) else machine_fonts.syllables(face, run.all(), &out.each);
     return out.count != 0;
 }
+
+// ---- Words whose letters are joined ----
+
+/// Letters of Arabic and its kin that stand beside one another, in a font of the page's own that has rules for them (glyphs/arabic.zig; GitHub #1588): the letters of every other font are measured one by one, with what
+/// the font has them wider for where they are joined.
+pub const Joined = struct {
+    /// With a joiner before them, and one behind them, where a letter beyond is joined to them.
+    characters: [most]u21 = undefined,
+    count: usize = 0,
+    begins: bool = false,
+    ends: bool = false,
+    /// Where they are in the text, in bytes.
+    from: usize,
+    end: usize,
+    /// How wide each of `characters` is, in 1/2048 em.
+    each: [most]i32 = undefined,
+
+    /// So many of a text are read together: longer words are parted, whose parts are joined.
+    const most_letters = @min(most, glyphs.arabic.most) - 2;
+
+    pub fn isAmong(character: u21) bool {
+        return joining.isJoining(character) or isJoiner(character) or character >= 0x300 and character < 0x370;
+    }
+
+    /// Those from `from` on in `text`, before `end`. `before`, `after`: the letters beyond the two, which they may be joined to; 0 for none. `farther`: the one before `before`, where that is a lam of another element; 0 for none or where nobody knows.
+    /// Null where `face` has no rules for them.
+    pub fn at(face: *const Face, text: []const u8, from: usize, end: usize, farther: u21, before: u21, after: u21) ?Joined {
+        if (face.base) |base| return if (face.how == .upright) null else at(base, text, from, end, farther, before, after);
+        const page = face.page orelse return null;
+        if (face.square or !page.joinsByRules()) return null;
+        var self: Joined = .{ .from = from, .end = from };
+        self.begins = before != 0;
+        if (self.begins) self.add(joining.joiner);
+        var letter: u21 = 0;
+        const least = self.count;
+        while (self.end < end and self.count - least < most_letters) {
+            var next = self.end;
+            const character = text_metrics.decoded(text[0..end], &next);
+            if (!isAmong(character)) break;
+            if (!joining.isTransparent(character)) {
+                if (self.begins and letter == 0 and !joining.joins(before, character)) {
+                    // (It is joined to nothing before it after all.)
+                    self.begins = false;
+                    std.mem.copyForwards(u21, self.characters[0 .. self.count - 1], self.characters[1..self.count]);
+                    self.count -= 1;
+                }
+                letter = character;
+            }
+            self.add(character);
+            self.end = next;
+        }
+        if (letter == 0) return null;
+        // What comes behind: the rest of a long word, or the letter beyond the text.
+        var behind = after;
+        var next = self.end;
+        while (next < end) {
+            const character = text_metrics.decoded(text[0..end], &next);
+            if (joining.isTransparent(character)) continue;
+            behind = character;
+            break;
+        }
+        self.ends = behind != 0 and joining.joins(letter, behind);
+        const count = self.count;
+        if (self.ends) self.add(joining.joiner);
+        if (page.syllables(self.characters[0..self.count], &self.each) != self.count) return null;
+        self.count = count;
+        // (An alef behind the lam of another element has there what its box has: inline.zig `Collector.widerAt`.)
+        if (self.begins and before == joining.lam and from == 0) if (page.alefBehind(joining.joins(farther, before), before, self.characters[1])) |its| {
+            if (std.mem.indexOfScalar(u21, &joining.alefs, self.characters[1]) != null) self.each[1] = its.behind;
+        };
+        return self;
+    }
+
+    fn add(self: *Joined, character: u21) void {
+        self.characters[self.count] = character;
+        self.count += 1;
+    }
+
+    /// What the font was asked for: `characters` with the joiner behind them.
+    pub fn asked(self: *const Joined) []const u21 {
+        return self.characters[0 .. self.count + @intFromBool(self.ends)];
+    }
+
+    /// How wide what stands from `from` to `end` of the text is.
+    pub fn unitsIn(self: *const Joined, from: usize, end: usize) i64 {
+        var all: i64 = 0;
+        var place = self.from;
+        const first: usize = @intFromBool(self.begins);
+        // (The joiners at the two ends are none of the text, and as wide as nothing.)
+        for (self.characters[first..self.count], self.each[first..self.count]) |character, own| {
+            if (place >= from and place < end) all += own;
+            place += std.unicode.utf8CodepointSequenceLength(character) catch 1;
+        }
+        return all;
+    }
+
+    /// The letter that ends them, or what a joiner behind it says, for who reads on (text_metrics.zig `Reading.before`); and whether that is joined to the one before it.
+    pub fn last(self: *const Joined) struct { u21, bool } {
+        var i = self.count;
+        while (i != 0) {
+            i -= 1;
+            const character = self.characters[i];
+            if (character == joining.non_joiner) return .{ 0, false };
+            if (joining.isTransparent(character)) continue;
+            if (character == joining.joiner) return .{ character, false };
+            var j = i;
+            while (j != 0) {
+                j -= 1;
+                if (!joining.isTransparent(self.characters[j])) return .{ character, joining.joins(self.characters[j], character) };
+            }
+            return .{ character, false };
+        }
+        return .{ 0, false };
+    }
+};
 
 /// The width of what stands from `from` to `end` in `text`, a letter or more, whose first one is of these: that of the syllables which begin there. Null where they are not shaped.
 pub noinline fn unitsIn(face: *const Face, text: []const u8, from: usize, end: usize) ?i64 {

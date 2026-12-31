@@ -33,6 +33,10 @@ pub const View = struct {
     size_px: f32,
     /// `font-size-adjust`; null for `none`.
     adjust: ?Adjustment = null,
+    /// `font-variation-settings`, BORROWED from the style; null for `normal`.
+    settings: ?*const @import("font_settings.zig").Settings = null,
+    /// Whether the letters are those for their size (`font-optical-sizing`).
+    takes_size: bool = true,
 };
 /// What a font's measure `metric` is to be, as a part of the font size: it is set in the size in which it is (CSS Fonts 5 3.4).
 pub const Adjustment = struct { metric: @import("font_size_adjust.zig").Metric, to: f64 };
@@ -265,6 +269,11 @@ pub fn fromComputed(style: *const computed.ComputedStyle) ?View {
         .stretch_pct = scalar(style.get(.font_width), .percent) orelse return null,
         .size_px = scalar(style.get(.font_size), .px) orelse return null,
         .adjust = adjustment(style.get(.font_size_adjust)),
+        .settings = settings: {
+            const settings = style.get(.font_variation_settings);
+            break :settings if (settings == .font_settings and settings.font_settings.entries.len != 0) settings.font_settings else null;
+        },
+        .takes_size = style.keyword(.font_optical_sizing) != .none,
     };
 }
 

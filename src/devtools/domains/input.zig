@@ -327,10 +327,19 @@ pub fn dispatchMouseEvent(session: *PageSession, params: I.dispatchMouseEvent.Pa
 
 fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, arena: std.mem.Allocator) !I.dispatchMouseEvent.Result {
     const document = tabDocument(session) orelse return session.fail("Target closed");
-    const hit = hitAt(document, params.x, params.y) orelse return .{};
     const root = dom.document_internals.getDocumentElement(document) orelse return .{};
     const modifiers = modifiersOf(params.modifiers);
     const pointer = &session.states.Input.pointer;
+    const hit = hitAt(document, params.x, params.y) orelse outside: {
+        // Past the edge of the page. A press, a release, and a move with a button down are the root element's there (GitHub #2381; all three browsers): the button
+        // holds the mouse, so that a selection, a slider and what a page drags itself go on, and end where they are let go of. Without one the page is left.
+        if (platform.capabilities.layout == .unsupported or params.type == .mouseWheel or pointer.drag != null) return .{};
+        if (params.type != .mouseMoved or (pointer.buttons != 0 and (params.buttons orelse 1) != 0)) break :outside root;
+        pointer.place(.{ .origin = Weak.of(root), .x = params.x, .y = params.y, .from_viewport = true });
+        user_input.releaseButtons(pointer, pointer.buttons);
+        user_input.pointerLeft(pointer, modifiers);
+        return .{};
+    };
     // The device's report with the event (input_handler.cc: pointer_type,
     // force, tangential pressure, tilt, twist on the WebMouseEvent; a mouse
     // by default, whose pressure Pointer Events gives as 0.5 while a button
@@ -368,7 +377,9 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
             // A press or release where the pointer is not yet: Chrome finds
             // the element there, and tells the page of no move.
             const over = pointer.currentTarget();
-            if (over == null or over.? != hit or pointer.stream_ended) {
+            // (A drag has the pointer where it was moved to: its stream of
+            // events has ended for the page alone, and the release is no move.)
+            if (over == null or over.? != hit or (pointer.stream_ended and pointer.drag == null)) {
                 // The events that bring it there say of the button what the press says, or the release.
                 const before = pointer.buttons;
                 defer pointer.buttons = before;

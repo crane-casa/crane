@@ -155,7 +155,9 @@ pub const HintKinds = packed struct(u8) {
     dimension: bool = false,
     list: bool = false,
     svg: bool = false,
-    _: u3 = 0,
+    /// Of a table in quirks mode: the color of the body (engine.zig `settleTableColor`).
+    table_color: bool = false,
+    _: u2 = 0,
 
     pub fn any(self: HintKinds) bool {
         return self != HintKinds{};

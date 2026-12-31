@@ -235,7 +235,10 @@ pub fn call_constructor(instance: *runtime.Instance, scriptURL: typedefs.Trusted
     // given outsideSettings - its origin, top-level site and
     // has-cross-site-ancestor bit (dom.global_settings), serialized and
     // BORROWED from the global; a global with none is keyed by its origin.
-    const outside_storage_key = (try outsideSettingsStorageKey(instance)) orelse origin;
+    // (The blob URL store has the one that says where the page is; the
+    // workers that are shared, the one that they are shared under.)
+    const outside_storage_key = (try outsideSettingsKey(instance, @import("dom").global_settings.serializedStorageKeyOf)) orelse origin;
+    const sharing_key = (try outsideSettingsKey(instance, @import("dom").global_settings.serializedSharingKeyOf)) orelse origin;
 
     // 5, the URL parser's blob step: "If url's scheme is "blob", set url's
     // blob URL entry to the result of resolving the blob URL url" - now,
@@ -274,7 +277,7 @@ pub fn call_constructor(instance: *runtime.Instance, scriptURL: typedefs.Trusted
         .owner_realm = ctx,
         .url = url_record,
         .origin = origin,
-        .storage_key = outside_storage_key,
+        .storage_key = sharing_key,
         .name = worker_options.name,
         .worker_type = worker_options.worker_type,
         .credentials = worker_options.credentials,
@@ -421,13 +424,13 @@ fn outsideSettingsOrigin(instance: *runtime.Instance, allocator: std.mem.Allocat
     return serializedOriginOf(allocator, api_base_url);
 }
 
-/// The outside settings' storage key for non-storage purposes, serialized
-/// (dom.global_settings): BORROWED from `instance`'s relevant global, which
+/// What `key_of` (dom.global_settings) says of the outside settings, a storage
+/// key, serialized: BORROWED from `instance`'s relevant global, which
 /// outlives the constructor; null where its kind keeps none.
-fn outsideSettingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u8 {
+fn outsideSettingsKey(instance: *runtime.Instance, key_of: *const fn (*runtime.Instance) error{OutOfMemory}!?[]const u8) error{OutOfMemory}!?[]const u8 {
     const record = instance.ctx.getRealm() orelse return null;
     const object = record.global_object orelse return null;
-    return @import("dom").global_settings.serializedStorageKeyOf(@ptrCast(@alignCast(object)));
+    return key_of(@ptrCast(@alignCast(object)));
 }
 
 /// The outside settings' origin, serialized: the origin of `api_base_url`,
