@@ -4,7 +4,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const dom = @import("dom");
-const interfaces = @import("interfaces");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const focus = @import("focus.zig");
@@ -19,18 +18,17 @@ pub fn installHooks() void {
     dom.image_sources.installImageDrawings(&make);
 }
 
-/// Of `image`, whose URL is `url`, for a script that draws it from `element`. It stays without one where there is no memory, or nobody draws the letters of a page: its pixels are a decoder's then.
-fn make(image: *Image, url: []const u8, element: *runtime.Instance) void {
+/// Of `image`, whose URL is `url`, for who draws it from an element of `document`. It stays without one where there is no memory, or nobody draws the letters of a page: its pixels are a decoder's then.
+fn make(image: *Image, url: []const u8, document: *runtime.Instance) void {
     if (platform.capabilities.layout == .unsupported) return;
     if (image.is_undrawable or image.width == 0 or image.height == 0) return;
     const encoded = image.encoded orelse return;
     const fragment = std.hash.Wyhash.hash(0, url[std.mem.indexOfScalar(u8, url, '#') orelse url.len ..]);
     if (image.drawing) |own| if (own.fragment == fragment) return;
-    const browser = platform_state.of(element.ctx) orelse return;
-    const source = platform_state.layoutSourceOf(element.ctx) orelse return;
-    // (A page's picture is being made: no document can be.)
-    if (source.picturing != null) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    const browser = platform_state.of(document.ctx) orelse return;
+    const source = platform_state.layoutSourceOf(document.ctx) orelse return;
+    // (In the middle of a page's picture no document can be made.)
+    if (source.picturing) |outer| if (!outer.is_reading) return;
     const drawing = of(image.allocator, encoded, url, document, browser, source, .{ @floatFromInt(image.width), @floatFromInt(image.height) }) catch null orelse {
         image.is_undrawable = true;
         return;
@@ -48,8 +46,9 @@ fn of(allocator: Allocator, file: *const dom.style.engine.available_images.Encod
     own.* = .{ .allocator = allocator, .list = undefined, .keep = .init(allocator), .width = size[0], .height = size[1], .fragment = 0 };
     errdefer own.keep.deinit();
     var picturing: Picturing = .{ .keep = own.keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf };
+    const outer = source.picturing;
     source.picturing = &picturing;
-    defer source.picturing = null;
+    defer source.picturing = outer;
     defer picturing.deinit();
     var to: dl.Builder = .init(allocator);
     defer to.deinit();

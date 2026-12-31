@@ -313,6 +313,18 @@ pub const Drawing = struct {
         return self.add(.{ .kind = .image, .look = look, .what = @intCast(self.images.items.len - 1) });
     }
 
+    /// Whether it has an SVG picture whose file is to be read when it is painted: that makes a document, which nobody may in the middle of a page's picture (box_paint.zig `Picturing.waitForCanvas`).
+    pub fn waitsForFiles(self: *const Drawing) bool {
+        return for (self.images.items) |*image| {
+            if (image.of.waits()) break true;
+        } else false;
+    }
+
+    /// Reads them.
+    pub fn readFiles(self: *const Drawing) void {
+        for (self.images.items) |*image| image.of.prepare();
+    }
+
     /// How a picture is drawn now: in its own colours.
     fn imageLook(self: *Drawing, context: *const Context2D) Allocator.Error!?u32 {
         const drawing = &context.drawing;
@@ -946,6 +958,7 @@ pub const Painter = struct {
         const shape: Shape = switch (op.kind) {
             .image => {
                 const image = &drawing.images.items[op.what];
+                image.of.prepare();
                 if (image.of.image.drawing) |own| return self.putDrawing(look, own, &image.from, &image.on, dl.some(drawing.filters.items, look.filters));
                 const source = image.of.source() orelse return;
                 return self.putImage(look, &source, &image.from, &image.on, dl.some(drawing.filters.items, look.filters));

@@ -77,6 +77,10 @@ pub const Picturing = struct {
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
     waits: bool = false,
+    /// The canvases whose pictures' files are to be read before anybody can have their pixels (`waitForCanvas`).
+    canvases: std.ArrayList(*Instance) = .empty,
+    /// It is between two rounds, where a document can be made.
+    is_reading: bool = false,
     /// In the middle of a layout no drawing is read as a document: each is the picture that a decoder makes of it (float_shapes.zig).
     only_pixels: bool = false,
     /// The pictures that files bring with them, by the element that has each, or by the address in the style: held.
@@ -135,6 +139,15 @@ pub const Picturing = struct {
         return if (entry.value_ptr.*.is_read) entry.value_ptr.* else null;
     }
 
+    /// Whether nothing of `element`, a canvas, can be seen before the next round: an SVG picture was drawn on it, whose file nobody has read (dom/kept_drawing.zig).
+    fn waitForCanvas(self: *Picturing, element: *Instance) error{OutOfMemory}!bool {
+        const bitmap = image_sources.canvasBitmap(element) orelse return false;
+        if (!bitmap.drawing.waitsForFiles()) return false;
+        try self.canvases.append(self.keep, element);
+        self.waits = true;
+        return true;
+    }
+
     /// The picture in the `data:` address of `element`, an image element of a drawing that is a file, or whose picture is not there yet. BORROWED.
     pub fn broughtBy(self: *Picturing, element: *Instance) error{OutOfMemory}!?*const available_images.Image {
         const entry = try self.brought.getOrPut(self.keep, element);
@@ -149,6 +162,10 @@ pub const Picturing = struct {
     pub fn readDrawings(self: *Picturing) bool {
         if (!self.waits) return false;
         self.waits = false;
+        self.is_reading = true;
+        defer self.is_reading = false;
+        for (self.canvases.items) |element| if (image_sources.canvasBitmap(element)) |bitmap| bitmap.drawing.readFiles();
+        dropping.all(&self.canvases);
         for (self.drawings.values()) |file| if (!file.is_read) {
             file.is_read = true;
             engine.runInRealm(file.owner.ctx, DrawingFile.read, file) catch {};
@@ -789,6 +806,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
             .what = .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = width, .height = height } },
         } });
     };
+    if (!is_image and data.name.is(.html, "canvas")) if (try asked.picturing.waitForCanvas(asked.node)) return;
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return if (is_image) missing(asked, style, image_sources.imageInstead(asked.node));
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;

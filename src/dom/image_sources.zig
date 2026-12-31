@@ -18,6 +18,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const typedefs = @import("typedefs");
+const interfaces = @import("interfaces");
 const Hook = @import("hook.zig").Hook;
 const image_bitmaps = @import("image_bitmaps.zig");
 const canvas_2d = @import("canvas_2d.zig");
@@ -66,23 +67,52 @@ pub const Later = struct {
     /// Its agent's, which counts what decoded pictures take.
     scope: *runtime.BrowserScope,
     steps: *const Steps,
+    /// Of an SVG picture: whose the drawing is that is made when somebody asks for its pixels (`prepare`).
+    owner: ?Owner = null,
+
+    /// The document of the element that shows the picture. Not held: one that is gone reads no file any more, and the picture has the pixels of a decoder then.
+    pub const Owner = struct {
+        document: *runtime.Instance,
+        generation: u64,
+
+        fn now(self: Owner) ?*runtime.Instance {
+            return if (runtime.SlabAllocator.generationOf(self.document) == self.generation) self.document else null;
+        }
+    };
 
     /// An image tells the engine what it keeps: whoever has none has no pictures of elements either, and a list of what was drawn names none of the engine's code.
     pub const Steps = struct {
         /// The picture, decoded where it is not; null where it cannot be.
         source: *const fn (self: Later) ?ImageSource,
+        /// An SVG picture has its drawing from here on, if it can have one (`makeDrawing`).
+        prepare: *const fn (self: Later) void,
         retain: *const fn (image: *available_images.Image) *available_images.Image,
         release: *const fn (image: *available_images.Image) void,
     };
 
-    const own: Steps = .{ .source = sourceOf, .retain = available_images.Image.retain, .release = available_images.Image.release };
+    const own: Steps = .{ .source = sourceOf, .prepare = prepareOf, .retain = available_images.Image.retain, .release = available_images.Image.release };
 
     pub fn source(self: Later) ?ImageSource {
         return self.steps.source(self);
     }
 
+    /// For who wants the drawing of an SVG picture: `image.drawing`, which is null of any other.
+    pub fn prepare(self: *const Later) void {
+        if (self.waits()) self.steps.prepare(self.*);
+    }
+
+    /// Whether `prepare` has something to do.
+    pub fn waits(self: *const Later) bool {
+        return self.image.vector and self.image.drawing == null and !self.image.is_undrawable and self.owner != null and self.owner.?.now() != null;
+    }
+
+    fn prepareOf(self: Later) void {
+        makeDrawing(self.image, "", self.owner.?.document);
+    }
+
     fn sourceOf(self: Later) ?ImageSource {
         const image = self.image;
+        self.prepare();
         if (!image.decodeNow(self.scope) or image.pixels.len == 0) return null;
         return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .drawing = image.drawing, .file = if (image.converted or image.space != .srgb) image.encoded else null };
     }
@@ -430,8 +460,8 @@ pub const Implementation = struct {
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// HTMLImageElement: its dimension attribute source, where that is not the element itself.
     dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
-    /// Makes the drawing that a canvas has of an SVG picture (html/image_drawings.zig): of `image`, whose URL is `url`, for `element`, which shows it.
-    image_drawing: ?*const fn (image: *available_images.Image, url: []const u8, element: *runtime.Instance) void = null,
+    /// Makes the drawing that a canvas has of an SVG picture (html/image_drawings.zig): of `image`, whose URL is `url`, for `document`, an element of which shows it.
+    image_drawing: ?*const fn (image: *available_images.Image, url: []const u8, document: *runtime.Instance) void = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture: ?*const fn (image: *runtime.Instance) ?*const available_images.Image = null,
     /// ... and its usability as an image source.
@@ -446,6 +476,7 @@ pub const Implementation = struct {
     poster: ?*const fn (video: *runtime.Instance) ?*const available_images.Image = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
+    canvas_bitmap: ?*const fn (canvas: *runtime.Instance) ?*OutputBitmap = null,
     /// ... the size of its bitmap where that is not what its attributes say: it shows an OffscreenCanvas's (dom.canvas_frames).
     canvas_shown_size: ?*const fn (canvas: *runtime.Instance) ?[2]u32 = null,
     /// ... and a new one, which it takes.
@@ -567,17 +598,29 @@ pub fn installImageDrawings(make: *const fn (*available_images.Image, []const u8
     implementation.installField("image_drawing", make);
 }
 
-/// `usability`, of a picture that `element` shows, for a call of a page's script that draws it: an SVG picture has the drawing itself first.
+/// `usability`, of a picture that `element` shows, for a call of a page's script that draws it. An SVG picture has the drawing itself, when its pixels are asked for: here where that is now, or a fragment of
+/// its URL says what of it is shown.
 fn drawable(usability: Usability, element: *runtime.Instance, when: When) Usability {
-    const later = if (usability == .good) usability.good.later orelse return usability else return usability;
-    if (later.image.vector) makeDrawing(later.image, element);
-    if (when == .later) return usability;
+    var own = usability;
+    const later = if (own == .good) &(own.good.later orelse return usability) else return usability;
+    if (later.image.vector) {
+        const url = if (imageFile(element)) |file| file.url else svg_resources.href(element) orelse "";
+        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return usability;
+        const has_fragment = std.mem.indexOfScalar(u8, url, '#') != null;
+        if (when == .now or has_fragment or later.image.drawing != null) makeDrawing(later.image, url, document) else own.good.later.?.owner = .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) };
+    }
+    if (when == .later) return own;
     return if (later.source()) |source| .{ .good = source } else .bad;
 }
 
-noinline fn makeDrawing(image: *available_images.Image, element: *runtime.Instance) void {
-    const make = implementation.read().image_drawing orelse return;
-    make(image, if (imageFile(element)) |file| file.url else svg_resources.href(element) orelse "", element);
+noinline fn makeDrawing(image: *available_images.Image, url: []const u8, document: *runtime.Instance) void {
+    if (implementation.read().image_drawing) |make| make(image, url, document);
+}
+
+/// The bitmap of a canvas element with a 2D context.
+pub fn canvasBitmap(canvas: *runtime.Instance) ?*OutputBitmap {
+    const bitmap = implementation.read().canvas_bitmap orelse return null;
+    return bitmap(canvas);
 }
 
 pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*const available_images.Image, usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability) void {
@@ -648,10 +691,12 @@ pub fn buttonInstead(input: *runtime.Instance) Instead {
 
 pub fn installCanvasElement(
     usability: *const fn (*runtime.Instance) Usability,
+    bitmap: *const fn (*runtime.Instance) ?*OutputBitmap,
     shown_size: *const fn (*runtime.Instance) ?[2]u32,
     show_frame: *const fn (*runtime.Instance, *image_bitmaps.Bitmap) void,
 ) void {
     implementation.installField("canvas_usability", usability);
+    implementation.installField("canvas_bitmap", bitmap);
     implementation.installField("canvas_shown_size", shown_size);
     implementation.installField("show_frame", show_frame);
 }

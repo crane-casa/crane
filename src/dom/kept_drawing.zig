@@ -3,8 +3,8 @@
 //!
 //! "If the original image data is a bitmap image, then ...": a drawing is none, and has a value at each point that is painted. Chrome 160, Firefox 162 and Safari 27.3 draw it so too.
 //!
-//! Who makes one is html/image_drawings.zig, at the first call that draws the image: reading a file makes a document, which nobody may while styles are read, as they are where a page's picture asks a
-//! canvas for its pixels.
+//! Who makes one is html/image_drawings.zig, when somebody asks for pixels that have the image in them. Reading a file makes a document, which nobody may while styles are read, as they are where a page's
+//! picture asks a canvas for its pixels: such a canvas is asked again behind that (box_paint.zig `Picturing.waitForCanvas`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
