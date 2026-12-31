@@ -1822,7 +1822,9 @@ pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser
 /// starts this program, as Playwright and Puppeteer do, shows its user the line.
 pub fn couldNotStart(allocator: std.mem.Allocator, program: []const u8, options: Options, err: anyerror, err_out: *std.Io.Writer) !u8 {
     const directory = options.user_data_dir orelse "";
-    const way_out = "Give this one a directory of its own: --user-data-dir=<directory>\n";
+    const way_out = "Give this one a directory of its own: --user-data-dir=<directory>";
+    // Chrome's words for both, by which Puppeteer knows them and says to its user which it was (GitHub #1563).
+    const chromes = " (Failed to create a ProcessSingleton for your profile directory.)\n";
     switch (err) {
         // GitHub #1699.
         error.ProfileTooNew => {
@@ -1830,9 +1832,13 @@ pub fn couldNotStart(allocator: std.mem.Allocator, program: []const u8, options:
             defer if (last) |version| allocator.free(version);
             try err_out.print("{s}: a newer Crane", .{program});
             if (last) |version| try err_out.print(", {s},", .{version});
-            try err_out.print(" has used the profile directory {s}, and keeps it in a form that this one does not know. Nothing in it was changed. " ++ way_out, .{directory});
+            try err_out.print(" has used the profile directory {s}, and keeps it in a form that this one does not know. Nothing in it was changed. " ++ way_out ++ "\n", .{directory});
         },
-        error.ProfileInUse => try err_out.print("{s}: another Crane has the profile directory {s} open. " ++ way_out, .{ program, directory }),
+        error.ProfileInUse => try err_out.print("{s}: another Crane has the profile directory {s} open. " ++ way_out ++ chromes, .{ program, directory }),
+        error.AccessDenied, error.NotFound, error.NoSpace => if (directory.len > 0)
+            try err_out.print("{s}: cannot write to the profile directory {s} ({t}). " ++ way_out ++ chromes, .{ program, directory, err })
+        else
+            try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err }),
         else => try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err }),
     }
     try err_out.flush();
