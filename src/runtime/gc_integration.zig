@@ -364,8 +364,9 @@ pub const DeferredTeardown = struct {
     /// `predictionsSettled`.
     predicted_roots: if (prediction_checks) std.ArrayListUnmanaged(PredictedRoot) else void = if (prediction_checks) std.ArrayListUnmanaged(PredictedRoot).empty else {},
     /// `runFreshTrees` looked at its `fresh_scan_budget` newest items and
-    /// found no tree made inside the innermost callback: it looks again once
-    /// one is queued, or another callback is the innermost.
+    /// found no tree made inside the innermost callback, or that has just
+    /// begun: it looks again once one is queued, or the callback below is the
+    /// innermost again.
     fresh_scan_spent: bool = false,
     /// Totals for tests and diagnostics.
     queued_total: usize = 0,
@@ -1132,7 +1133,9 @@ pub const DeferredTeardown = struct {
         self.callback.entry_generation = entry.generation;
         self.callback.entry_slab = entry.slab;
         if (outer.active == 0) self.callback.outermost_entry = entry;
-        self.fresh_scan_spent = false;
+        // No tree that waits has been made inside this callback, which only
+        // begins: there is none to look for until one is queued (`push`).
+        self.fresh_scan_spent = true;
         // Script is not back in the callback below: the native algorithm there
         // goes on with this one, and all that waits was made before it. Its
         // own look, for nothing, was one for each callback of a loop at

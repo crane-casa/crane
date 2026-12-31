@@ -488,6 +488,9 @@ pub const TagToken = struct {
     /// emits the token; unknown_tag for a name no table has, or a token no
     /// tokenizer emitted. `is` compares it.
     id: tag_name_intern.TagId = tag_name_intern.unknown_tag,
+    /// The tokenizer looked for the name, and no table has it: a custom
+    /// element's, mostly, which the tree builder asked for by its text 54 times.
+    in_no_table: bool = false,
 
     /// Allocator for memory management.
     allocator: Allocator,
@@ -500,7 +503,13 @@ pub const TagToken = struct {
     /// Whether the tag name is `name` (comptime: a name the tables know).
     pub fn is(self: *const TagToken, comptime name: []const u8) bool {
         if (self.id != tag_name_intern.unknown_tag) return self.id == comptime tag_name_intern.knownTagId(name);
-        return std.mem.eql(u8, self.getTagName(), name);
+        return !self.in_no_table and std.mem.eql(u8, self.getTagName(), name);
+    }
+
+    /// The tokenizer found `id` for the tag's name, unknown_tag for one that no table has.
+    pub fn setId(self: *TagToken, id: tag_name_intern.TagId) void {
+        self.id = id;
+        self.in_no_table = id == tag_name_intern.unknown_tag;
     }
 
     /// Initialize a new tag token.
@@ -542,6 +551,7 @@ pub const TagToken = struct {
         self.self_closing_acknowledged = false;
         self.had_duplicate_attribute = false;
         self.id = tag_name_intern.unknown_tag;
+        self.in_no_table = false;
     }
 
     /// An owned copy of this token - its name, flags and attributes in order - whose
@@ -553,6 +563,7 @@ pub const TagToken = struct {
         copy.self_closing_acknowledged = self.self_closing_acknowledged;
         copy.had_duplicate_attribute = self.had_duplicate_attribute;
         copy.id = self.id;
+        copy.in_no_table = self.in_no_table;
         if (self.id != tag_name_intern.unknown_tag) {
             copy.lent_name = tag_name_intern.tree_tag_names[self.id];
         } else {
@@ -586,7 +597,7 @@ pub const TagToken = struct {
 
     /// Change the tag name to `name`, a name the tables know.
     pub fn rename(self: *TagToken, comptime name: []const u8) void {
-        self.id = comptime tag_name_intern.knownTagId(name);
+        self.setId(comptime tag_name_intern.knownTagId(name));
         self.lent_name = comptime tag_name_intern.tree_tag_names[tag_name_intern.knownTagId(name)];
     }
 
