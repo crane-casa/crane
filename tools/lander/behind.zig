@@ -84,6 +84,16 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     return false;
 }
 
+/// One turn of the program: the round, and what stands behind main.
+pub fn turn(l: *Lander, arena: Allocator, w: *Io.Writer, takes_out: bool) !Lander.Step {
+    // What git or the network did not do now it may do later. It is said, and tried again.
+    if (takes_out) if (step(l, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
+    return l.step(arena) catch |err| {
+        try w.print("lander: {t}\n", .{err});
+        return .idle;
+    };
+}
+
 /// Tells the remote which commit has passed every check, once for each.
 fn tellProven(l: *Lander, arena: Allocator, commit: []const u8) !void {
     if (l.settings.proven.len == 0 or !l.moves_main) return;
@@ -718,6 +728,38 @@ test "what somebody landed by hand is not taken out by a program, and that is sa
     try testing.expectEqualStrings("stuck\npassed\n", try d.told());
     const said = (try d.lander.journal(arena))[0].text;
     try testing.expect(std.mem.find(u8, said, "web behind main: it fails with batch, which the lander did not land: ") != null);
+}
+
+test "the next round begins before the checks behind main do, and these ask once whether they may" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const asked = try std.fmt.allocPrint(arena, "{s}/asked", .{std.fs.path.dirname(d.settings.state).?});
+    d.settings.may_begin = try arena.dupe([]const u8, &.{ "sh", "-c", try std.fmt.allocPrint(arena, "echo x >> {s}", .{asked}) });
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    var said: Io.Writer.Allocating = .init(arena);
+    var landed = false;
+    while (!landed) {
+        _ = try turn(&d.lander, arena, &said.writer, true);
+        landed = std.mem.find(u8, try d.told(), "landed one") != null;
+    }
+    // Another change waits. Nothing behind main has begun before its round has its checks.
+    try d.handIn("two", "main", "src/b.zig", "2", 8);
+    d.fake.started.clearRetainingCapacity();
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = asked, .data = "" });
+    for (0..4) |_| _ = try turn(&d.lander, arena, &said.writer, true);
+    try testing.expectEqualStrings("tests", d.fake.started.items[0].name);
+    var names: std.ArrayList(u8) = .empty;
+    for (d.fake.started.items) |a| try names.print(arena, "{s} ", .{a.name});
+    try testing.expect(std.mem.find(u8, names.items, "web mac ") != null);
+    // Once for the round, and once for both checks that began in one turn: a look at each machine takes seconds.
+    const n = (try Io.Dir.cwd().readFileAlloc(testing.io, asked, arena, .unlimited)).len / 2;
+    try testing.expect(n <= 3);
 }
 
 test "a landing of text alone asks nothing behind main" {
