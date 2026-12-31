@@ -35,6 +35,8 @@ pub const InternalState = struct {
     /// (dom.plain_teardown).
     pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
+
     /// What the state owns, with no element, realm or engine call: the
     /// final sweep's (`sweepRemaining`).
     pub fn deinit(self: *InternalState) void {
@@ -44,6 +46,17 @@ pub const InternalState = struct {
 };
 
 const Own = runtime.OwnState(State, InternalState);
+
+/// Quirks Mode 3.12: from the first table on that comes into a document in quirks mode, its style engine asks for the color of the body (dom.style.engine `settleTableColor`).
+fn insertionSteps(node: *dom.node_base.NodeBase) bool {
+    if (node.node_type != dom.node_base.NodeBase.ELEMENT_NODE or !node.is_connected) return false;
+    if ((node.registeredInstance() orelse return false).stateAs(State) == null) return false;
+    const document = node.documentInstance() orelse return false;
+    if (dom.document_internals.getMode(document) != .quirks) return false;
+    const engine = dom.style.hooks.engineOf(document) orelse return false;
+    engine.quirkTableCame();
+    return true;
+}
 
 /// The hooks this type owns, installed once, at process start, through the
 /// generated interface: the final sweep of the states no deinit reached.
