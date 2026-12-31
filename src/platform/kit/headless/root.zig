@@ -1200,6 +1200,10 @@ pub fn currentThreadToken() callconv(hot) usize {
     return 1;
 }
 
+pub fn currentProcessNumber() u64 {
+    return 1;
+}
+
 pub fn pageSize() usize {
     return std.heap.page_size_min;
 }

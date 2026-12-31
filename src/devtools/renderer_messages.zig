@@ -249,6 +249,9 @@ pub const ToPage = union(enum) {
     /// The person asks that their data be not sold or shared, or no more: for the page that is next
     /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
     privacy_control: bool,
+    /// What its pages do is written down for a client from here on, as this says (tracing.zig), or no more. Heard on the thread
+    /// that reads: a page that is at work holds it up no more than its last word.
+    trace: ?@import("tracing.zig").Asked,
     /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
     clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
     /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any
@@ -341,6 +344,9 @@ pub const ToBrowser = union(enum) {
 
     /// Lines for the browser's own log: a console message, a navigation. Of a page of `tab`.
     log: struct { tab: TabId, text: []const u8 },
+
+    /// A piece of what its pages did (dom.trace); the last one may have nothing. `thread`: as `ToPage.trace` had it.
+    traced: struct { thread: u64, bytes: []const u8, is_last: bool },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
     /// `service_worker`: the number that the browser's process has given a service worker; 0 of the others.

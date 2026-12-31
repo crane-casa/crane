@@ -2271,6 +2271,21 @@ pub const EventLoop = struct {
     /// `after` (its microtask checkpoint). A rendering task ending is a
     /// frame (`last_frame_end_ns`).
     inline fn runTask(self: *Self, task: Task, after: AfterTask) void {
+        if (self.scope) |scope| if (dom.trace.on(scope, .run_task) != null) return self.runTraced(task, after);
+        self.runPlain(task, after);
+    }
+
+    /// `runTask` where a client records a trace, which has when each task began and ended (GitHub #415).
+    noinline fn runTraced(self: *Self, task: Task, after: AfterTask) void {
+        @branchHint(.cold);
+        const from = self.nowNs();
+        self.runPlain(task, after);
+        // (Asked for again: the task may have taken the recorder away.)
+        if (dom.trace.on(self.scope orelse return, .run_task)) |recorder| recorder.span(.run_task, from, self.nowNs());
+    }
+
+    // inline: `runTask`, as ever.
+    inline fn runPlain(self: *Self, task: Task, after: AfterTask) void {
         self.running_source = task.source;
         defer self.running_source = null;
         // HTML 8.1.7.3 steps 2.2 and 2.4: taskStartTime, and "record task

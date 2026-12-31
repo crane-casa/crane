@@ -165,9 +165,10 @@ test "conformance: the bound platform matches every operation" {
     // localFontFile (6.10: the font that a rule names with local(); GitHub
     // #1725); 319 since lastScrollPosition (6.9: where a page was, with nothing
     // laid out for the question; GitHub #2249); 320 since lineEnds (6.9: whether a line
-    // is cut off, or ends within a word; GitHub #2370); 321 since withLetterWriter
-    // (6.9: the letters of a drawing that no page shows; GitHub #1798).
-    try testing.expectEqual(@as(usize, 321), count);
+    // is cut off, or ends within a word; GitHub #2370); 321 since currentProcessNumber
+    // (what a client's trace of the pages calls each of them; GitHub #415); 322 since
+    // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798).
+    try testing.expectEqual(@as(usize, 322), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

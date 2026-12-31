@@ -197,6 +197,11 @@ pub const BrowserScope = struct {
     /// cleared on the window thread; read by any thread of the Browser (a
     /// worker's dispatch tests it too), hence atomic.
     performance_monitor: std.atomic.Value(?*anyopaque) = .init(null),
+    /// The Browser's recorder (dom.trace.Recorder) while a client records a
+    /// trace, else null: whoever works for a page loads it and branches
+    /// (dom.trace.on). BORROWED of whoever set it (src/devtools/browser_side.zig),
+    /// which clears it on the Browser's thread before the recorder goes.
+    trace: std.atomic.Value(?*anyopaque) = .init(null),
     /// The Browser's cached localStorage areas (storage.CachedAreas) from
     /// its first use of a Profile's localStorage, else null: the window
     /// event loop loads it after each task's microtask checkpoint and
