@@ -1705,24 +1705,20 @@ pub inline fn queryIndexIn(caches: *QueryCaches, document: *runtime.Instance, no
     return caches.index.make(maps.allocator, document, counts.referencing_nodes);
 }
 
-/// Whether the document of `caches` has a query index, made here if it had none: by it an idle loop finds what the document's searches keep
-/// (query_index.releaseAll, `forgetAnswers`). Nothing is watched for it.
-pub fn hasIndexPlace(caches: *QueryCaches, document: *runtime.Instance, nodes: usize) bool {
-    if (caches.index.index != null) return true;
-    const maps = documentMaps(document) orelse return false;
-    return caches.index.make(maps.allocator, document, nodes) != null;
+/// `lists`, `document`'s, are many: the document has a query index from now on, for by it the event loop finds them
+/// (`letGoOfEndedLists`). Nothing is watched for that.
+pub fn makeIndexFor(lists: *TreeLists, document: *NodeBase) void {
+    const caches: *QueryCaches = @alignCast(@fieldParentPtr("tree_lists", lists));
+    if (caches.index.index != null) return;
+    const instance = document.registeredInstance() orelse return;
+    const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return;
+    _ = caches.index.make((documentMaps(instance) orelse return).allocator, instance, counts.referencing_nodes);
 }
 
-/// The index of `slot`, a document's, goes, and with it what the document's searches found last (selector.answer).
-pub fn forgetAnswers(slot: *query_index.Slot) void {
+/// The document of `slot` lets go of the room for static lists that have ended: the page rests, or a collection is over.
+pub fn letGoOfEndedLists(slot: *query_index.Slot) void {
     const caches: *QueryCaches = @alignCast(@fieldParentPtr("index", slot));
-    caches.selectors.forgetAnswers();
-}
-
-/// The words that the remembered answers of `document`'s searches hold (tests).
-pub fn answerWords(document: *runtime.Instance) usize {
-    const maps = documentMaps(document) orelse return 0;
-    return (maps.query_caches orelse return 0).selectors.answer_words;
+    caches.tree_lists.takeOutEnded() catch {};
 }
 
 /// `document`'s query index if it is right as it is (query_index.Slot.standing).
