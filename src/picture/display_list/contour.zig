@@ -56,6 +56,7 @@ pub const Contour = struct {
             pen.* = .{};
             pen.corner(radius[start], radius[start ^ 1], adjusted[start], adjusted[start ^ 1], corner, v3, v2, self.shapes[which]);
             pen.keepInside(corner, v3, v2);
+            pen.keepBefore(corner, v3, v2, .{ right - left, bottom - top });
         }
         // (Two corners that meet are cut where they do.)
         for (0..4) |i| pens[i].join(&pens[(i + 1) % 4]);
@@ -138,6 +139,40 @@ const Pen = struct {
         }
         self.first = begin;
         self.count = end;
+    }
+
+    /// ... and of one that is larger than this edge is what is before the two sides across from those: it comes in over the one, and goes out over the other.
+    fn keepBefore(self: *Pen, corner_: V, v3: V, v2: V, size: V) void {
+        const points = self.points[0..self.count];
+        const long3 = @abs(v3[0]) * size[0] + @abs(v3[1]) * size[1];
+        const long2 = @abs(v2[0]) * size[0] + @abs(v2[1]) * size[1];
+        const beyond = struct {
+            fn beyond(p: V, from: V, way: V, long: f64) f64 {
+                return (p[0] - from[0]) * way[0] + (p[1] - from[1]) * way[1] - long;
+            }
+        }.beyond;
+        while (self.first + 1 < self.count and beyond(points[self.first], corner_, v3, long3) > tiny) {
+            const a = points[self.first];
+            const b = points[self.first + 1];
+            const from = beyond(a, corner_, v3, long3);
+            const to = beyond(b, corner_, v3, long3);
+            if (to < 0) {
+                points[self.first] = plus(a, .{ b[0] - a[0], b[1] - a[1] }, from / (from - to));
+                break;
+            }
+            self.first += 1;
+        }
+        while (self.first + 1 < self.count and beyond(points[self.count - 1], corner_, v2, long2) > tiny) {
+            const a = points[self.count - 1];
+            const b = points[self.count - 2];
+            const from = beyond(a, corner_, v2, long2);
+            const to = beyond(b, corner_, v2, long2);
+            if (to < 0) {
+                points[self.count - 1] = plus(a, .{ b[0] - a[0], b[1] - a[1] }, from / (from - to));
+                break;
+            }
+            self.count -= 1;
+        }
     }
 
     fn only(self: *Pen, p: V) void {

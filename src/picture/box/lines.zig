@@ -1,4 +1,4 @@
-//! Lines with gaps: a dotted or dashed side of a box, and a line under a text (CSS Backgrounds 3 4.2, Text Decoration 4 2.3).
+//! Lines with gaps: a dotted or dashed side of a box, and a line under a text (CSS Backgrounds 3 3.2, Text Decoration 4 2.3).
 
 const std = @import("std");
 const dl = @import("display_list");

@@ -503,6 +503,41 @@ test "the letters of a text are its own, where all the texts of its line are ask
     for (wanted, list.list.tables.glyphs) |want, *run| try testing.expectEqualStrings(want, list.list.textOf(run.text));
 }
 
+/// `count` blocks of 10 px in a box that is moved and stands in columns of 10 px, 50 px from one to the next: how often one of them is painted, and how often a matrix is set.
+fn paintedInColumns(count: usize) !struct { marks: usize, matrices: usize } {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var columns = sized(test_tree.block(), 100, 10);
+    columns.column_count = 2;
+    columns.column_gap = .fixed(0);
+    columns.column_fill_auto = true;
+    var moves = test_tree.block();
+    moves.transformed = true;
+    moves.holds = .transformable;
+    const moved = try tree.element(try tree.element(body, "div", columns), "div", moves);
+    tree.at(moved).moves.own[13] = 3;
+    var last: u64 = 0;
+    for (0..count) |_| last = try tree.element(moved, "div", sized(test_tree.block(), 50, 10));
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    // (Every one of them, the last one too.)
+    var buffer: [16]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{@as(u8, @truncate(last))})) != null);
+    return .{ .marks = std.mem.count(u8, said, "fill_rect"), .matrices = std.mem.count(u8, said, "transform ") };
+}
+
+test "a box that is moved in many columns has in each what stands near that, and in very many is moved as one" {
+    // Within 200 px of a column are four others on either side and a fifth begins: eleven blocks, and as many pieces of the box that is moved.
+    const some = try paintedInColumns(100);
+    try testing.expectEqual(100, some.matrices);
+    try testing.expect(some.marks <= 100 * 22 + 2);
+    const many = try paintedInColumns(1000);
+    try testing.expectEqual(1, many.matrices);
+    try testing.expect(many.marks <= 1000 * 3);
+}
+
 test "a box that is moved in each of its columns by itself is drawn once in each, and so is what is in it (GitHub #2311)" {
     var p: Painted = try .init();
     defer p.deinit();

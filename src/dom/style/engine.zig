@@ -801,6 +801,8 @@ pub const StyleEngine = struct {
         /// user-agent sheet is matched only then (`observeFullscreen`).
         fullscreen_rules: bool = false,
         fullscreen_revision: u64 = 0,
+        /// How large the paper is that a document is for which no window shows (`setPicture`).
+        paper: ?Paper = null,
         /// What is known of the frame that the document is in (`observeFrame`).
         frame: enum(u8) {
             /// Nobody has asked: no animation is declared, or the document has no view yet.
@@ -1543,7 +1545,11 @@ pub const StyleEngine = struct {
     }
 
     pub fn ensureRare(self: *StyleEngine) Error!*Rare {
-        if (self.rare) |rare| return rare;
+        return self.rare orelse self.makeRare();
+    }
+
+    /// (Beside it, for each change of a page that is used asks for the one that is there.)
+    noinline fn makeRare(self: *StyleEngine) Error!*Rare {
         const rare = try self.allocator.create(Rare);
         // Nobody wrote down until now what changed.
         rare.* = .{ .changed = .{ .all = if (self.active) |*active| active.sheets_version != self.sheets_version else true } };
@@ -13125,14 +13131,14 @@ fn containerRendered(container: *runtime.Instance, comptime skipped: Skipped) Er
 /// Whether `document` has boxes at all: not that of a frame that has none, or is in
 /// one. (What something skips has boxes, for who asks for them.)
 pub fn documentHasBoxes(document: *runtime.Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return paperOf(document) != null;
     return frameRendered(window, .boxed) catch true;
 }
 
 /// Whether anything in `document` may be seen, for all that the frames around it are:
 /// not in a frame without a box, nor in one that something skips.
 pub fn documentIsShown(document: *runtime.Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return paperOf(document) != null;
     return frameRendered(window, .hidden) catch true;
 }
 
@@ -13623,15 +13629,6 @@ pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visi
     };
 }
 
-/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (APPROXIMATION: none of a shadow tree.)
-pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime visit: fn (context: @TypeOf(context), rule: *style_rules.Rule) Error!void) Error!void {
-    const engine = hooks.engineOf(document) orelse return;
-    const active = try engine.ensureActive(document);
-    for (active.sheets.items) |sheet| for (sheet.contents.page_rules.items) |entry| {
-        if (sheet.contents.conditionHolds(entry.condition, &active.media)) try visit(context, entry.rule);
-    };
-}
-
 /// Whether some sheet of the document has a rule for a font.
 pub fn hasFontRules(document: *runtime.Instance) bool {
     const Found = struct {
@@ -13669,6 +13666,43 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
             std.debug.assert(active.contentsCurrent());
         }
     };
+}
+
+/// `document`, which no window shows, is a drawing in a picture of `page`'s that has HTML in it, and is laid out as a page of `size` for that (dom.box_paint `DrawingFile`). Its fonts are its own.
+pub fn setPicture(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page };
+}
+
+/// `document`, which no window shows, is a drawing in a picture that is as large as `size` now, on a page or a part of one that is dark or is not: its lengths of the viewport and its media queries are of that
+/// (Media Queries 5 11.5: `prefers-color-scheme` of an SVG image is the used color scheme of the element that shows it).
+pub fn setDrawing(document: *runtime.Instance, size: @import("platform").Size, is_dark: bool, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    const paper = &(try engine.ensureRare()).paper;
+    if (paper.*) |*own| {
+        if (!own.is_laid_out) own.size = size;
+        own.is_dark = is_dark;
+    } else paper.* = .{ .size = size, .page = page, .is_laid_out = false, .is_dark = is_dark };
+}
+
+pub const Paper = struct {
+    size: @import("platform").Size,
+    page: *runtime.Instance,
+    /// It has boxes, as a page has.
+    is_laid_out: bool = true,
+    is_dark: bool = false,
+};
+
+/// How large the page is that `document` is laid out as, which no window shows; null for any other.
+pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
+    const paper = placeOf(document) orelse return null;
+    return if (paper.is_laid_out) paper.size else null;
+}
+
+/// Where `document` is shown that no window shows, but a picture; null for any other.
+pub fn placeOf(document: *runtime.Instance) ?Paper {
+    const engine = hooks.engineOf(document) orelse return null;
+    return (engine.rare orelse return null).paper;
 }
 
 /// CSSOM View 4.2 "evaluate media queries and report changes" for

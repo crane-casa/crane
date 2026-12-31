@@ -16,7 +16,6 @@
 2 src/css/counter_representation.zig
 1 src/css/custom_reads.zig
 4 src/css/custom_store_cache.zig
-6 src/css/declarations.zig
 1 src/css/font_feature_values.zig
 2 src/css/gap_decorations.zig
 1 src/css/interpolation.zig
@@ -65,16 +64,13 @@
 3 src/devtools/worker_relay.zig
 8 src/dom/accessibility.zig
 1 src/dom/animations/css_animations.zig
-8 src/dom/animations/effect_stack.zig
 1 src/dom/animations/keyframes.zig
-3 src/dom/animations/registry.zig
 1 src/dom/animations/root.zig
 1 src/dom/attribute_names.zig
 2 src/dom/attribute_values.zig
 1 src/dom/auto_sizes.zig
 1 src/dom/browser_object_lists.zig
 1 src/dom/canvas_2d.zig
-3 src/dom/canvas_drawing.zig
 3 src/dom/canvas_path.zig
 1 src/dom/document_internals.zig
 2 src/dom/document_rendering.zig
@@ -84,9 +80,7 @@
 2 src/dom/event_dispatch.zig
 1 src/dom/event_timing.zig
 1 src/dom/frame_reads.zig
-6 src/dom/frame_timing.zig
 1 src/dom/instance_state_map.zig
-15 src/dom/layout_source.zig
 3 src/dom/live_collections.zig
 1 src/dom/name_answers.zig
 1 src/dom/navigables.zig
@@ -98,7 +92,6 @@
 1 src/dom/reporting.zig
 1 src/dom/selector_matching.zig
 3 src/dom/shadow_dom_algorithms.zig
-5 src/dom/shown_text.zig
 10 src/dom/smil/document_animations.zig
 3 src/dom/smil/time_container.zig
 4 src/dom/smil/timed_element.zig
@@ -107,8 +100,6 @@
 2 src/dom/streams_writable.zig
 3 src/dom/style/ancestor_filter.zig
 1 src/dom/style/available_images.zig
-1 src/dom/style/element_style.zig
-16 src/dom/style/engine.zig
 4 src/dom/style/font_figures.zig
 5 src/dom/style/font_loading.zig
 7 src/dom/style/generated_text.zig
@@ -169,11 +160,9 @@
 1 src/html/navigation/history_entries.zig
 7 src/html/navigation/joint_history.zig
 1 src/html/parser/document_write.zig
-5 src/html/parser/fast_fragment.zig
 1 src/html/parser/meta_charset_scan.zig
 1 src/html/parser/tokenizer.zig
 3 src/html/parser/tokens.zig
-2 src/html/parser/tree_builder.zig
 2 src/html/parser_construction.zig
 1 src/html/script_runner.zig
 3 src/html/scroll_snap.zig
@@ -199,8 +188,7 @@
 7 src/platform/kit/curl/websocket.zig
 4 src/platform/kit/curl/websocket_h2.zig
 3 src/platform/kit/html_layout/anchoring.zig
-7 src/platform/kit/html_layout/block.zig
-50 src/platform/kit/html_layout/box_tree.zig
+47 src/platform/kit/html_layout/box_tree.zig
 11 src/platform/kit/html_layout/column_breaks.zig
 9 src/platform/kit/html_layout/columns.zig
 1 src/platform/kit/html_layout/control_text.zig
@@ -210,7 +198,6 @@
 3 src/platform/kit/html_layout/hit_map.zig
 5 src/platform/kit/html_layout/incremental.zig
 1 src/platform/kit/html_layout/incremental_test.zig
-4 src/platform/kit/html_layout/inline.zig
 1 src/platform/kit/html_layout/lanes.zig
 9 src/platform/kit/html_layout/line_order.zig
 1 src/platform/kit/html_layout/machine_fonts.zig
@@ -219,11 +206,9 @@
 5 src/platform/kit/html_layout/page_text.zig
 3 src/platform/kit/html_layout/paint.zig
 1 src/platform/kit/html_layout/paint_test.zig
-10 src/platform/kit/html_layout/root.zig
 2 src/platform/kit/html_layout/sheets.zig
 3 src/platform/kit/html_layout/table.zig
 6 src/platform/kit/html_layout/test_tree.zig
-5 src/platform/kit/html_layout/text_writer.zig
 2 src/platform/kit/html_layout/unspaced.zig
 1 src/platform/kit/image_codecs/avif_file.zig
 6 src/platform/kit/image_codecs/jpeg_scan_test.zig
@@ -236,10 +221,8 @@
 1 src/platform/kit/sfnt/tables.zig
 1 src/platform/kit/sfnt/woff2.zig
 1 src/runtime/context.zig
-3 src/runtime/dead_storage.zig
 1 src/runtime/engines/v8/inspector_breakpoints.zig
 1 src/runtime/engines/v8/isolate_templates.zig
-3 src/runtime/engines/v8/node_wrappers.zig
 1 src/runtime/engines/v8/protocol_realms.zig
 1 src/runtime/engines/v8/young_nodes.zig
 1 src/runtime/gc_integration.zig

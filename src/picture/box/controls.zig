@@ -46,7 +46,7 @@ const Palette = struct {
             .mark = .white,
         };
         if (own == .color) {
-            out.accent = colors.used(asked.style, .accent_color);
+            out.accent = colors.over(colors.used(asked.style, .accent_color), if (is_dark) .hex(0x121212) else .white);
             // What is on it is seen on any colour.
             const light = 0.2126 * out.accent.red + 0.7152 * out.accent.green + 0.0722 * out.accent.blue;
             out.mark = if (light > 0.6) .black else .white;
@@ -136,30 +136,90 @@ pub fn radio(asked: *const Asked, state: State) Error!void {
     try shapes.fill(asked.to, .{ .rect = .of(box.x + by, box.y + by, side - 2 * by, side - 2 * by), .radii = @splat(.{ .x = side / 2 - by, .y = side / 2 - by }) }, .of(palette.accent));
 }
 
-/// A slider that is so far along, 0 to 1.
-pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
+/// Which way something grows in a control: along the lines that the control's box has, from where these begin (CSS Writing Modes 4 6.4, HTML 15.5.14: "Its lowest value is on the right if the
+/// direction property on this element has a computed value of 'rtl', and on the left otherwise", and at the top or the bottom where the lines go down).
+const Way = struct {
+    /// It goes down the page, or up it.
+    is_high: bool,
+    /// From the right, or from below.
+    from_end: bool,
+
+    fn of(asked: *const Asked) Way {
+        const is_rtl = asked.style.keyword(.direction) == .rtl;
+        return switch (asked.style.keyword(.writing_mode)) {
+            .horizontal_tb => .{ .is_high = false, .from_end = is_rtl },
+            .sideways_lr => .{ .is_high = true, .from_end = !is_rtl },
+            else => .{ .is_high = true, .from_end = is_rtl },
+        };
+    }
+
+    /// Of `area` what is from `from` on along it, `long`, and `off` from its near side across, `wide`.
+    fn part(self: Way, area: dl.Rect, from: f32, off: f32, long: f32, wide: f32) dl.Rect {
+        const all = if (self.is_high) area.height else area.width;
+        const at = if (self.from_end) all - from - long else from;
+        return if (self.is_high) .of(area.x + off, area.y + at, wide, long) else .of(area.x + at, area.y + off, long, wide);
+    }
+
+    fn longOf(self: Way, area: dl.Rect) f32 {
+        return if (self.is_high) area.height else area.width;
+    }
+
+    fn wideOf(self: Way, area: dl.Rect) f32 {
+        return if (self.is_high) area.width else area.height;
+    }
+};
+
+/// A slider that is so far along, 0 to 1, with a mark below its bar for each of `ticks`. Of one whose look the page has taken over the thumb alone is there, which has one of its own (Chrome, Safari; Firefox draws a bar too).
+pub fn slider(asked: *const Asked, given: f64, ticks: []const f64, state: State) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, state.is_disabled);
-    const is_high = area.height > area.width;
-    const long: f32 = if (is_high) area.height else area.width;
-    const wide: f32 = if (is_high) area.width else area.height;
+    const way: Way = .of(asked);
+    const long = way.longOf(area);
+    const wide = way.wideOf(area);
     const thumb = @min(16, wide);
     const along: f32 = @floatCast(std.math.clamp(given, 0, 1) * (long - thumb));
     const track = @min(6, wide);
     const across = (wide - track) / 2;
-    const place = struct {
-        fn of(a: dl.Rect, high: bool, from: f32, off: f32, length: f32, width: f32) dl.Rect {
-            // (From below, where it stands.)
-            return if (high) .of(a.x + off, a.y + a.height - from - length, width, length) else .of(a.x + from, a.y + off, length, width);
-        }
-    }.of;
     const half = track / 2;
-    const all: shapes.Edge = .{ .rect = place(area, is_high, 0, across, long, track), .radii = @splat(.{ .x = half, .y = half }) };
-    try shapes.fill(asked.to, all, .of(palette.track));
-    try ring(asked, all, 1, palette.line.withAlpha(0.6));
-    try shapes.fill(asked.to, .{ .rect = place(area, is_high, 0, across, along + thumb / 2, track), .radii = @splat(.{ .x = half, .y = half }) }, .of(palette.accent));
-    try shapes.fill(asked.to, .{ .rect = place(area, is_high, along, (wide - thumb) / 2, thumb, thumb), .radii = @splat(.{ .x = thumb / 2, .y = thumb / 2 }) }, .of(palette.accent));
+    if (asked.is_native) {
+        const all: shapes.Edge = .{ .rect = way.part(area, 0, across, long, track), .radii = @splat(.{ .x = half, .y = half }) };
+        try shapes.fill(asked.to, all, .of(palette.track));
+        try ring(asked, all, 1, palette.line.withAlpha(0.6));
+        try shapes.fill(asked.to, .{ .rect = way.part(area, 0, across, along + thumb / 2, track), .radii = @splat(.{ .x = half, .y = half }) }, .of(palette.accent));
+        for (ticks) |tick| try asked.to.add(.fill_rect, .{ .rect = way.part(area, @round(@as(f32, @floatCast(tick * (long - thumb))) + thumb / 2 - 0.5), across + track + 1, 1, 4), .paint = .of(palette.line) });
+    }
+    try shapes.fill(asked.to, .{ .rect = way.part(area, along, (wide - thumb) / 2, thumb, thumb), .radii = @splat(.{ .x = thumb / 2, .y = thumb / 2 }) }, .of(palette.accent));
+}
+
+/// What a recording is started with: a bar with a sign and a line for how far it is, or over a video the sign alone, in its middle. (Each browser has its own; the bar is about Chrome's, the sign in the
+/// middle Firefox's and Safari's.)
+pub fn player(asked: *const Asked, is_video: bool) Error!void {
+    const area = (try shapes.Shapes.of(asked)).content.rect;
+    const small = @min(area.width, area.height);
+    if (small < 12) return;
+    const to = asked.to;
+    const is_dark = asked.style.flags.used_color_scheme == .dark;
+    var middle: dl.Point = .{ .x = area.x + area.width / 2, .y = area.y + area.height / 2 };
+    const half = if (is_video) @min(30, small / 3) else small / 2;
+    const sign: dl.Color = if (is_video or is_dark) .white else .hex(0x5F6368);
+    if (is_video) {
+        try shapes.fill(to, .{ .rect = .of(middle.x - half, middle.y - half, 2 * half, 2 * half), .radii = @splat(.{ .x = half, .y = half }) }, .of(dl.Color.black.withAlpha(0.55)));
+    } else {
+        try shapes.fill(to, .{ .rect = area, .radii = @splat(.{ .x = half, .y = half }) }, .of(.hex(if (is_dark) 0x3C4043 else 0xF1F3F4)));
+        const line = @max(2, @round(small / 14));
+        const from = area.x + 2 * half;
+        const long = area.width - 3 * half;
+        if (long > 0) try shapes.fill(to, .{ .rect = .of(from, middle.y - line / 2, long, line), .radii = @splat(.{ .x = line / 2, .y = line / 2 }) }, .of(.hex(if (is_dark) 0x8A8D91 else 0xBDC1C6)));
+        middle.x = area.x + half;
+    }
+    const s = half * 0.42;
+    try to.beginPath();
+    try to.moveTo(middle.x - 0.7 * s, middle.y - s);
+    try to.lineTo(middle.x + s, middle.y);
+    try to.lineTo(middle.x - 0.7 * s, middle.y + s);
+    try to.close();
+    try to.add(.fill_path, .{ .path = try to.endPath(), .paint = .of(sign) });
 }
 
 /// How far something has come: 0 to 1, or null where nobody knows.
@@ -186,30 +246,28 @@ pub fn meter(asked: *const Asked, given: f64, how: enum { good, so_so, bad }) Er
 fn plainBar(asked: *const Asked, given: ?f64, share: f32, under: dl.Color, color: dl.Color) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
-    var part: dl.Rect = .of(area.x, area.y + area.height * (1 - share) / 2, area.width, area.height * share);
-    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(under) });
+    const way: Way = .of(asked);
+    const wide = way.wideOf(area);
+    const long = way.longOf(area);
+    try asked.to.add(.fill_rect, .{ .rect = way.part(area, 0, wide * (1 - share) / 2, long, wide * share), .paint = .of(under) });
     const done = given orelse return;
-    const wide = part.width;
-    part.width *= @floatCast(std.math.clamp(done, 0, 1));
-    if (asked.style.keyword(.direction) == .rtl) part.x += wide - part.width;
-    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(color) });
+    try asked.to.add(.fill_rect, .{ .rect = way.part(area, 0, wide * (1 - share) / 2, long * @as(f32, @floatCast(std.math.clamp(done, 0, 1))), wide * share), .paint = .of(color) });
 }
 
 fn bar(asked: *const Asked, given: ?f64, color: dl.Color) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, false);
-    const high = @min(area.height, @max(4, @round(area.height / 2)));
-    const all: shapes.Edge = .{ .rect = .of(area.x, area.y + (area.height - high) / 2, area.width, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
+    const way: Way = .of(asked);
+    const wide = way.wideOf(area);
+    const long = way.longOf(area);
+    const high = @min(wide, @max(4, @round(wide / 2)));
+    const all: shapes.Edge = .{ .rect = way.part(area, 0, (wide - high) / 2, long, high), .radii = @splat(.{ .x = high / 2, .y = high / 2 }) };
     try shapes.fill(asked.to, all, .of(palette.track));
     try all.clip(asked.to);
-    var part = all.rect;
     // (One that says nothing has a piece in the middle, which stands still in a picture.)
-    if (given) |share| part.width *= @floatCast(std.math.clamp(share, 0, 1)) else {
-        part.x += part.width / 3;
-        part.width /= 3;
-    }
-    try asked.to.add(.fill_rect, .{ .rect = part, .paint = .of(color) });
+    const from, const length = if (given) |share| .{ 0, long * @as(f32, @floatCast(std.math.clamp(share, 0, 1))) } else .{ long / 3, long / 3 };
+    try asked.to.add(.fill_rect, .{ .rect = way.part(area, from, (wide - high) / 2, length, high), .paint = .of(color) });
     try asked.to.pop();
     try ring(asked, all, 1, palette.line.withAlpha(0.6));
 }
@@ -232,7 +290,7 @@ pub fn arrow(asked: *const Asked, is_rtl: bool, is_disabled: bool) Error!void {
 
 /// The two lines in the corner of a box that a page's reader may make larger (`resize`).
 pub fn grip(asked: *const Asked) Error!void {
-    const area = (try shapes.Shapes.of(asked)).padding.rect;
+    const area = shapes.onPixels((try shapes.Shapes.of(asked)).padding.rect, asked.zoom);
     if (area.width < 16 or area.height < 16) return;
     const x = area.x + area.width - 2;
     const y = area.y + area.height - 2;
@@ -257,21 +315,26 @@ pub fn swatch(asked: *const Asked, color: dl.Color) Error!void {
 
 /// What stands before a list item, or a summary: `box` is as high as the letters are and begins where the item does; `inside`, it is the marker's own and the symbol begins there.
 ///
-/// No specification says how large they are. Blink's are taken (list_marker.cc `RelativeSymbolMarkerRect`, `InlineMarginsForOutside`; BSD), which the layout's room for one inside goes by
-/// (dom.layout_source `markerRoom`): half of two thirds of the letters' height above the baseline, and three quarters of the last third below their top.
+/// No specification says how large they are. Blink's are taken (`RelativeSymbolMarkerRect` and `InlineMarginsForOutside` of core/layout/list/list_marker.cc, BSD-3-Clause, at Chromium 737cb2dcd43e;
+/// THIRD_PARTY_NOTICES.md), which the layout's room for one inside goes by
+/// (dom.layout_source `markerRoom`): half of two thirds of the letters' height above the baseline, and three quarters of the last third below their top. It ends 7px before the item, however far that is
+/// zoomed.
 pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, closed }, inside: bool, is_rtl: bool) Error!void {
     const box = asked.box.border;
     const size = try @import("lengths.zig").of(asked.scratch, asked.style.get(.font_size), 0) orelse 16;
-    const color = colors.used(asked.style, .color);
+    // (It stands for a letter: Chrome 160, Firefox 162 and Safari 27.3.)
+    const color = colors.used(asked.style, ._webkit_text_fill_color);
     if (color.alpha == 0) return;
-    const ascent = @round(size * 0.9);
+    // (In px of the page, which are whole ones there.)
+    const zoom = asked.zoom;
+    const ascent = @round(size * zoom * 0.9);
     const two_thirds = @floor(ascent * 2 / 3);
     const to = asked.to;
     const paint: dl.Paint = .of(color);
     if (which == .open or which == .closed) {
         const wide = size * 0.66;
         const x: f32 = @floatCast(if (inside) box.x else if (is_rtl) box.x + size * 0.4 else box.x - size * 0.4 - wide);
-        const middle: f32 = @floatCast(box.y + ascent - size * 0.35);
+        const middle: f32 = @floatCast(box.y + ascent / zoom - size * 0.35);
         const s: f32 = @floatCast(size * 0.3);
         const left = x + s * 0.3;
         try to.beginPath();
@@ -289,13 +352,14 @@ pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, clo
     }
     const side: f32 = @floatCast(@floor((two_thirds + 1) / 2));
     if (side <= 0) return;
-    const y: f32 = @floatCast(box.y + @floor(3 * (ascent - two_thirds) / 2));
-    const x: f32 = @floatCast(if (inside) (if (is_rtl) box.x + box.width - 1 - side else box.x + 1) else if (is_rtl) box.x + two_thirds + 7 - side else box.x - two_thirds - 7);
-    const rect: dl.Rect = .of(@round(x), @round(y), side, side);
-    const shape: shapes.Edge = .{ .rect = rect, .radii = @splat(.{ .x = side / 2, .y = side / 2 }) };
+    const y: f32 = @floatCast(box.y * zoom + @floor(3 * (ascent - two_thirds) / 2));
+    const start = box.x * zoom;
+    const x: f32 = @floatCast(if (inside) (if (is_rtl) start + box.width * zoom - 1 - side else start + 1) else if (is_rtl) start + two_thirds + 7 - side else start - two_thirds - 7);
+    const rect: dl.Rect = .of(@round(x) / zoom, @round(y) / zoom, side / zoom, side / zoom);
+    const shape: shapes.Edge = .{ .rect = rect, .radii = @splat(.{ .x = rect.width / 2, .y = rect.width / 2 }) };
     return switch (which) {
         .square => to.add(.fill_rect, .{ .rect = rect, .paint = paint }),
-        .circle => ring(asked, shape, @max(1, side / 8), color),
+        .circle => ring(asked, shape, @max(1, side / 8) / zoom, color),
         else => shapes.fill(to, shape, paint),
     };
 }

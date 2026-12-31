@@ -1298,8 +1298,8 @@ pub fn verticesOf(allocator: Allocator, commands: []const Command) Allocator.Err
             const a = unit(in);
             const b = unit(leaving);
             const middle: Point = .{ .x = a.x + b.x, .y = a.y + b.y };
-            // Straight back: a quarter turn from where it came.
-            break :between if (length(middle) > 1e-12) middle else .{ .x = -a.y, .y = a.x };
+            // Straight back: a quarter turn from where it came, against the clock (Chrome 160 and Firefox 162; WPT svg/painting/reftests/markers-orient-002.svg).
+            break :between if (length(middle) > 1e-12) middle else .{ .x = a.y, .y = -a.x };
         } else in else vertex.out orelse .{ .x = 1, .y = 0 };
         corner.* = .{ .point = vertex.point, .angle = std.math.atan2(way.y, way.x) };
     }
