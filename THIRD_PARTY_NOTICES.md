@@ -543,7 +543,7 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - Revision: `4a53a99e07e418ceb91e0049580e6bbcb2df0591` (1.0.0)
 - Upstream files: `src/lib.rs`, `src/data.rs`, `src/tld.rs`
 - What was derived: the guess of a text's encoding, candidate by candidate, translated from Rust, over Crane's own decoders; its statistics, whose bytes were copied; and the languages of the top-level domains.
-- License: Apache-2.0 or MIT, taken here under MIT (chardetng), text BC below. Copyright line: Copyright Mozilla Foundation. `src/data.rs` and `src/tld.rs` say: "Any copyright is dedicated to the Public Domain. https://creativecommons.org/publicdomain/zero/1.0/"
+- License: Apache-2.0 or MIT, taken here under MIT (chardetng), text BC below. Copyright line: Copyright Mozilla Foundation. The statistics (`src/data.rs`) and the list of top-level domains (`src/tld.rs`) are given to the public domain by their own heads: CC0 1.0 Universal, text K below; "Any copyright is dedicated to the Public Domain. https://creativecommons.org/publicdomain/zero/1.0/"
 
 ## Compiled into Crane
 
