@@ -66,7 +66,8 @@ pub const Words = struct {
     /// Not under what has a line end between any two letters already; and under `keep-all`, which has none between two letters, only "where opportunities exist due to Lexical Word Breaking" (CSS Text 4
     /// 6.1, `keep-all`).
     pub fn beginsAt(self: *Words, reader: Reader, rules: Rules, script: Script, text: []const u8, at: usize, before: u21) Allocator.Error!bool {
-        if (rules.words == .break_all or rules.strictness == .anywhere) return false;
+        // "Lexical Word Breaking must not be performed", and each of them is "as if they had class AL" (`manual`, GitHub #2361).
+        if (rules.words == .break_all or rules.words == .manual or rules.strictness == .anywhere) return false;
         if (at < self.from or at >= self.end) try self.read(reader, script, text, at, before);
         if (!self.is_known and rules.words == .keep_all) return false;
         while (self.next < self.begins.items.len and self.begins.items[self.next] < at) self.next += 1;
@@ -180,6 +181,7 @@ test "a word that goes through two texts begins once, a long run has all of its 
     // Behind another letter it does not, and a run ends at it.
     try testing.expectEqualStrings("7 ", try begins(&words, reader, .{}, "กaกก", 'a'));
     try testing.expectEqualStrings("", try begins(&words, reader, .{ .words = .break_all }, "กกก", 0));
+    try testing.expectEqualStrings("", try begins(&words, reader, .{ .words = .manual }, "กกก", 0));
     const long: [300]u8 = @bitCast(@as([100][3]u8, @splat("ก".*)));
     known.asked = 0;
     var count: usize = 0;
