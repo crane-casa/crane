@@ -2104,20 +2104,17 @@ pub const Browser = struct {
     /// steps away (step 4.4 would return): nothing is queued. The traversal
     /// runs as tasks of the loop. While a traversal is on its way, `delta` counts
     /// from the entry that it goes to, and takes its place
-    /// (apply_history_step.goToStep; GitHub #984).
+    /// (apply_history_step.goToStep; GitHub #984). An entry that a script has just
+    /// added counts (JointHistory.ahead).
     pub fn traverseHistoryByDelta(self: *Browser, id: u64, delta: i32) !bool {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
         const apply_history_step = html_mod.navigation.apply_history_step;
-        const predicted: html_mod.navigation.joint_history.JointHistory.PredictedStep = if (apply_history_step.stepOnItsWay(bc)) |step|
-            .{ .listed = history.stepFrom(step, delta) orelse return false }
-        else
-            history.predictedStepByDelta(delta) orelse return false;
-        switch (predicted) {
-            .listed => |step| apply_history_step.goToStep(bc, self.allocator, step),
-            // The step of a pushState() that the queue has not listed yet.
-            .pushed => apply_history_step.traverse(bc, self.allocator, .{ .delta = delta }, .{ .delta_navigable = bc.id, .browser_ui = true }),
-        }
+        var ahead = try history.ahead(self.allocator);
+        defer if (ahead) |*its| its.deinit();
+        const listed = if (ahead) |*its| its else history;
+        const step = listed.stepFrom(apply_history_step.stepOnItsWay(bc) orelse listed.viewStep(), delta) orelse return false;
+        apply_history_step.goToStep(bc, self.allocator, step);
         return true;
     }
 
@@ -2129,7 +2126,9 @@ pub const Browser = struct {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
         const apply_history_step = html_mod.navigation.apply_history_step;
-        const step = history.stepOfRecord(entry) orelse return false;
+        var ahead = try history.ahead(self.allocator);
+        defer if (ahead) |*its| its.deinit();
+        const step = (if (ahead) |*its| its else history).stepOfRecord(entry) orelse return false;
         if (apply_history_step.stepOnItsWay(bc) != step) apply_history_step.goToStep(bc, self.allocator, step);
         return true;
     }
@@ -2152,14 +2151,17 @@ pub const Browser = struct {
     /// of its joint session history in order (the id of the entry that
     /// introduced it, the traversable's URL there, the browser's record of
     /// the step: joint_history.NavigationEntryRecord), and the current
-    /// step's index. Everything is copied into `arena`, which is meant to be
-    /// one (nothing is freed on an error).
+    /// step's index. What a script has just added is in it (JointHistory.ahead).
+    /// Everything is copied into `arena`, which is meant to be one (nothing is
+    /// freed on an error).
     pub fn navigationHistory(self: *Browser, id: u64, arena: std.mem.Allocator) !struct { entries: []NavigationHistoryEntry, current: usize } {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
         var list: std.ArrayList(NavigationHistoryEntry) = .empty;
         defer list.deinit(self.allocator);
-        const current = try history.navigationEntries(self.allocator, &list);
+        var ahead = try history.ahead(self.allocator);
+        defer if (ahead) |*its| its.deinit();
+        const current = try (if (ahead) |*its| its else history).navigationEntries(self.allocator, &list);
         const out = try arena.alloc(NavigationHistoryEntry, list.items.len);
         for (list.items, out) |e, *o| o.* = .{
             .id = e.id,
