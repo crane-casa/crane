@@ -1603,6 +1603,107 @@ test "an emoji is drawn in the colours of the machine's font, one letter for all
     }
 }
 
+test "an emoji that the machine's font has no one letter for is drawn as those that it has for parts of it, each where the measure has it (GitHub #2087)" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    machine_fonts.begin(try glyphs.made_fonts.emoji(arena.allocator(), &try glyphs.made_fonts.layers(arena.allocator())));
+    defer machine_fonts.end();
+    const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    const man = "\u{1F468}";
+    const woman = "\u{1F469}";
+    const and_ = "\u{200D}";
+    // The numbers of the letters, each 1024 wide and 8 more for each letter before it.
+    for ([_]struct { []const u8, []const u16 }{
+        .{ woman ++ and_ ++ man ++ and_ ++ "\u{1F44D}", &.{15} },
+        .{ man ++ and_ ++ woman ++ and_ ++ woman, &.{ 11, 10 } },
+        .{ woman ++ and_ ++ man ++ and_ ++ woman, &.{ 10, 11 } },
+        .{ woman ++ and_ ++ woman, &.{ 10, 10 } },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var to: dl.Builder = .init(allocator);
+        defer to.deinit();
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        try writer.oneLine(&style, row[0], .of(.black), 0);
+        var made = try to.finish(.{ .x = 1, .y = 1 });
+        defer made.deinit();
+        const tables = &made.list.tables;
+        var seen: usize = 0;
+        var x: f32 = 0;
+        for (tables.glyphs) |*run| for (dl.some(tables.glyph_ids, run.glyphs), dl.some(tables.glyph_places, run.glyphs)) |id, place| {
+            // (Nothing is seen of a joiner.)
+            if (id == 2) continue;
+            try std.testing.expect(seen < row[1].len);
+            try std.testing.expectEqual(row[1][seen], id);
+            try std.testing.expectEqual(x, place.x);
+            x += @floatFromInt(1024 + 8 * @as(u32, id));
+            seen += 1;
+        };
+        try std.testing.expectEqual(row[1].len, seen);
+        try std.testing.expectEqual(x, text_metrics.Font.of(&style).width(row[0]));
+    }
+}
+
+test "an emoji that is two halves in the machine's font is as wide as one, and both are drawn (GitHub #2087)" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    machine_fonts.beginOfEmoji(try glyphs.made_fonts.couple(arena.allocator()));
+    defer machine_fonts.end();
+    const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    const couple = "\u{1F469}\u{200D}\u{1F468}";
+    try std.testing.expectEqual(1200, text_metrics.Font.of(&style).width(couple));
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    try writer.oneLine(&style, couple ++ "\u{1F468}", .of(.black), 0);
+    var made = try to.finish(.{ .x = 1, .y = 1 });
+    defer made.deinit();
+    const tables = &made.list.tables;
+    var seen: usize = 0;
+    var text: std.ArrayList(u8) = .empty;
+    for (tables.glyphs) |*run| {
+        try text.appendSlice(arena.allocator(), made.list.textOf(run.text));
+        for (dl.some(tables.glyph_ids, run.glyphs), dl.some(tables.glyph_places, run.glyphs)) |id, place| {
+            const wanted = [_]struct { u16, f32 }{ .{ 4, 0 }, .{ 5, 100 }, .{ 2, 1200 } };
+            try std.testing.expect(seen < wanted.len);
+            try std.testing.expectEqual(wanted[seen], .{ id, place.x });
+            seen += 1;
+        }
+    }
+    try std.testing.expectEqual(3, seen);
+    try std.testing.expectEqualStrings(couple ++ "\u{1F468}", text.items);
+}
+
+test "a frame is drawn for each letter that no font has, of a script whose letters are joined too (CSS Fonts 4 5.2 step 8, GitHub #2048)" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    // (Whoever runs this may have fonts for them.)
+    machine_fonts.begin(try glyphs.made_fonts.han(arena.allocator(), "Sample", 0));
+    defer machine_fonts.end();
+    const style: platform.LayoutStyle = .{ .font_size = 100, .font_generic = .sans_serif };
+    // Thai; a beh, a meem and a dal; a lam and an alef, which are one letter in a font for them; Syriac; N'Ko.
+    for ([_]struct { []const u8, usize }{ .{ "\u{E01}\u{E02}\u{E03}", 3 }, .{ "\u{628}\u{645}\u{62F}", 3 }, .{ "\u{644}\u{627}", 2 }, .{ "\u{712}\u{718}", 2 }, .{ "\u{7CC}\u{7DE}", 2 } }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var to: dl.Builder = .init(allocator);
+        defer to.deinit();
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        try writer.oneLine(&style, row[0], .of(.black), 0);
+        var made = try to.finish(.{ .x = 1, .y = 1 });
+        defer made.deinit();
+        var frames: usize = 0;
+        for (made.list.tables.glyph_ids) |id| frames += @intFromBool(id == 0);
+        try std.testing.expectEqual(row[1], frames);
+    }
+}
+
 test "a word of Hindi is drawn as the syllables that it was measured by, and is the text for who reads the list" {
     const allocator = std.testing.allocator;
     var files: Files = .{ .allocator = allocator };

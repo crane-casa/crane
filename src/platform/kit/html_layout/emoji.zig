@@ -199,6 +199,8 @@ test "the characters of an emoji go on with it, and no others" {
     try testing.expectEqualSlices(u21, &.{ 0x1FAE8, as_picture }, said(.unicode, &.{0x1FAE8}, &room));
     try testing.expectEqualSlices(u21, &.{ '3', as_picture, key_cap }, said(.emoji, &.{ '3', key_cap }, &room));
     try testing.expectEqualSlices(u21, &.{ '3', as_text, key_cap }, said(.unicode, &.{ '3', key_cap }, &room));
+    // The frame around a key is no emoji by itself ("Emoji_Component"): behind a digit that is to be text nothing is in colours.
+    try testing.expect(!hasTwoLooks(key_cap) and hasTwoLooks(0x2122));
     // What the text says itself, a letter that is no emoji, and one of several characters.
     for ([_][]const u21{ &.{ '5', as_text, key_cap }, &.{ 0x2764, as_text }, &.{'3'}, &.{'a'}, &.{ 0x1F44D, 0x1F3FD } }) |all| try testing.expectEqualSlices(u21, all, said(.emoji, all, &room));
     try testing.expectEqualSlices(u21, &.{0x2139}, said(.normal, &.{0x2139}, &room));

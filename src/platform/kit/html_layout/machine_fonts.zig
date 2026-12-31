@@ -466,6 +466,19 @@ pub fn begin(data: []const u8) void {
     }.find };
 }
 
+/// The same for a font that has emoji alone, whichever.
+pub fn beginOfEmoji(data: []const u8) void {
+    begin(data);
+    machine.of_test.?.find = struct {
+        fn find(font: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+            const facts = glyphs.facts.Facts.of(font, 0).?;
+            const glyph = facts.characters.glyphOf(@intCast(request.character));
+            out.* = .{ .data = .from(font), .key = 1, .advance = facts.advanceOf(glyph) };
+            return glyph != 0 and request.in_colours;
+        }
+    }.find;
+}
+
 pub fn end() void {
     machine.of_test = null;
     forget();
@@ -493,6 +506,13 @@ test "an emoji is as wide as the one letter that the machine's font has for all 
         .{ "1\u{FE0F}\u{20E3}", 1024 + 8 * 14 },
         // It has none for two women.
         .{ "\u{1F469}\u{200D}\u{1F469}", 2 * (1024 + 8 * 10) },
+        // A woman, a man and a thumb are one, and the first two of them are not (GitHub #2087).
+        .{ "\u{1F469}\u{200D}\u{1F468}", 1024 + 8 * 10 + 1024 + 8 * 9 },
+        .{ "\u{1F469}\u{200D}\u{1F468}\u{200D}\u{1F44D}", 1024 + 8 * 15 },
+        .{ "\u{1F469}\u{200D}\u{1F468}\u{200D}\u{1F44D}\u{1F44D}", 1024 + 8 * 15 + 1024 + 8 * 8 },
+        // The longest that there is, from the left: a man with a woman, and one more woman; and a woman, and a man with a woman.
+        .{ "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F469}", 1024 + 8 * 11 + 1024 + 8 * 10 },
+        .{ "\u{1F469}\u{200D}\u{1F468}\u{200D}\u{1F469}", 1024 + 8 * 10 + 1024 + 8 * 11 },
         // A heart is a letter of the text, and a picture where the text says so; and a digit a digit.
         .{ "\u{2764}", heart },
         .{ "\u{2764}\u{FE0F}", 1024 + 8 * 4 },
@@ -506,6 +526,8 @@ test "an emoji is as wide as the one letter that the machine's font has for all 
     var apart = style;
     apart.letter_spacing = 100;
     try testing.expectEqual(1024 + 8 * 11 + 100, width(&apart, "\u{1F468}\u{200D}\u{1F469}"));
+    try testing.expectEqual(1024 + 8 * 15 + 100, width(&apart, "\u{1F469}\u{200D}\u{1F468}\u{200D}\u{1F44D}"));
+    try testing.expectEqual(2 * (1024 + 100) + 8 * 21, width(&apart, "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F469}"));
 }
 
 test "a line with a letter that only the machine has is as high as its font too, where nothing says how high it is (CSS 2 10.8.1)" {

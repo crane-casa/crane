@@ -429,3 +429,49 @@ test "the files below a directory are found once, mapped, and stay" {
     try directory.dir.deleteTree(io, "deeper");
     try testing.expectEqual(found, (try library.find(&.{ .character = 'A' }, &source)).?);
 }
+
+test "an ideograph is of the font for its country, by the name of that where it says to be for several (GitHub #2048)" {
+    const testing = std.testing;
+    const io = host.io();
+    var directory = testing.tmpDir(.{});
+    defer directory.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // As the faces of Noto Sans CJK have them: the first three say the same, Japan, China and Korea, and the other two Japan, Korea and Taiwan.
+    const three = 1 << 17 | 1 << 18 | 1 << 19;
+    const others = 1 << 17 | 1 << 19 | 1 << 20;
+    const names = [_]struct { []const u8, u32 }{ .{ "Noto Sans CJK JP", three }, .{ "Noto Sans CJK KR Black", three }, .{ "Noto Sans CJK SC", three }, .{ "Noto Sans CJK TC", others }, .{ "Noto Sans CJK HK", others } };
+    var files: [names.len][]const u8 = undefined;
+    for (names, &files, 0..) |name, *file, i| {
+        file.* = try glyphs.made_fonts.han(arena.allocator(), name[0], name[1]);
+        try directory.dir.writeFile(io, .{ .sub_path = &.{ 'n', 'o', 't', 'o', 'a' + @as(u8, @intCast(i)), '.', 't', 't', 'f' }, .data = file.* });
+    }
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const source: Library.Source = .{ .directories = &.{buffer[0..try directory.dir.realPath(io, &buffer)]} };
+    var library: Library = .init(testing.allocator);
+    defer library.deinit();
+    for ([_]struct { []const u8, usize }{ .{ "ja", 0 }, .{ "ko", 1 }, .{ "ko-KR", 1 }, .{ "zh", 2 }, .{ "zh-Hans", 2 }, .{ "zh-CN", 2 }, .{ "zh-Hant", 3 }, .{ "zh-TW", 3 }, .{ "zh-HK", 4 }, .{ "zh-Hant-HK", 4 }, .{ "yue", 4 }, .{ "zh-Hans-HK", 2 }, .{ "", 0 } }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        const found = (try library.find(&.{ .character = 0x6F22, .language = .from(row[0]) }, &source)).?;
+        try testing.expectEqualStrings(names[row[1]][0], for (files, names) |file, name| {
+            if (std.mem.eql(u8, file, found.data)) break name[0];
+        } else "none");
+    }
+    // The system names the one for Japan, whatever the language is, as macOS does where nobody but itself can draw its font for China.
+    const System = struct {
+        var japans: []const u8 = "";
+
+        fn first(own: *Library, _: *const Asked) Allocator.Error!?*const Face {
+            const faces = try own.opened(japans);
+            return if (faces.len == 0) null else &faces[0];
+        }
+    };
+    System.japans = try std.fs.path.join(arena.allocator(), &.{ source.directories[0], "notoa.ttf" });
+    for ([_]struct { []const u8, []const []const u8, usize }{ .{ "zh-Hans", source.directories, 2 }, .{ "ja", source.directories, 0 }, .{ "", source.directories, 0 }, .{ "zh-Hans", &.{}, 0 } }) |row| {
+        errdefer std.debug.print("{s}, the system's first\n", .{row[0]});
+        var own: Library = .init(testing.allocator);
+        defer own.deinit();
+        const found = (try own.find(&.{ .character = 0x6F22, .language = .from(row[0]) }, &.{ .directories = row[1], .first = System.first })).?;
+        try testing.expectEqualStrings(files[row[2]], found.data);
+    }
+}
