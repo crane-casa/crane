@@ -212,6 +212,8 @@ pub const BrowserConfig = struct {
     /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
     /// Copied.
     address_space_overrides: []const u8 = "",
+    /// (Heeded by nobody yet: GitHub #1564.)
+    host_resolver_rules: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
