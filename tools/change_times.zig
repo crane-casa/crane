@@ -278,16 +278,20 @@ fn startOf(arena: Allocator, git: Git, branch: []const u8, commit: []const u8, m
 /// The start of a change that is about to be handed in. Null where git knows none.
 pub fn startedAt(arena: Allocator, git: Git, known: []const Record, branch: []const u8, commit: []const u8, main_ref: []const u8) !?Record {
     const change = changeName(branch);
-    const s = (try startOf(arena, git, branch, commit, main_ref, try othersBelow(arena, git, known, change, commit))) orelse return null;
+    const s = (try startOf(arena, git, branch, commit, main_ref, try othersBelow(arena, git, known, change, commit, main_ref))) orelse return null;
     return .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from };
 }
 
-/// The commits of other changes that are handed in and stand below `commit`.
-fn othersBelow(arena: Allocator, git: Git, known: []const Record, change: []const u8, commit: []const u8) ![]const []const u8 {
+/// The commits of other changes that are handed in, are not in main and stand below `commit`. One question to git
+/// for all of them: with one for each of 292 hand-ins the last step of a proof took minutes on a busy machine.
+fn othersBelow(arena: Allocator, git: Git, known: []const Record, change: []const u8, commit: []const u8, main_ref: []const u8) ![]const []const u8 {
+    var below: std.StringHashMapUnmanaged(void) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, (try git.run(arena, &.{ "rev-list", commit, "--not", main_ref, "--" })) orelse return error.GitFailed, '\n');
+    while (lines.next()) |c| try below.put(arena, c, {});
     var out: std.ArrayList([]const u8) = .empty;
     for (known) |r| {
         if (r.event != .@"handed-in" or std.mem.eql(u8, r.change, change) or std.mem.eql(u8, r.commit, commit)) continue;
-        if (try git.isAncestor(arena, r.commit, commit)) try out.append(arena, r.commit);
+        if (below.contains(r.commit)) try out.append(arena, r.commit);
     }
     return out.items;
 }
@@ -1205,7 +1209,7 @@ test "main's own history says when each change was begun, joined and landed, and
     const start = (try startOf(arena, r.git, "lane/top", top, "round~4", try othersBelow(arena, r.git, &.{
         .{ .change = "old", .commit = old, .event = .@"handed-in", .at = born },
         .{ .change = "young", .commit = young, .event = .@"handed-in", .at = born },
-    }, "top", top))).?;
+    }, "top", top, "round~4"))).?;
     try testing.expectEqual(1_760_000_000, start.at);
 
     // A commit that git has thrown away since is below nobody, and stops no hand-in.
