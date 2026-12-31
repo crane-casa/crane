@@ -491,7 +491,7 @@ const Judging = struct {
 
     /// How many seconds a test may take that came to no end before, or null where all have what every test has.
     /// Ten times what it takes at the commit that the round stands on, and never more than every test has:
-    /// with three runs in each of three processes, one that never ends held a round up for an hour (December 31, 2026).
+    /// with three runs, each of which tries three times, a test that never ends took an hour to say so (December 31, 2026).
     fn limitOf(self: *Judging, check: *const Check, group: []const Failure) !?u64 {
         const d = self.d;
         const has_no_end = for (group) |f| {
