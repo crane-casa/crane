@@ -153,7 +153,9 @@ pub fn call_transferFromImageBitmap(instance: *runtime.Instance, bitmap: ?*runti
 }
 
 fn changed(internal: *const InternalState) void {
-    if (internal.canvas.get()) |canvas| dom.image_sources.offscreenCanvasChanged(canvas);
+    const canvas = internal.canvas.get() orelse return;
+    if (canvas.stateAs(interfaces.OffscreenCanvas.State) != null) return dom.image_sources.offscreenCanvasChanged(canvas);
+    dom.frame_viewers.looksOtherwise(interfaces.Node.get_ownerDocument(canvas) catch return orelse return);
 }
 
 /// The size of the canvas, as it is now.

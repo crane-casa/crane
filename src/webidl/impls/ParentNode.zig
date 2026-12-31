@@ -150,8 +150,8 @@ fn searchIn(first_finds: *FirstFinds, node: *const NodeBase, selectors: *dom.Cal
     // more than the search of a small part of a page.
     room.fixed_buffer_allocator.end_index = @sizeOf(FirstFinds);
     var found: std.ArrayList(*NodeBase) = .initBuffer(first_finds);
-    first_finds[0] = no_find;
-    found.items.len = 1;
+    first_finds[0..no_finds.len].* = no_finds;
+    found.items.len = no_finds.len;
     defer if (!inFirst(first_finds, &found)) found.deinit(room.allocator());
     const every = dom.selector_matching.querySelectorAllText(node, selectors, room.allocator(), &found);
     if (every == .ask) return error.AskGeneric;
@@ -167,7 +167,7 @@ fn searchIn(first_finds: *FirstFinds, node: *const NodeBase, selectors: *dom.Cal
 }
 
 /// What an array of finds begins with (dom.node_holds.ListNodes.take).
-const no_find = dom.node_holds.ListNodes.no_find;
+const no_finds = dom.node_holds.ListNodes.no_finds;
 
 /// Whether the finds are in the call's own buffer still.
 inline fn inFirst(first_finds: *const FirstFinds, found: *const std.ArrayList(*NodeBase)) bool {
@@ -232,7 +232,7 @@ pub fn call_querySelectorAll(instance: *runtime.Instance, selectors: runtime.DOM
     var found: std.ArrayList(*NodeBase) = .empty;
     defer found.deinit(allocator);
     const node = dom.instance_bridge.getNodeBase(@ptrCast(instance)) orelse return error.InvalidStateError;
-    try found.append(allocator, no_find);
+    try found.appendSlice(allocator, &no_finds);
     try dom.selector_matching.querySelectorAll(allocator, instance, selectors.asSlice(), &found);
     const list = try interfaces.NodeList.init(allocator, instance.ctx);
     errdefer runtime.Instance.deinit(list);
