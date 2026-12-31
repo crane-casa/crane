@@ -28,15 +28,16 @@
 //! - Chrome's crash model (queue 268a, 270; [ruling infra1-6], -7, -8): at
 //!   start-up `installSignalHandlers` records every loaded module (start,
 //!   span, build ID, Crane's or not: `recordImages`, never asked of the
-//!   loader in the crash path). An entry then carries, before its
-//!   symbolized trace, a `Context:` line (how the process started, the
+//!   loader in the crash path). An entry then carries
+//!   a `Context:` line (how the process started, the
 //!   crashing thread's role, uptime and open-tab buckets) and `Images:` /
 //!   `Frames:` sections: each frame as its module and its offset inside it,
 //!   never an absolute address - what the crash reporter sends, for Sentry
 //!   to symbolize from the uploaded debug files (Crashpad's minidump
 //!   module list and Sentry's native `debug_meta` do the same). The banner
 //!   names the build ID and lists the frames as `<module>+0x<offset>`. The
-//!   entry is written under a bounded lock on the log (`lockLog`).
+//!   entry is written under a bounded lock on the log (`lockLog`), and the
+//!   names of its frames after it, as an entry of their own (`appendNames`).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -69,6 +70,8 @@ pub fn modeName(mode: std.builtin.OptimizeMode) []const u8 {
     };
 }
 
+const default_deadline_s: u32 = 30;
+
 pub const BuildInfo = struct {
     /// The binary's name: `crane`, or a nightly's `crane-nightly`
     /// (tools/crane_channel.zig), so a report says which channel crashed.
@@ -89,7 +92,7 @@ pub const BuildInfo = struct {
     /// trace, after the crash log entry and the opt-in report - may take
     /// before SIGALRM ends the process: seconds of its own on a processor, or
     /// of waiting without any (`armFatalDeadline`).
-    fatal_deadline_s: u32 = 30,
+    fatal_deadline_s: u32 = default_deadline_s,
     /// The program's build ID (lower-case hex: an ELF NT_GNU_BUILD_ID, a
     /// Mach-O LC_UUID), for the banner's "Build ID:" line: the key its
     /// debug files are found by (queue 268a). Filled at the crash from the
@@ -1235,6 +1238,12 @@ const LogFileWriter = struct {
         }
         writeAllFd(self.fd, bytes[run_start..]);
     }
+
+    /// What is written so far is an entry: it goes to the file, and the blank line behind it.
+    fn endEntry(self: *LogFileWriter) void {
+        self.interface.flush() catch {};
+        writeAllFd(self.fd, if (self.last == '\n') "\n" else "\n\n");
+    }
 };
 
 /// write(2) until done or failed (async-signal-safe).
@@ -1252,50 +1261,75 @@ fn writeAllFd(fd: std.c.fd_t, bytes: []const u8) void {
     }
 }
 
-/// How long a crash waits for another process's lock on the crash log
-/// (queue 270, [ruling infra1-8]): then it appends unlocked - an entry in
-/// the middle of another beats no entry. Inside the fatal path's bound
-/// (`fatal_deadline_s`, armed after the entry).
+/// How long a crash waits for another process's lock on the crash log while
+/// that one writes nothing (queue 270, [ruling infra1-8]): then it appends
+/// unlocked - an entry in the middle of another beats no entry. Before the
+/// fatal path's bound (`fatal_deadline_s`, armed after the entry).
 pub const log_lock_wait_ms: u32 = 5000;
-const log_lock_retry_ms: u32 = 50;
+/// And while the log grows, many crashes at once, each with its turn: as long
+/// as the fatal path may take behind it.
+pub const log_lock_most_ms: u32 = default_deadline_s * std.time.ms_per_s;
+pub const log_lock_retry_ms: u32 = 50;
 
 /// Lock the crash log for this crash's entry: an fcntl write lock on the
-/// whole file, tried every 50 ms (nanosleep) for at most
-/// `log_lock_wait_ms`, never waited on without a bound (F_SETLKW could wait
-/// forever on a process stopped holding it). Three crashes in one second on
+/// whole file, tried every 50 ms (nanosleep), never waited on without a bound
+/// (F_SETLKW could wait forever on a process stopped holding it). Three
+/// crashes in one second on
 /// 2026-12-06 wrote three headers in a row and their traces after them.
-/// The lock goes when the file is closed. Async-signal-safe: fcntl and
-/// nanosleep.
+/// The bound is of a log that does not grow (GitHub #2155): it was five seconds
+/// of the clock, which many crashes at once can take together on a busy machine,
+/// and the last of them wrote into another's entry. The lock goes when the file is closed.
+/// Async-signal-safe: fcntl, lseek and nanosleep.
 fn lockLog(fd: std.c.fd_t) void {
     if (comptime !builtin.link_libc) return;
     var lock = std.mem.zeroes(std.c.Flock);
     lock.type = std.c.F.WRLCK;
     lock.whence = std.c.SEEK.SET;
-    var waited: u32 = 0;
+    var wait: LogWait = .{};
     while (true) {
         if (std.c.fcntl(fd, std.c.F.SETLK, &lock) == 0) return;
         const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
         if (e != .AGAIN and e != .ACCES and e != .INTR) return;
-        if (waited >= log_lock_wait_ms) return;
+        // The file is open for appending: where it stands says nothing to a write.
+        if (wait.isOver(std.c.lseek(fd, 0, std.c.SEEK.END))) return;
         const pause: std.c.timespec = .{ .sec = 0, .nsec = log_lock_retry_ms * std.time.ns_per_ms };
         _ = std.c.nanosleep(&pause, null);
-        waited += log_lock_retry_ms;
     }
 }
 
+/// How long `lockLog` tries, in the pauses that it made and not by a clock.
+pub const LogWait = struct {
+    waited_ms: u32 = 0,
+    idle_ms: u32 = 0,
+    size: i64 = -1,
+
+    /// Whether the wait is over, with the log `size` bytes long now; if not, a pause of `log_lock_retry_ms` comes next.
+    pub fn isOver(self: *LogWait, size: i64) bool {
+        if (size != self.size) self.idle_ms = 0;
+        self.size = size;
+        if (self.idle_ms >= log_lock_wait_ms or self.waited_ms >= log_lock_most_ms) return true;
+        self.waited_ms += log_lock_retry_ms;
+        self.idle_ms += log_lock_retry_ms;
+        return false;
+    }
+};
+
 /// Append this crash's entry to the crash log: the header line in a write
-/// of its own (so a fault while the trace is symbolized still leaves it),
-/// then the traces (`writeTraces`), then a blank line. Only
+/// of its own (so a fault of the unwinder's still leaves it), then the frames
+/// as offsets in their modules, then a blank line. It is whole then, and has
+/// all that the reporter sends. The names come after it (`appendNames`): a
+/// release reads for seconds in its symbols, and eight crashes would each wait
+/// for those before it, with the log locked (GitHub #2155). Only
 /// clock_gettime, getpid, open, write and close - all async-signal-safe
 /// (POSIX.1-2017 2.4.3) - on a path set at startup and bytes formatted
-/// here on the stack; the trace is symbolized as the stderr banner's is.
+/// here on the stack.
 /// Called before the stderr banner: a crash whose stderr is a closed pipe
 /// still leaves its entry.
-fn appendCrashLog(info: BuildInfo, kind: CrashKind, error_return_trace: ?*std.builtin.StackTrace, capture: *FrameCapture, key: *EntryKey) LogStatus {
+fn appendCrashLog(info: BuildInfo, kind: CrashKind, capture: *FrameCapture, key: *EntryKey) LogStatus {
     const len = crash_log.path_len.load(.acquire);
     if (len == 0) return .off;
     const path = crash_log.path[0..len :0];
-    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(c_uint, 0o600));
+    const fd = openLog(path);
     if (fd < 0) {
         const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
         return .{ .failed = .{ .path = path, .err = std.enums.tagName(std.posix.E, e) orelse "error" } };
@@ -1328,15 +1362,59 @@ fn appendCrashLog(info: BuildInfo, kind: CrashKind, error_return_trace: ?*std.bu
     var buffer: [4096]u8 = undefined;
     var log_writer: LogFileWriter = .init(fd, &buffer);
     // Chrome's model (queue 268a, 270): the Context line, then the modules
-    // and the frames as offsets inside them - what the crash reporter sends
-    // - before the symbolized trace, which stays for a person.
+    // and the frames as offsets inside them - what the crash reporter sends.
     writeContextLine(&log_writer.interface, currentContext()) catch {};
     // The frames only now, with the header on disk: unwinding can fault.
     writeModuleSections(&log_writer.interface, loadedImages(), native_arch, capture.get()) catch {};
-    writeTraces(error_return_trace, capture, .{ .writer = &log_writer.interface, .mode = .no_color }) catch {};
-    log_writer.interface.flush() catch {};
-    writeAllFd(fd, if (log_writer.last == '\n') "\n" else "\n\n");
+    log_writer.endEntry();
     return .{ .written = path };
+}
+
+fn openLog(path: [:0]const u8) std.c.fd_t {
+    return std.c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(c_uint, 0o600));
+}
+
+/// Append the names of the frames of the entry `key`, for a person: an entry of
+/// its own, since others may have written theirs while the names were read.
+/// They are read before the log is locked, into memory of the system's own
+/// (no allocator's lock, which the crashing thread may hold). Last of all that
+/// goes to the log, and behind the reporter's start: a fault in reading them
+/// costs neither the entry nor the report.
+fn appendNames(error_return_trace: ?*std.builtin.StackTrace, capture: *FrameCapture, key: *const EntryKey) void {
+    const len = crash_log.path_len.load(.acquire);
+    if (len == 0 or key.len == 0) return;
+    const room = std.heap.page_allocator.alloc(u8, most_names_len) catch return;
+    var names: std.Io.Writer = .fixed(room);
+    var is_cut = false;
+    writeTraces(error_return_trace, capture, .{ .writer = &names, .mode = .no_color }) catch {
+        is_cut = true;
+    };
+    const fd = openLog(crash_log.path[0..len :0]);
+    if (fd < 0) return;
+    // Closing the file gives the lock back.
+    defer _ = std.c.close(fd);
+    lockLog(fd);
+    var buffer: [4096]u8 = undefined;
+    var log_writer: LogFileWriter = .init(fd, &buffer);
+    writeNames(&log_writer.interface, key.slice(), names.buffered(), is_cut) catch {};
+    log_writer.endEntry();
+}
+
+/// The most that the names of one crash take in the log: a frame is three lines, of
+/// some 200 bytes in all.
+const most_names_len = 256 << 10;
+
+/// What follows the key in the first line of an entry that is a crash's names.
+pub const names_mark = " trace: ";
+
+/// The names of the frames of the entry `key`; of `names` that `is_cut`, the whole
+/// lines, and that there were more. An empty line is left out. Pure.
+pub fn writeNames(writer: *std.Io.Writer, key: []const u8, names: []const u8, is_cut: bool) std.Io.Writer.Error!void {
+    try writer.print("{s}{s}the names of its frames\n", .{ key, names_mark });
+    const whole = if (is_cut) names[0..(std.mem.findScalarLast(u8, names, '\n') orelse 0)] else names;
+    var lines = std.mem.tokenizeScalar(u8, whole, '\n');
+    while (lines.next()) |line| try writer.print("{s}\n", .{line});
+    if (is_cut) try writer.writeAll("(the trace is longer, and is cut here: the entry has all frames)\n");
 }
 
 /// An entry's key, kept for the reporter after its file is closed.
@@ -1485,9 +1563,11 @@ pub fn PanicHandler(comptime info: BuildInfo) type {
                 effective_info.build_id = craneBuildId(loadedImages(), &id_buffer);
                 // The log first: stderr may be a pipe nobody reads.
                 var key: EntryKey = .{};
-                effective_info.crash_log = appendCrashLog(effective_info, .{ .panic = msg }, @errorReturnTrace(), &capture, &key);
+                effective_info.crash_log = appendCrashLog(effective_info, .{ .panic = msg }, &capture, &key);
                 // Then, if the user opted in, the reporter (GitHub #129).
                 if (effective_info.crash_log == .written) reportCrash(key.slice());
+                // Then the names of its frames in the log.
+                appendNames(@errorReturnTrace(), &capture, &key);
                 // Then the bounded tail, its first line kept for the deadline
                 // (GH #433).
                 keepCrashLine(effective_info, .{ .panic = msg });
@@ -2072,9 +2152,11 @@ fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuCont
         effective_info.build_id = craneBuildId(loadedImages(), &id_buffer);
         // The log first: stderr may be a pipe nobody reads.
         var key: EntryKey = .{};
-        effective_info.crash_log = appendCrashLog(effective_info, kind, null, &capture, &key);
+        effective_info.crash_log = appendCrashLog(effective_info, kind, &capture, &key);
         // Then, if the user opted in, the reporter (GitHub #129).
         if (effective_info.crash_log == .written) reportCrash(key.slice());
+        // Then the names of its frames in the log.
+        appendNames(null, &capture, &key);
         // Then the bounded tail, its first line kept for the deadline
         // (GH #433).
         keepCrashLine(effective_info, kind);

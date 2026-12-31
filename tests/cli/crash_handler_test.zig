@@ -1040,6 +1040,25 @@ test "crash log (270): eight crashes at once leave eight whole entries, none ins
     try testing.expectEqual(@as(usize, 8), crashes);
 }
 
+test "crash log (270): the wait for a locked log ends after 5 s in which it did not grow, and after 30 s whatever it does" {
+    const pause = crash_handler.log_lock_retry_ms;
+    // One that stands still with the lock, stopped in a debugger.
+    var idle: crash_handler.LogWait = .{};
+    var pauses: u32 = 0;
+    while (!idle.isOver(1000)) pauses += 1;
+    try testing.expectEqual(@as(u32, 5000 / pause), pauses);
+    // One that writes now and then has 5 s more each time.
+    var slow: crash_handler.LogWait = .{};
+    pauses = 0;
+    while (!slow.isOver(if (pauses < 4000 / pause) 1000 else 1001)) pauses += 1;
+    try testing.expectEqual(@as(u32, 9000 / pause), pauses);
+    // And one that never ends is not waited for without a bound.
+    var busy: crash_handler.LogWait = .{};
+    pauses = 0;
+    while (!busy.isOver(pauses)) pauses += 1;
+    try testing.expectEqual(@as(u32, 30_000 / pause), pauses);
+}
+
 test "crash log (270): a crash waits for another that is still writing its entry, however long that one has to share its processor" {
     // The entry's symbols are read under the lock: a tenth of a second of work, and a second or more of the clock on a
     // busy machine. Behind seven others the wait was over before its turn, and the entry went into another's middle.
@@ -1080,6 +1099,17 @@ test "crash log (270): a crash waits for another that is still writing its entry
     try testing.expectEqual(@as(usize, pauses), entries[0].len);
     try expectEntry(entries[1], "panic: intentional crash fixture panic");
     try expectNames(entries[2], entries[1]);
+}
+
+test "crash log (2155): a trace that is longer than its room is cut at a line, and says so" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const key = "2026-12-31T12:00:00Z pid=7";
+    try crash_handler.writeNames(&out.writer, key, "one.zig:1:2: 0x1 in one\n\ntwo.zig:3:4: 0x2 in t", true);
+    try testing.expectEqualStrings(key ++ " trace: the names of its frames\none.zig:1:2: 0x1 in one\n(the trace is longer, and is cut here: the entry has all frames)\n", out.written());
+    out.clearRetainingCapacity();
+    try crash_handler.writeNames(&out.writer, key, "one.zig:1:2: 0x1 in one\n", false);
+    try testing.expectEqualStrings(key ++ " trace: the names of its frames\none.zig:1:2: 0x1 in one\n", out.written());
 }
 
 test "crash log (270): a crash waits about 5 s for a crashes.log that another process holds locked and writes nothing to, never 30, then writes its entry" {

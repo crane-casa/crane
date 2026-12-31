@@ -12,6 +12,7 @@
 2. The crashing thread's time, not the process's: the other threads of a browser go on. Linux has a clock for each thread (`pthread_getcpuclockid`, asked before the first alarm), macOS `thread_info`; both may be asked from a signal handler on another thread.
 3. The alarm's handler takes some microseconds itself: less than a millisecond between two alarms is standing still.
 4. SA_RESTART, and errno put back: the report goes on where the alarm met it.
-5. Test it with no load and no clock: the fixture raises the alarm itself, before the report has done anything.
+5. The same for a wait on others: the lock on the crash log was waited for five seconds, and of eight crashes at once on a busy machine the last wrote into another's entry. The wait ends when the log has not grown for that long.
+6. Test it with no load and no clock: the fixture raises the alarm itself, before the report has done anything.
 
 **Takeaway**: **What a handler may use up is its own time on a processor. The time that goes by says how busy the machine is.**
