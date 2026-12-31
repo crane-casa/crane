@@ -554,6 +554,12 @@ fn mainServer(init: std.process.Init.Minimal) !void {
     };
     try server.serveStringMessage(.zig_version, builtin.zig_version_string);
 
+    // A test that this process runs again draws something else from its seed (the launcher's verify mode,
+    // the only one that repeats a test in one process). The first time it has the seed that it was given.
+    const first_seed = testing.random_seed;
+    const runs = try std.heap.page_allocator.alloc(u32, builtin.test_functions.len);
+    @memset(runs, 0);
+
     while (true) {
         const hdr = try server.receiveMessage();
         switch (hdr.tag) {
@@ -606,6 +612,8 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 log_err_count.store(0, .monotonic);
                 const index = try server.receiveBody_u32();
                 const test_fn = builtin.test_functions[index];
+                testing.random_seed = first_seed +% runs[index];
+                runs[index] += 1;
 
                 // let the build server know we're starting the test now
                 try server.serveStringMessage(.test_started, &.{});

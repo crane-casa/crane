@@ -132,6 +132,7 @@ const Judging = struct {
         for (1..4) |try_| {
             // The command of a program says which commit it is about.
             const own = try std.mem.replaceOwned(u8, d.arena, command, "{commit}", commit);
+            const again = if (try_ == 1) "" else try std.fmt.allocPrint(d.arena, "-{d}", .{try_});
             var ask: jobs_.Ask = .{
                 .name = if (try_ == 1) name else try std.fmt.allocPrint(d.arena, "{s}-{d}", .{ name, try_ }),
                 .commit = commit,
@@ -139,12 +140,13 @@ const Judging = struct {
                 // As many trees on the machines as may run at once, whatever the rounds are about.
                 // What a landing waits for goes first there, by this name.
                 // What is asked at the round's own commit takes the tree that the check had: what it built is there.
+                // Another tree each time: the one before may be on a machine that is closed, and cannot leave it.
                 .place = if (std.mem.eql(u8, commit, self.round.head()))
-                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, check.name, if (try_ == 1) "" else "-2" })
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, check.name, again })
                 else if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-") or std.mem.startsWith(u8, name, "whole-"))
                     try std.fmt.allocPrint(d.arena, "{s}-q{d}", .{ stands, std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8 })
                 else
-                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, if (try_ == 1) "" else "-2" }),
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, again }),
                 .system = check.system,
                 .command = own,
                 .minutes = check.minutes,
@@ -242,9 +244,30 @@ const Judging = struct {
                 self.unnamed = try std.fmt.allocPrint(arena, "{s} failed twice and names nothing that failed: {s}", .{ check.name, log });
                 return;
             }
-        } else if (kind == .@"test" or is_program) self.certain = true;
+        } else if (kind == .@"test" or (is_program and command.len == 0)) self.certain = true;
 
-        if (kind == .@"test") {
+        // A program compares two trees, and what it lost in the one may be the machine's or the network's of that minute,
+        // whatever the program itself makes of it. Before a tree between is asked, this one has to lose it again.
+        if (is_program and command.len > 0) {
+            const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
+            var still: std.ArrayList(Failure) = .empty;
+            for (left.items) |f| switch (try answerOf(arena, alone, f, left.items.len)) {
+                .fails => try still.append(arena, f),
+                .passes => if (results.isCrash(f)) {
+                    self.stuck = try std.fmt.allocPrint(arena, "{s} does not come again when it is asked for alone, and it is no chance: {s}", .{ f.names[0], log });
+                } else try self.note(.chance, check, f, log),
+                .nothing => self.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whether {s} is lost hangs on it: {s}", .{ name, self.round.head()[0..9], f.names[0], alone.path }),
+            };
+            if (still.items.len > 0) self.certain = true;
+            left = still;
+        }
+
+        // A test that its own run asked again twice, alone, and that failed each time, has failed three times. On December
+        // 31, 2026 a round waited 20 minutes to hear that a second time.
+        const is_sure = for (left.items) |f| {
+            if (!results.failedEachTime(f)) break false;
+        } else true;
+        if (kind == .@"test" and !is_sure) {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
@@ -272,7 +295,7 @@ const Judging = struct {
         const all = try arena.dupe(usize, try blame_.everybody(arena, members));
         std.mem.sort(usize, all, {}, std.sort.asc(usize));
         var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .asked = left.items, .left = left.items, .last = all[all.len - 1] };
-        // A program compares with what was there before, and has asked more than once.
+        // A program compares with what was there before.
         var main_answered = true;
         if (!is_program) {
             const there = try q.howMany(main);
@@ -463,12 +486,27 @@ const Judging = struct {
         const all = try std.mem.join(arena, ",", names.items);
         const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
             },
         };
+    }
+
+    /// How many seconds a test may take that came to no end before, or null where all have what every test has.
+    /// Ten times what it takes at the commit that the round stands on, and never more than every test has:
+    /// with three runs, each of which tries three times, a test that never ends took an hour to say so (December 31, 2026).
+    fn limitOf(self: *Judging, check: *const Check, group: []const Failure) !?u64 {
+        const d = self.d;
+        const has_no_end = for (group) |f| {
+            if (results.hasNoEnd(f)) break true;
+        } else false;
+        if (!has_no_end) return null;
+        const log = try d.jobs.log(d.arena, .{ .name = check.name, .commit = self.round.main, .checkout = "", .place = "", .system = check.system, .command = "", .minutes = check.minutes, .here = check.program != null });
+        var most: u64 = 0;
+        for (group) |f| most = @max(most, results.mostSeconds(log, f.step, f.names[0]) orelse return null);
+        return @min(most * 10, every_limit);
     }
 
     const Known = struct {
@@ -483,6 +521,9 @@ const Judging = struct {
 
 /// No question has more in it: what broke so many tests is found with twenty of them.
 const asked_together = 20;
+
+/// The seconds that every test has.
+const every_limit = 300;
 
 /// How often a question has a test run.
 const runs_of_a_question = 3;
@@ -529,11 +570,17 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
-fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
+/// With a `limit` of its own a single test that fails once has failed: the others would wait as long for nothing.
+fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8, limit: ?u64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "end=0; for i in 1 2 3; do zig build {s}", .{try stepOf(arena, specs, suite)});
     for (names) |name| try appendFilter(arena, &out, name);
-    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", .{seed});
+    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$(({d} + ($(date +%s) * 3 + i) % {d})) -j4 --summary line || {s}; done; exit $end", .{
+        seed,
+        limit orelse every_limit,
+        @as(u64, if (limit == null) every_limit else 60),
+        if (limit != null and names.len == 1) "{ end=1; break; }" else "end=1",
+    });
     return out.items;
 }
 
@@ -541,7 +588,8 @@ fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, 
 fn stepOf(arena: Allocator, specs: []const []const u8, suite: []const u8) ![]const u8 {
     if (std.mem.eql(u8, suite, "tests-browser")) return "test-browser";
     if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) return "test-tools";
-    const directory = if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
+    // On December 31, 2026 such a question took twelve minutes at each tree: it had every test program of the browser made.
+    const directory = if (std.mem.startsWith(u8, suite, "kit_")) "platform" else if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
     for (specs) |s| if (std.mem.eql(u8, s, directory)) return std.fmt.allocPrint(arena, "test-launch -Dspec={s}", .{directory});
     return "test-launch";
 }
@@ -615,6 +663,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         },
         .about = .{ .paths = paths.items, .tests = try reaches.testFiles(arena, d.git, round.head(), paths.items), .commit = "{commit}", .base = round.main },
     };
+    j.about.touched = try reaches.touched(arena, d.git, round.main, round.head(), j.about.tests);
     defer asked.certain = j.certain;
     var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
     for (checks) |c| {
@@ -689,12 +738,28 @@ test "a program's finding is his whose files reach it, or it is asked for alone 
     // No map: whoever changed code. The layout and the DOM are asked for, and the first one has it.
     const lost = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6");
     const name = try std.fmt.allocPrint(arena, "again-web-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "css/a.html")))});
-    const found = (try t.verdict(arena, &.{ lost, try t.end(arena, name, "network", 1, "lander: web css/a.html 7 passed, now 6") })).red;
+    const again = try t.end(arena, name, "words", 1, "lander: web css/a.html 7 passed, now 6");
+    const found = (try t.verdict(arena, &.{ lost, again, try t.end(arena, name, "network", 1, "lander: web css/a.html 7 passed, now 6") })).red;
     try testing.expectEqual(1, found.out[0].member);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@layout {s}@network", .{ name, name }), try t.started(arena));
-    const asked = t.fake.started.items[1];
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words {s}@layout {s}@network", .{ name, name, name }), try t.started(arena));
+    const asked = t.fake.started.items[2];
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "file css/a.html {s} on {s}", .{ t.round.members[0].merge, t.round.main }), asked.command);
     try testing.expect(asked.here);
+    // What it does not lose when it is asked for alone, at the same tree, nobody took from it.
+    const once = (try t.verdict(arena, &.{lost})).green;
+    try testing.expectEqual(.chance, once[0].kind);
+    try testing.expectEqualStrings("css/a.html", once[0].failure.names[0]);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words", .{name}), try t.started(arena));
+    try testing.expect(!t.asked.certain);
+    // A crash is no chance, and a question that says nothing is no answer.
+    try testing.expect(std.mem.startsWith(u8, (try t.verdict(arena, &.{try t.end(arena, "web", "words", 1, "lander: web css/a.html crashed")})).stuck, "css/a.html does not come again when it is asked for alone, and it is no chance: "));
+    try testing.expect(std.mem.find(u8, (try t.verdict(arena, &.{ lost, try t.end(arena, name, "words", 1, "no room on the disk") })).stuck, " says nothing plain at ") != null);
+    // One of two comes again: that one is looked for, under both names, for they were asked for together.
+    const two = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6\nlander: web css/b.html 9 passed, now 3");
+    const both = try std.fmt.allocPrint(arena, "again-web-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "css/a.html,css/b.html")))});
+    const of_two = (try t.verdict(arena, &.{ two, try t.end(arena, both, "words", 1, "lander: web css/b.html 9 passed, now 3"), try t.end(arena, both, "network", 1, "lander: web css/b.html 9 passed, now 3") })).red;
+    try testing.expectEqual(1, of_two.out[0].member);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"css/b.html"}), of_two.out[0].failure.names);
     // Nothing asks for a row alone: the integrator decides.
     t.checks = &.{.{ .name = "web", .program = "web", .minutes = 9 }};
     try testing.expect(std.mem.startsWith(u8, (try t.verdict(arena, &.{lost})).stuck, "web: css/a.html is one of 3 changes'"));
@@ -770,7 +835,7 @@ const Trial = struct {
 
 /// What the launcher says of one failing test of a suite.
 fn failing(comptime suite: []const u8, comptime name: []const u8, comptime how: []const u8) []const u8 {
-    return "test\n+- test " ++ suite ++ " 3 pass, 1 fail (4 total)\nerror: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: " ++ how ++ ", batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x";
+    return "test\n+- test " ++ suite ++ " 3 pass, 1 fail (4 total)\nerror: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: " ++ how ++ ", batch 0 position 0, seed 0x1; alone: pass fail)\nfailed command: x";
 }
 
 fn aloneName(arena: Allocator, name: []const u8) ![]const u8 {
@@ -890,6 +955,60 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expectEqual(.known, (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, failing("tests-storage", "x_test.test.y", "leak"))})).green[0].kind);
 }
 
+test "a test that came to no end is asked again with a limit from what it takes on main, and once is enough" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    const fails = try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "timeout"));
+    const ran = "test\n+- test tests-fetch stderr\ntest_launcher: tests-fetch: seed 0x1, batch 10: PASS 9 SKIP 0 FAIL 0; wall 1 s\n";
+    // Each limit is another one than before, up to a minute more.
+    for ([_]struct { ?[]const u8, []const u8 }{
+        // Main says nothing about it: what every test has.
+        .{ null, "$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done" },
+        // It is none of those that take over ten seconds.
+        .{ ran, "$((100 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+        .{ ran ++ "  slow: 14.2 s: old_test.test.x\n  slow: 11.0 s: old_test.test.y\n", "$((150 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+        // Only the slowest are named.
+        .{ ran ++ "  slow: 24.0 s: old_test.test.y\n  slow: 21.0 s: old_test.test.z\n  slow: and 23 more\n", "$((210 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+        // Never longer than every test has.
+        .{ ran ++ "  slow: 99.0 s: old_test.test.x\n", "$((300 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+    }) |c| {
+        const on_main = try t.end(arena, "tests", "main", 0, c[0] orelse "");
+        _ = try t.verdict(arena, &.{ fails, on_main });
+        const command = t.fake.started.items[2].command;
+        if (std.mem.find(u8, command, try std.mem.concat(arena, u8, &.{ " -Dlaunch-timeout=", c[1] })) != null) continue;
+        std.debug.print("{s}\n", .{command});
+        return error.OtherLimit;
+    }
+    // One that fails in another way has its three runs.
+    _ = try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "fail")), try t.end(arena, "tests", "main", 0, ran) });
+    try testing.expect(std.mem.find(u8, t.fake.started.items[2].command, "$((300 + ") != null);
+}
+
+test "a test that failed alone too, each time that its own run asked it again, is not asked a third time" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    const now_and_then = failing("tests-fetch", name, "fail");
+    const each_time = try std.mem.replaceOwned(u8, arena, now_and_then, "alone: pass fail", "alone: fail fail");
+    const network_fails = try t.end(arena, try aloneName(arena, name), "network", 1, now_and_then);
+    const red = (try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, each_time), network_fails })).red;
+    try testing.expectEqual(1, red.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
+    // So does one that was repeated.
+    const verified = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x";
+    try testing.expectEqual(1, (try t.verdict(arena, &.{ try t.end(arena, "repeated", "words", 1, verified), network_fails })).red.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
+}
+
 test "a failure is main's own only where main's commit says so in plain words" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -962,12 +1081,14 @@ test "a question asks the step of the build that has the suite, and the build kn
         // The build knows no such directory by itself, and would refuse to begin.
         .{ "tests-eventsource", "do zig build test-launch -Dtest-filter=" },
         .{ "src-raster", "do zig build test-launch -Dtest-filter=" },
+        // What a platform is made of has a suite for each part, and the build has them all by one name.
+        .{ blame_.suiteOf("test kit_html_layout 860 pass, 1 fail (861 total)"), "do zig build test-launch -Dspec=platform -Dtest-filter=" },
         .{ "", "do zig build test-launch -Dtest-filter=" },
         // `test-launch` has none of these.
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
         .{ "wpt_runner-ab", "do zig build test-tools -Dtest-filter=" },
     }) |c| {
-        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1");
+        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1", null);
         if (std.mem.find(u8, command, c[1]) != null) continue;
         std.debug.print("{s}: {s}\n", .{ c[0], command });
         return error.OtherStep;
@@ -1089,6 +1210,10 @@ test "a job that its machine ended is given again, and three such ends are the i
     try testing.expectEqualStrings("tests@words repeated@words tests-2@words tests-3@words", try t.started(arena));
     const stuck = try t.verdict(arena, &.{ killed, never, .{ .name = "tests-3", .exit = 124, .log = "crane-remote: tree {commit} clean\nWALL LIMIT\n" } });
     try testing.expect(std.mem.startsWith(u8, stuck.stuck, "tests did not run to its end three times"));
+    // Each time in a tree of another name: that of the one before may be on the machine that is closed.
+    var places: std.ArrayList([]const u8) = .empty;
+    for (t.fake.started.items) |j| if (std.mem.startsWith(u8, j.name, "tests")) try places.append(arena, j.place);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "land-tests", "land-tests-2", "land-tests-3" }), places.items);
     // The machines let what stands in front of a landing go first, by the name of its tree.
     for (t.fake.started.items) |j| try testing.expect(std.mem.startsWith(u8, j.place, "land-"));
     const d: Desk = .{ .arena = arena, .io = testing.io, .git = t.world.repository.git, .jobs = t.fake.jobs(), .settings = &t.settings, .checks = t.checks, .behind = true };

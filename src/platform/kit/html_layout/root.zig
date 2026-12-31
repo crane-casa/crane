@@ -65,6 +65,7 @@ const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const markers = @import("markers.zig");
 const paint = @import("paint.zig");
 const NodeTable = @import("node_table.zig").NodeTable;
 const scratch_arena = @import("scratch_arena.zig");
@@ -1280,6 +1281,19 @@ pub const Layout = struct {
         return boxes;
     }
 
+    /// Protocol 6.9 lineEnds.
+    pub fn lineEnds(self: *Layout, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+        const doc, const index = self.boxOf(document, node) orelse return .{};
+        const src = self.sourceNow() orelse return .{};
+        if (control_text.isControl(doc.tree.get(index))) {
+            const field: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
+            return .{ .cut = field.isLonger() catch false };
+        }
+        defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+        const page: page_text.Asked = .{ .tree = &doc.tree, .frame = self.frameOf(document, doc), .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
+        return page.lineEnds(index) catch .{};
+    }
+
     /// Protocol 6.9 displayList (paint.zig).
     pub fn displayList(self: *Layout, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
         const doc = self.ensure(document) orelse return false;
@@ -1314,6 +1328,10 @@ pub const Layout = struct {
             .doc_allocator = self.allocator,
             .canvas = canvas,
             .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
+        };
+        var caret: platform.TextCaret = .{};
+        if (src.caret) |ask| if (ask(src.context, document, &caret)) {
+            painter.caret = caret;
         };
         painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
     }
@@ -1374,13 +1392,13 @@ pub const Layout = struct {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
         const frame = self.frameOf(document, doc);
-        const size = fragments.sizes(&doc.tree, frame, index);
         if (builtin.mode == .debug) {
+            const size = fragments.sizes(&doc.tree, frame, index);
             const full = fragments.metrics(&doc.tree, frame, index);
             if (full.offset.width != size.offset.width or full.offset.height != size.offset.height or !std.meta.eql(full.client, size.client))
                 std.debug.panic("html_layout: boxSize of node {d} differs from layoutBox's sizes", .{node.id});
         }
-        return size;
+        return fragments.sizes(&doc.tree, frame, index);
     }
 
     /// Protocol 6.9 contentBox (fragments.contentOf): a size read, as `boxSize`
@@ -1394,9 +1412,23 @@ pub const Layout = struct {
 
     /// Protocol 6.9 usedBox (fragments.usedBox), another of them.
     pub fn usedBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
-        const doc, const index = self.boxOf(document, node) orelse return null;
+        const doc, const index = self.boxOf(document, node) orelse return self.usedMarker(document, node);
         self.size_reads += 1;
         return fragments.usedBox(&doc.tree, self.frameOf(document, doc), index);
+    }
+
+    /// The same of `node` where that is the marker which stands beside a list item (markers.zig): it has no box of its own.
+    noinline fn usedMarker(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+        const src = self.sourceNow() orelse return null;
+        const ask_marker = src.markerOf orelse return null;
+        const item = src.parent(src.context, node);
+        if (item.id == 0 or ask_marker(src.context, item).id != node.id) return null;
+        const doc, const index = self.boxOf(document, item) orelse return null;
+        self.size_reads += 1;
+        const own = markers.of(.{ .tree = &doc.tree, .frame = self.frameOf(document, doc), .reader = .{ .source = src, .scratch = doc.scratch.allocator() } }, index) orelse return null;
+        const none: [4]f64 = @splat(0);
+        const size = doc.tree.spaceOf(doc.tree.insideOf(index)).size(.{ .width = own.width, .height = own.above + own.below });
+        return .{ .content = size, .margin = none, .border = none, .padding = none, .inset = none, .inline_box = false };
     }
 
     /// Protocol 6.9 gridTracks (grid.tracksOf).
@@ -1800,6 +1832,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
             return layoutOf(browser).textBoxes(document, node, allocator);
+        }
+
+        pub fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+            return layoutOf(browser).lineEnds(document, node);
         }
 
         pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {

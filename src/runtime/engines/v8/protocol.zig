@@ -213,9 +213,10 @@ fn handleOf(value: JSValue) ?*ffi.Value {
     };
 }
 
-fn isolateOf(agent: *Agent) *ffi.Isolate {
-    return @ptrCast(@alignCast(agent));
-}
+const waiting_agent = @import("waiting_agent.zig");
+/// `agent`'s isolate if it has one. What an operation answers for an agent that waits for its
+/// own it says where it asks; one that needs the isolate has it made (waiting_agent.isolateOf).
+const isolateOf = waiting_agent.existingIsolate;
 
 /// Enter `realm` for an adapter function that works on the current context.
 fn enter(realm: Context) Error!realm_entry.Entered {
@@ -284,7 +285,7 @@ pub fn createAgent(options: engine.AgentOptions) Error!*Agent {
 /// The agent ends (its hooks forgotten, the adapter's per-isolate modules
 /// torn down, its garbage collected) before its isolate is disposed.
 pub fn destroyAgent(agent: *Agent) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = isolateOf(agent) orelse return protocol_agents.endAgent(agent);
     // Read before endAgent forgets the agent's record.
     const entered_for_life = protocol_agents.enteredForLife(isolate);
     protocol_agents.endAgent(agent);
@@ -296,7 +297,7 @@ pub fn destroyAgent(agent: *Agent) void {
         if (ffi.v8_Isolate_GetCurrent() != isolate) std.debug.panic("destroyAgent: the agent's isolate is not its thread's current one - an isolate entered after it is still entered", .{});
         ffi.v8_Isolate_Exit(isolate);
     }
-    worker_realm.destroyAgent(agent);
+    ffi.v8_Isolate_Dispose(isolate);
 }
 
 /// engine.releaseNodeWrappers: the agent's node wrappers end - every one's
@@ -304,7 +305,7 @@ pub fn destroyAgent(agent: *Agent) void {
 /// wrapped from here on (node_wrappers.releaseNodeWrappers; the wrapper
 /// redesign, design 4.9). The isolate is entered for the call.
 pub fn releaseNodeWrappers(agent: *Agent) void {
-    const isolate = isolateOf(agent);
+    const isolate = isolateOf(agent) orelse return;
     const entering = ffi.v8_Isolate_GetCurrent() != isolate;
     if (entering) ffi.v8_Isolate_Enter(isolate);
     defer if (entering) ffi.v8_Isolate_Exit(isolate);
@@ -324,7 +325,7 @@ pub fn hostStateOf(agent: *Agent) ?*engine.HostState {
 }
 
 pub fn deferredTeardownOf(agent: *Agent) ?*engine.DeferredTeardown {
-    return protocol_agents.deferredTeardownOf(isolateOf(agent));
+    return protocol_agents.deferredTeardownOf(agent);
 }
 
 /// The protocol's contract: whether `agent`'s JavaScript execution context
@@ -336,34 +337,37 @@ pub fn deferredTeardownOf(agent: *Agent) ?*engine.DeferredTeardown {
 /// skipped every "if the JavaScript execution context stack is empty,
 /// perform a microtask checkpoint" step of the HTML parser.
 pub fn hasRunningScript(agent: *Agent) bool {
-    if (!worker_realm.hasRunningScript(agent)) return false;
-    return protocol_scripts.hasPreparedScript(isolateOf(agent)) or ffi.v8_Isolate_HasJavaScriptOnStack(isolateOf(agent));
+    const isolate = isolateOf(agent) orelse return false;
+    if (ffi.v8_Isolate_GetCurrent() != isolate) return false;
+    return protocol_scripts.hasPreparedScript(isolate) or ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
 }
 
 pub fn hasPendingEngineWork(agent: *Agent) bool {
-    return worker_realm.hasPendingEngineWork(agent);
+    return isolateOf(agent) != null and worker_realm.hasPendingEngineWork(agent);
 }
 
 pub fn runEngineTasks(agent: *Agent) bool {
     // [memory_limit] A killed agent's engine tasks - a FinalizationRegistry's
     // cleanup, a WebAssembly compilation's end - would run its script: they
     // wait, and go with the agent (memory_limit.zig; GH #418).
-    if (protocol_agents.memoryLimitExceeded(isolateOf(agent))) return false;
+    const isolate = isolateOf(agent) orelse return false;
+    if (protocol_agents.memoryLimitExceeded(isolate)) return false;
     return worker_realm.runEngineTasks(agent);
 }
 pub fn nextEngineTaskDelay(agent: *Agent) ?u64 {
+    const isolate = isolateOf(agent) orelse return null;
     var delay: u64 = undefined;
-    const posted: ?u64 = if (ffi.v8_Isolate_NextForegroundTaskDelay(isolateOf(agent), &delay)) delay else null;
+    const posted: ?u64 = if (ffi.v8_Isolate_NextForegroundTaskDelay(isolate, &delay)) delay else null;
     // What the agent's last tasks dropped is collected when it has rested (young_rounds.zig). (Not of a killed agent, whose tasks run no
     // more.)
-    const rest = @import("young_rounds.zig").untilRest(isolateOf(agent)) orelse return posted;
-    if (protocol_agents.memoryLimitExceeded(isolateOf(agent))) return posted;
+    const rest = @import("young_rounds.zig").untilRest(isolate) orelse return posted;
+    if (protocol_agents.memoryLimitExceeded(isolate)) return posted;
     return @min(rest, posted orelse rest);
 }
 
 /// The adapter's own places (collects.h), counted on the agent's isolate.
 pub fn collectAtPlace(agent: *Agent, place: u32, full: bool) u32 {
-    return ffi.v8_Isolate_CollectAt(isolateOf(agent), place, full);
+    return ffi.v8_Isolate_CollectAt(isolateOf(agent) orelse return 0, place, full);
 }
 
 /// A realm's agent is its isolate (context_manager records it so).
@@ -377,7 +381,8 @@ pub fn requestGarbageCollection(agent: *Agent) void {
     // binding exit instead, before script resumes: a frame below may hold an
     // object the collection found dead (dom_algorithm.zig; refcount design
     // 9, risk 4; GitHub #505, finalizer_safe_point.zig).
-    if (protocol_agents.deferredTeardownOf(isolateOf(agent))) |queue| {
+    if (protocol_agents.deferredTeardownOf(agent)) |queue| {
+        if (queue.inAlgorithm() and isolateOf(agent) == null) return; // The host's walk goes on, and V8 has nothing to collect.
         if (queue.oweRequestedCollection()) {
             protocol_agents.collectGarbageOwing(agent);
             return;
@@ -385,7 +390,7 @@ pub fn requestGarbageCollection(agent: *Agent) void {
     }
     protocol_agents.collectGarbageNow(agent);
     protocol_agents.drainDeferredTeardown(agent);
-    _ = ffi.v8_Isolate_TakeCollectsAll(isolateOf(agent));
+    if (isolateOf(agent)) |isolate| _ = ffi.v8_Isolate_TakeCollectsAll(isolate);
 }
 
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
@@ -622,6 +627,18 @@ pub fn inspectorExceptionRevoked(realm: Context, exception_id: u32, message: []c
     protocol_inspector.inspectorExceptionRevoked(realm, exception_id, message);
 }
 
+pub fn inspectorKeepException(realm: Context, exception: JSValue, details: *const engine.InspectorExceptionDetails) ?*engine.InspectorException {
+    return protocol_inspector.inspectorKeepException(realm, exception, details);
+}
+
+pub fn inspectorTellException(kept: *const engine.InspectorException) u32 {
+    return protocol_inspector.inspectorTellException(kept);
+}
+
+pub fn inspectorReleaseException(kept: *engine.InspectorException) void {
+    protocol_inspector.inspectorReleaseException(kept);
+}
+
 pub fn inspectorCaptureStack(realm: Context) ?*engine.InspectorStack {
     return protocol_inspector.inspectorCaptureStack(realm);
 }
@@ -655,7 +672,7 @@ fn forbidScriptInHold(realm: Context) void {
 
 fn forbidScriptInAgentHold(agent: *Agent) void {
     if (builtin.mode != std.builtin.OptimizeMode.Debug) return;
-    const holds = protocol_agents.teardownHoldsOf(isolateOf(agent)) orelse return;
+    const holds = protocol_agents.teardownHoldsOf(agent) orelse return;
     if (holds.count != 0) @panic("script inside a teardown hold (engine.holdTeardowns)");
 }
 
@@ -716,7 +733,8 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
 }
 
 pub fn performingMicrotaskCheckpoint(agent: *Agent) bool {
-    return protocol_agents.inMicrotaskCheckpoint(@ptrCast(@alignCast(agent)));
+    if (waiting_agent.recordNamed(agent)) |record| if (record.own_checkpoint) return true;
+    return protocol_agents.inMicrotaskCheckpoint(isolateOf(agent) orelse return false);
 }
 
 pub fn queueMicrotask(agent: *Agent, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
@@ -982,7 +1000,9 @@ pub fn withPendingExceptionSetAside(agent: *Agent, steps: *const fn (data: ?*any
         }
     };
     var trampoline: Trampoline = .{ .steps = steps, .data = data };
-    switch (ffi.v8_WithBindingExceptionSetAside(isolateOf(agent), Trampoline.call, &trampoline)) {
+    // Nothing is pending where no script has run.
+    const isolate = isolateOf(agent) orelse return steps(data);
+    switch (ffi.v8_WithBindingExceptionSetAside(isolate, Trampoline.call, &trampoline)) {
         // The steps ran - 1: and a termination began inside them, which stays
         // in force for the caller's script to unwind. Not an error: an error
         // says the steps did not run, and a [CEReactions] end told that pops
@@ -1128,10 +1148,13 @@ pub fn createSequenceOfValues(realm: Context, values: []const JSValue) Error!Own
 /// engine.setContinuationState: V8 keeps one value with each promise reaction and microtask, the one that was current when it was made
 /// (v8_wrapper.cpp, "The continuation state").
 pub fn setContinuationState(realm: Context, values: []const JSValue) Error!void {
-    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
-    if (values.len == 0) return ffi.v8_Isolate_ClearContinuation(isolate);
+    if (values.len == 0) {
+        if (realm_entry.agentOf(realm)) |isolate| ffi.v8_Isolate_ClearContinuation(isolate);
+        return;
+    }
     const entered = try enter(realm);
     defer entered.leave();
+    const isolate = entered.isolate;
     var relevant: support.RelevantList = undefined;
     try relevant.init(isolate, values);
     defer relevant.release();
@@ -1147,7 +1170,7 @@ pub fn setContinuationState(realm: Context, values: []const JSValue) Error!void 
 }
 
 pub fn hasContinuationState(agent: *Agent) bool {
-    return ffi.v8_Isolate_HasContinuation(@ptrCast(@alignCast(agent)));
+    return ffi.v8_Isolate_HasContinuation(isolateOf(agent) orelse return false);
 }
 
 pub fn continuationStateValue(realm: Context, place: u32) ?Owned {
@@ -1589,7 +1612,7 @@ pub inline fn queueFunctionMicrotask(realm: Context, comptime host: engine.Funct
 }
 
 fn queueRealmMicrotaskAsReaction(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
-    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    const isolate = realm_entry.madeAgentOf(realm) orelse return error.OperationFailed;
     var pending: struct {
         realm: Context,
         steps: *const engine.PromiseReactionSteps,
@@ -1840,7 +1863,7 @@ pub fn resumeTeardowns(realm: Context) void {
 /// engine.beginNativeFrame (engine.enterNativeFrame's engine half): a frame of the agent's call roots
 /// (dom_algorithm.enterNative).
 pub fn beginNativeFrame(agent: *Agent) usize {
-    return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
+    return dom_algorithm.enterNative(agent);
 }
 
 /// engine.keepInNativeFrame: among the hand-offs of the agent's call roots
@@ -1922,7 +1945,7 @@ pub fn keepForCall(realm: Context, value: Owned) Error!bool {
 
 /// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
 pub fn endNativeFrame(agent: *Agent, mark: usize) void {
-    dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
+    dom_algorithm.leaveNative(agent, mark);
 }
 
 const protocol_tracing = @import("protocol_tracing.zig");
@@ -1955,8 +1978,8 @@ pub const traceVisitOnce = @import("node_wrappers.zig").traceVisitOnce;
 // ============================================================================
 
 pub fn heapStatistics(agent: *Agent) engine.HeapStatistics {
-    const isolate = isolateOf(agent);
     var statistics: engine.HeapStatistics = .{ .used = 0, .total = 0, .external = 0, .realm_count = 0, .detached_realm_count = 0 };
+    const isolate = isolateOf(agent) orelse return statistics;
     ffi.v8_Isolate_GetHeapUsage(isolate, &statistics.used, &statistics.total, null);
     // External: all V8 counts toward its collections - its ArrayBuffers'
     // backing stores and the host's DOM it was told about (external_memory.zig) -
@@ -1967,7 +1990,7 @@ pub fn heapStatistics(agent: *Agent) engine.HeapStatistics {
 }
 
 pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
-    return ffi.v8_Debug_WriteHeapSnapshot(isolateOf(agent), path.ptr);
+    return ffi.v8_Debug_WriteHeapSnapshot(waiting_agent.isolateOf(agent) orelse return false, path.ptr);
 }
 
 /// The adapter's counters, every one cumulative or live as its comment says:
@@ -2153,6 +2176,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // The constructs that the current agent's realms have built so far
         // (isolate_templates.countConstruct).
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
+        // The isolates that the process has made: an agent that waits for its
+        // own has none (waiting_agent.zig).
+        .{ .name = "engine_agents_made", .value = @intCast(@import("cage_budget.zig").process().isolates.load(.monotonic)) },
         // The contexts that its Window realms have got: a realm that waits for
         // its own has none (waiting_realm.zig).
         .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.contextsMadeOfCurrent().windows) },

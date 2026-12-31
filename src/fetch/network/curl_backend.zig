@@ -190,6 +190,8 @@ pub const LibcurlBackend = struct {
     /// (`Transfer.requestsSent`): what the blocking fetch tells FetchJob
     /// (fetch.zig sendBlocking).
     requests_sent: u32 = 0,
+    /// And its response's `Transfer.framingBytes`.
+    framing: u64 = 0,
 
     /// What ends a `send` that waits (FetchOptions.blocking). BORROWED for
     /// the sends.
@@ -300,6 +302,9 @@ pub const LibcurlBackend = struct {
         planned: bool = false,
         decoder: ?*content_coding.Decoder = null,
         encoded_bytes: u64 = 0,
+        /// The same with its chunks' sizes and ends, where the request `tells_details`
+        /// and the body comes in chunks; else 0 (`noteHeaderLine`).
+        chunked_bytes: u64 = 0,
         /// The codings could not be undone: the transfer ends as a
         /// network error (18.1.1.1.11 terminates the fetch).
         decode_failed: bool = false,
@@ -594,6 +599,7 @@ pub const LibcurlBackend = struct {
         }
 
         self.requests_sent = 0;
+        self.framing = 0;
         const transfer = try Transfer.create(allocator, request, route, .{
             .aborted = &self.aborted,
         });
@@ -606,6 +612,7 @@ pub const LibcurlBackend = struct {
         // `requests_sent` counts it).
         const result = if (self.blocking) |blocking| self.performUntilOver(transfer, blocking) else curl.easy_perform(transfer.handle);
         self.requests_sent = transfer.requestsSent();
+        defer self.framing = transfer.framingBytes();
         return transfer.finish(result);
     }
 
@@ -837,6 +844,7 @@ pub const LibcurlBackend = struct {
             .verify_host = route.cert_options.verify_host,
             .ca_bundle_path = route.cert_options.ca_bundle_path,
             .trust = route.cert_options.trust,
+            .connect_to = route.connect_to,
             // CURL_HTTP_VERSION_2TLS above: ALPN offers h2 (and so ALPS).
             .offers_http2 = request.http_version == .http_2,
         });
@@ -1370,6 +1378,11 @@ pub const Transfer = struct {
         return self.ctx.encoded_bytes;
     }
 
+    /// How many bytes the body's transfer coding took beside it, where the request `tells_details`.
+    pub fn framingBytes(self: *const Transfer) u64 {
+        return self.ctx.chunked_bytes -| self.ctx.encoded_bytes;
+    }
+
     /// How a streamed transfer ended, once its last attempt ended with
     /// `result`: the same judgement `finish` makes - an abort, a transport
     /// failure, or the clean end of a close-delimited body - without building
@@ -1388,7 +1401,7 @@ pub const Transfer = struct {
         const message = curl.errorBufferMessage(&self.error_buf, result);
         // Chromium's name for it: a body cut short, or a chunked body that
         // does not parse, is told by curl's message (refineTransferError).
-        const net_err = refineTransferError(curl_error.mapCurlError(result), message);
+        const net_err = proxysError(kit_curl.multi.proxyFailure(self.handle, result)) orelse refineTransferError(curl_error.mapCurlError(result), message);
         log.warn("{s} {s} failed: curl error {d}: {s} ({s})", .{
             self.method,
             self.url,
@@ -1452,7 +1465,7 @@ pub const Transfer = struct {
                 // failure, a refused connection and a TLS handshake error all
                 // printed exactly nothing.
                 const message = curl.errorBufferMessage(&self.error_buf, result);
-                const net_err = refineTransferError(curl_error.mapCurlError(result), message);
+                const net_err = proxysError(kit_curl.multi.proxyFailure(self.handle, result)) orelse refineTransferError(curl_error.mapCurlError(result), message);
                 log.warn("{s} {s} failed: curl error {d}: {s} ({s})", .{
                     self.method,
                     self.url,
@@ -1608,6 +1621,15 @@ fn codingsOfBlock(block: []const u8) content_coding.Plan {
         else => {},
     };
     return content_coding.plan(BlockFields{ .lines = headerLines(block), .name = "content-encoding" });
+}
+
+/// Chromium's name for what the transfer's proxy did not do, null where that
+/// is not what failed.
+fn proxysError(failure: ?kit_curl.multi.ProxyFailure) ?NetworkError {
+    return switch (failure orelse return null) {
+        .connection => NetworkError.ProxyConnectionFailed,
+        .socks => NetworkError.SocksConnectionFailed,
+    };
 }
 
 /// A transfer's failure as Chromium names it (net_error_list.h), where curl's
@@ -1840,6 +1862,10 @@ fn noteHeaderLine(ctx: *LibcurlBackend.CallbackContext, line: []const u8) void {
         }
     }
     ctx.head_end = ctx.raw_headers.items.len;
+    // (HTTP/2 and 3 have no such coding.)
+    if (ctx.tells_details and !ctx.connection_http2 and blockHasField(block, "transfer-encoding")) {
+        if (ctx.easy) |easy| kit_curl.options.countBodyAsItComes(easy, &ctx.chunked_bytes);
+    }
 }
 
 /// A final response that has no body - 204, 205, 304 (RFC 9110 15.3.5,

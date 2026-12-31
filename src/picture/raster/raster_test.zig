@@ -184,13 +184,17 @@ test "random lists" {
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
-        var fault = try faultOf(&owned.list, random_lists.size, random_lists.size, 16, .{}) orelse continue;
+        const layers = try testing.allocator.dupe(dl.Layer, owned.list.tables.layer);
+        defer testing.allocator.free(layers);
+        if (seed % 2 == 0) mixRoots(layers, seed);
+        var list = owned.list;
+        list.tables.layer = layers;
+        var fault = try faultOf(&list, random_lists.size, random_lists.size, 16, .{}) orelse continue;
         wrong += 1;
         if (wrong > 12) continue;
         // What is not needed for it goes, one command after the other.
         const commands = try testing.allocator.dupe(dl.Command, owned.list.tables.commands);
         defer testing.allocator.free(commands);
-        var list = owned.list;
         list.tables.commands = commands;
         var i: usize = list.main.start;
         while (i < list.main.start + list.main.len) {
@@ -219,6 +223,21 @@ test "random lists" {
     }
     if (wrong != 0) std.debug.print("{d} of {d} lists\n", .{ wrong, count });
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+/// Backdrop filters see through some of `layers`, and not beyond others, some of which are for nothing else.
+fn mixRoots(layers: []dl.Layer, seed: u64) void {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    for (layers) |*layer| {
+        const is_plain = layer.backdrop_filters.len == 0 and random.boolean();
+        if (is_plain) layer.* = .{ .bounds = layer.bounds };
+        layer.root = switch (random.uintLessThan(u8, if (is_plain) 3 else 2)) {
+            0 => .is,
+            1 => .passes,
+            else => .alone,
+        };
+    }
 }
 
 /// Takes the command at `i` out of the picture's, and the `pop` that goes with it.
@@ -511,6 +530,46 @@ test "a good list with any numbers in it is drawn, and in good time" {
     }
 }
 
+test "a backdrop filter sees to its root and no farther, whatever is between the two; and a root that has none in it is no sheet" {
+    const inverts = dl.Filter{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } };
+    for ([_]struct { outer: dl.Layer.BackdropRoot, inner: dl.Layer.BackdropRoot, blue: u8 }{
+        .{ .outer = .passes, .inner = .passes, .blue = 255 },
+        .{ .outer = .alone, .inner = .passes, .blue = 0 },
+        .{ .outer = .is, .inner = .passes, .blue = 0 },
+        .{ .outer = .passes, .inner = .alone, .blue = 0 },
+    }) |case| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 8, 8), .paint = .of(.hex(0xFFFF00)) });
+        for ([_]dl.Layer.BackdropRoot{ case.outer, case.inner }) |root| try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .root = root });
+        try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .behind = .{ .rect = .of(0, 0, 8, 8) }, .backdrop_filters = try b.filtersOf(&.{inverts}) });
+        for (0..3) |_| try b.pop();
+        var owned = try b.finish(.{ .x = 8, .y = 8 });
+        defer owned.deinit();
+        const picture = try raster.draw(testing.allocator, &owned.list, .{ .width = 8, .height = 8 });
+        defer testing.allocator.free(picture);
+        errdefer std.debug.print("{t} around {t}: {any}\n", .{ case.outer, case.inner, picture[0..4] });
+        try testing.expectEqual(case.blue, picture[2]);
+    }
+    // One that is there for a backdrop filter elsewhere takes no memory of its own.
+    var made: [2]usize = undefined;
+    for (&made, [_]dl.Layer.BackdropRoot{ .passes, .alone }) |*bytes, root| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 200, 200), .root = root });
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 200, 200), .paint = .of(.black) });
+        try b.pop();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 1, 1), .behind = .{ .rect = .of(0, 0, 1, 1) }, .backdrop_filters = try b.filtersOf(&.{inverts}) });
+        try b.pop();
+        var owned = try b.finish(.{ .x = 200, .y = 200 });
+        defer owned.deinit();
+        var counted: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        testing.allocator.free(try raster.draw(counted.allocator(), &owned.list, .{ .width = 200, .height = 200 }));
+        bytes.* = counted.allocated_bytes;
+    }
+    try testing.expectEqual(made[0], made[1]);
+}
+
 test "a piece of a list, on nothing" {
     var b: dl.Builder = .init(testing.allocator);
     defer b.deinit();
@@ -565,6 +624,100 @@ const Small = struct {
         return @bitCast(self.pixels[y * 8 + x]);
     }
 };
+
+/// The picture of `list` drawn with no more memory at any moment than `most` bytes.
+fn expectWithin(most: usize, list: *const dl.List, area: raster.Area) !void {
+    var limited: @import("root").poisoning.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+    limited.debug.requested_memory_limit = most;
+    defer testing.expect(limited.deinit() == .ok) catch @panic("something of it is left");
+    limited.allocator().free(try raster.draw(limited.allocator(), list, area));
+}
+
+test "a filter takes no more memory the more steps it has, or the farther it looks" {
+    const wide = 1000;
+    const high = 500;
+    const plane = wide * high * 16;
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    var steps: [40]dl.FilterStep = undefined;
+    for (&steps, 0..) |*step, i| step.* = .{ .op = .offset, .in = @as(i32, @intCast(i)) - 1, .region = .of(0, 0, wide, high), .numbers = @as([2]f32, .{ 1, 0 }) ++ @as([18]f32, @splat(0)) };
+    const box: dl.Rect = .of(0, 0, wide, high);
+    const all: [20]f32 = @as([4]f32, .{ 0, 0, wide, high }) ++ @as([16]f32, @splat(0));
+    try b.add(.layer, .{ .bounds = box, .filters = try b.filtersOf(&.{.{ .kind = .steps, .numbers = all, .steps = try b.stepsOf(&steps) }}) });
+    try b.add(.fill_rect, .{ .rect = .of(10, 10, 100, 100), .paint = .of(.black) });
+    try b.pop();
+    // Forty filters, one after the other.
+    var many: [40]dl.Filter = @splat(.{ .kind = .color_matrix, .numbers = .{ 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 } });
+    for (0..20) |i| many[2 * i] = .{ .kind = .blur, .numbers = @as([2]f32, .{ 1, 1 }) ++ @as([18]f32, @splat(0)) };
+    try b.add(.layer, .{ .bounds = box, .filters = try b.filtersOf(&many) });
+    try b.add(.fill_rect, .{ .rect = .of(10, 200, 100, 100), .paint = .of(.black) });
+    try b.pop();
+    // A tile asks for all of a rectangle that is larger than any page.
+    const far = 1e6;
+    const tile: dl.FilterStep = .{ .op = .tile, .region = .of(0, 0, far, far), .numbers = @as([4]f32, .{ 0, 0, 50, 50 }) ++ @as([16]f32, @splat(0)) };
+    try b.add(.layer, .{ .bounds = .of(0, 0, far, far), .filters = try b.filtersOf(&.{.{ .kind = .steps, .numbers = @as([4]f32, .{ 0, 0, far, far }) ++ @as([16]f32, @splat(0)), .steps = try b.stepsOf(&.{tile}) }}) });
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 20, 20), .paint = .of(.black) });
+    try b.pop();
+    var owned = try b.finish(.{ .x = wide, .y = high });
+    defer owned.deinit();
+    // (Some five planes of the most that there is of one, 8 million pixels.)
+    try expectWithin(6 * 16 << 23, &owned.list, .{ .width = wide, .height = high });
+    owned.list.main.len -= 3;
+    try expectWithin(8 * plane, &owned.list, .{ .width = wide, .height = high });
+}
+
+/// `depth` layers in one another, each with a blur and with something on all of it. The caller's.
+fn blursIn(depth: usize, sigma: f32) !dl.Owned {
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    const blur = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ sigma, sigma }) ++ @as([18]f32, @splat(0)) }});
+    const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
+    for (0..depth) |_| {
+        try b.add(.layer, .{ .bounds = everywhere, .filters = blur });
+        try b.add(.fill_rect, .{ .rect = everywhere, .paint = .of(.black) });
+    }
+    for (0..depth) |_| try b.pop();
+    return b.finish(.{ .x = 100, .y = 100 });
+}
+
+test "layers in one another whose filters look far have no more memory together than a picture is given" {
+    // Each looks 300 pixels farther than the one that it is in, which are 440 MB for the first ten and 120 for each that comes.
+    var deep = try blursIn(24, 100);
+    defer deep.deinit();
+    try expectWithin(1100 << 20, &deep.list, .{ .width = 100, .height = 100 });
+    // What is black all over is so when it is blurred, from however far.
+    const picture = try raster.draw(testing.allocator, &deep.list, .{ .width = 100, .height = 100 });
+    defer testing.allocator.free(picture);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, picture[(50 * 100 + 50) * 4 ..][0..4]);
+}
+
+test "a picture of so many layers in one another that nobody has the memory for them is none" {
+    var deep = try blursIn(200, 0.5);
+    defer deep.deinit();
+    testing.allocator.free(try raster.draw(testing.allocator, &deep.list, .{ .width = 100, .height = 100 }));
+    try testing.expectError(error.OutOfMemory, raster.draw(testing.allocator, &deep.list, .{ .width = 100, .height = 100, .most = 1 << 20 }));
+}
+
+test "a picture with a filter in it that is larger than most windows is made in bands" {
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    const high = 40_000;
+    try b.add(.layer, .{ .bounds = .of(0, 0, 500, high), .filters = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ 5, 5 }) ++ @as([18]f32, @splat(0)) }}) });
+    try b.add(.fill_rect, .{ .rect = .of(100, 100, 300, high - 200), .paint = .of(.black) });
+    try b.pop();
+    var owned = try b.finish(.{ .x = 500, .y = high });
+    defer owned.deinit();
+    // The picture itself has 80 million bytes, and a plane of all of it would have 320.
+    try expectWithin(500 << 20, &owned.list, .{ .width = 500, .height = high });
+    const whole = try raster.draw(testing.allocator, &owned.list, .{ .width = 500, .height = high });
+    defer testing.allocator.free(whole);
+    // From one band to the next nothing is seen: each column is one colour between its ends.
+    for ([_]usize{ 90, 100, 110, 250, 395 }) |x| {
+        const middle = whole[(20_000 * 500 + x) * 4 ..][0..4];
+        var y: usize = 200;
+        while (y < high - 200) : (y += 1) for (whole[(y * 500 + x) * 4 ..][0..4], middle) |g, w| if (@max(g, w) - @min(g, w) > 1) return error.AnotherColour;
+    }
+}
 
 test "a canvas on a bitmap that is there: clips within clips, and what ends with a restore" {
     var small: Small = .{};

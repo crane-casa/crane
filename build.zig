@@ -506,7 +506,8 @@ const RunnerGlobals = struct {
 /// tests/<dir>/**/*_test.zig file, run by the launcher's verify mode from
 /// the file's directory executable - 10 times in one process and 5 times
 /// each alone; under -Dsanitize-thread, once - and any run that is not a
-/// pass fails the step. A named src/**/*.zig file's inline tests are
+/// pass fails the step. With -Dverify-touched another test of these files that takes more than a second
+/// is run twice and once. A named src/**/*.zig file's inline tests are
 /// verified from every src/ module root's executable whose root's directory
 /// holds the file (`addSrcTestVerify`; lane core1). The files: -Dverify-files=<a,b,...> (repository-
 /// relative), or -Dverify-base=<git ref> for the *_test.zig files under
@@ -521,6 +522,8 @@ const TestVerify = struct {
     /// Whether the files were asked for at all (-Dverify-files or
     /// -Dverify-base); without them the step fails, saying how to ask.
     asked: bool = false,
+    /// -Dverify-touched: the tests that the change itself adds or changes (tools/test_launcher/written.zig `isTouched`).
+    touched: ?[]const u8 = null,
     /// The test executables rooted in tools/ or tests/wpt_runner/ that
     /// `addSuiteRun` runs - a tool's or a runner module's tests live in the
     /// module - for `finishTestVerify` to verify the files there
@@ -828,6 +831,7 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     // build_compare.zig reads the build-differences table.
     if (std.mem.startsWith(u8, suite_name, "wpt_runner-")) {
         run.addFileInput(b.path("tests/wpt_0_1_worklist.txt"));
+        run.addFileInput(b.path("tests/wpt_guard.txt"));
         run.addFileInput(b.path("tools/wpt_subset.py"));
         run.addFileInput(b.path("tools/wpt_build_differences.txt"));
         run.addFileInput(b.path("tools/wpt_handle_leaks_baseline.txt"));
@@ -2671,6 +2675,7 @@ fn testVerifySelection(b: *std.Build, build_probe: *std.Build.Step.Compile) *Tes
     v.* = .{ .step = b.step("test-verify", "Verify new and changed tests: each test of the files -Dverify-files=<a,b> (or -Dverify-base=<ref>: git diff <ref>...HEAD) 10 times in one process and 5 times alone; with -Dsanitize-thread, once") };
     const files_option = b.option([]const u8, "verify-files", "test-verify: comma-separated tests/<dir>/**/*_test.zig files, or src/**/*.zig files with inline tests (repository-relative)");
     const base = b.option([]const u8, "verify-base", "test-verify: the git ref whose diff (<ref>...HEAD) names the changed test files, where there is a git checkout");
+    v.touched = b.option([]const u8, "verify-touched", "test-verify: the tests that the change itself adds or changes, by the numbers of their titles (tools/lander), or none; another one that takes over a second is run twice in one process and once alone. Without it every test counts as changed");
     var files: std.ArrayList([]const u8) = .empty;
     if (files_option) |list| {
         v.asked = true;
@@ -2745,7 +2750,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         // slow one, and a race needs no repetition to be seen.
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
         addThreadSanitizerFiles(b, launch, run);
-    }
+    } else if (launch.verify.touched) |ids| run.addArg(b.fmt("--verify-touched={s}", .{ids}));
     if (launch.many_browsers) run.addArg("--many-browsers");
     _ = addHeldLoop(b, run, launch, test_exe);
     // The row's names (tsan_skip, alone, slow), with the member's prefix.
@@ -2789,7 +2794,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
         addThreadSanitizerFiles(b, launch, run);
-    }
+    } else if (launch.verify.touched) |ids| run.addArg(b.fmt("--verify-touched={s}", .{ids}));
     if (launch.many_browsers) run.addArg("--many-browsers");
     _ = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -2870,7 +2875,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
         addThreadSanitizerFiles(b, launch, run);
-    }
+    } else if (launch.verify.touched) |ids| run.addArg(b.fmt("--verify-touched={s}", .{ids}));
     if (launch.many_browsers) run.addArg("--many-browsers");
     _ = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -3877,7 +3882,7 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "png_writer" } },
 };
 
 fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
@@ -3886,7 +3891,12 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     var modules: [picture_parts.len]*std.Build.Module = undefined;
     // For the tests, and in the judge's own mode for its program.
     for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
-        const checks = if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode });
+        const checks = if (mode == null) invariant else b.createModule(.{
+            .root_source_file = b.path("src/base/invariant.zig"),
+            .target = target,
+            .optimize = mode,
+            .imports = &.{.{ .name = "copied", .module = copiedModule(b, false) }},
+        });
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
             module.*.addImport("invariant", checks);
@@ -5124,6 +5134,9 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    // Those of the fonts that Crane draws with, which are beside them.
+                    options.addOptionPath("fonts_license", b.path("src/picture/glyphs/faces/OFL.txt"));
+                    options.addOptionPath("symbol_fonts_license", b.path("src/picture/glyphs/faces/DEJAVU-LICENSE.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
@@ -7740,6 +7753,7 @@ pub fn build(b: *std.Build) void {
             "tests/wpt_runner/work_queue.zig",
             "tests/wpt_runner/build_compare.zig",
             "tests/wpt_runner/handle_gate.zig",
+            "tests/wpt_runner/guard_list.zig",
             // Imported by several of the runner's modules: its own suite, so
             // that test-verify can take it (finishTestVerify).
             "tests/wpt_runner/test_harness.zig",
@@ -7916,6 +7930,22 @@ pub fn build(b: *std.Build) void {
     build_compare_step.dependOn(&run_build_compare.step);
     const install_build_compare_step = b.step("wpt-build-compare-exe", "Build only zig-out/bin/wpt_build_compare");
     install_build_compare_step.dependOn(&install_build_compare.step);
+    // The second list of web tests, tests/wpt_guard.txt, from the journals of three runs
+    // (tests/wpt_runner/guard_list.zig, GitHub #2390).
+    const guard_list_exe = b.addExecutable(.{
+        .name = "wpt_guard",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wpt_runner/guard_list.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .imports = &.{.{ .name = "host", .module = testing_graph.host }},
+        }),
+    });
+    const run_guard_list = b.addRunArtifact(guard_list_exe);
+    run_guard_list.setCwd(b.path("."));
+    run_guard_list.addPassthruArgs();
+    const guard_list_step = b.step("wpt-guard", "Write tests/wpt_guard.txt, the web tests that pass whole and are not in the worklist, from three runs (use -- --run=<dir> --run=<dir> --run=<dir> --commit=<sha> --date=<date>)");
+    guard_list_step.dependOn(&run_guard_list.step);
     // The A/B runner (tests/wpt_runner/ab.zig, lane tool1-ab): one committed
     // tool every lane runs for its targeted and full WPT A/B - base and tip
     // runners from frozen dirs, the worklist subset, the bug-finding run,

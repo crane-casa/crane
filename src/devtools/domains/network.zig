@@ -276,6 +276,17 @@ pub fn getResponseBody(session: *PageSession, params: N.getResponseBody.Params) 
     }
 }
 
+/// What has come of a response, and from now on `data` in each of its Network.dataReceived events: a body read as it comes
+/// (GitHub #1558). For a request that is under way.
+pub fn streamResourceContent(session: *PageSession, params: N.streamResourceContent.Params) !N.streamResourceContent.Result {
+    const not_known = network_resources.NetworkResources.not_known;
+    const resources = if (session.states.Network.resources) |*r| r else return session.fail(not_known);
+    return switch (resources.stream(fetch_observer.parseRequestId(session, params.requestId) orelse return session.fail(not_known))) {
+        .refused => |why| session.fail(why),
+        .came => |bytes| .{ .bufferedData = try body_text.base64(session.arena.?, bytes) },
+    };
+}
+
 /// Blink's InspectorNetworkAgent::getRequestPostData, its messages: the
 /// body as sent, UTF-8 text or base64.
 pub fn getRequestPostData(session: *PageSession, params: N.getRequestPostData.Params) !N.getRequestPostData.Result {

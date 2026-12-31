@@ -20,6 +20,7 @@ const fragments = @import("fragments.zig");
 const gaps = @import("gaps.zig");
 const hit_test = @import("hit_test.zig");
 const inline_layout = @import("inline.zig");
+const markers = @import("markers.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -79,6 +80,8 @@ pub const Painter = struct {
     copy_area: Rect = .{},
     /// The letters that come cut out what is under them (`cutOut`): all are in one ink, those at the end of a line that is cut off too.
     is_mask: bool = false,
+    /// Where the page's caret stands, until it is painted. (None on paper.)
+    caret: ?platform.TextCaret = null,
     /// The document's layout, for the text of a control, and who has the memory of that.
     doc: *DocumentLayout,
     doc_allocator: Allocator,
@@ -787,6 +790,7 @@ pub const Painter = struct {
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
         if (self.row) |*row| if (row.now + 1 != row.middles.len) return;
+        if (self.caret) |*caret| if (caret.where != .in_text and caret.node.id == box.node.id) try self.caretBeside(index, caret);
         if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
         if (box.style.display.list_item) try self.markerWaits(index);
         if (box.style.has_rules or self.tree.has_columns and self.tree.columns.contains(index)) try self.rules(index);
@@ -931,19 +935,7 @@ pub const Painter = struct {
 
     /// The border box of `index`, without the captions of a table.
     fn placeOf(self: *const Painter, index: Index) Allocator.Error!Rect {
-        const framed = self.tree.framedIn(index);
-        // (Its captions stand outside of the turned box then, which has the borders.)
-        if (framed != box_tree.none) return self.placeOf(framed);
-        var at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index));
-        const size = self.tree.sizeOf(index);
-        const above, const below = self.tree.captionsOf(index);
-        // (A turned box is as large as it is said to be where its own lines run.)
-        if (self.tree.get(index).html_role == .turned) {
-            const turn = self.tree.turnOf(index);
-            at = at.into(turn, turn.size(size));
-        }
-        // (One of several columns may be all that is left of a table, less high than its captions are.)
-        return at.rect(.{ .y = above, .width = size.width, .height = @max(0, size.height - above - below) });
+        return fragments.placeOf(self.tree, self.frame, index);
     }
 
     /// The same as the space sees it that the box is in (turn.zig): where a line has it, which runs from left to right there.
@@ -1640,7 +1632,7 @@ pub const Painter = struct {
         // "The marker box is outside the principal block box" (CSS 2 12.5.1): beside its border, in the three browsers.
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
-        const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + @import("block.zig").loneLine(self.tree, index).above;
+        const baseline = try markers.firstBaseline(.{ .tree = self.tree, .frame = self.frame, .reader = self.reader }, index) orelse place.y + border[0] + padding[0] + @import("block.zig").loneLine(self.tree, index).above;
         const text = try self.scratch().dupe(u8, if (style.text_transform == .none) reader.text(node) else reader.shownText(node, .none).shown);
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
@@ -1662,44 +1654,19 @@ pub const Painter = struct {
         return self.writeAlong(space, &line, &font, style, &look);
     }
 
-    /// The baseline of the first line that is in box `index`, as its lines have it; null where it has none.
-    fn firstBaseline(self: *Painter, index: Index) Allocator.Error!?f64 {
-        const tree = self.tree;
-        const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
-        var at = tree.get(index).first_child;
-        while (at != box_tree.none) {
-            const box = tree.get(at);
-            const is_in_flow = box.out_of_flow == .no;
-            if (is_in_flow and box.kind == .text) {
-                const lines = try asked.linesOf(at);
-                if (lines.len != 0) return lines[0].top + lines[0].baseline;
-            } else if (is_in_flow and box.kind == .atomic_inline) {
-                // (It is on the line somewhere, not always on the baseline: that is what the block has whose line it is.)
-                var holder = box.parent;
-                while (holder != index and tree.get(holder).kind == .inline_box) holder = tree.get(holder).parent;
-                if (tree.get(holder).baselineOrNull()) |down| return (try self.seenPlaceOf(holder)).y + down;
-                const place = try self.seenPlaceOf(at);
-                return place.y + (box.baselineOrNull() orelse place.height);
-            } else if (is_in_flow and box.first_child != box_tree.none and (at == tree.turnedIn(index) or tree.turnedIn(at) == box_tree.none)) {
-                at = box.first_child;
-                continue;
-            }
-            while (tree.get(at).next_sibling == box_tree.none) {
-                at = tree.get(at).parent;
-                if (at == index or at == box_tree.none) return null;
-            }
-            at = tree.get(at).next_sibling;
-        }
-        return null;
+    /// The text in a field or a text area, and what a control says beside that, with the caret.
+    fn controlText(self: *Painter, index: Index) Error!void {
+        // (What the source says of a label stands until the next question: so the caret is asked where it is before that, or behind it.)
+        try self.caretOfField(index, .block);
+        try self.controlLetters(index);
+        return self.caretOfField(index, null);
     }
 
-    /// The text in a field or a text area, and what a control says beside that.
-    fn controlText(self: *Painter, index: Index) Error!void {
+    fn controlLetters(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         const source = self.reader.source;
         const place = try self.placeOf(index);
         const border = self.bordersOf(index);
-        // It is seen in the padding box alone.
         const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
         const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source, .index = index };
         const is_field = control_text.isControl(box);
@@ -1723,13 +1690,64 @@ pub const Painter = struct {
         const is_turned = box.style.direction == .rtl;
         const by: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_start else 0;
         const y = seenFrom(space, place).y + baseline;
-        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(self.shownOfText(index, inside)) } });
         const beside = if (label.button) |*button| try self.fileButton(index, button, space, if (is_turned) seen.x + seen.width - padding[1] else seen.x + padding[3], y) else 0;
         const x = if (is_turned) seen.x + seen.width - padding[1] - by - beside - font.width(text) else seen.x + padding[3] + by + beside;
         const style = box.style;
         var line: page_text.Drawn = try .writtenBothWays(text, style, x, y, is_turned, self.scratch());
+        // The name of a file ends with "…" where it has not the room: in the three browsers, two of which leave out its middle.
+        if (box.replaced == .file and line.lines.len == 1) {
+            const own = try self.scratch().dupe(page_text.Line, line.lines);
+            line.lines = own;
+            const from, const to = .{ seen.x + padding[3], seen.x + seen.width - padding[1] };
+            if (page_text.cutLine(&own[0], line.text, style, "\u{2026}", if (is_turned) from else from + beside, if (is_turned) to - beside else to)) |end_x| {
+                var end: page_text.Drawn = try .writtenBothWays("\u{2026}", style, end_x, y, is_turned, self.scratch());
+                try self.writeAlong(space, &end, &font, style, &label.look);
+            }
+        }
         try self.writeAlong(space, &line, &font, style, &label.look);
         try self.to.pop();
+    }
+
+    /// Where the text of control `index` is seen, whose padding box is `inside`: between its paddings where it has one line, and of a drop-down box before its arrow (Chrome 160, Firefox 162 and
+    /// Safari 27.3; CSS UI 4 says nothing of it). That of a text area is over its paddings too, as in a box that scrolls.
+    fn shownOfText(self: *const Painter, index: Index, inside: Rect) Rect {
+        const box = self.tree.get(index);
+        switch (box.replaced) {
+            .text_input, .date_input, .file, .select => {},
+            else => return inside,
+        }
+        const space = self.linesOfControl(index);
+        const padding = space.sidesIn(f64, self.paddingsOf(index));
+        const arrow: f64 = if (box.replaced == .select and !box.style.appearance_none) replaced.drop_down_end else 0;
+        var seen = seenFrom(space, inside);
+        const is_turned = box.style.direction == .rtl;
+        seen.x += padding[3] + if (is_turned) arrow else 0;
+        seen.width = @max(0, seen.width - padding[1] - padding[3] - arrow);
+        return space.rect(seen);
+    }
+
+    /// The caret, where it stands in field `index`, if it has the shape `only`: that has room for it at the end of its line.
+    fn caretOfField(self: *Painter, index: Index, only: ?platform.TextCaret.Shape) Error!void {
+        const caret = &(self.caret orelse return);
+        const box = self.tree.get(index);
+        if (caret.where != .in_text or caret.node.id != box.node.id or !control_text.isControl(box) or (only != null and caret.shape != only.?)) return;
+        const at_ = try self.placeOf(index);
+        const border = self.bordersOf(index);
+        const inside: Rect = .{ .x = at_.x + border[3], .y = at_.y + border[0], .width = at_.width - border[1] - border[3], .height = at_.height - border[0] - border[2] };
+        const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = self.reader.source, .index = index };
+        const place = try asked.place(self.frame, .{ .kind = .offset, .offset = caret.offset, .upstream = caret.upstream }) orelse return;
+        const behind = if (caret.until > caret.offset) try asked.place(self.frame, .{ .kind = .offset, .offset = caret.until, .upstream = true }) else null;
+        const style = self.tree.get(index).style;
+        const space = self.linesOfControl(index);
+        const shown = self.shownOfText(index, inside);
+        const seen = seenFrom(space, shown);
+        var at = seenFrom(space, place.caret);
+        at.width = 0;
+        if (caret.shape == .bar) at.x = @max(seen.x, @min(at.x, seen.x + seen.width - 1));
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(shown) } });
+        try self.paintCaret(space, at, if (behind) |*its| seenFrom(space, its.caret).x else null, &.of(style), style.direction == .rtl);
+        return self.to.pop();
     }
 
     /// The button of the file's control `index`, whose letters stand at `y`, and which begins at `x`, or ends there where the line runs from right to left: how much of the line it takes.
@@ -1754,7 +1772,7 @@ pub const Painter = struct {
         const font: text_metrics.Font = .of(shown.style);
         var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
         const space = self.linesOfControl(index);
-        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(self.shownOfText(index, inside)) } });
         var ends: std.ArrayList(page_text.Drawn) = .empty;
         if (look.cut_end.len != 0) {
             const seen = seenFrom(space, inside);
@@ -1766,6 +1784,7 @@ pub const Painter = struct {
                 try ends.append(self.scratch(), try .writtenBothWays(words, shown.style, x, line.top + line.baseline, shown.style.direction == .rtl, self.scratch()));
             };
         }
+        if (look.part_count != 0) try self.highlighted(&lines, &font, space, look.parts.?[0..look.part_count]);
         try self.writeAlong(space, &lines, &font, shown.style, look);
         for (ends.items) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
@@ -1808,7 +1827,7 @@ pub const Painter = struct {
             self.text.beside = self.lettersBeside(index, text.text.shown);
             text.beside = self.text.beside;
         }
-        defer self.text.beside = .{ 0, 0 };
+        defer self.text.beside = .{ 0, 0, 0 };
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)
@@ -1820,6 +1839,10 @@ pub const Painter = struct {
             look.parts = parts.ptr;
         }
         if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
+        // (A block is under its letter, "so that the character it overlaps with is not obscured", and a line over all: CSS UI 4 5.2.3.)
+        const caret: ?platform.TextCaret = if (self.caret) |its| (if (its.where == .in_text and its.node.id == node.id) its else null) else null;
+        const plain = text;
+        if (caret) |*its| if (its.shape == .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
             // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
@@ -1833,7 +1856,8 @@ pub const Painter = struct {
                 return self.to.pop();
             }
         }
-        return self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
+        try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
+        if (caret) |*its| if (its.shape != .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
     }
 
     /// `text`, whose places are as `space` sees them, where that has it on the page.
@@ -1951,11 +1975,11 @@ pub const Painter = struct {
 
     /// The letters of other elements that stand right before `shown`, the text of box `index`, and right behind it, where one at that end of it may be joined to them: the layout has them joined
     /// (inline.zig `Collector.letter`, `emitEdge`).
-    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [2]u21 {
-        if (shown.len == 0) return .{ 0, 0 };
-        var out: [2]u21 = .{ 0, 0 };
-        for (&out, [_]bool{ false, true }) |*letter, is_behind| {
-            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind);
+    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [3]u21 {
+        if (shown.len == 0) return .{ 0, 0, 0 };
+        var out: [3]u21 = .{ 0, 0, 0 };
+        for (out[0..2], [_]bool{ false, true }) |*letter, is_behind| {
+            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind, &out[2]);
         }
         return out;
     }
@@ -1981,7 +2005,8 @@ pub const Painter = struct {
         return 0;
     }
 
-    fn letterBeside(self: *const Painter, index: Index, is_behind: bool) u21 {
+    /// `farther` is told what stands before the letter, where that is a lam before the text (letters.zig `Letters.beside`).
+    fn letterBeside(self: *const Painter, index: Index, is_behind: bool, farther: ?*u21) u21 {
         const tree = self.tree;
         const font = tree.fontOf(index);
         var at = index;
@@ -2003,7 +2028,14 @@ pub const Painter = struct {
             const other = tree.fontOf(next);
             if (other.face != font.face or other.size != font.size) return 0;
             const text = box_tree.shownOf(tree, self.reader, next);
-            if (text.shown.len != 0) return endOf(text.shown, !is_behind);
+            if (text.shown.len != 0) {
+                const letter = endOf(text.shown, !is_behind);
+                if (farther) |its| if (letter == joining.lam and !is_behind) {
+                    const before = endOf(text.shown[0..std.mem.lastIndexOf(u8, text.shown, "\u{644}").?], true);
+                    its.* = if (before != 0) before else self.letterBeside(next, false, null);
+                };
+                return letter;
+            }
             at = next;
         }
     }
@@ -2080,6 +2112,64 @@ pub const Painter = struct {
                 try self.to.add(.fill_rect, .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .paint = .of(part.background) });
             }
         }
+    }
+
+    /// `caret` stands in `text`, which is all of its own from byte `start` on; in another part of that it is not painted here.
+    fn caretIn(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, caret: *const platform.TextCaret, start: usize) Error!void {
+        if (caret.offset < start or text.lines.len == 0) return;
+        const at = caret.offset - start;
+        var own: usize = 0;
+        while (own + 1 < text.lines.len and text.lines[own + 1].first <= at) own += 1;
+        if (caret.upstream and own != 0 and text.lines[own].first == at) own -= 1;
+        const line = &text.lines[own];
+        // (What is behind the last letter of its line may be a space that nobody sees, or the next part of the text.)
+        if (at > line.last and self.tree.text_cuts.count() != 0) return;
+        const x = text.edgesOn(line, @min(at, line.last), @min(at, line.last))[0];
+        const until: ?f64 = if (at < line.last and caret.until > caret.offset) text.edgesOn(line, @min(caret.until - start, line.last), @min(caret.until - start, line.last))[0] else null;
+        const top = if (space.overIsLast()) line.top + line.height - line.baseline - font.descent() else line.top + line.baseline - font.ascent();
+        return self.paintCaret(space, .{ .x = x, .y = top, .height = font.ascent() + font.descent() }, until, font, text.style.direction == .rtl);
+    }
+
+    /// `caret` stands beside box `index`, as high as that, or in it where it has nothing in it: as its first letter would.
+    noinline fn caretBeside(self: *Painter, index: Index, caret: *const platform.TextCaret) Error!void {
+        const box = self.tree.get(index);
+        const font: text_metrics.Font = .of(box.style);
+        const is_turned = box.style.direction == .rtl;
+        const space = self.linesIn(index);
+        var place = seenFrom(space, try self.placeOf(index));
+        if (caret.where == .inside) {
+            const border = space.sidesIn(f64, self.bordersOf(index));
+            const padding = space.sidesIn(f64, self.paddingsOf(index));
+            place.x += border[3] + padding[3];
+            place.width = @max(0, place.width - border[1] - border[3] - padding[1] - padding[3]);
+            const high = font.ascent() + font.descent();
+            place.y += border[0] + padding[0] + style_mod.leadingAbove(style_mod.lineHeight(box.style, font) - high);
+            place.height = high;
+        }
+        const is_right = (caret.where == .behind) != is_turned;
+        place.x += if (is_right) place.width else 0;
+        place.width = 0;
+        return self.paintCaret(space, place, null, &font, is_turned);
+    }
+
+    /// The caret is painted: at `at`, which is as high as the letters there, before a letter that ends at `until`. The width of a block and of an underscore "should be the advance measure of the
+    /// next visible character after the insertion point, or 1ch if there is no next visible character"; how thick a bar and an underscore are is ours to say (CSS UI 4 5.2.3).
+    fn paintCaret(self: *Painter, space: Turn, at: Rect, until: ?f64, font: *const text_metrics.Font, is_turned: bool) Error!void {
+        const caret = self.caret orelse return;
+        self.caret = null;
+        var place = at;
+        if (caret.shape == .bar) {
+            place.width = 1;
+        } else {
+            const wide = font.width("0");
+            const end = until orelse at.x + if (is_turned) -wide else wide;
+            place.x, place.width = .{ @min(at.x, end), @abs(end - at.x) };
+            if (caret.shape == .underscore) {
+                place.height = @max(1, @round(at.height / 16));
+                place.y = at.y + if (space.overIsLast()) 0 else at.height - place.height;
+            }
+        }
+        try self.to.add(.fill_rect, .{ .rect = rectOf(space.rect(place)), .paint = .of(caret.color) });
     }
 
     /// Whose style the letters of text box `index` have: a Text's, or the element's or the pseudo-element's that they were generated for.

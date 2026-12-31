@@ -103,9 +103,12 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // be first to (v8_Platform_Start). Started already - by an isolate made
     // before this (ffi.v8_Isolate_New starts V8 with these same flags), or by
     // an earlier initializeEngine - it is a no-op; started with other flags,
-    // which then stay in effect, it says so at err level.
+    // which then stay in effect, it says so at err level. Told to wait, the
+    // first isolate starts it, the same way (ffi.startForIsolate): nothing below
+    // asks for it, for each is a word of this adapter's that V8 is given as an
+    // isolate is made.
     if (options.most_threads) |most| ffi.v8_Platform_LimitWorkers(most);
-    snapshot_loader.initializePlatformForRuntime();
+    if (!options.waits) snapshot_loader.initializePlatformForRuntime();
     @import("cage_budget.zig").process().agents_end_together.store(options.agents_end_together, .monotonic);
     // [code_generation_checks]: the process's dispatchers, once, before any
     // agent's thread runs; each agent enables its isolate's callbacks.
@@ -416,7 +419,18 @@ pub fn readPathCountsOfCurrent() ReadPathCounts {
 
 /// What the adapter keeps for an agent it made: the host's hooks.
 pub const AgentRecord = struct {
-    isolate: *ffi.Isolate,
+    /// Null while the agent waits for it (waiting_agent.zig). Written on the
+    /// agent's thread under `agents_lock`; read there, or under the lock.
+    isolate: ?*ffi.Isolate = null,
+    /// What the host calls the agent for its life (waiting_agent.zig).
+    name: *Agent,
+    /// What it waits with; null once it has its isolate, and for an agent that
+    /// was made with one. The agent's thread only.
+    waiting: ?*waiting_agent.Waiting = null,
+    /// The interrupts that were asked of an agent with a name of its own, in
+    /// the order they were (`requestInterrupt`), until V8 comes for them. Under
+    /// `agents_lock`.
+    interrupts: std.ArrayListUnmanaged(LaterInterrupt) = .empty,
     /// `createAgent` entered the isolate for the agent's life - the agent is
     /// its thread's (no other isolate was current there) - and
     /// `destroyAgent` exits it after every realm of the agent ended.
@@ -606,6 +620,10 @@ pub const AgentRecord = struct {
     /// (tests/html/loaf1_script_timing_test.zig). The agent's thread only.
     deferring_checkpoint_hook: bool = false,
     checkpoint_hook_owed: bool = false,
+    /// A checkpoint of an agent that waits for its isolate runs
+    /// (`performOwnCheckpoint`): none begins inside it, though the agent has
+    /// its isolate by then. The agent's thread only.
+    own_checkpoint: bool = false,
     /// An interrupt's abort in force (engine.abortInterruptedScript), and
     /// what ends it: the outermost clean up after running script, or the
     /// end of the checkpoint it was made in. The agent's thread only.
@@ -659,7 +677,8 @@ pub const AgentRecord = struct {
 fn memoryLimitAgentOf(data: *anyopaque) memory_limit.Agent {
     const record: *AgentRecord = @ptrCast(@alignCast(data));
     return .{
-        .isolate = record.isolate,
+        .isolate = record.isolate.?,
+        .name = record.name,
         .hooks = if (record.ending) &no_memory_limit_hooks else record.hooks,
         .host = record.host,
         .state = &record.memory_limit,
@@ -674,7 +693,18 @@ const no_memory_limit_hooks: engine.HostHooks = .{};
 /// (`fastRecordOf`), the registry - its record found through its end too,
 /// unlike `recordOf` - once its end began.
 pub fn memoryLimitExceeded(isolate: *ffi.Isolate) bool {
-    const record = fastRecordOf(isolate) orelse blk: {
+    return killed(fastRecordOf(isolate), isolate);
+}
+
+/// [memory_limit] `memoryLimitExceeded` of an agent by its name, one that waits
+/// included.
+pub fn isKilled(agent: *Agent) bool {
+    if (waiting_agent.recordNamed(agent)) |record| return record.memory_limit.isExceeded();
+    return memoryLimitExceeded(@ptrCast(agent));
+}
+
+fn killed(found: ?*AgentRecord, isolate: *ffi.Isolate) bool {
+    const record = found orelse blk: {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
         break :blk agents.get(isolate) orelse return false;
@@ -711,8 +741,8 @@ fn scriptGoesOn(isolate: *ffi.Isolate, _: ?*anyopaque) callconv(.c) void {
 /// The agent's teardown holds (engine.deferTeardowns); null for an isolate
 /// createAgent did not make, which then holds nothing. Called on the agent's
 /// own thread only.
-pub fn teardownHoldsOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").TeardownHolds {
-    const record = recordOf(isolate) orelse return null;
+pub fn teardownHoldsOf(agent: *const anyopaque) ?*@import("wrapper_cache.zig").TeardownHolds {
+    const record = recordOf(agent) orelse return null;
     return &record.teardown_holds;
 }
 
@@ -737,8 +767,8 @@ pub fn inspectorOf(isolate: *ffi.Isolate) ?*protocol_inspector.Inspector {
 
 /// engine.installInspectorClient: no need of an inspector. A Browser without a client's session has none, and a
 /// process that is copied for each page (GitHub #691) has none that its copies would share the names of.
-pub fn setInspectorClient(isolate: *ffi.Isolate, client: ?*const engine.InspectorClient) void {
-    const record = recordOf(isolate) orelse return;
+pub fn setInspectorClient(agent: *const anyopaque, client: ?*const engine.InspectorClient) void {
+    const record = recordOf(agent) orelse return;
     record.inspector_client = client;
     if (record.inspector) |inspector| inspector.client = client;
 }
@@ -796,9 +826,11 @@ pub fn unlockAgentsForTest() void {
     std.Io.Threaded.mutexUnlock(&agents_lock);
 }
 
-/// Every agent made by createAgent and not yet destroyed, by isolate.
+/// Every agent made by createAgent and not yet destroyed, by its name
+/// (`AgentRecord.name`) and by its isolate, which is most agents' name and
+/// comes later to one that waited (waiting_agent.zig).
 // process-wide: V8's isolates are the process's, and a hook dispatch finds its agent's record by isolate from any thread; each Browser and worker adds and removes only its own agents' records, always under agents_lock (the records themselves are their Browser's or WorkerHost's)
-var agents: std.AutoHashMapUnmanaged(*ffi.Isolate, *AgentRecord) = .empty;
+var agents: std.AutoHashMapUnmanaged(*const anyopaque, *AgentRecord) = .empty;
 
 /// How many agents createAgent restored from the engine's snapshot and that
 /// are not yet ended - each reads the snapshot's bytes in place, so the host
@@ -807,9 +839,10 @@ pub fn liveSnapshotAgents() usize {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     var count: usize = 0;
-    var records = agents.valueIterator();
-    while (records.next()) |record| {
-        if (record.*.from_snapshot) count += 1;
+    var records = agents.iterator();
+    while (records.next()) |entry| {
+        const record = entry.value_ptr.*;
+        if (entry.key_ptr.* == @as(*const anyopaque, record.name) and record.from_snapshot) count += 1;
     }
     return count;
 }
@@ -821,7 +854,10 @@ pub fn liveSnapshotAgents() usize {
 pub fn liveAgentCount() usize {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    return agents.count();
+    var count: usize = 0;
+    var records = agents.iterator();
+    while (records.next()) |entry| count += @intFromBool(entry.key_ptr.* == @as(*const anyopaque, entry.value_ptr.*.name));
+    return count;
 }
 
 /// [memory_limit] The cage budget's nudge (cage_budget.zig; GH #422,
@@ -837,7 +873,10 @@ pub fn nudgeAgents(except: ?*ffi.Isolate) bool {
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     var records = agents.iterator();
     while (records.next()) |entry| {
-        if (entry.key_ptr.* != except and !entry.value_ptr.*.ending) ffi.v8_Isolate_NudgeMemoryPressure(entry.key_ptr.*);
+        const record = entry.value_ptr.*;
+        // (One that waited is listed under its name too.)
+        const isolate = record.isolate orelse continue;
+        if (entry.key_ptr.* == @as(*const anyopaque, isolate) and isolate != except and !record.ending) ffi.v8_Isolate_NudgeMemoryPressure(isolate);
     }
     return true;
 }
@@ -856,7 +895,7 @@ pub fn nudgeable(isolate: *ffi.Isolate) bool {
 /// begun (`AgentRecord.ending`).
 /// Whether `createAgent` entered `isolate` for its agent's life
 /// (`AgentRecord.entered_for_life`): `destroyAgent` exits it last.
-pub fn enteredForLife(isolate: *ffi.Isolate) bool {
+pub fn enteredForLife(isolate: *const anyopaque) bool {
     // Asked by destroyAgent, the agent's end: an end begun before it
     // (`forgetAgent`) hides nothing from it (`endingRecordOf`).
     const record = endingRecordOf(isolate) orelse return false;
@@ -872,10 +911,10 @@ pub fn enteredForLife(isolate: *ffi.Isolate) bool {
 /// (agents.forgetAgent), it skipped all the record's cleanup -
 /// memory_limit.uninstall among it - and removeAgent freed the record with
 /// V8's callbacks still holding it (GH #526).
-fn endingRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+fn endingRecordOf(agent: *const anyopaque) ?*AgentRecord {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    return agents.get(isolate);
+    return agents.get(agent);
 }
 
 /// The record of the agent whose isolate this is, from the agent registry
@@ -884,14 +923,23 @@ fn endingRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// make, and once its end has begun (`AgentRecord.ending`). Pure Zig - no
 /// V8 call - so code an executable without V8 reaches (the src/dom module's
 /// tests, through engine.hostStateOf) still links. Code that V8 itself
-/// reaches - a callback, a binding - asks `callbackRecordOf`.
-pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+/// reaches - a callback, a binding - asks `callbackRecordOf`. `agent` is its
+/// name or its isolate, and no more than an address here.
+pub fn recordOf(agent: *const anyopaque) ?*AgentRecord {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = agents.get(agent) orelse return null;
     if (record.ending) return null;
     if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return record;
+}
+
+/// What the host calls the agent whose isolate this is (waiting_agent.zig): the
+/// isolate itself where nobody made it another, and for one createAgent did not
+/// make. On the agent's thread, with the isolate entered or not.
+pub fn nameOf(isolate: *ffi.Isolate) *Agent {
+    const record = ownRecordOf(isolate) orelse return @ptrCast(isolate);
+    return record.name;
 }
 
 /// `recordOf` for code only V8 reaches - a V8 callback, a binding, a
@@ -921,14 +969,18 @@ pub fn callbackRecordOf(isolate: *ffi.Isolate) callconv(hot) ?*AgentRecord {
 /// and Gecko reach their per-isolate state through a field
 /// (V8PerIsolateData from Isolate::GetData, JSVMClientData,
 /// CycleCollectedJSContext::Get), never a lock per call.
-fn ownRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
-    if (fastRecordOf(isolate)) |record| {
+///
+/// `agent` is its name or its isolate; the name of an agent that waited is its
+/// record's.
+fn ownRecordOf(agent: *const anyopaque) ?*AgentRecord {
+    if (waiting_agent.recordNamed(agent)) |record| return record;
+    if (fastRecordOf(@ptrCast(@constCast(agent)))) |record| {
         if (comptime @import("builtin").mode == .debug) record.read_path_counts.record_fast_answers += 1;
         return record;
     }
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = agents.get(agent) orelse return null;
     if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return record;
 }
@@ -998,10 +1050,10 @@ fn noAgentAllocator(isolate: *ffi.Isolate) noreturn {
 /// (`AgentRecord.ending_window_realms`), until the agent's record goes -
 /// through its end too; null for an isolate createAgent did not make. Called
 /// on the agent's own thread only.
-pub fn endingWindowRealmsOf(isolate: *ffi.Isolate) ?*?*const protocol_realms.EndingRealm {
+pub fn endingWindowRealmsOf(agent: *const anyopaque) ?*?*const protocol_realms.EndingRealm {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = agents.get(agent) orelse return null;
     if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.ending_window_realms;
 }
@@ -1013,8 +1065,8 @@ pub fn endingWindowRealmsOf(isolate: *ffi.Isolate) ?*?*const protocol_realms.End
 /// check (protocol_realms.isDetached, isAttachedFrame; lane evt657, GitHub
 /// #665). Null for an isolate createAgent did not make, or once its end has
 /// begun (`AgentRecord.ending`).
-pub fn windowRealmsOf(isolate: *ffi.Isolate) ?*protocol_realms.WindowRealms {
-    const record = ownRecordOf(isolate) orelse return null;
+pub fn windowRealmsOf(agent: *const anyopaque) ?*protocol_realms.WindowRealms {
+    const record = ownRecordOf(agent) orelse return null;
     if (record.ending) return null;
     return &record.window_realms;
 }
@@ -1023,10 +1075,10 @@ pub fn windowRealmsOf(isolate: *ffi.Isolate) ?*protocol_realms.WindowRealms {
 /// (`AgentRecord.prepared_scripts`), until the agent's record goes - through
 /// its end too; null for an isolate createAgent did not make. Called on the
 /// agent's own thread only.
-pub fn preparedScriptsOf(isolate: *ffi.Isolate) ?*u32 {
+pub fn preparedScriptsOf(agent: *const anyopaque) ?*u32 {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = agents.get(agent) orelse return null;
     if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.prepared_scripts;
 }
@@ -1073,8 +1125,8 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
 /// useAllocator). Called on the agent's own thread only - with no lock where
 /// that thread has the isolate entered, which every lookup by context has
 /// (`ownRecordOf`; lane bind621).
-pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
-    const record = ownRecordOf(isolate) orelse return null;
+pub fn realmsOf(agent: *const anyopaque) ?*context_manager.Realms {
+    const record = ownRecordOf(agent) orelse return null;
     return &record.realms;
 }
 
@@ -1093,10 +1145,10 @@ pub inline fn enteredRealmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
 /// (`AgentRecord.worlds`), until its record goes - through its end too, as
 /// `realmsOf`; null for an isolate createAgent did not make. Called on the
 /// agent's own thread only.
-pub fn worldsOf(isolate: *ffi.Isolate) ?*@import("protocol_worlds.zig").AgentWorlds {
+pub fn worldsOf(agent: *const anyopaque) ?*@import("protocol_worlds.zig").AgentWorlds {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = agents.get(agent) orelse return null;
     if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.worlds;
 }
@@ -1176,7 +1228,7 @@ pub fn htmlConstructorHookOf(isolate: *ffi.Isolate) ?HTMLConstructorHook {
 /// engine.agentHost: the host pointer `agent` was made with; null once
 /// endAgent has forgotten it, or for an isolate createAgent did not make.
 pub fn agentHost(agent: *Agent) ?*anyopaque {
-    const record = recordOf(@ptrCast(@alignCast(agent))) orelse return null;
+    const record = recordOf(agent) orelse return null;
     return record.host;
 }
 
@@ -1184,7 +1236,7 @@ pub fn agentHost(agent: *Agent) ?*anyopaque {
 /// was given, once endAgent has forgotten it, or for an isolate createAgent
 /// did not make.
 pub fn hostStateOf(agent: *Agent) ?*engine.HostState {
-    const record = recordOf(@ptrCast(@alignCast(agent))) orelse return null;
+    const record = recordOf(agent) orelse return null;
     return record.host_state;
 }
 
@@ -1193,10 +1245,10 @@ pub fn hostStateOf(agent: *Agent) ?*engine.HostState {
 /// (AgentRecord.own_deferred_teardown); null for an isolate createAgent did
 /// not make, once its record went (removeAgent), and - a host's queue - once
 /// its agent's end began.
-pub fn deferredTeardownOf(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
+pub fn deferredTeardownOf(agent: *const anyopaque) ?*runtime.gc.DeferredTeardown {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = agents.get(agent) orelse return null;
     if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     // A host's queue is not answered once the agent's end began: the host
     // drained it, and freed what was left of its DOM (a Browser's sweeps,
@@ -1214,12 +1266,12 @@ pub fn deferredTeardownOf(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
 /// collection (requestGarbageCollection) or the host short of memory asked
 /// for everything the collector found to be freed.
 pub fn drainDeferredTeardown(agent: *Agent) void {
-    const queue = deferredTeardownOf(@ptrCast(@alignCast(agent))) orelse return;
+    const queue = deferredTeardownOf(agent) orelse return;
     if (queue.isEmpty()) return;
     // Not inside a walk holding the agent's teardowns: what it queued is
     // torn down at the next turn instead (engine.deferTeardowns).
-    if (teardownsHeld(@ptrCast(@alignCast(agent)))) return;
-    const entered = EnteredIsolate.of(agent);
+    if (teardownsHeld(agent)) return;
+    const entered = EnteredIsolate.ifAny(agent);
     defer entered.leave();
     queue.drainAll();
 }
@@ -1251,26 +1303,32 @@ const TestHooks = struct {
             @export(&holdScriptStreamEnds, .{ .name = "crane_test_hold_script_stream_ends" });
             @export(&liveScriptStreams, .{ .name = "crane_test_live_script_streams" });
             @export(&scriptStreamSlots, .{ .name = "crane_test_script_stream_slots" });
+            @export(&refuseEngineAgent, .{ .name = "crane_test_refuse_engine_agent" });
         }
     }
 
     /// Every streaming parse that `agent` starts from now on calls `hold` on its own thread before it parses anything; null: none does.
     /// On the agent's thread. `hold` is copied.
     fn holdScriptStreams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
-        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
+        const record = recordOf(agent) orelse return;
         record.script_streams.probe.before_run = if (hold) |h| h.* else null;
     }
 
     /// As `holdScriptStreams`, once its parse has stopped and the agent's loop knows.
     fn holdScriptStreamEnds(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
-        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
+        const record = recordOf(agent) orelse return;
         record.script_streams.probe.before_end = if (hold) |h| h.* else null;
     }
 
     /// How many streaming parses `agent` keeps: those that run, and those that somebody has still to take or to let go.
     fn liveScriptStreams(agent: *anyopaque) callconv(.c) usize {
-        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return 0;
+        const record = recordOf(agent) orelse return 0;
         return record.script_streams.count;
+    }
+
+    /// `agent`, which waits for its isolate, is to find that there is none. On its thread.
+    fn refuseEngineAgent(agent: *anyopaque) callconv(.c) void {
+        waiting_agent.recordNamed(agent).?.waiting.?.refused_for_test = true;
     }
 
     /// How many texts that are all there the process's threads parse at a time.
@@ -1284,7 +1342,7 @@ const TestHooks = struct {
     /// (null: none). On the agent's thread: the lookup is foreground-only
     /// (v8_wrapper.cpp CranePlatform::GetForegroundTaskRunner).
     fn engineTaskRunner(agent: *anyopaque) callconv(.c) ?*anyopaque {
-        return @ptrCast(ffi.v8_test_ForegroundTaskRunner(@ptrCast(@alignCast(agent))));
+        return @ptrCast(ffi.v8_test_ForegroundTaskRunner(waiting_agent.isolateOf(@ptrCast(agent)) orelse return null));
     }
 
     fn releaseEngineTaskRunner(runner: *anyopaque) callconv(.c) void {
@@ -1299,7 +1357,7 @@ const TestHooks = struct {
     /// `agent`'s next queued engine deadline in nanoseconds, in `out`;
     /// false when none is queued. On the agent's thread.
     fn nextEngineTaskDelay(agent: *anyopaque, out: *u64) callconv(.c) bool {
-        return ffi.v8_Isolate_NextForegroundTaskDelay(@ptrCast(@alignCast(agent)), out);
+        return ffi.v8_Isolate_NextForegroundTaskDelay(waiting_agent.isolateOf(@ptrCast(agent)) orelse return false, out);
     }
 };
 
@@ -1342,8 +1400,14 @@ fn warnSnapshotRefused(blob: []const u8) void {
 /// Whether `agent` was restored from the engine's snapshot
 /// (engine.agentRestoredFromSnapshot): only then can its Window realms be
 /// restored from it.
+///
+/// One that waits has been restored from nothing, and says what it would be from
+/// now: it asks for the snapshot, and there is one. A realm made for it that
+/// waits too asks again as it gets its context (waiting_realm.zig), for the
+/// isolate may have been refused the snapshot by then (`warnSnapshotRefused`).
 pub fn restoredFromSnapshot(agent: *Agent) bool {
-    const record = recordOf(@ptrCast(@alignCast(agent))) orelse return false;
+    const record = recordOf(agent) orelse return false;
+    if (record.waiting) |waiting| return waiting.options.from_snapshot and engine_snapshot != null;
     return record.from_snapshot;
 }
 
@@ -1372,6 +1436,110 @@ pub fn createAgent(options: engine.AgentOptions) Error!*Agent {
 /// pins other values through, since a test binary is one build.
 pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_generation_limit: ?usize) Error!*Agent {
     if (comptime @import("builtin").is_test) TestHooks.exported();
+    // The queue the agent's garbage trees go to: the host's, else the
+    // agent's own (AgentRecord.own_deferred_teardown).
+    const own_queue: ?*runtime.gc.DeferredTeardown = if (options.deferred_teardown != null) null else blk: {
+        const queue = options.allocator.create(runtime.gc.DeferredTeardown) catch return error.OutOfMemory;
+        queue.* = runtime.gc.DeferredTeardown.init(options.allocator);
+        break :blk queue;
+    };
+    errdefer if (own_queue) |queue| options.allocator.destroy(queue);
+    const record = options.allocator.create(AgentRecord) catch return error.OutOfMemory;
+    errdefer options.allocator.destroy(record);
+    record.* = .{
+        .name = waiting_agent.nameOfWaiting(record),
+        .hooks = options.hooks,
+        .host = options.host,
+        .host_state = options.host_state,
+        .allocator = options.allocator,
+        .engine_task_sink = options.engine_task_sink,
+        .deferred_teardown = options.deferred_teardown orelse own_queue,
+        .own_deferred_teardown = own_queue,
+        .worlds = .{ .allocator = options.allocator },
+        .teardown_holds = .{ .allocator = options.allocator },
+        .realms = .{ .allocator = options.allocator },
+        .webassembly_compilations = .{ .allocator = options.allocator },
+    };
+    record.default_queue.record = record;
+    if (!options.waits) {
+        const grant = memory_limit.grantAtStart(options.memory_limit, cage_budget.maxYoungOf(young_generation_limit)) orelse return error.OutOfMemory;
+        errdefer memory_limit.giveBack(grant);
+        try startIsolate(record, &options, grant);
+        return record.name;
+    }
+    // Where there is no room for its isolate, it is refused here, and not its first script.
+    const least = memory_limit.grantToWait(options.memory_limit, cage_budget.maxYoungOf(young_generation_limit)) orelse return error.OutOfMemory;
+    errdefer memory_limit.giveBack(least);
+    const waiting = options.allocator.create(waiting_agent.Waiting) catch return error.OutOfMemory;
+    errdefer options.allocator.destroy(waiting);
+    waiting.* = .{ .options = options, .young_generation_limit = young_generation_limit, .grant = least };
+    // Its host may be told of tasks as long as it waits, and lets go of the sink with
+    // the agent: the hold that V8's task runner has of it is from the isolate on.
+    record.waiting = waiting;
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    // direct-allocator: process-wide isolate -> *AgentRecord registry shared across all Browsers
+    agents.put(std.heap.c_allocator, record.name, record) catch return error.OutOfMemory;
+    return record.name;
+}
+
+/// waiting_agent.isolateOf: the agent of `record`, which waits, gets its isolate now, on
+/// its thread. Null where it never gets one: it was killed, or it ends, or there is none for
+/// it now, and it is killed for that (`refuseIsolate`).
+pub noinline fn makeIsolateOf(record: *AgentRecord) ?*ffi.Isolate {
+    const waiting = record.waiting orelse return null;
+    if (record.ending or record.memory_limit.isExceeded()) return null;
+    const node_wrappers = @import("node_wrappers.zig");
+    // Before the isolate is there: nothing fails behind it.
+    const room = record.allocator.create(node_wrappers.Registry) catch return refuseIsolate(record, error.OutOfMemory);
+    // (Its own until the isolate has it, or `endWaitingAgent` gives it back.)
+    waiting.grant = waiting.grant.grown(cage_budget.maxYoungOf(waiting.young_generation_limit));
+    startIsolate(record, &waiting.options, waiting.grant) catch |err| {
+        record.allocator.destroy(room);
+        return refuseIsolate(record, err);
+    };
+    const isolate = record.isolate.?;
+    // What stood on the agent's stack as it waited stands there still.
+    if (isolate_templates.getTemplateStorage(isolate)) |storage| storage.call_roots.frames = waiting.native_frames;
+    node_wrappers.takeKeeps(isolate, room, record.allocator, &waiting.node_keeps);
+    record.waiting = null;
+    record.allocator.destroy(waiting);
+    // Its window agents have a queue of V8's each from here (`acquireWindowAgentQueue`),
+    // but for one that V8 has none for: its realms take the default queue.
+    var window_agent = record.window_agent_queues;
+    while (window_agent) |queue| {
+        window_agent = queue.next;
+        if (queue.start(isolate)) {
+            queue.state.handOver(isolate);
+            continue;
+        }
+        // Behind what the default queue has.
+        while (queue.state.waiting.popFirst()) |link| {
+            QueuedMicrotask.of(link).queue = &record.default_queue;
+            record.default_queue.waiting.append(link);
+        }
+        forgetWindowAgentQueue(record, queue);
+    }
+    record.default_queue.handOver(isolate);
+    return isolate;
+}
+
+/// There is no isolate for the agent of `record`, whose first script is there. The page is
+/// not to go on as if it had none: the agent is killed and its host told, as where its script
+/// outgrows what the process has for it (memory_limit.zig; GH #422). It was promised its start
+/// (`memory_limit.grantToWait`), so it is the machine that has no memory now.
+fn refuseIsolate(record: *AgentRecord, why: Error) ?*ffi.Isolate {
+    log.warn("an agent whose first script came did not get its isolate: {t}", .{why});
+    memory_limit.markKilled(&record.memory_limit);
+    if (record.hooks.scriptExceededMemoryLimit) |hook| hook(record.host, record.name);
+    return null;
+}
+
+/// The isolate of the agent of `record`, with everything of the agent's that is on it. On
+/// an error there is none, and the record is as it was.
+/// `grant` stays the caller's then.
+fn startIsolate(record: *AgentRecord, options: *const engine.AgentOptions, grant: memory_limit.Grant) Error!void {
+    if (comptime builtin.is_test) if (record.waiting) |waiting| if (waiting.refused_for_test) return error.OutOfMemory;
     // [seeded_random] and [host_clock]: in the isolate's record before it
     // initializes - V8 may make its random number generator then. None of
     // either: an isolate exactly as before (v8_wrapper.cpp IsolateData).
@@ -1379,11 +1547,8 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // once when its heap is configured (young_generation.zig), and less than
     // the build's where many agents share the cage (cage_budget.youngMaxAt).
     // [memory_limit] The agent's share of the process's one
-    // pointer-compression cage (cage_budget.zig; GH #422): its start
-    // ceiling, or no agent. install takes the grant over; until then a
-    // failure gives it back.
-    const grant = memory_limit.grantAtStart(options.memory_limit, cage_budget.maxYoungOf(young_generation_limit)) orelse return error.OutOfMemory;
-    errdefer memory_limit.giveBack(grant);
+    // pointer-compression cage (cage_budget.zig; GH #422), its start
+    // ceiling with it, is `grant`: install takes it over.
     const isolate_options: ffi.IsolateOptions = .{
         .seeded = options.random_seed != null,
         .random_seed = options.random_seed orelse 0,
@@ -1427,40 +1592,25 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // realm's WindowProxy or Location - throws a SecurityError.
     @import("cross_origin.zig").installOnIsolate(isolate);
 
-    // The queue the agent's garbage trees go to: the host's, else the
-    // agent's own (AgentRecord.own_deferred_teardown).
-    const own_queue: ?*runtime.gc.DeferredTeardown = if (options.deferred_teardown != null) null else blk: {
-        const queue = options.allocator.create(runtime.gc.DeferredTeardown) catch return error.OutOfMemory;
-        queue.* = runtime.gc.DeferredTeardown.init(options.allocator);
-        break :blk queue;
-    };
-    errdefer if (own_queue) |queue| options.allocator.destroy(queue);
-    const deferred_teardown = options.deferred_teardown orelse own_queue;
-    const record = options.allocator.create(AgentRecord) catch return error.OutOfMemory;
-    errdefer options.allocator.destroy(record);
-    record.* = .{
-        .isolate = isolate,
-        .entered_for_life = entered_for_life,
-        .hooks = options.hooks,
-        .host = options.host,
-        .host_state = options.host_state,
-        .allocator = options.allocator,
-        .engine_task_sink = options.engine_task_sink,
-        .from_snapshot = ffi.v8_Isolate_IsFromSnapshot(isolate),
-        .deferred_teardown = deferred_teardown,
-        .own_deferred_teardown = own_queue,
-        .worlds = .{ .allocator = options.allocator },
-        .teardown_holds = .{ .allocator = options.allocator },
-        .realms = .{ .allocator = options.allocator },
-        .webassembly_compilations = .{ .allocator = options.allocator },
-    };
-    record.default_queue.record = record;
     {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
         // direct-allocator: process-wide isolate -> *AgentRecord registry shared across all Browsers
         agents.put(std.heap.c_allocator, isolate, record) catch return error.OutOfMemory;
+        record.isolate = isolate;
+        // Its isolate is its name, unless it had one before that (waiting_agent.zig).
+        if (record.waiting == null) record.name = @ptrCast(isolate);
+        // What other threads asked before there was one to ask (`requestInterrupt`,
+        // `killAgent`).
+        for (record.interrupts.items) |_| ffi.v8_Isolate_RequestInterrupt(isolate, runInterrupt, null);
+        if (record.memory_limit.isExceeded()) {
+            askWhileItRuns(isolate);
+            ffi.v8_Isolate_TerminateExecution(isolate);
+        }
     }
+    record.entered_for_life = entered_for_life;
+    record.from_snapshot = ffi.v8_Isolate_IsFromSnapshot(isolate);
+    const deferred_teardown = record.deferred_teardown;
     // The queue the "DOM algorithm active" depth is counted on, one load
     // from the isolate (dom_algorithm.zig; refcount design 9, risk 4).
     @import("dom_algorithm.zig").install(isolate, deferred_teardown);
@@ -1520,7 +1670,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // its ShadowRealms). destroyAgent undoes them (the teardown steps are
     // isolate_lifecycle's constant table).
     {
-        const entered = EnteredIsolate.of(@ptrCast(isolate));
+        const entered = EnteredIsolate.of(isolate);
         defer entered.leave();
         // The record on the isolate's own storage, for the thread that has
         // it entered (`fastRecordOf`): set with the isolate entered here.
@@ -1560,7 +1710,56 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
         if (record.from_snapshot and !@import("interface_bindings.zig").takeSnapshotTemplates(isolate))
             log.warn("the snapshot holds no templates for this build to take back: its Window realms make their own", .{});
     }
-    return @ptrCast(isolate);
+}
+
+/// The end of an agent that never got its isolate: `endAgent`'s steps that are not V8's.
+/// Its realms have no context, and what they and their trees leave is the queue's.
+fn endWaitingAgent(record: *AgentRecord) void {
+    const allocator = record.allocator;
+    if (record.deferred_teardown) |queue| queue.drainAll();
+    {
+        std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+        defer std.Io.Threaded.mutexUnlock(&agents_lock);
+        record.ending = true;
+    }
+    if (record.window_realms.count() != 0) log.err("the agent ended with {d} Window realm(s) still alive; the host must destroy them first", .{record.window_realms.count()});
+    if (record.teardown_holds.count != 0) log.err("the agent ended inside {d} teardown hold(s); a walk did not release its engine.holdTeardowns", .{record.teardown_holds.count});
+    context_manager.endWaitingRealms(&record.realms, record.deferred_teardown);
+    record.window_realms.deinit(allocator);
+    record.teardown_holds.deinit();
+    // The host's last microtasks run, as every agent's do (`endAgent`), and see that it
+    // ends: each frees what it carries.
+    _ = performOwnCheckpoint(record);
+    if (record.deferred_teardown) |queue| {
+        queue.drainAll();
+        invariant.assert(queue.isEmpty(), @src());
+        queue.close();
+    }
+    while (record.window_agent_queues) |queue| {
+        record.window_agent_queues = queue.next;
+        queue.state.freeLeft();
+        queue.destroy();
+    }
+    record.default_queue.freeLeft();
+    record.microtask_records.end();
+    record.tab_regions.end(null);
+    {
+        std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+        defer std.Io.Threaded.mutexUnlock(&agents_lock);
+        _ = agents.remove(record.name);
+    }
+    @import("protocol_worlds.zig").endAgent(null, &record.worlds);
+    @import("wrapper_cache.zig").endAgent(null, &record.caches, allocator);
+    // (The caches' end wrote to it.)
+    if (record.own_deferred_teardown) |queue| {
+        queue.deinit();
+        allocator.destroy(queue);
+    }
+    memory_limit.giveBack(record.waiting.?.grant);
+    record.waiting.?.node_keeps.deinit(allocator);
+    allocator.destroy(record.waiting.?);
+    record.interrupts.deinit(allocator);
+    allocator.destroy(record);
 }
 
 /// The end of an agent, before its isolate is disposed: its hooks are
@@ -1585,7 +1784,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
 /// it yet, so nothing of the agent's state below depends on it (the wrapper
 /// redesign, tmp/redesign/wrapper-redesign-design.md 4.9).
 pub fn endAgent(agent: *Agent) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return endWaitingAgent(waiting_agent.recordNamed(agent).?);
     // The record whether or not the end began before this (`forgetAgent`,
     // which this repeats as a no-op): what it holds ends here either way
     // (`endingRecordOf`; GH #526).
@@ -1595,7 +1794,7 @@ pub fn endAgent(agent: *Agent) void {
     // parse may wait for this thread to collect - and none of V8's side
     // outlives the isolate (protocol_script_stream.zig; [ruling orb1-18]).
     if (record) |r| if (r.script_streams.count != 0) {
-        const entered_for_streams = EnteredIsolate.of(agent);
+        const entered_for_streams = EnteredIsolate.of(isolate);
         defer entered_for_streams.leave();
         _ = r.script_streams.endAll(isolate);
     };
@@ -1657,7 +1856,7 @@ pub fn endAgent(agent: *Agent) void {
     // to go back to and was never freed. The drain after `forgetAgent`
     // below finds the queue empty, as it asserts.
     {
-        const entered_for_wrappers = EnteredIsolate.of(agent);
+        const entered_for_wrappers = EnteredIsolate.of(isolate);
         defer entered_for_wrappers.leave();
         // (First the realms that were given up below its last script.)
         protocol_realms.endOwed(isolate);
@@ -1665,7 +1864,7 @@ pub fn endAgent(agent: *Agent) void {
         if (deferred_teardown) |queue| queue.drainAll();
     }
     forgetAgent(agent);
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.of(isolate);
     defer entered.leave();
     // Its ObservableArray states: their proxies' weak handles disarmed
     // before the collections below.
@@ -1795,6 +1994,7 @@ pub fn endAgent(agent: *Agent) void {
 /// current one: V8 runs microtasks and collections only in the entered
 /// isolate.
 const isolate_templates = @import("isolate_templates.zig");
+const waiting_agent = @import("waiting_agent.zig");
 const memory_limit = @import("memory_limit.zig");
 const cage_budget = @import("cage_budget.zig");
 
@@ -1802,11 +2002,28 @@ pub const EnteredIsolate = struct {
     isolate: *ffi.Isolate,
     entered: bool,
 
-    pub fn of(agent: *Agent) EnteredIsolate {
-        const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    pub fn of(isolate: *ffi.Isolate) EnteredIsolate {
         const entered = ffi.v8_Isolate_GetCurrent() != isolate;
         if (entered) ffi.v8_Isolate_Enter(isolate);
         return .{ .isolate = isolate, .entered = entered };
+    }
+
+    /// The isolate of `agent`, which gets one here if it waited. Null where it
+    /// gets none (waiting_agent.isolateOf).
+    pub fn ofAgent(agent: *Agent) ?EnteredIsolate {
+        return .of(waiting_agent.isolateOf(agent) orelse return null);
+    }
+
+    /// The isolate of `agent` if it has one: for what is the host's own work, and
+    /// may reach V8 where there is one to reach.
+    pub fn ifAny(agent: *Agent) struct {
+        entered: ?EnteredIsolate,
+
+        pub fn leave(self: @This()) void {
+            if (self.entered) |entered| entered.leave();
+        }
+    } {
+        return .{ .entered = if (waiting_agent.existingIsolate(agent)) |isolate| .of(isolate) else null };
     }
 
     pub fn leave(self: EnteredIsolate) void {
@@ -1822,7 +2039,7 @@ pub const EnteredIsolate = struct {
 /// on a thread whose current isolate is another, or none, is not - 13.1 did
 /// not check.
 pub fn collectGarbageNow(agent: *Agent) void {
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.of(waiting_agent.existingIsolate(agent) orelse return);
     defer entered.leave();
     ffi.v8_Isolate_RequestGarbageCollection(entered.isolate);
 }
@@ -1832,7 +2049,7 @@ pub fn collectGarbageNow(agent: *Agent) void {
 /// whose finalizers and trees the agent's queue owes to the outermost
 /// binding exit (DeferredTeardown.oweRequestedCollection; GitHub #505).
 pub fn collectGarbageOwing(agent: *Agent) void {
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.of(waiting_agent.existingIsolate(agent) orelse return);
     defer entered.leave();
     ffi.v8_Isolate_RequestGarbageCollectionOwing(entered.isolate);
 }
@@ -1840,17 +2057,19 @@ pub fn collectGarbageOwing(agent: *Agent) void {
 /// HTML "perform a microtask checkpoint" for the agent's event loop, at its
 /// own points (a task's end, the parser's): every microtask queue of the
 /// agent - the isolate's default, then each window agent's
-/// (`checkpointEveryQueue`) - each microtask in its own context.
+/// (`checkpointEveryQueue`) - each microtask in its own context. An agent that
+/// waits for its isolate has the host's alone (`performOwnCheckpoint`), and no
+/// realm of it is owed an end: it was given up below no script.
 pub fn performMicrotaskCheckpoint(agent: *Agent) void {
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.of(waiting_agent.existingIsolate(agent) orelse performOwnCheckpoint(waiting_agent.recordNamed(agent).?) orelse return);
     defer entered.leave();
     // The checkpoint is a native frame of its own (engine.enterNativeFrame):
     // what a host microtask's native steps hand to script keeps its wrapper
     // until the checkpoint is over, whichever host path performed it (lane
     // wedge1, GitHub #604). Inside a task's frame it nests there.
     const dom_algorithm = @import("dom_algorithm.zig");
-    const frame_mark = dom_algorithm.enterNative(entered.isolate);
-    defer dom_algorithm.leaveNative(entered.isolate, frame_mark);
+    const frame_mark = dom_algorithm.enterNative(agent);
+    defer dom_algorithm.leaveNative(agent, frame_mark);
     checkpointEveryQueue(entered.isolate);
     // A safe point after every task (the host's checkpoint after it): V8 is
     // told how the agent's DOM memory moved - not inside a DOM algorithm,
@@ -1859,6 +2078,43 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     if (in_algorithm) return;
     @import("external_memory.zig").reportIfMovedOn(entered.isolate);
     if (callbackRecordOf(entered.isolate)) |record| if (record.realms_owe) protocol_realms.endOwed(entered.isolate);
+}
+
+/// "Perform a microtask checkpoint" for an agent that waits for its isolate: the steps
+/// that the host has queued - an image's update, a list of what an observer hears - which
+/// are the only microtasks there are where no script has run, in the order that V8 runs
+/// them in: each queue to its end, the default first. One of them may ask for the isolate;
+/// what waits behind it is V8's then (`makeIsolateOf`), and the isolate comes back, for
+/// the rest of the checkpoint. Null: it is over.
+fn performOwnCheckpoint(record: *AgentRecord) ?*ffi.Isolate {
+    if (record.own_checkpoint) return null;
+    if (record.memory_limit.isExceeded()) {
+        noteCutShort(record);
+        return null;
+    }
+    {
+        record.own_checkpoint = true;
+        defer record.own_checkpoint = false;
+        var state: ?*MicrotaskQueueState = &record.default_queue;
+        var window_agent: ?*WindowAgentQueue = null;
+        while (state) |queue| {
+            while (record.isolate == null) {
+                const link = queue.waiting.first orelse break;
+                runQueued(QueuedMicrotask.of(link));
+            }
+            if (record.isolate) |isolate| return isolate;
+            window_agent = if (window_agent) |one| one.next else record.window_agent_queues;
+            state = if (window_agent) |one| &one.state else null;
+        }
+    }
+    // The window agents whose last realm has ended meanwhile (`releaseWindowAgentQueue`).
+    var next = record.window_agent_queues;
+    while (next) |queue| {
+        next = queue.next;
+        if (queue.realms == 0) forgetWindowAgentQueue(record, queue);
+    }
+    if (!record.ending) if (record.hooks.afterMicrotaskCheckpoint) |after| after(record.host, record.name);
+    return null;
 }
 
 /// 24 records to a block: under 4 KB, one block of which an agent that queues
@@ -2128,6 +2384,14 @@ pub const MicrotaskQueueState = struct {
         };
     }
 
+    /// The agent waited for its isolate and has it: V8 has what waits in this queue
+    /// from here on, in its order (`performOwnCheckpoint` ran what came before).
+    fn handOver(self: *MicrotaskQueueState, isolate: *ffi.Isolate) void {
+        var own = self.waiting;
+        self.waiting = .{};
+        while (own.popFirst()) |link| self.add(isolate, QueuedMicrotask.of(link));
+    }
+
     /// The next of the run V8 is running, whose earlier ones have run; null
     /// when none is left. Never held over a microtask's steps, which may
     /// queue more of it or end the realm of one.
@@ -2253,8 +2517,9 @@ pub const MicrotaskQueueState = struct {
 /// disposed.
 pub const WindowAgentQueue = struct {
     state: MicrotaskQueueState,
-    /// The adapter's hold of the V8 queue.
-    holder: *ffi.WindowAgentQueueHolder,
+    /// The adapter's hold of the V8 queue. Null, and the queue with it, while the
+    /// agent waits for its isolate (`start`).
+    holder: ?*ffi.WindowAgentQueueHolder = null,
     /// WindowRealmOptions.agent_cluster: the window agent's key.
     key: u64,
     /// The Window realms made with it that have not ended.
@@ -2266,9 +2531,23 @@ pub const WindowAgentQueue = struct {
         return self.state.queue.?;
     }
 
+    /// V8's queue is made, with `isolate` entered. False when it could not be.
+    fn start(self: *WindowAgentQueue, isolate: *ffi.Isolate) bool {
+        const holder = ffi.v8_WindowAgentQueue_New(isolate) orelse return false;
+        self.state.queue = ffi.v8_WindowAgentQueue_Get(holder) orelse {
+            ffi.v8_WindowAgentQueue_Delete(holder);
+            return false;
+        };
+        self.holder = holder;
+        // HTML "perform a microtask checkpoint" step 5 and the discard marks, as
+        // for the default queue (createAgent).
+        self.state.addCompletedCallback(isolate, onMicrotasksCompleted);
+        return true;
+    }
+
     /// The hold goes, and the record with it.
     fn destroy(self: *WindowAgentQueue) void {
-        ffi.v8_WindowAgentQueue_Delete(self.holder);
+        if (self.holder) |holder| ffi.v8_WindowAgentQueue_Delete(holder);
         self.allocator.destroy(self);
     }
 };
@@ -2276,9 +2555,9 @@ pub const WindowAgentQueue = struct {
 /// The window agent whose key is `key`, made on its first use: one more
 /// Window realm made with it. Null - the realm takes the default queue - for
 /// an isolate createAgent did not make, or when the queue could not be made.
-/// On the agent's thread, with its isolate entered.
-pub fn acquireWindowAgentQueue(isolate: *ffi.Isolate, key: u64) ?*WindowAgentQueue {
-    const record = callbackRecordOf(isolate) orelse return null;
+/// On the agent's thread, with its isolate entered. An agent that waits for its
+/// isolate has the record alone, and V8's queue with the isolate (`makeIsolateOf`).
+pub fn acquireWindowAgentQueue(record: *AgentRecord, key: u64) ?*WindowAgentQueue {
     var last: ?*WindowAgentQueue = null;
     var it = record.window_agent_queues;
     while (it) |queue| : (it = queue.next) {
@@ -2288,22 +2567,30 @@ pub fn acquireWindowAgentQueue(isolate: *ffi.Isolate, key: u64) ?*WindowAgentQue
         }
         last = queue;
     }
-    const holder = ffi.v8_WindowAgentQueue_New(isolate) orelse return null;
-    const v8_queue = ffi.v8_WindowAgentQueue_Get(holder) orelse {
-        ffi.v8_WindowAgentQueue_Delete(holder);
+    const made = record.allocator.create(WindowAgentQueue) catch return null;
+    made.* = .{ .state = .{ .record = record }, .key = key, .realms = 1, .allocator = record.allocator };
+    if (record.isolate) |isolate| if (!made.start(isolate)) {
+        made.destroy();
         return null;
     };
-    const made = record.allocator.create(WindowAgentQueue) catch {
-        ffi.v8_WindowAgentQueue_Delete(holder);
-        return null;
-    };
-    made.* = .{ .state = .{ .queue = v8_queue, .record = record }, .holder = holder, .key = key, .realms = 1, .allocator = record.allocator };
-    // HTML "perform a microtask checkpoint" step 5 and the discard marks, as
-    // for the default queue (createAgent).
-    made.state.addCompletedCallback(isolate, onMicrotasksCompleted);
     // In the order made: the event loop's checkpoint runs them so.
     if (last) |tail| tail.next = made else record.window_agent_queues = made;
     return made;
+}
+
+/// `queue`, a window agent of `record`'s, goes, and nothing waits in it: its last realm
+/// has ended while the agent waits for its isolate, or V8 has none for it as the agent
+/// gets that - and its realms, which have no context yet, take the default one.
+fn forgetWindowAgentQueue(record: *AgentRecord, queue: *WindowAgentQueue) void {
+    var states = record.window_realms.valueIterator();
+    while (states.next()) |state| if (state.*.window_agent == queue) {
+        state.*.window_agent = null;
+    };
+    var link: *?*WindowAgentQueue = &record.window_agent_queues;
+    while (link.*) |listed| : (link = &listed.next) if (listed == queue) {
+        link.* = queue.next;
+        return queue.destroy();
+    };
 }
 
 /// One more Window realm made with `queue` (a frame or popup made with key 0,
@@ -2315,8 +2602,13 @@ pub fn retainWindowAgentQueue(queue: *WindowAgentQueue) void {
 /// A Window realm made with `queue` ended. With none left, the queue is let
 /// go at the agent's next checkpoint that finds it done
 /// (`releaseEndedWindowAgents`).
+///
+/// An agent that waits for its isolate lets it go at once, if nothing is queued there.
 pub fn releaseWindowAgentQueue(queue: *WindowAgentQueue) void {
     queue.realms -|= 1;
+    if (queue.realms != 0) return;
+    const record = queue.state.record orelse return;
+    if (record.isolate == null and !record.own_checkpoint and !queue.state.holdsAny()) forgetWindowAgentQueue(record, queue);
 }
 
 /// The window agents' queues whose last realm ended and that hold nothing
@@ -2365,6 +2657,7 @@ fn checkpointEveryQueue(isolate: *ffi.Isolate) void {
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     // [memory_limit] A killed agent runs no microtask (memory_limit.zig).
     if (record.memory_limit.isExceeded()) return noteCutShort(record);
+    if (record.own_checkpoint) return;
     // No window agent: the default queue alone, as before.
     if (record.window_agent_queues == null) return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     if (!hostCheckpointAllowed(isolate)) return;
@@ -2376,7 +2669,7 @@ fn checkpointEveryQueue(isolate: *ffi.Isolate) void {
         record.deferring_checkpoint_hook = false;
         if (record.checkpoint_hook_owed) {
             record.checkpoint_hook_owed = false;
-            if (record.hooks.afterMicrotaskCheckpoint) |after| after(record.host, @ptrCast(isolate));
+            if (record.hooks.afterMicrotaskCheckpoint) |after| after(record.host, record.name);
         }
     }
     ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
@@ -2401,6 +2694,7 @@ pub fn cleanUpCheckpoint(isolate: *ffi.Isolate, context: ?*ffi.Context) void {
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     // [memory_limit] A killed agent runs no microtask (memory_limit.zig).
     if (record.memory_limit.isExceeded()) return noteCutShort(record);
+    if (record.own_checkpoint) return;
     if (record.window_agent_queues == null) return ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
     if (!hostCheckpointAllowed(isolate)) return;
     // A detached context's queue is cleared (Context::DetachGlobal): its
@@ -2582,7 +2876,7 @@ pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactio
     if (realm.waitsForEngine() and realm.engineContext() == null) return error.OperationFailed;
     const list = realm_finalizers.listOf(realm) orelse return error.NotSupported;
     if (list.ended) return error.OperationFailed;
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.ofAgent(agent) orelse return error.OperationFailed;
     defer entered.leave();
     const record = callbackRecordOf(entered.isolate) orelse return error.NotSupported;
     const state = queueOfRealm(record, realm);
@@ -2620,7 +2914,7 @@ pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactio
 /// short ways into V8").
 pub inline fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
     const function = support.handleOf(callback.function) orelse return false;
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(realm.agent orelse return false));
+    const isolate = waiting_agent.existingIsolate(realm.agent orelse return false) orelse return false;
     const record = fastRecordOf(isolate) orelse return false;
     const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return false));
     const list = realm_finalizers.listOf(realm) orelse return false;
@@ -2769,7 +3063,8 @@ fn queueOfCurrentContext(isolate: *ffi.Isolate, record: *AgentRecord) *Microtask
 /// the context current on its isolate - the realm whose script or native step
 /// queues it (`enqueueMicrotask`).
 pub fn queueMicrotask(agent: *Agent, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
-    const entered = EnteredIsolate.of(agent);
+    if (waitingRecordOf(agent)) |record| return enqueueOwn(record, &record.default_queue, steps, data);
+    const entered = EnteredIsolate.ofAgent(agent) orelse return error.OperationFailed;
     defer entered.leave();
     return enqueueMicrotask(entered.isolate, steps, data);
 }
@@ -2784,15 +3079,35 @@ pub fn queueMicrotask(agent: *Agent, steps: engine.RealmSteps, data: ?*anyopaque
 /// realm's end does not drop them.
 pub fn queueAgentMicrotask(realm: Context, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
     const agent = realm.agent orelse return error.NotSupported;
-    const entered = EnteredIsolate.of(agent);
+    if (waitingRecordOf(agent)) |record| return enqueueOwn(record, queueOfRealm(record, realm), steps, data);
+    const entered = EnteredIsolate.ofAgent(agent) orelse return error.OperationFailed;
     defer entered.leave();
     return enqueueAgentMicrotaskOf(entered.isolate, realm, steps, data);
+}
+
+/// The record of `agent` while it waits for its isolate, and is not ending.
+fn waitingRecordOf(agent: *Agent) ?*AgentRecord {
+    const record = waiting_agent.recordNamed(agent) orelse return null;
+    return if (record.waiting != null and !record.ending) record else null;
+}
+
+/// A host microtask of an agent that waits for its isolate, which V8 is not told of
+/// (`performOwnCheckpoint`).
+fn enqueueOwn(record: *AgentRecord, queue: *MicrotaskQueueState, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
+    const queued = try acquireQueued(record, steps, data);
+    queued.queue = queue;
+    queued.starts_run = false;
+    queue.waiting.append(&queued.link);
 }
 
 /// agentCopied: V8's worker threads begin, and the isolate has its random number generator,
 /// made here if it had none.
 pub fn agentCopied(agent: *Agent) bool {
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.of(waiting_agent.existingIsolate(agent) orelse {
+        // What it draws at random is its isolate's, which is still to be made here.
+        ffi.v8_Platform_HoldWorkers(false);
+        return true;
+    });
     defer entered.leave();
     const is_own = ffi.v8_Isolate_MakeRandomNumbers(entered.isolate);
     ffi.v8_Platform_HoldWorkers(false);
@@ -2847,7 +3162,14 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
 /// `notifyMemoryPressure`, and at `.critical` what becomes of the trees that nothing holds any more: they are freed there, or `queued`,
 /// left to the event loop's slices.
 fn noticeMemoryPressure(agent: *Agent, level: engine.MemoryPressure, trees: context_manager.Garbage) void {
-    const entered = EnteredIsolate.of(agent);
+    const entered = EnteredIsolate.of(waiting_agent.existingIsolate(agent) orelse {
+        // No heap of V8's. What the host has queued is freed as below.
+        const queue = deferredTeardownOf(agent) orelse return;
+        if (level != .critical) return;
+        queue.dead_objects.letGo();
+        if (trees == .freed and !queue.inAlgorithm() and !teardownsHeld(agent)) queue.drainAll();
+        return;
+    });
     defer entered.leave();
     switch (level) {
         .critical => {
@@ -2917,7 +3239,7 @@ pub fn pageLetGo(isolate: *ffi.Isolate, dom: usize) void {
 /// Below the threshold, or with none, what was owed is forgotten: V8 was
 /// told of the disposal, and collects by its own limits.
 pub fn payNavigationCollection(agent: *Agent) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return;
     // Almost always false: one read of the isolate's own record.
     if (!ffi.v8_Isolate_TakeNavigationCollectionOwed(isolate)) return;
     const record = recordOf(isolate) orelse return;
@@ -2943,7 +3265,7 @@ pub fn payNavigationCollection(agent: *Agent) void {
 /// navigation_collection.zig, THE PAGES THAT THE BACK/FORWARD CACHE LETS GO: a collection in steps for those that wait, if one is due. Of `all`
 /// that the agent holds, `heap` is not of its DOM.
 fn collectWhatWasLetGo(agent: *Agent, record: *AgentRecord, threshold: usize, heap: usize, all: usize) void {
-    const storage = @import("isolate_templates.zig").getTemplateStorage(record.isolate) orelse return;
+    const storage = @import("isolate_templates.zig").getTemplateStorage(record.isolate.?) orelse return;
     const let_go = &storage.let_go;
     if (let_go.since != null or let_go.waiting.count == 0) return;
     var pages: usize = 0;
@@ -2951,7 +3273,7 @@ fn collectWhatWasLetGo(agent: *Agent, record: *AgentRecord, threshold: usize, he
     while (realms.next()) |state| pages += @intFromBool(state.*.top_level and state.*.detached == null);
     if (!navigation_collection.isDue(threshold, let_go.holds(heap, pages), all)) return;
     record.navigation_collections += 1;
-    @import("young_rounds.zig").beforeSteps(record.isolate);
+    @import("young_rounds.zig").beforeSteps(record.isolate.?);
     noticeMemoryPressure(agent, .moderate, .queued);
 }
 
@@ -2988,8 +3310,8 @@ pub fn navigationCollectionsOf(isolate: *ffi.Isolate) u64 {
 }
 
 /// Whether a walk holds the agent's teardowns now (engine.deferTeardowns).
-fn teardownsHeld(isolate: *ffi.Isolate) bool {
-    const holds = teardownHoldsOf(isolate) orelse return false;
+fn teardownsHeld(agent: *const anyopaque) bool {
+    const holds = teardownHoldsOf(agent) orelse return false;
     return holds.count != 0;
 }
 
@@ -2998,7 +3320,7 @@ fn teardownsHeld(isolate: *ffi.Isolate) bool {
 /// for the agent's realms, which end after this (endAgent), and goes with
 /// `removeAgent`.
 pub fn forgetAgent(agent: *Agent) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return;
     const record = blk: {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
@@ -3012,7 +3334,7 @@ pub fn forgetAgent(agent: *Agent) void {
     // and so before the storage (isolate_lifecycle.cleanupAll) and the
     // record (removeAgent) are freed.
     {
-        const entered = EnteredIsolate.of(agent);
+        const entered = EnteredIsolate.of(isolate);
         defer entered.leave();
         invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
         if (isolate_templates.getTemplateStorage(isolate)) |storage| storage.agent_record = null;
@@ -3062,6 +3384,8 @@ fn removeAgent(isolate: *ffi.Isolate) void {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
         const kv = agents.fetchRemove(isolate) orelse return;
+        // An agent that waited for its isolate has a name beside it.
+        _ = agents.remove(kv.value.name);
         break :blk kv.value;
     };
     invariant.assert(record.ending, @src());
@@ -3077,6 +3401,7 @@ fn removeAgent(isolate: *ffi.Isolate) void {
     protocol_modules.endAgent(&record.modules, alloc);
     worker_realm.endAgent(&record.worker_realms, alloc);
     @import("wrapper_cache.zig").endAgent(isolate, &record.caches, alloc);
+    record.interrupts.deinit(alloc);
     alloc.destroy(record);
 }
 
@@ -3283,7 +3608,7 @@ fn onMicrotasksCompleted(isolate: *ffi.Isolate, data: ?*anyopaque) callconv(.c) 
         return;
     }
     const after = record.hooks.afterMicrotaskCheckpoint orelse return;
-    after(record.host, @ptrCast(isolate));
+    after(record.host, record.name);
 }
 
 // ---- lane: speed ----
@@ -3294,7 +3619,12 @@ fn onMicrotasksCompleted(isolate: *ffi.Isolate, data: ?*anyopaque) callconv(.c) 
 /// entry - so no `catch` or `finally` runs; every API call it is inside
 /// returns empty, which callers treat as an abrupt completion.
 pub fn abortRunningScript(agent: *Agent) void {
-    ffi.v8_Isolate_TerminateExecution(@ptrCast(@alignCast(agent)));
+    if (waiting_agent.recordNamed(agent) == null) return ffi.v8_Isolate_TerminateExecution(@ptrCast(agent));
+    // One that waits for its isolate runs none.
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    const record = agents.get(agent) orelse return;
+    if (record.isolate) |isolate| ffi.v8_Isolate_TerminateExecution(isolate);
 }
 
 /// engine.killAgent [agent_kill]: the agent ends for good, from any thread -
@@ -3308,18 +3638,18 @@ pub fn abortRunningScript(agent: *Agent) void {
 /// thread may ask (v8-isolate.h), ends the script running now at its next
 /// stack check, a microtask checkpoint with it - or no more than a callback
 /// in it, so it is asked again (`askWhileItRuns`). An isolate createAgent did
-/// not make has no record: its running script is terminated, nothing more.
+/// not make has no record: its running script is terminated, nothing more. One
+/// that waits for its isolate gets none any more (`makeIsolateOf`).
 pub fn killAgent(agent: *Agent) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
-        if (agents.get(isolate)) |record| if (!record.ending and !record.memory_limit.isExceeded()) {
+        if (agents.get(agent)) |record| if (!record.ending and !record.memory_limit.isExceeded()) {
             memory_limit.markKilled(&record.memory_limit);
-            askWhileItRuns(isolate);
+            if (record.isolate) |isolate| askWhileItRuns(isolate);
         };
     }
-    ffi.v8_Isolate_TerminateExecution(isolate);
+    abortRunningScript(agent);
 }
 
 /// [agent_kill] V8 is asked for the end of a killed agent again and again, for
@@ -3386,8 +3716,8 @@ fn askAgain(data: ?*anyopaque) callconv(.c) void {
 /// script ran stays pending until this.
 pub fn resumeScripts(agent: *Agent) void {
     // [memory_limit] Never for a killed agent: its termination is for good.
-    if (memoryLimitExceeded(@ptrCast(@alignCast(agent)))) return;
-    ffi.v8_Isolate_CancelTerminateExecution(@ptrCast(@alignCast(agent)));
+    if (isKilled(agent)) return;
+    ffi.v8_Isolate_CancelTerminateExecution(waiting_agent.existingIsolate(agent) orelse return);
 }
 // ---- end lane: speed ----
 
@@ -3398,8 +3728,22 @@ pub fn resumeScripts(agent: *Agent) void {
 /// disposed with a request pending never runs it. The callback has V8's
 /// InterruptCallback shape - the isolate is the agent - so nothing is
 /// allocated per request.
+///
+/// An agent with a name of its own (waiting_agent.zig) keeps what was asked, for
+/// V8 would call back with the isolate, which the host does not know it by; and
+/// one that has no isolate yet asks V8 as it gets one.
 pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque) void {
-    ffi.v8_Isolate_RequestInterrupt(@ptrCast(@alignCast(agent)), @ptrCast(callback), data);
+    if (waiting_agent.recordNamed(agent) == null) return ffi.v8_Isolate_RequestInterrupt(@ptrCast(agent), @ptrCast(callback), data);
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    askOf(agents.get(agent) orelse return, .{ .callback = callback, .data = data });
+}
+
+/// One more interrupt of `record`'s agent, under `agents_lock`.
+fn askOf(record: *AgentRecord, asked: LaterInterrupt) void {
+    if (record.ending) return;
+    record.interrupts.append(record.allocator, asked) catch return log.err("no memory for an interrupt that was asked of an agent: it does not come", .{});
+    if (record.isolate) |isolate| ffi.v8_Isolate_RequestInterrupt(isolate, runInterrupt, null);
 }
 
 pub const LaterInterrupt = struct { callback: engine.InterruptCallback, data: ?*anyopaque };
@@ -3408,28 +3752,45 @@ pub const LaterInterrupt = struct { callback: engine.InterruptCallback, data: ?*
 /// none. (V8's platform has a clock and threads for what comes later, and an
 /// isolate has no more.)
 pub fn requestInterruptLater(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     {
         std.Io.Threaded.mutexLockUncancelable(&agents_lock);
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
-        const record = agents.get(isolate) orelse return;
+        const record = agents.get(agent) orelse return;
         if (record.ending) return;
+        // No script runs that it could come to, and none that is over by then is
+        // to be interrupted.
+        if (record.isolate == null) return;
         const waits = record.later_interrupt != null;
         record.later_interrupt = .{ .callback = callback, .data = data };
         if (waits) return;
     }
-    ffi.v8_Platform_CallOnWorkerThread(askLater, isolate, after_ms);
+    ffi.v8_Platform_CallOnWorkerThread(askLater, agent, after_ms);
 }
 
 /// As `askAgain`: `data` is no more than a name here.
 fn askLater(data: ?*anyopaque) callconv(.c) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(data.?));
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return;
+    const record = agents.get(data.?) orelse return;
     const later = record.later_interrupt orelse return;
     record.later_interrupt = null;
-    if (!record.ending) requestInterrupt(@ptrCast(isolate), later.callback, later.data);
+    if (record.ending) return;
+    if (waiting_agent.recordNamed(record.name) != null) return askOf(record, later);
+    ffi.v8_Isolate_RequestInterrupt(record.isolate.?, @ptrCast(later.callback), later.data);
+}
+
+/// V8 is between two steps of a script of the agent whose isolate this is, and
+/// comes for one of the interrupts that were asked of it (`requestInterrupt`):
+/// the first that still waits. The agent's end has them all.
+fn runInterrupt(isolate: *ffi.Isolate, _: ?*anyopaque) callconv(.c) void {
+    const name, const asked = first: {
+        std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+        defer std.Io.Threaded.mutexUnlock(&agents_lock);
+        const record = agents.get(isolate) orelse return;
+        if (record.ending or record.interrupts.items.len == 0) return;
+        break :first .{ record.name, record.interrupts.orderedRemove(0) };
+    };
+    asked.callback(name, asked.data);
 }
 
 pub const PausedMessage = enum {
@@ -3444,7 +3805,7 @@ pub const PausedMessage = enum {
 /// the message made; the script that stands at the breakpoint is below that, and
 /// must not hear of it, so the request is withdrawn here.
 pub fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return run(data); // No script is paused.
     const record = callbackRecordOf(isolate) orelse return ffi.v8_Isolate_RunInPause(isolate, run, data);
     const outer = record.paused_message;
     record.paused_message = .runs;
@@ -3460,7 +3821,8 @@ pub fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c)
 
 /// engine.scriptsCutShort: 0 for an isolate that createAgent did not make.
 pub fn scriptsCutShort(agent: *Agent) u32 {
-    return if (callbackRecordOf(@ptrCast(@alignCast(agent)))) |record| record.scripts_cut_short else 0;
+    const isolate = waiting_agent.existingIsolate(agent) orelse return 0;
+    return if (callbackRecordOf(isolate)) |record| record.scripts_cut_short else 0;
 }
 
 /// A callback or a checkpoint of the agent did not run to its end, or was not
@@ -3486,9 +3848,10 @@ pub const InterruptedAbort = enum {
 /// engine.interruptedInMicrotask: one of the agent's queues - the default,
 /// or a window agent's - is running a checkpoint.
 pub fn interruptedInMicrotask(agent: *Agent) bool {
+    const isolate = waiting_agent.existingIsolate(agent) orelse return false;
     // What a client runs at a breakpoint is a script of its own.
-    if (callbackRecordOf(@ptrCast(@alignCast(agent)))) |record| if (record.paused_message != .none) return false;
-    return inMicrotaskCheckpoint(@ptrCast(@alignCast(agent)));
+    if (callbackRecordOf(isolate)) |record| if (record.paused_message != .none) return false;
+    return inMicrotaskCheckpoint(isolate);
 }
 
 /// engine.abortInterruptedScript: Isolate::TerminateExecution, ended by
@@ -3513,7 +3876,7 @@ pub fn interruptedInMicrotask(agent: *Agent) bool {
 /// ends with that (`beginDispatch`), and one made in what a client runs at a
 /// breakpoint with its message (`runInPause`).
 pub fn abortInterruptedScript(agent: *Agent) void {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return;
     const record = callbackRecordOf(isolate);
     if (record) |r| if (r.paused_message != .none) {
         r.paused_message = .aborted;

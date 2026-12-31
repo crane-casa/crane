@@ -167,6 +167,47 @@ pub fn seedOf(failure: Failure) ?[]const u8 {
     return null;
 }
 
+/// Whether the launcher ran a test again alone and it never passed: "(first run: fail, ...; alone: fail fail)",
+/// or, of one that it repeated, "batched 0/10 in one process, alone 0/5".
+pub fn failedEachTime(failure: Failure) bool {
+    for (failure.lines) |line| {
+        if (std.mem.find(u8, line, "VERIFY FAIL ") != null and std.mem.find(u8, line, ": batched 0/") != null and std.mem.find(u8, line, ", alone 0/") != null) return true;
+        const at = (std.mem.find(u8, line, "; alone: ") orelse continue) + "; alone: ".len;
+        var n: usize = 0;
+        var words = std.mem.tokenizeScalar(u8, line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len], ' ');
+        while (words.next()) |w| {
+            if (std.mem.eql(u8, w, "pass")) return false;
+            n += 1;
+        }
+        return n >= 2;
+    }
+    return false;
+}
+
+/// Whether a test of it came to no end in the time that it had.
+pub fn hasNoEnd(failure: Failure) bool {
+    for (failure.lines) |line| if (std.mem.find(u8, line, "(first run: timeout") != null) return true;
+    return false;
+}
+
+/// The seconds that a test took at the most, by the log of a run of its whole program: the launcher
+/// names the ten slowest of those that took over ten seconds. Null where the program did not run.
+pub fn mostSeconds(log: []const u8, step: []const u8, name: []const u8) ?u64 {
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| if (ranIn(line, step)) {
+        var most: u64 = 10;
+        while (lines.next()) |after| {
+            const said = std.mem.cutPrefix(u8, after, "  slow: ") orelse if (std.mem.startsWith(u8, after, "  ")) continue else return 10;
+            if (std.mem.startsWith(u8, said, "and ")) return most;
+            const seconds, const slow = std.mem.cut(u8, said, " s: ") orelse continue;
+            most = @intFromFloat(@ceil(std.fmt.parseFloat(f64, seconds) catch continue));
+            if (std.mem.eql(u8, slow, name)) return most;
+        }
+        return 10;
+    };
+    return null;
+}
+
 /// Whether a test ended its process or left memory behind. Such a fault is never one of
 /// the machine's, however seldom it comes.
 pub fn isNeverChance(failure: Failure) bool {
@@ -174,6 +215,15 @@ pub fn isNeverChance(failure: Failure) bool {
         if (std.mem.find(u8, line, word) != null) return true;
     } else if (std.mem.find(u8, line, "  first failure: ") != null) {
         for ([_][]const u8{ ": crash", ": leak", ": race" }) |end| if (std.mem.endsWith(u8, line, end)) return true;
+    };
+    return false;
+}
+
+/// Whether one of the integrator's programs says that the browser ended or that its checked build
+/// found a fault of memory: "lander: web <file> crashed", "...; the fault-finding build: ...".
+pub fn isCrash(failure: Failure) bool {
+    for (failure.lines) |line| for ([_][]const u8{ " crashed", "the fault-finding build" }) |word| {
+        if (std.mem.find(u8, line, word) != null) return true;
     };
     return false;
 }

@@ -568,6 +568,13 @@ pub const Font = struct {
         return @as(f64, @floatFromInt(page.unitsOfWord(word) orelse return null)) * self.size / units_per_em + self.letter_spacing;
     }
 
+    /// `width` of a word whose first letter is joined to one that stands before the text where `begins_joined`.
+    pub fn widthBehind(self: Font, text: []const u8, begins_joined: bool) f64 {
+        if (!begins_joined) return self.width(text);
+        var read: Reading = .{ .autospace = self.autospace, .begins_joined = true };
+        return self.widthAfter(&read, text, true);
+    }
+
     fn widthOf(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
         if (self.face.page) |page| if (page.has_words) return self.widthInParts(text, spaces_pair);
         return self.widthByLetters(text, spaces_pair);
@@ -588,6 +595,10 @@ pub const Font = struct {
 
     fn widthByLetters(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
         var read: Reading = .{ .autospace = self.autospace };
+        return self.widthAfter(&read, text, spaces_pair);
+    }
+
+    fn widthAfter(self: Font, read: *Reading, text: []const u8, comptime spaces_pair: bool) f64 {
         var i: usize = 0;
         while (i < text.len) {
             if (self.face.letters[text[i]] != 0) {
@@ -596,7 +607,7 @@ pub const Font = struct {
             }
             const from = i;
             const cp = decoded(text, &i);
-            if (cp >= 0x300 and syllabic.isOne(cp)) if (read.addSyllables(self.face, text, from)) |end| {
+            if (cp >= 0x300) if (if (syllabic.isOne(cp)) read.addSyllables(self.face, text, from) else if (joining.isJoining(cp) and self.face.page != null) read.addJoined(self.face, text, from) else null) |end| {
                 i = end;
                 continue;
             };
@@ -661,7 +672,11 @@ pub const Reading = struct {
     /// The characters of an emoji that the text is in, behind the first of them, and what they came to so far.
     emoji: emoji.Sequence = .{},
     emoji_units: i32 = 0,
-    /// Some are of the scripts of India, which are counted by the word: who reads one letter by letter asks for it anew (`Font.width`).
+    emoji_letters: u32 = 1,
+    /// They began so, which `begins_joined` says no more once the first letter is read; and how much of the first letter is in the box of another element (inline.zig `Collector.widerAt`).
+    began_joined: bool = false,
+    given: i32 = 0,
+    /// Some are of the scripts of India, or are joined by the rules of a font of the page's own, which are counted by the word: who reads one letter by letter asks for it anew (`Font.width`).
     has_syllables: bool = false,
 
     /// Another word begins beside the last letter: that, and how it is joined, are as they were, and nothing else.
@@ -672,6 +687,8 @@ pub const Reading = struct {
         self.spaces = 0;
         self.gaps = 0;
         self.begins_joined = false;
+        self.began_joined = false;
+        self.given = 0;
         self.emoji.count = 0;
         self.has_syllables = false;
     }
@@ -708,23 +725,31 @@ pub const Reading = struct {
         return run.end;
     }
 
-    /// Whether `cp` is of the emoji that the last letter is, which is as wide as the one letter for all of them then.
+    /// The same of letters that are joined, by the rules of a font of the page's own.
+    noinline fn addJoined(self: *Reading, face: *const Face, text: []const u8, from: usize) ?usize {
+        const run = syllabic.Joined.at(face, text, from, text.len, 0, if (self.begins_joined) joining.joiner else self.before, 0) orelse return null;
+        self.units += run.unitsIn(from, run.end);
+        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, run.characters[@intFromBool(run.begins)]));
+        self.before, self.is_joined = run.last();
+        self.begins_joined = false;
+        self.emoji.count = 0;
+        return run.end;
+    }
+
+    /// Whether `cp` is of the emoji that the last letter is, which is as wide as the one letter for all of them then, or as those for its parts.
     noinline fn goesOn(self: *Reading, face: *const Face, cp: u21) bool {
         // (Another letter came between.)
         if (self.emoji.all[0] != self.before) self.emoji.count = 0;
-        if (self.emoji.count == 0) self.emoji_units = if (self.before == 0) 0 else unitsOf(face, self.before);
+        if (self.emoji.count == 0) self.emoji_units, self.emoji_letters = .{ if (self.before == 0) 0 else unitsOf(face, self.before), 1 };
         if (!self.emoji.takes(self.before, cp)) {
             self.emoji.count = 0;
             return false;
         }
-        const units = unitsOfEmoji(face, self.emoji.slice()) orelse {
-            // (A selector and a joiner are nothing by themselves, nor is the frame around a digit.)
-            if (isZeroWidth(cp)) return true;
-            self.emoji.count = 0;
-            return false;
-        };
-        self.units += @as(i32, units) - self.emoji_units;
-        self.emoji_units = units;
+        const all = self.emoji.slice();
+        const units: i32, const letters: u32 = if (unitsOfEmoji(face, all)) |own| .{ own, 1 } else unitsOfParts(face, all);
+        self.units += units - self.emoji_units;
+        self.letters = self.letters + letters - self.emoji_letters;
+        self.emoji_units, self.emoji_letters = .{ units, letters };
         return true;
     }
 
@@ -739,6 +764,10 @@ pub const Reading = struct {
     /// `cp` is a letter of Arabic, which may be joined to the one before it.
     noinline fn join(self: *Reading, face: *const Face, cp: u21) void {
         self.units += face.joined(self.is_joined, self.before, cp);
+        if (face.page) |page| if (page.joinsByRules()) {
+            self.has_syllables = true;
+            self.began_joined = self.began_joined or self.begins_joined;
+        };
         self.is_joined = self.begins_joined or joining.joins(self.before, cp);
         self.begins_joined = false;
     }
@@ -1139,6 +1168,28 @@ noinline fn unitsOfEmoji(face: *const Face, all: []const u21) ?u16 {
     }
     if (face.square) return null;
     return if (emoji.isInColours(all)) machine_fonts.unitsOfEmoji(all) else unitsAsText(face, all[0]);
+}
+
+/// How wide the letters are together that a text in `face` has for parts of `all`, an emoji that it has no one letter for, and how many they are: from the left the longest part each time that it has one for
+/// (text_writer.zig `emojiAt` draws the same). A font may well have none for the first two of a family of three.
+noinline fn unitsOfParts(face: *const Face, all: []const u21) struct { i32, u32 } {
+    var units: i32 = 0;
+    var letters: u32 = 0;
+    var at: usize = 0;
+    while (at < all.len) {
+        // (A selector and a joiner are nothing by themselves, nor is the frame around a digit.)
+        if (isZeroWidth(all[at])) {
+            at += 1;
+            continue;
+        }
+        var end = all.len;
+        units += while (end > at + 1) : (end -= 1) {
+            if (unitsOfEmoji(face, all[at..end])) |own| break own;
+        } else unitsOf(face, all[at]);
+        letters += 1;
+        at = end;
+    }
+    return .{ units, letters };
 }
 
 /// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;

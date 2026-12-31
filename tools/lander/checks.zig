@@ -45,6 +45,8 @@ pub const About = struct {
     paths: []const []const u8,
     /// The new and changed test files.
     tests: []const []const u8,
+    /// The tests of these files that are new or changed themselves (reaches.zig `touched`).
+    touched: []const u8 = "none",
     commit: []const u8,
     /// What was checked last.
     base: []const u8,
@@ -87,6 +89,7 @@ fn filled(arena: Allocator, program: ?[]const u8, otherwise: []const u8, program
     } else return error.NoSuchProgram else otherwise;
     const words = try settings.fill(arena, &.{command}, &.{
         .{ "{tests}", try std.mem.join(arena, ",", about.tests) },
+        .{ "{touched}", about.touched },
         .{ "{commit}", about.commit },
         .{ "{base}", about.base },
         .{ "{item}", about.item },
@@ -170,12 +173,37 @@ test "the tests of the tools stand in front of a change of theirs, and behind ma
     try testing.expectEqual(11, behind);
 }
 
+test "the list of the web tests is held against the fork's commit where a change moves one of them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "worklist")) break c;
+    } else return error.NoCheck;
+    try testing.expectEqual(.front, c.stands);
+    const programs = [_]settings.Program{.{ .name = "worklist", .command = "lists of {commit}" }};
+    // The fork's commit with a new test in it, the list, what makes the list.
+    for ([_][]const u8{ "tests/wpt", "tests/wpt_0_1_worklist.txt", "tests/wpt_0_1_crashtests.txt", "tools/wpt_subset.py" }) |path| {
+        try testing.expectEqualStrings("lists of 1234", (try commandOf(arena, c, &programs, .{ .paths = &.{path}, .tests = &.{}, .commit = "1234", .base = "0" })).?);
+    }
+    try testing.expectEqual(null, try commandOf(arena, c, &programs, .{ .paths = &.{ "src/dom/node.zig", "tests/wpt_runner/main.zig" }, .tests = &.{}, .commit = "1234", .base = "0" }));
+}
+
 test "what somebody types who builds Crane from source on a Mac is compiled there" {
     // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185).
     for (table) |c| {
         if (std.mem.startsWith(u8, c.command, "zig build crane -Doptimize=ReleaseSafe ")) return testing.expect(c.system == .macos and c.stands == .behind and std.meta.activeTag(c.when) == .always);
     }
     return error.NobodyBuildsIt;
+}
+
+test "the library is made and linked for both kinds of Mac before the nightly does it" {
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "library-mac")) break c;
+    } else return error.NoCheck;
+    // Two builds in one piece, an hour of a machine: once a day, and nothing waits for it.
+    try testing.expect(c.stands == .behind and c.daily and c.system == .macos and c.when == .always);
+    try testing.expect(std.mem.endsWith(u8, c.command, "crane_release library-check --targets=macos-arm64,macos-x86_64"));
 }
 
 test "a Crane that has every page in its one process is tested behind main" {
@@ -192,6 +220,32 @@ test "a Crane that has every page in its one process is tested behind main" {
     };
     try testing.expectEqual(1, on_linux);
     try testing.expectEqual(1, on_macos);
+}
+
+test "every landing that changes the browser is given extreme numbers behind main" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "numbers")) break c;
+    } else return error.NoCheck;
+    try testing.expect(c.stands == .behind and !c.daily);
+    // The program that ships has its checks: that is what a number ends.
+    for ([_][]const u8{ "zig build crane-release number-hunt -Dcpu=baseline ", "number_hunt --crane=zig-out/bin/crane ", "client,mcp" }) |part| try testing.expect(std.mem.find(u8, c.command, part) != null);
+    try testing.expect(try commandOf(arena, c, &.{}, .{ .paths = &.{"src/dom/node.zig"}, .tests = &.{}, .commit = "a", .base = "b" }) != null);
+    try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{"tools/lander/land.zig"}, .tests = &.{}, .commit = "a", .base = "b" }));
+}
+
+test "what is repeated in front of a landing is told which tests the change adds or changes; behind main all of them count as such" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const about: About = .{ .paths = &.{"tests/dom/a_test.zig"}, .tests = &.{"tests/dom/a_test.zig"}, .touched = "1a,2b", .commit = "1", .base = "0" };
+    for (table) |*c| if (c.when == .tests) {
+        const command = (try commandOf(arena, c, &.{}, about)).?;
+        try testing.expect(std.mem.find(u8, command, "-Dverify-files=tests/dom/a_test.zig ") != null);
+        try testing.expectEqual(c.stands == .front, std.mem.find(u8, command, " -Dverify-touched=1a,2b ") != null);
+    };
 }
 
 test "a check is asked where it has something to do" {

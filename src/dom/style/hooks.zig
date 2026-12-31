@@ -49,6 +49,10 @@ pub const Hooks = struct {
     /// HTML's: what the styles that ask how large a container is ask of the
     /// layout of their document (container_sizes.zig).
     layout_of: ?*const fn (document: *runtime.Instance, question: LayoutQuestion) bool = null,
+    /// What the lines of an element or a text end with that no text has (html.layout_reads `lineEnds`).
+    line_ends: ?*const fn (node: *runtime.Instance) platform.LineEnds = null,
+    /// Which layout of the document says how it is now; 0 where none does yet.
+    layout_number: ?*const fn (document: *runtime.Instance) u32 = null,
     /// Element: the slot its style state lives in (its state holds it).
     element_style_slot: ?*const fn (element: *runtime.Instance) ?*?*element_style.ElementStyle = null,
     /// Element: how far that slot is from the Node.State nested in the same
@@ -111,6 +115,12 @@ pub const Hooks = struct {
     /// has no sibling in the view transition tree. Installed by
     /// ViewTransition beside view_transition_of.
     view_transition_only_child: ?*const fn (originating: *runtime.Instance, pseudo: []const u8) bool = null,
+    /// View Transitions 2 9.3: whether the document of `root`, its document element, has an active view transition, and one that has any of `types`. Installed by
+    /// ViewTransition.
+    in_view_transition: ?*const fn (root: *runtime.Instance, types: ?[]const []const u8) bool = null,
+    /// `types`, the ViewTransitionTypeSet of `transition`, tells the transition of each change of it (view_transitions.typesChanged). Installed by
+    /// ViewTransitionTypeSet.
+    follow_view_transition_types: ?*const fn (types: *runtime.Instance, transition: *runtime.Instance) void = null,
     /// CSS View Transitions 1 §6.2: the model of a ViewTransition object
     /// (dom.view_transitions.Transition). Installed by ViewTransition.
     view_transition_of: ?*const fn (instance: *runtime.Instance) ?*@import("../view_transitions.zig").Transition = null,
@@ -206,6 +216,18 @@ pub fn textMetrics(document: *runtime.Instance, family: []const u8, generic: pla
 pub fn layoutOf(document: *runtime.Instance, question: LayoutQuestion) bool {
     const f = hooks.read().layout_of orelse return false;
     return f(document, question);
+}
+
+/// None, before HTML installed its own.
+pub fn layoutNumber(document: *runtime.Instance) u32 {
+    const f = hooks.read().layout_number orelse return 0;
+    return f(document);
+}
+
+/// Nothing, before HTML installed its own.
+pub fn lineEnds(node: *runtime.Instance) platform.LineEnds {
+    const f = hooks.read().line_ends orelse return .{};
+    return f(node);
 }
 
 pub fn elementStyleSlot(element: *runtime.Instance) ?*?*element_style.ElementStyle {
@@ -343,6 +365,15 @@ pub fn viewTransitionOnlyChild(originating: *runtime.Instance, pseudo: []const u
 pub fn importInserted(record: *sheet.SheetRecord, slot: u16, href: []const u8) void {
     const f = hooks.read().import_inserted orelse return;
     f(record, slot, href);
+}
+
+pub fn inViewTransition(root: *runtime.Instance, types: ?[]const []const u8) bool {
+    const f = hooks.read().in_view_transition orelse return false;
+    return f(root, types);
+}
+
+pub fn followViewTransitionTypes(types: *runtime.Instance, transition: *runtime.Instance) void {
+    if (hooks.read().follow_view_transition_types) |f| f(types, transition);
 }
 
 pub fn viewTransitionOf(instance: *runtime.Instance) ?*@import("../view_transitions.zig").Transition {

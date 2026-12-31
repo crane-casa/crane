@@ -188,7 +188,9 @@ test "a length without an end is the longest that a layout has, and what is no n
         .{ "<div id=t style='position:absolute;left:calc(infinity * 1%);width:10px'></div>", "left", "33554432px" },
         // It takes no infinity: each of these grows by itself.
         .{ "<div style='width:100000%'><div style='width:100000%'><div style='width:100000%'><div id=t style='width:100000%'></div></div></div></div>", "width", "33554432px" },
-        .{ "<div id=t style='height:10px;width:auto;aspect-ratio:1e300/1e-9'></div>", "width", "33554432px" },
+        .{ "<div id=t style='height:10px;width:auto;aspect-ratio:1e300'></div>", "width", "33554432px" },
+        // (A ratio that is infinite is none, CSS Values 4 5.7: 400px in Chrome 159 and Firefox 162, the longest length in Safari 27.3.)
+        .{ "<div id=t style='height:10px;width:auto;aspect-ratio:1e300/1e-9'></div>", "width", "400px" },
         .{ "<div id=t style='line-height:1e308'>x</div>", "height", "33554432px" },
         .{ "<div id=t style='border-top:calc(infinity * 1px) solid;margin-top:calc(infinity * 1px);font-size:calc(infinity * 1px)'>x</div>", "width", "400px" },
     }, "null");

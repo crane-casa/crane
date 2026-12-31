@@ -347,6 +347,9 @@ pub const Route = struct {
     proxy: ?ProxyConfig = null,
     /// How the server's certificate is looked at, and by whose roots.
     cert_options: CertVerifyOptions = .{},
+    /// Where its connection goes in place of the URL's host (host_rules.zig),
+    /// unless a proxy makes it. BORROWED from the network context.
+    connect_to: ?*const @import("kit_curl_share").options.ConnectTo = null,
     /// The network context of the Browser the request is made for: the
     /// connection share its transfer joins. Null: a transfer of its own (a
     /// unit test's). BORROWED: the Browser outlives its requests.
@@ -496,6 +499,13 @@ pub const NetworkError = error{
     DnsResolutionFailed,
     /// Connection refused by server
     ConnectionRefused,
+    /// The proxy was not reached: nobody listens there, or its name has no
+    /// address (Chromium's ERR_PROXY_CONNECTION_FAILED).
+    ProxyConnectionFailed,
+    /// The SOCKS proxy is there and did not connect to the site: it refused,
+    /// wanted a password, closed, or is no SOCKS proxy (Chromium's
+    /// ERR_SOCKS_CONNECTION_FAILED).
+    SocksConnectionFailed,
     /// Connection timed out
     ConnectionTimeout,
     /// Request timed out

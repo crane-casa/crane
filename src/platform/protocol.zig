@@ -1450,6 +1450,10 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Where the connection goes in place of the URL's host (kit/curl
+    /// options.zig's ConnectTo, the network context's). BORROWED until
+    /// releaseWebSocket. Null: to the URL's own.
+    connect_to: ?*const anyopaque = null,
     /// Whether the handshake may go to `address`, at `port` (Local Network
     /// Access 3.3): asked of each address of the server's before there is a
     /// connection to it, and of the one that there is before a byte goes out.
@@ -2041,6 +2045,17 @@ pub const TextPlace = extern struct {
     /// Which bytes are on it. A line break that ends it is none of them.
     first: usize = 0,
     last: usize,
+};
+
+/// What the lines of a node end with (`lineEnds`).
+pub const LineEnds = packed struct(u8) {
+    /// One is cut off where it has no more room (CSS Overflow 4 4.1), in a box that shows nothing beside itself.
+    cut: bool = false,
+    /// The last one that is shown has others behind it that are not (5.1, `max-lines`).
+    last: bool = false,
+    /// One ends within a word.
+    hyphen: bool = false,
+    _: u5 = 0,
 };
 
 /// A piece of a text on a line (`textBoxes`; GitHub #1191).
@@ -2761,7 +2776,8 @@ pub const LayoutStyle = extern struct {
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
-    pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
+    /// `manual`: `normal`, but where a language has no spaces between its words no line ends between two of them (CSS Text 4 6.1).
+    pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3, manual = 4 };
     pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
     pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
@@ -3359,6 +3375,8 @@ pub const LayoutSource = extern struct {
     wordsIn: ?*const fn (context: ?*anyopaque, text: Str, out: [*]u32, capacity: u32) callconv(.c) u32 = null,
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// The caret of the page; false where it shows none. Asked once for a picture. Optional: there is none.
+    caret: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: *TextCaret) callconv(.c) bool = null,
     /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
     /// what `paint` has for it are asked as those of any node. Asked as `paint` is; and of a ::before or an ::after that is a list item when its box is made, for which `children`
     /// has nothing. Optional.
@@ -3567,11 +3585,29 @@ pub const LayoutPalette = extern struct {
     colour_count: u32 = 0,
     /// Those that are others than the font's.
     colours: ?[*]const Colour = null,
+    /// It is made of several (`palette-mix()`), and the rest says nothing.
+    mix: ?*const Mix = null,
 
     /// `light` and `dark`: the first one that the font says is for such a ground.
     pub const Base = enum(u8) { number, light, dark, _ };
     pub const Colour = extern struct { number: u16, color: display_list.Color };
+    pub const Mix = extern struct {
+        parts: [*]const Part,
+        part_count: u32,
+        /// How much is seen of what they make.
+        alpha: f32 = 1,
+        context: *const anyopaque,
+        /// `one` with `share` of `other` in it, from 0 to 1.
+        blend: *const fn (context: *const anyopaque, one: display_list.Color, other: display_list.Color, share: f64) callconv(.c) display_list.Color,
+
+        /// Of `palettes` the font has the one that it would have of a text's (`TextLook.palettes`); `weight` is beside the others'.
+        pub const Part = extern struct { palettes: [*]const LayoutPalette, palette_count: u32, weight: f64 };
+    };
 };
+
+/// Characters whose letters nobody sees yet: a face of the page's own that has them is waited for (CSS Fonts 4 3.2, "render with an invisible fallback font face"). Those are seen
+/// that one of the first `before` faces of the style (`LayoutFonts.faces`) has.
+pub const TextWait = extern struct { first: u32, last: u32, before: u32 = 0 };
 
 /// How letters look (LayoutSource.textLook). What it points to stands until the next read.
 pub const TextLook = extern struct {
@@ -3603,6 +3639,9 @@ pub const TextLook = extern struct {
     part_count: u32 = 0,
     /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
     language: Str = .empty,
+    /// The letters that are not drawn yet. The lines at them, their shadows and what is behind them are, and all has its room.
+    waits: ?[*]const TextWait = null,
+    wait_count: u32 = 0,
     palette_count: u32 = 0,
     /// `font-palette`.
     palettes: ?[*]const LayoutPalette = null,
@@ -3616,6 +3655,23 @@ pub const TextLook = extern struct {
         all,
         _,
     };
+};
+
+/// The caret of a page (LayoutSource.caret), which stands at a letter, at the edge of a picture or in a block that is empty.
+pub const TextCaret = extern struct {
+    /// The Text or the field that it is in, or the element that it is beside or in.
+    node: LayoutNode = .none,
+    where: Where = .in_text,
+    /// At the end of its line, which wraps there, and not at the start of the next one.
+    upstream: bool = false,
+    shape: Shape = .bar,
+    /// In bytes of the text, and where the letter ends that is behind it: the same for none.
+    offset: u32 = 0,
+    until: u32 = 0,
+    color: display_list.Color = .black,
+
+    pub const Where = enum(u8) { in_text, before, behind, inside, _ };
+    pub const Shape = enum(u8) { bar, block, underscore, _ };
 };
 
 /// A part of a text, from one of its bytes to another one, on a background of its own.
@@ -4026,6 +4082,15 @@ pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]TextBox {
     comptime gate(.layout, "textBoxes");
     return impl.textBoxes(browser, document, node, allocator);
+}
+
+/// What the lines of `node` end with that is in no text of the page (GitHub #2370): of an element, whether one of its own lines
+/// is longer than its room, and whether the last one that it shows has more behind it; of a Text node, whether a line ends
+/// within one of its words. So the fonts of what stands there then - the strings of `text-overflow`, `block-ellipsis` and
+/// `hyphenate-character` - are asked for where it is shown and nowhere else. None with no box.
+pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) LineEnds {
+    comptime gate(.layout, "lineEnds");
+    return impl.lineEnds(browser, document, node);
 }
 
 /// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the
@@ -5061,6 +5126,8 @@ pub const DecodedFont = extern struct {
 pub const FontLetters = struct {
     context: *anyopaque,
     functions: *const Functions,
+    /// It is a variable font: its advances go by where a style puts its axes.
+    has_axes: bool = false,
     /// It has an axis of the optical size (`opsz`): its advances go by the font
     /// size too.
     has_sizes: bool = false,
@@ -5187,7 +5254,7 @@ pub const FontAdvances = struct {
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
     joins: FontJoins = .{},
-    /// Of a face that has rules for the letters of a script of India.
+    /// Of a face that has rules for the letters of a script of India, or of one whose letters are joined.
     syllables: ?FontSyllables = null,
 
     /// In a page: the face does not have the character.
@@ -5202,7 +5269,7 @@ pub const FontAdvances = struct {
     }
 };
 
-/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig).
+/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig), and the letters of a word of Arabic or its kin (arabic.zig there).
 pub const FontSyllables = struct {
     context: *anyopaque,
     /// How far each syllable of `characters`, a word of one script, takes the line on, in 1/2048 em, into `each`, which has room for as many as there are characters: how many they are; 0 where the face has no
@@ -5454,7 +5521,7 @@ pub inline fn systemFont(allocator: std.mem.Allocator, keyword: SystemFontKeywor
 /// A character that no other font has, and what its text is like.
 pub const FallbackRequest = extern struct {
     character: u32,
-    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea and Taiwan. BORROWED for the call.
+    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea, Taiwan and Hong Kong. BORROWED for the call.
     language: Str = .empty,
     /// 1 to 1000.
     weight: u16 = 400,

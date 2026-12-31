@@ -904,32 +904,18 @@ pub const Table = struct {
         self.afterRemove();
     }
 
-    /// The map after a removal (dom.element_name.Table's rule: WTF's
-    /// HashTable shrinks below a sixth full).
+    /// The map after a removal (dom.element_name.Table's rule).
     fn afterRemove(self: *Table) void {
         const capacity = self.records.capacity();
         const live = self.records.count();
         if (live == 0) {
             if (capacity > kept_capacity) self.records.clearAndFree(self.allocator) else self.records.clearRetainingCapacity();
             self.tombstones.reset();
-        } else if (capacity > kept_capacity and live * 6 < capacity) {
-            self.shrink();
+        } else if (infra.spare_slots.giveBack(&self.records, self.allocator)) {
+            self.tombstones.reset();
         } else {
             self.tombstones.noteRemoval(&self.records);
         }
-    }
-
-    fn shrink(self: *Table) void {
-        var smaller: Map = .empty;
-        smaller.ensureTotalCapacity(self.allocator, self.records.count()) catch {
-            self.tombstones.noteRemoval(&self.records);
-            return;
-        };
-        var keys = self.records.keyIterator();
-        while (keys.next()) |name| smaller.putAssumeCapacityNoClobber(name.*, {});
-        self.records.deinit(self.allocator);
-        self.records = smaller;
-        self.tombstones.reset();
     }
 };
 

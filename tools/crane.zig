@@ -153,6 +153,9 @@ pub const usage =
     \\                                   link and the page's crawl signals), comma-
     \\                                   separated, in order, from one page load
     \\  --dump-dom                       Chrome's spelling of --html-dump=html
+    \\  --screenshot[=<file>]            A picture of what the window shows, once the page is
+    \\                                   ready: PNG, or by the file's name JPEG or WebP
+    \\                                   (default screenshot.png)
     \\  --html-dump-selector=<css>       Only the first element the selector matches
     \\  --html-dump-max-bytes=<n>        Cut each dump at about n bytes, then [truncated]
     \\  --html-markdown-mode=raw|fit     fit also drops page chrome (nav, footers, asides)
@@ -198,8 +201,9 @@ pub const usage =
     \\                                   has room for)
     \\  --viewport=<WxH>                 The window's size in CSS px (e.g. 1280x720),
     \\                                   also of the tabs that a client makes
-    \\  --no-system-fonts                The page's fonts and Crane's own only: the same
-    \\                                   widths of letters on every machine
+    \\  --window-size=<W>,<H>            The same, as Chrome and Firefox spell it
+    \\  --no-system-fonts                Draw with the page's fonts and Crane's own only: the
+    \\                                   same picture on every machine
     \\  --accept-insecure-certs          Skip TLS certificate verification
     \\  --ca-bundle=<pem>                Additional trusted CA bundle PEM
     \\  --user-agent=<s>                 Override User-Agent string
@@ -209,9 +213,15 @@ pub const usage =
     \\  --disable-features=LocalNetworkAccessChecks
     \\                                   Let public pages reach the local network and
     \\                                   this machine without a permission
+    \\  --disable-features=ThirdPartyStoragePartitioning
+    \\                                   Give a frame of another site the storage that
+    \\                                   its site has in a tab of its own
     \\  --ip-address-space-overrides=<list>
     \\                                   Say whether addresses are loopback, local or
     \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>
+    \\  --host-resolver-rules=<rules>    Connect to other addresses than hosts have:
+    \\                                   "MAP *.test 127.0.0.1:8080", "MAP <host>
+    \\                                   ~NOTFOUND", "EXCLUDE <host>", comma-separated
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --process-per-tab                Run every tab in a process of its own: what ends
     \\                                   one tab's process ends no other tab. Being built:
@@ -922,6 +932,9 @@ pub fn main(init: std.process.Init) !u8 {
         try err_out.flush();
         return 2;
     }
+
+    try browser_cli.writeUnreadHostRules(err_out, "crane", &options);
+    try err_out.flush();
 
     // The crash log (browser_cli.setUpCrashLog).
     // The crash reporter's process (started by a crash, or by a start that

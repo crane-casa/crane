@@ -366,9 +366,8 @@ pub const CookieJar = struct {
 
     /// A replacement no page observes ("Store a Cookie" step 18.2: the
     /// same value and web-visible attributes): the stored cookie takes the
-    /// new cookie's priority and source - what no page reads - and no
-    /// change is told (Chromium: CookieMonster's kNotWebObservable
-    /// overwrite).
+    /// new cookie's priority and source - which a DevTools client reads,
+    /// and no page - and no change is told.
     pub fn updateUnobservable(self: *Self, index: usize, priority: Priority, source_scheme: SourceScheme, source_port: i32) void {
         const stored = &self.cookies.items[index];
         if (stored.priority == priority and stored.source_scheme == source_scheme and stored.source_port == source_port) return;
@@ -379,15 +378,13 @@ pub const CookieJar = struct {
     }
 
     /// Delete the cookie at `index` from the store, telling the change hook
-    /// it is `deleted` - an explicit deletion (a DevTools client's), as
-    /// Chromium's CookieMonster::DeleteCanonicalCookie dispatches one.
+    /// it is `deleted` - an explicit deletion (a DevTools client's), which
+    /// a page hears of as of its own (Cookie Store API, "process changes").
     pub fn deleteAt(self: *Self, index: usize) void {
         self.collectAt(index);
     }
 
-    /// Delete every cookie, telling the change hook of each (Chromium's
-    /// CookieManager::DeleteCookies with an empty filter: each deletion is
-    /// dispatched).
+    /// Delete every cookie, telling the change hook of each.
     pub fn deleteAll(self: *Self) void {
         while (self.cookies.items.len > 0) self.collectAt(self.cookies.items.len - 1);
     }
@@ -395,9 +392,8 @@ pub const CookieJar = struct {
     /// Every cookie in the store, expired ones collected first, sorted as
     /// retrieval sorts (`sortCookies`) - copies, the list the caller's (with
     /// the jar's allocator). No last-access-time moves: this is no
-    /// retrieval for a request (Chromium's CookieMonster::GetAllCookies,
-    /// "called to scrape the cookie list for management UI or similar",
-    /// sorts with its CookieSorter and touches none).
+    /// retrieval for a request, which RFC 6265bis 5.8.3 step 3 is about, but
+    /// a client that looks at the jar.
     pub fn snapshot(self: *Self) !std.ArrayListUnmanaged(Cookie) {
         var result: std.ArrayListUnmanaged(Cookie) = .empty;
         errdefer {
@@ -589,11 +585,8 @@ pub const CookieJar = struct {
             // "The cookie's domain is not a public suffix" (RFC 6265bis 5.8.3
             // step 1), whose note has this case: the list was another one when
             // the cookie was stored. Nor is it sent to the suffix's own host:
-            // any host below may have set it. (Firefox reads no such cookie from
-            // its database: CookieCommons::GetBaseDomainFromHost. Chrome sends it
-            // to the suffix's own host, since it keeps a cookie under its
-            // registrable domain or, without one, its host: CookieMonster::GetKey.
-            // Safari's cookies are CFNetwork's, whose source is closed: not asked.)
+            // any host below may have set it. (Chrome, Firefox and Safari were
+            // not asked with a profile whose list is an older one.)
             if (cookie.of_a_suffix) return false;
             if (!domain_matching.domainMatches(options.host, domain)) return false;
         }
@@ -645,8 +638,7 @@ pub const CookieJar = struct {
 
     /// RFC 6265bis 5.8.3 step 4: longer paths first, then earlier creation
     /// time. This is serialized byte length, not the layered draft's URL
-    /// path-list size: Chromium CookieMonster::CookieSorter and all three
-    /// browsers' cookies/ordering tests use the former.
+    /// path-list size: so the web tests below cookies/ordering/ have it.
     /// RFC 6265bis 5.8.3 step 2 (layered cookies "Retrieve Cookies" step 3):
     /// "Cookies with longer paths are listed before cookies with shorter
     /// paths. Among cookies that have equal-length path fields, cookies with

@@ -15,7 +15,7 @@ pub const Facts = struct {
     has_serifs: bool = false,
     /// Every letter is as wide as any other.
     is_fixed: bool = false,
-    /// In which countries the shapes of its ideographs are usual, as `OS/2` ulCodePageRange has it.
+    /// In which countries the shapes of its ideographs are usual: by the name of its family, and where that has none as `OS/2` ulCodePageRange has it.
     written: Written = .{},
     /// How high its lines are over the baseline and under it, and what is between two of them, in em: as `hhea` has it, or `OS/2` where a bit of that says so (kit/sfnt/describe.zig goes by the same).
     ascent: f32 = 0,
@@ -27,11 +27,29 @@ pub const Facts = struct {
     /// Its letters are in colours: an emoji's as a picture, and none for a text.
     has_colours: bool = false,
 
-    pub const Written = packed struct(u4) { japan: bool = false, china: bool = false, korea: bool = false, taiwan: bool = false };
+    pub const Written = packed struct(u5) { japan: bool = false, china: bool = false, korea: bool = false, taiwan: bool = false, hongkong: bool = false };
+
+    /// How the families of fonts for ideographs that are made for one country each end, "Noto Sans CJK SC" or "Hiragino Sans GB". Their `OS/2` names all countries whose characters they have, and
+    /// not the one whose shapes: the faces of Noto Sans CJK for Japan, Korea and China say the same. (Chrome 160 and Firefox 162 go by fontconfig on Linux, and the package of these fonts has a configuration for that, by these names.)
+    const countries = [_]struct { []const u8, Written }{
+        .{ "JP", .{ .japan = true } },
+        .{ "KR", .{ .korea = true } },
+        .{ "SC", .{ .china = true } },
+        .{ "CN", .{ .china = true } },
+        .{ "GB", .{ .china = true } },
+        .{ "TC", .{ .taiwan = true } },
+        .{ "TW", .{ .taiwan = true } },
+        .{ "HK", .{ .hongkong = true } },
+    };
 
     /// Those of font `which` of the file `data`; null where nobody could draw its letters: it is damaged, or they are drawings (`SVG `), or in a table that is Apple's own (`hvgl`).
     pub fn of(data: []const u8, which: u32) ?Facts {
-        return read(data, which) catch null;
+        var self = (read(data, which) catch null) orelse return null;
+        // (Of a font without ideographs nothing is asked: "SC" is one with small capitals.)
+        if (self.characters.glyphOf(0x4E00) != 0) if (countryOf(data, which) catch null) |its| {
+            self.written = its;
+        };
+        return self;
     }
 
     fn read(data: []const u8, which: u32) bytes.Error!?Facts {
@@ -104,21 +122,57 @@ pub fn isNamed(data: []const u8, which: u32, name: []const u8) bool {
 }
 
 fn hasName(data: []const u8, which: u32, wanted: []const u8) bytes.Error!bool {
-    const names = try files.tableOf(data, try files.faceOf(data, which), "name");
-    const strings = try bytes.from(names, try bytes.u16At(names, 4));
-    for (0..try bytes.u16At(names, 2)) |i| {
-        const record = try bytes.some(names, 6 + 12 * i, 12);
-        if (try bytes.u16At(record, 6) != 6) continue;
-        const text = bytes.some(strings, try bytes.u16At(record, 10), try bytes.u16At(record, 8)) catch continue;
-        // (The Mac's own are of a byte each, those of Unicode and of Windows of two.)
-        const step: usize = if (try bytes.u16At(record, 0) == 1) 1 else 2;
-        if (text.len != wanted.len * step) continue;
-        for (wanted, 0..) |letter, k| {
-            if (text[k * step + step - 1] != letter or step == 2 and text[k * step] != 0) break;
-        } else return true;
-    }
+    var names: Names = try .of(data, which);
+    var room: [Names.longest]u8 = undefined;
+    while (try names.next(6, &room)) |name| if (std.mem.eql(u8, name, wanted)) return true;
     return false;
 }
+
+/// The country that the name of its family says; null where that says none.
+fn countryOf(data: []const u8, which: u32) bytes.Error!?Facts.Written {
+    var names: Names = try .of(data, which);
+    var room: [Names.longest]u8 = undefined;
+    // "Font Family name", in whichever language, and that is in ASCII in all of them that have the word.
+    while (try names.next(1, &room)) |name| {
+        var words = std.mem.splitBackwardsScalar(u8, name, ' ');
+        while (words.next()) |word| for (Facts.countries) |country| if (std.mem.eql(u8, word, country[0])) return country[1];
+    }
+    return null;
+}
+
+/// The names in the table `name` that are in ASCII.
+const Names = struct {
+    records: []const u8,
+    strings: []const u8,
+    count: usize,
+    at: usize = 0,
+
+    const longest = 256;
+
+    fn of(data: []const u8, which: u32) bytes.Error!Names {
+        const names = try files.tableOf(data, try files.faceOf(data, which), "name");
+        return .{ .records = try bytes.from(names, 6), .strings = try bytes.from(names, try bytes.u16At(names, 4)), .count = try bytes.u16At(names, 2) };
+    }
+
+    /// The next one that is `kind` (nameID), in `room`.
+    fn next(self: *Names, kind: u16, room: *[longest]u8) bytes.Error!?[]const u8 {
+        while (self.at < self.count) {
+            const record = try bytes.some(self.records, 12 * self.at, 12);
+            self.at += 1;
+            if (try bytes.u16At(record, 6) != kind) continue;
+            const text = bytes.some(self.strings, try bytes.u16At(record, 10), try bytes.u16At(record, 8)) catch continue;
+            // (The Mac's own are of a byte each, those of Unicode and of Windows of two.)
+            const step: usize = if (try bytes.u16At(record, 0) == 1) 1 else 2;
+            const count = text.len / step;
+            if (count > longest) continue;
+            for (room[0..count], 0..) |*letter, i| {
+                letter.* = text[i * step + step - 1];
+                if (letter.* >= 0x80 or step == 2 and text[i * step] != 0) break;
+            } else return room[0..count];
+        }
+        return null;
+    }
+};
 
 test "what a font says of itself" {
     const testing = std.testing;

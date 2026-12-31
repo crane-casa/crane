@@ -379,6 +379,16 @@ pub fn inspectorCaptureStack(_: Context) ?*engine.InspectorStack {
     return null;
 }
 pub fn inspectorReleaseStack(_: *engine.InspectorStack) void {}
+
+pub fn inspectorKeepException(_: Context, _: JSValue, _: *const engine.InspectorExceptionDetails) ?*engine.InspectorException {
+    return null;
+}
+
+pub fn inspectorTellException(_: *const engine.InspectorException) u32 {
+    return 0;
+}
+
+pub fn inspectorReleaseException(_: *engine.InspectorException) void {}
 pub fn inspectorStackTrace(_: *Agent, _: u32, _: std.mem.Allocator) Error!?[]u8 {
     return null;
 }

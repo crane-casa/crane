@@ -1241,6 +1241,7 @@ pub const AsyncFetch = struct {
         const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
         self.job.network_end_ms = @as(f64, @floatFromInt(ended.at_ns)) / std.time.ns_per_ms;
         self.job.noteRequestsSent(ended.requests_sent, ended.by_proxy);
+        self.job.network_framing = ended.framing;
     }
 
     fn networkEnd(context: ?*anyopaque, result: NetworkError!void) void {

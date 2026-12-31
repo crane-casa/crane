@@ -204,6 +204,13 @@ pub fn hasTargets(document: *runtime.Instance) bool {
     return targets.items.len != 0;
 }
 
+/// Whether `element` waits until it comes near the window.
+pub fn isTarget(document: *runtime.Instance, element: *runtime.Instance) bool {
+    const targets = targetsOf(document, false) orelse return false;
+    for (targets.items) |*target| if (target.element.instance == element and targetLive(target.element)) return true;
+    return false;
+}
+
 /// "Update the rendering" step 19 for `document`: the lazy load intersection
 /// observer's part of "run the update intersection observations steps".
 /// Each target that intersects now gets the observer's callback, in a task;

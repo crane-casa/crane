@@ -212,6 +212,7 @@ pub const storage_events = @import("storage_events.zig");
 pub const storage_checkpoint = @import("storage_checkpoint.zig");
 /// A Browser's developer console: where its realms' console output and
 /// unhandled exceptions and rejections go when its host shows one.
+pub const console_stamps = @import("console_stamps.zig");
 pub const developer_console = @import("developer_console.zig");
 /// The Performance Timeline: each global's entry buffers and registered
 /// performance observers, kept by its Performance object.
@@ -312,8 +313,7 @@ pub const element_name = @import("element_name.zig");
 pub const attribute_names = @import("attribute_names.zig");
 pub const attribute_values = @import("attribute_values.zig");
 /// A Document's shared attribute blocks: the cache its parsers share
-/// through, gone 10 s after its parse (lane nd2 batch 5; Blink's
-/// Document::element_data_cache_).
+/// through (lane nd2 batch 5).
 pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// A node's rare data - the fields few nodes use, in one sparse block made
 /// on first use that MOVES when it grows (Blink's NodeRareData since
@@ -546,6 +546,7 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+pub const box_paint = @import("box_paint.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.

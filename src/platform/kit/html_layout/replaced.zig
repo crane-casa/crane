@@ -39,6 +39,8 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (has_ratio and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
     // (The controls of a sound have none that a page says: Chrome 160, Firefox 162 and Safari 27.3.)
     if (style.aspect_ratio > 0 and box.replaced != .audio and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
+    // No two lengths are as far from one another as this, and a number between them is one still: a page may say the least that there is, or a `viewBox` whose sides are infinitely many times one another.
+    if (ratio) |*own_ratio| own_ratio.* = std.math.clamp(own_ratio.*, 1e-30, 1e30);
     // What the ratio relates is the box that box-sizing names where the style says a
     // ratio alone, and else the content box "always" (CSS Sizing 4 4).
     const alone = style.aspect_ratio > 0 and !style.aspect_ratio_auto;
@@ -89,13 +91,14 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         break :around .{ all + edge_h, (all + edge_h) / r };
     };
     const size = withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, .{ least[0] + edge_h, least[1] + edge_v }, .{ most[0] + edge_h, most[1] + edge_v });
-    return .{ @max(0, size[0] - edge_h), @max(0, size[1] - edge_v) };
+    // (A limit of the one by the ratio may be longer than any length.)
+    return .{ @max(0, style_mod.bounded(size[0]) - edge_h), @max(0, style_mod.bounded(size[1]) - edge_v) };
 }
 
 /// How high a picture is that nothing says a size of, where its place is as wide as what is in it (`contentSize`).
 pub fn ownHeight(natural: *const platform.NaturalSize, space: turn.Turn) f64 {
     if (natural.has_height) return natural.height;
-    if (natural.ratio > 0) return if (natural.has_width) natural.width / natural.ratio else 0;
+    if (natural.ratio > 0) return if (natural.has_width) style_mod.bounded(natural.width / natural.ratio) else 0;
     return usualSize(natural, space)[1];
 }
 
@@ -106,15 +109,22 @@ fn usualSize(natural: *const platform.NaturalSize, space: turn.Turn) [2]f64 {
     return .{ if (!natural.has_width and natural.width > 0) natural.width else default[0], if (!natural.has_height and natural.height > 0) natural.height else default[1] };
 }
 
+/// ... and how wide.
+pub fn ownWidth(natural: *const platform.NaturalSize, space: turn.Turn) f64 {
+    if (natural.has_width) return natural.width;
+    if (natural.ratio > 0) return if (natural.has_height) natural.height * natural.ratio else 0;
+    return usualSize(natural, space)[0];
+}
+
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
 /// width (`axis` 0) or height (1) of a replaced box: the size that it has there with
 /// nothing said of that, by its other one and the limits of that (CSS Sizing 3 5.1: "its
 /// natural size"; Chrome. Firefox takes no limit of the other one into account, and lets a
 /// height have none of these: WPT css-sizing/replaced-max-height-min-content.html).
 noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64, axis: usize) f64 {
-    // ("Compressible replaced elements", CSS Sizing 3 5.2.2: one of a part of its place's width needs none of its own. Chrome 160 has it so for other controls too, and Firefox 162 and Safari 27.3 for this
+    // ("Compressible replaced elements", CSS Sizing 3 5.2.2: one of a part of its place's width, or held to one, needs none of its own. Chrome 160 has it so for other controls too, and Firefox 162 and Safari 27.3 for this
     // one alone.)
-    if (axis == 0 and box.replaced == .range and box.style.width.has_percent) return 0;
+    if (axis == 0 and box.replaced == .range and (box.style.width.has_percent or box.style.max_width.has_percent)) return 0;
     var style = box.style.*;
     if (axis == 0) {
         style.width = .{};
@@ -394,7 +404,8 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
-        .checkbox, .radio => sized(13, 13),
+        // (The mark is as large as that where there is one: with `appearance: none` there is nothing of it, in Chrome 160, Firefox 162 and Safari 27.3.)
+        .checkbox, .radio => if (box.style.appearance_none) sized(0, 0) else sized(13, 13),
         .range => sized(129, 16),
         .color => sized(44, 23),
         .meter => sized(80, 16),
@@ -425,7 +436,7 @@ pub const date_fields = struct {
 const scrollbar = 15;
 /// What a drop-down box has before its label, and after it with the arrow.
 pub const drop_down_start = 4;
-const drop_down_end = 16;
+pub const drop_down_end = 16;
 
 /// How wide the widest of `labels` is, those of the options and groups of the
 /// drop-down box `box` as the source says them (LayoutSource.text, shownText), in its own font:

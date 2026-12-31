@@ -438,6 +438,7 @@ const usage =
     \\       crane_release panic-sites [--dry-run] <nightly tag> <target> <module offset>
     \\       crane_release install-units [--dry-run]
     \\       crane_release package-check --source=<crane source tarball> --engine=<engine archive dir> [--repo=<dir>]
+    \\       crane_release library-check --targets=<target>,... [--repo=<dir>]
     \\       crane_release install-runner [--dry-run]
     \\       crane_release slot-exec --name=<holder> -- <command...>
     \\       crane_release ci-hook started|completed
@@ -631,6 +632,14 @@ pub fn main(init: std.process.Init) !u8 {
         }
         _ = packageCheck(&c, repo orelse ".", source.?, engine.?, null, null) catch |err| {
             log.line("package-check: FAILED: {t}", .{err});
+            return 1;
+        };
+        return 0;
+    }
+    if (std.mem.eql(u8, command, "library-check")) {
+        const list = try targetsNamed(&c, target_list orelse "") orelse return 2;
+        libraryCheck(&c, list, repo orelse ".") catch |err| {
+            log.line("library-check: FAILED: {t}", .{err});
             return 1;
         };
         return 0;
@@ -2409,6 +2418,13 @@ fn libraryConsumerCheck(c: *Context, t: targets.Target, repo: []const u8, out: [
     defer Io.Dir.cwd().deleteTree(io, dir) catch {};
     try c.exec(null, &.{ "tar", "-xzf", asset, "-C", dir });
     const root = try std.fs.path.join(a, &.{ dir, try package.topDirectory(a, .lib, tag, t.name) });
+    return linkAndRunConsumer(c, t, repo, root);
+}
+
+/// The same for a library that was only built: `root` has its include/ and lib/.
+fn linkAndRunConsumer(c: *Context, t: targets.Target, repo: []const u8, root: []const u8) !void {
+    const a = c.arena;
+    const io = c.io;
     const link_text = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ root, "lib", "crane-link.txt" }), a, .limited(64 << 10));
     const exe = try std.fs.path.join(a, &.{ root, "c-consumer" });
     // What the compiler gets, whichever it is.
@@ -2482,6 +2498,27 @@ fn libraryConsumerCheck(c: *Context, t: targets.Target, repo: []const u8, out: [
         return error.LibraryConsumer;
     }
     c.log.line("{s}: library consumer: linked lib/libcrane.a + crane-link.txt ({s}) alone with {s}, ran 42 from its built-in snapshot", .{ t.name, std.mem.trim(u8, link_text, " \t\r\n"), linker });
+}
+
+/// `library-check`: the library of each target as the nightly makes it, and the C program that is linked with it
+/// alone, checked and run (`linkAndRunConsumer`). Nothing is packed or published. On December 30, 2026 the check of what
+/// that program loads was wrong for an Intel Mac, and only the nightly found it (GitHub #2313).
+fn libraryCheck(c: *Context, list: []const targets.Target, repo: []const u8) !void {
+    const a = c.arena;
+    for (list) |t| {
+        var buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const engine_dir = try a.dupe(u8, try targets.engineDir(&buffer, c.paths.engine_root, t));
+        Io.Dir.cwd().access(c.io, engine_dir, .{}) catch {
+            c.log.line("{s}: this host has no engine for it: {s}", .{ t.name, engine_dir });
+            return error.NoEngine;
+        };
+        const root = try std.fs.path.resolve(a, &.{ repo, "zig-out", try std.fmt.allocPrint(a, "library-{s}", .{t.name}) });
+        // A pool's tree has no git: what the program says of its commit is nobody's to read here.
+        const args = try targets.zigArgs(a, t, engine_dir, .nightly, "library-check", &@as([40]u8, @splat('0')));
+        const build = try c.zigIn(repo, &.{}, try std.mem.concat(a, []const u8, &.{ &.{ "build", "crane-lib-release", "-j2", "--prefix", root }, args }));
+        try c.exec(build.cwd, build.argv);
+        try linkAndRunConsumer(c, t, repo, root);
+    }
 }
 
 /// The crash that each program is asked for before it is packed (GitHub

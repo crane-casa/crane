@@ -334,15 +334,46 @@ test "back says that its time is over where the page does not come to it, and th
     defer site.letGo();
     try h.evaluateBetweenCalls("setTimeout(() => { const request = new XMLHttpRequest(); request.open('GET', '/slow', false); request.send() }), 1");
     try testing.expect(site.awaitHeld());
-    const limit = give_up.assertedTimeout(300, "the tool's own limit is what the answer has to name");
+    // The time is over each time that the tool looks for an answer: for that to where the page has been too, which is said beside its script. So it is over
+    // of the step alone, which was asked for (GitHub #2348).
+    const limit = give_up.assertedTimeout(1, "the tool's own limit is what the answer has to name");
+    var late: Late = .{ .ms = limit };
+    late.begin(&h);
     const said = try h.tool("navigate_page", try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"type\":\"back\",\"timeout\":{d}}}", .{limit}));
+    late.end(&h);
     errdefer std.debug.print("{s}\n", .{said.text});
-    try testing.expect(std.mem.startsWith(u8, said.text, "Unable to navigate back in the selected page: Navigation timeout of 300 ms exceeded."));
+    try testing.expect(std.mem.startsWith(u8, said.text, "Unable to navigate back in the selected page: Navigation timeout of 1 ms exceeded."));
     site.letGo();
-    // Where the page has been is said beside its script, and the step is asked for within the time, as by Chrome: the page takes it once its script has
-    // ended.
+    // As by Chrome, the page takes it once its script has ended.
     try comesTo(&h, "list_pages", "{}", "\n1: a (");
 }
+
+/// The tools of a session look for no answer before `ms` have gone by since they asked, or looked the last time.
+const Late = struct {
+    ms: u64,
+    own: ?Turns = null,
+
+    fn begin(self: *Late, h: *Harness) void {
+        const session = h.hold();
+        defer h.letGo();
+        self.own = session.turns;
+        session.turns = .{ .context = self, .give = give };
+        session.client.own_turn_ms = 0;
+    }
+
+    fn end(self: *Late, h: *Harness) void {
+        const session = h.hold();
+        defer h.letGo();
+        session.turns = self.own;
+        session.client.own_turn_ms = 10;
+    }
+
+    fn give(context: *anyopaque, _: i64) void {
+        const self: *Late = @ptrCast(@alignCast(context));
+        // (A sleep is that long at least.)
+        testing.io.sleep(.fromMilliseconds(@intCast(self.ms + 1)), .awake) catch {};
+    }
+};
 
 /// The site answers once a tool that waits lets others have their turn.
 const LetsGo = struct {

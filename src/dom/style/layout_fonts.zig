@@ -161,11 +161,6 @@ pub const longhands = [_]css.properties.Longhand{
     .font_variant_position,  .font_kerning,
 };
 
-/// Whether the document of `node` has a font of its own at all.
-pub fn areThere(node: *NodeBase) bool {
-    return (setOf(node) orelse return false).members.items.len != 0;
-}
-
 /// The fonts of the document that `node` is in or is.
 pub fn setOf(node: *NodeBase) ?*Set {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return null;
@@ -188,11 +183,56 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void 
         if (family == .named) break true;
     } else false;
     if (!named) return;
-    const axes = axesOf(set.allocator, style, view) catch return;
+    const axes = axesOf(set.allocator, view) catch return;
     defer set.allocator.free(axes.settings);
     const features = font_features.of(set.allocator, style) catch return;
     defer set.allocator.free(features);
     take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style }) catch return, out);
+}
+
+/// The characters whose letters in `style` nobody sees yet, since a face that has them is in its block period (CSS Fonts 4 3.2; `node`: as of `fill`). They have the
+/// room that they have in the next font of the list, whose letters are not drawn: so in Chrome 160 and in Safari 27.3 with `block` (Firefox 162 draws no line at them
+/// either, and nothing of the letters of the text's other faces). `keep` has them.
+pub fn waitsOf(keep: Allocator, node: *NodeBase, style: *const ComputedStyle) Allocator.Error![]const platform.TextWait {
+    const set = setOf(node) orelse return &.{};
+    if (!set.isWaitedFor()) return &.{};
+    const view = css.font_request.fromComputed(style) orelse return &.{};
+    const document = set.liveDocument() orelse return &.{};
+    const described = try set.takeDescribed();
+    defer set.giveDescribed(described);
+    var waits: std.ArrayList(platform.TextWait) = .empty;
+    var before: u32 = 0;
+    for (view.families) |family| {
+        const name = switch (family) {
+            .named => |named| named.name,
+            .generic => |generic| if (generic.isEverywhere()) break else generic.name(),
+        };
+        const at = (if (family == .named) described.familyNamed(name) else null) orelse {
+            // One that is installed has nearly every letter that a text asks for, and what comes behind it is waited for by none.
+            if (hooks.knowsFamily(document, name)) break;
+            continue;
+        };
+        const first = before;
+        for (described.choose(at, requestOf(view))) |place| {
+            const face = described.faceAt(place) orelse continue;
+            if (face.font != null) before += 1;
+            if (face.isWaitedFor()) for (described.faces[place].ranges) |range| try waits.append(keep, .{ .first = range.first, .last = range.last, .before = first });
+        }
+    }
+    return waits.items;
+}
+
+fn requestOf(view: css.font_request.View) font_loading.MatchRequest {
+    var request: font_loading.MatchRequest = .{ .width = view.stretch_pct, .weight = view.weight };
+    switch (view.style) {
+        .normal => {},
+        .italic => request.style = .italic,
+        .oblique => |angle| {
+            request.style = .oblique;
+            request.angle = angle;
+        },
+    }
+    return request;
 }
 
 /// What a style asks of its fonts.
@@ -292,15 +332,7 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
     var faces: std.ArrayList(platform.LayoutFace) = .empty;
     var loaded: std.ArrayList(*LoadedFont) = .empty;
     errdefer record.loaded = loaded.items;
-    var request: font_loading.MatchRequest = .{ .width = view.stretch_pct, .weight = view.weight };
-    switch (view.style) {
-        .normal => {},
-        .italic => request.style = .italic,
-        .oblique => |angle| {
-            request.style = .oblique;
-            request.angle = angle;
-        },
-    }
+    const request = requestOf(view);
     const document = set.liveDocument();
     const described = try set.takeDescribed();
     defer set.giveDescribed(described);
@@ -473,9 +505,21 @@ fn says(face: *const font_loading.Face, name: []const u8) bool {
     return value.len != 0 and !std.ascii.eqlIgnoreCase(value, "auto");
 }
 
-/// Where `style` puts the axes of a variable font (CSS Fonts 4 7.2). The settings are the caller's.
-fn axesOf(allocator: Allocator, style: *const ComputedStyle, view: css.font_request.View) Allocator.Error!platform.FontAxes {
-    var axes: platform.FontAxes = .{ .weight = view.weight, .width = view.stretch_pct, .size = if (style.keyword(.font_optical_sizing) == .none) null else view.size_px };
+/// How wide the "0" of `font` is, the one of `face`, where a style with `view` puts the axes of a variable font (GitHub #2385), in ems of the font as it is drawn, and whether that
+/// goes by the font size; null for a font without axes, of which `FontMetrics.zero_advance` says it.
+pub fn zeroOf(allocator: Allocator, face: *const font_loading.Face, font: *const LoadedFont, matching: *const font_loading.MatchFace, view: css.font_request.View) Allocator.Error!?struct { ems: f64, by_size: bool } {
+    const letters = font.letters orelse return null;
+    if (!letters.has_axes) return null;
+    var room: std.heap.ArenaAllocator = .init(allocator);
+    defer room.deinit();
+    const axes = try axesIn(room.allocator(), face, matching, try axesOf(room.allocator(), view));
+    const units: f64 = @floatFromInt((try letters.at(axes)).of('0') orelse return null);
+    return .{ .ems = units / 2048, .by_size = letters.has_sizes };
+}
+
+/// Where a style with `view` puts the axes of a variable font (CSS Fonts 4 7.2). The settings are the caller's.
+fn axesOf(allocator: Allocator, view: css.font_request.View) Allocator.Error!platform.FontAxes {
+    var axes: platform.FontAxes = .{ .weight = view.weight, .width = view.stretch_pct, .size = if (view.takes_size) view.size_px else null };
     switch (view.style) {
         .normal => {},
         // (A font that has no `ital` has the slant of an oblique one: 14 degrees, CSS Fonts 4 2.4.)
@@ -485,10 +529,9 @@ fn axesOf(allocator: Allocator, style: *const ComputedStyle, view: css.font_requ
         },
         .oblique => |angle| axes.slant = angle,
     }
-    const settings = style.get(.font_variation_settings);
-    if (settings != .font_settings or settings.font_settings.entries.len == 0) return axes;
-    const own = try allocator.alloc(platform.FontAxes.Setting, settings.font_settings.entries.len);
-    for (own, settings.font_settings.entries) |*setting, entry| setting.* = .{ .tag = std.mem.readInt(u32, &entry.tag, .big), .value = if (entry.value == .number) @floatCast(entry.value.number) else 0 };
+    const settings = view.settings orelse return axes;
+    const own = try allocator.alloc(platform.FontAxes.Setting, settings.entries.len);
+    for (own, settings.entries) |*setting, entry| setting.* = .{ .tag = std.mem.readInt(u32, &entry.tag, .big), .value = if (entry.value == .number) @floatCast(entry.value.number) else 0 };
     axes.settings = own;
     return axes;
 }
@@ -603,7 +646,7 @@ const Moved = struct {
     /// Whether what a text in `style` gets is another one now. (Without memory for it, and where nobody had asked before, it is.)
     fn hasOthers(self: *const Moved, style: *const ComputedStyle) bool {
         const view = css.font_request.fromComputed(style) orelse return true;
-        const axes = axesOf(self.set.allocator, style, view) catch return true;
+        const axes = axesOf(self.set.allocator, view) catch return true;
         defer self.set.allocator.free(axes.settings);
         const features = font_features.of(self.set.allocator, style) catch return true;
         defer self.set.allocator.free(features);

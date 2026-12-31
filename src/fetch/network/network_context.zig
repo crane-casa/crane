@@ -78,6 +78,8 @@ const NetworkThread = @import("scheduler.zig").NetworkThread;
 const Tidier = NetworkThread.Tidier;
 const NetworkChannel = @import("channel.zig").NetworkChannel;
 const TrustStore = @import("kit_curl_share").trust.Store;
+const ConnectTo = @import("kit_curl_share").options.ConnectTo;
+const HostRules = @import("host_rules.zig").HostRules;
 const TrustCollector = @import("kit_curl_share").trust.Collector;
 const TrustSource = @import("kit_curl_share").trust.Source;
 
@@ -194,6 +196,9 @@ pub const NetworkContext = struct {
     /// on any thread without a lock. OWNED.
     local_network: LocalNetworkPolicy = .permission,
     address_overrides: []const address_space.Override = &.{},
+    /// `Options.host_resolver_rules`, fixed by `configure` as well: transfers and
+    /// sockets borrow from it. OWNED.
+    host_rules: ?HostRules = null,
     /// What clears the Browser's site data for a response's
     /// `Clear-Site-Data` header (Clear Site Data 4.2; Chromium's
     /// NetworkContextClient::OnClearSiteData): set by the Browser before any
@@ -409,6 +414,8 @@ pub const NetworkContext = struct {
         /// An operator's words on the IP address spaces of addresses, a list
         /// that address_space.Override.valid takes. Copied.
         address_space_overrides: []const u8 = "",
+        /// Which addresses the hosts of URLs are connected to (HostRules.parse). Copied.
+        host_resolver_rules: []const u8 = "",
         /// Who gives the memory of the Browser's connections back to the
         /// system once it is at rest and has none (`tidy`); any thread's. An
         /// event loop does it as it falls idle, which is two minutes too
@@ -557,6 +564,8 @@ pub const NetworkContext = struct {
         self.freeProxy();
         self.allocator.free(self.address_overrides);
         self.address_overrides = &.{};
+        if (self.host_rules) |*rules| rules.deinit();
+        self.host_rules = null;
     }
 
     fn freeProxy(self: *NetworkContext) void {
@@ -629,6 +638,9 @@ pub const NetworkContext = struct {
         };
         self.allocator.free(self.address_overrides);
         self.address_overrides = address_overrides;
+        if (self.host_rules) |*rules| rules.deinit();
+        self.host_rules = null;
+        if (options.host_resolver_rules.len != 0) self.host_rules = try HostRules.parse(self.allocator, options.host_resolver_rules);
         // The HTTP cache, once, before any request. (A page's process has none:
         // the browser's looks before it goes to the network.)
         if (self.http_cache == null and options.http_cache.max_bytes > 0 and self.channel == null) {
@@ -691,6 +703,7 @@ pub const NetworkContext = struct {
         var each = address_space.Override.each(options.address_space_overrides);
         for (self.address_overrides) |own| if (!std.meta.eql(own, (each.next() catch return false) orelse return false)) return false;
         if ((each.next() catch return false) != null) return false;
+        if (!std.mem.eql(u8, if (self.host_rules) |*rules| rules.text else "", options.host_resolver_rules)) return false;
         return proxyEql(self.proxy, options.proxy);
     }
 
@@ -836,7 +849,15 @@ pub const NetworkContext = struct {
     pub fn routeFor(self: *NetworkContext, url: []const u8) backend.Route {
         // In a page's process that is the browser's to say.
         if (self.channel != null) return .{ .network = self };
-        return .{ .proxy = self.proxyFor(url), .cert_options = self.certOptions(), .network = self };
+        const proxy = self.proxyFor(url);
+        return .{ .proxy = proxy, .cert_options = self.certOptions(), .connect_to = self.connectTo(proxy, url), .network = self };
+    }
+
+    /// Where a connection for `url` that no `proxy` makes goes, if not to its own host.
+    pub fn connectTo(self: *const NetworkContext, proxy: ?backend.ProxyConfig, url: []const u8) ?*const ConnectTo {
+        const rules = if (self.host_rules) |*own| own else return null;
+        if (proxy) |its| if (its.url.len != 0) return null;
+        return rules.connectTo(url);
     }
 
     /// Whether a request that goes by `route` may go by another way after it
@@ -869,6 +890,8 @@ pub const NetworkContext = struct {
         switch (err) {
             error.DnsResolutionFailed,
             error.ConnectionRefused,
+            error.ProxyConnectionFailed,
+            error.SocksConnectionFailed,
             error.ConnectionTimeout,
             error.ConnectionReset,
             error.EmptyResponse,
@@ -883,6 +906,7 @@ pub const NetworkContext = struct {
         const url = self.proxyFailed(request.url, proxy.url) orelse return null;
         var next = route.*;
         next.proxy = .{ .url = url, .no_proxy = proxy.no_proxy };
+        next.connect_to = self.connectTo(next.proxy, request.url);
         return next;
     }
 

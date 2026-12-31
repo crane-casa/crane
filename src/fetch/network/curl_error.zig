@@ -24,10 +24,14 @@ pub const NetworkError = backend.NetworkError;
 /// - Abort
 pub fn mapCurlError(code: curl.CURLcode) NetworkError {
     // DNS Resolution Failures
-    if (code == curl.CURLE_COULDNT_RESOLVE_PROXY or
-        code == curl.CURLE_COULDNT_RESOLVE_HOST)
-    {
+    if (code == curl.CURLE_COULDNT_RESOLVE_HOST) {
         return NetworkError.DnsResolutionFailed;
+    }
+
+    // (What else of a proxy's fails has no code of its own or none here:
+    // `LibcurlBackend.Transfer` asks the kit's `proxyFailure` first.)
+    if (code == curl.CURLE_COULDNT_RESOLVE_PROXY) {
+        return NetworkError.ProxyConnectionFailed;
     }
 
     // Connection Refused
@@ -144,6 +148,8 @@ pub fn isDnsError(err: NetworkError) bool {
 /// Check if an error is related to connection establishment.
 pub fn isConnectionError(err: NetworkError) bool {
     return err == NetworkError.ConnectionRefused or
+        err == NetworkError.ProxyConnectionFailed or
+        err == NetworkError.SocksConnectionFailed or
         err == NetworkError.ConnectionTimeout or
         err == NetworkError.ConnectionReset or
         err == NetworkError.EmptyResponse or
@@ -162,6 +168,7 @@ pub fn isTimeoutError(err: NetworkError) bool {
 pub fn getErrorCategoryName(err: NetworkError) []const u8 {
     if (err == NetworkError.DnsResolutionFailed) return "DNS error";
     if (err == NetworkError.ConnectionRefused) return "connection error";
+    if (err == NetworkError.ProxyConnectionFailed or err == NetworkError.SocksConnectionFailed) return "proxy error";
     if (err == NetworkError.ConnectionTimeout) return "connection timeout";
     if (err == NetworkError.RequestTimeout) return "request timeout";
     if (err == NetworkError.SslHandshakeFailed) return "TLS negotiation error";
@@ -190,10 +197,10 @@ test "mapCurlError - DNS errors" {
         NetworkError.DnsResolutionFailed,
         mapCurlError(curl.CURLE_COULDNT_RESOLVE_HOST),
     );
-    try std.testing.expectEqual(
-        NetworkError.DnsResolutionFailed,
-        mapCurlError(curl.CURLE_COULDNT_RESOLVE_PROXY),
-    );
+}
+
+test "mapCurlError - a proxy without an address" {
+    try std.testing.expectEqual(NetworkError.ProxyConnectionFailed, mapCurlError(curl.CURLE_COULDNT_RESOLVE_PROXY));
 }
 
 test "mapCurlError - connection errors" {

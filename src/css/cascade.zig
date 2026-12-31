@@ -298,37 +298,29 @@ pub const Context = struct {
 /// was handed, so a read deep inside a value's computation (a container
 /// unit inside a calc(), attr() inside a substitution) counts too (lesson
 /// architecture-a-cached-flag-is-a-shortcut-only-once-every-writer-keeps-
-/// it-exact). Blink's StyleResolverState flags that
-/// MatchedPropertiesCache::IsStyleCacheable and IsCacheable read
-/// (core/css/resolver/matched_properties_cache.cc, chromium b41b067a9d87);
-/// WebKit's BuilderState flags that MatchedDeclarationsCache::isCacheable
-/// reads (Source/WebCore/style/MatchedDeclarationsCache.cpp, d49abe63b03f).
+/// it-exact). Which inputs there are follows from CSS: what a value may say
+/// that its element alone decides.
 pub const Dependencies = struct {
-    /// attr() (Values 5 §7.7, Content 3): the element's attributes. Blink
-    /// HasAttrFunction, WebKit hasAttrContent.
+    /// attr() (Values 5 §7.7, Content 3): the element's attributes.
     attr: bool = false,
     /// sibling-index() / sibling-count() (Values 5 §9): the element's place
-    /// among its siblings. Blink HasSiblingFunctions, WebKit
-    /// useTreeCountingFunctions.
+    /// among its siblings.
     tree_counts: bool = false,
     /// random() reading its provider (Values 5 §9.4: an element-dependent
-    /// caching key). Blink HasElementDependentRandomFunctions, WebKit
-    /// hasRandomCachingKeyMap. A `fixed` random() reads none.
+    /// caching key). A `fixed` random() reads none.
     random: bool = false,
     /// Container units and queries (Conditional 5 §7): the nearest
-    /// container. Blink HasContainerRelativeValue, WebKit
-    /// isContainerDependent.
+    /// container.
     container: bool = false,
     /// A system font keyword (Fonts 4 §2.7): the host's font settings.
     system_font: bool = false,
     /// A font's own metrics (Fonts 5 font-size-adjust from-font): the faces
-    /// loaded now (WebKit: fontCascade().isCurrent(fontSelector)).
+    /// loaded now.
     font_metrics: bool = false,
     /// A non-inherited value taken from the parent: explicit `inherit` of
     /// a non-inherited longhand or of an `inherits: false` registered
     /// custom property. Cacheable, but a hit then needs the parent's
-    /// non-inherited values too (Blink HasExplicitInheritance +
-    /// NonInheritedEqual, WebKit hasExplicitlyInheritedProperties).
+    /// non-inherited values too.
     parent_non_inherited: bool = false,
     /// A name that is found from the tree of its declaration (CSS Scoping 1
     /// 3.5): a value that keeps the tree, an animation's name or a counter
@@ -1020,17 +1012,7 @@ pub const RulesFacts = struct {
 /// An element's rules are what it has in common with others, and their style is
 /// kept for them (dom/style/matched_properties_cache.zig); its style attribute is
 /// its own: where a script put it, how wide a bar is. A cascade of both computed
-/// every declaration of the rules again for each such element. Blink applies a
-/// style attribute over the element's own last style, where nothing else changed
-/// and no value depends on another (CanApplyStyleIncrementally,
-/// core/css/resolver/style_resolver.cc): the first style of each row, and what
-/// moves with another rule, is a cascade. Stylo keeps the values that no child
-/// takes by rule node, and passes over a style attribute only where that declares
-/// none of them (RuleCache::get_rule_node_for_cache, style/rule_cache.rs). WebKit
-/// does this for some presentation attributes: a style is kept for the other
-/// declarations, and theirs are applied over it (IsCacheable::Partially,
-/// Resolver::applyMatchedProperties, Source/WebCore/style/StyleResolver.cpp); a
-/// style attribute that a script wrote to makes a style nobody else's.
+/// every declaration of the rules again for each such element.
 pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts, matched: []const Matched, own: *const Matched) Allocator.Error!?*ComputedStyle {
     // Forced colors change values once all of them are computed.
     if (rules.flags.forced_colors_active or ctx.highlight) return null;
@@ -1249,9 +1231,10 @@ const appearance_disabling: LonghandSet = blk: {
 
 /// What chooses the font of an element, beside its size: computed with that
 /// where it is declared (`Builder.ensureFontSize`), for a length in ex, cap or
-/// ch is made of it (CSS Values 4 6.1.1). The last of them may ask the font
+/// ch is made of it (CSS Values 4 6.1.1): what puts the axes of a variable font
+/// as well as what names one (GitHub #2385). The last of them may ask the font
 /// that the others choose (font-size-adjust: from-font).
-const font_choice = [_]Longhand{ .font_family, .font_style, .font_weight, .font_width, .font_size_adjust };
+const font_choice = [_]Longhand{ .font_family, .font_style, .font_weight, .font_width, .font_optical_sizing, .font_variation_settings, .font_size_adjust };
 
 /// The logical longhands, whose chains merge into physical ones.
 const logical_longhands: LonghandSet = blk: {

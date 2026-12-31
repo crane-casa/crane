@@ -1582,6 +1582,16 @@ void v8_FreeErrorInfo(V8ErrorInfo* info) {
     delete info;
 }
 
+/// What the inspector reads of `info` (v8_Inspector_ExceptionThrown), for a report that is
+/// made later: which script threw, and the stack there. The caller frees it.
+V8ErrorInfo* v8_ErrorInfo_KeepSite(Isolate* isolate, const V8ErrorInfo* info) {
+    HandleScope handle_scope(isolate);
+    V8ErrorInfo* kept = new V8ErrorInfo();
+    kept->script_id = info->script_id;
+    if (info->thrown_at) kept->thrown_at = new Global<StackTrace>(isolate, *info->thrown_at);
+    return kept;
+}
+
 /// "Extract error information" for a thrown value that did not arrive through a
 /// TryCatch: a module script's evaluation promise rejecting, or the parse error
 /// a module script keeps to rethrow.
@@ -20260,11 +20270,51 @@ Global<FunctionTemplate>* v8_FunctionTemplate_New(
     return trackHandle(new Global<FunctionTemplate>(isolate, tpl));
 }
 
-/// The template of a member's `function` (templateOf). OWNED.
-Global<FunctionTemplate>* v8_FunctionTemplate_NewMember(Isolate* isolate, const TemplateFunction* function) {
+/// A name of a member as V8 keeps those of properties. The binding knows it as text from the
+/// interface: nothing reads it back from V8 (GitHub #2270).
+static Local<String> memberName(Isolate* isolate, const char* name, size_t length) {
+    return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(name), NewStringType::kInternalized, static_cast<int>(length)).ToLocalChecked();
+}
+
+/// WebIDL 3.7.6 "create an attribute getter" and "create an attribute setter": a built-in
+/// function named `prefix`, "get " or "set ", and the attribute's name, of length `length`,
+/// that is no constructor: no `prototype`, and no object and map for one.
+static Local<FunctionTemplate> accessorOf(Isolate* isolate, const TemplateFunction* function, const char (&prefix)[5], const char* name, size_t name_length, int length) {
+    Local<FunctionTemplate> made = templateOf(isolate, function);
+    uint8_t text[128];  // interface.zig registerEagerProperties looks at each name's length as it is compiled
+    std::memcpy(text, prefix, 4);
+    std::memcpy(text + 4, name, name_length);
+    made->SetClassName(String::NewFromOneByte(isolate, text, NewStringType::kNormal, static_cast<int>(4 + name_length)).ToLocalChecked());
+    made->SetLength(length);
+    made->RemovePrototype();
+    return made;
+}
+
+/// The constant `name` of an interface (Web IDL 3.7.5): on its prototype's template, and on its
+/// interface object. Neither writable nor configurable. The values of V8's live for the call.
+static constexpr PropertyAttribute kConstant = static_cast<PropertyAttribute>(ReadOnly | DontDelete);
+
+void v8_ObjectTemplate_SetConstant(Isolate* isolate, Global<ObjectTemplate>* tpl, const char* name, size_t name_length, double value) {
+    HandleScope handle_scope(isolate);
+    tpl->Get(isolate)->Set(memberName(isolate, name, name_length), Number::New(isolate, value), kConstant);
+}
+
+void v8_Object_DefineConstant(Isolate* isolate, Global<Context>* context, Global<Object>* object, const char* name, size_t name_length, double value) {
+    HandleScope handle_scope(isolate);
+    (void)object->Get(isolate)->DefineOwnProperty(context->Get(isolate), memberName(isolate, name, name_length), Number::New(isolate, value), kConstant);
+}
+
+/// The operation `name` of an interface on `tpl`, its prototype's template or its instances':
+/// a function of `function`, of length `arity`, with that name, and the property's
+/// `attributes` (PropertyAttribute). Every value of V8's in it lives for this call.
+void v8_ObjectTemplate_SetOperation(Isolate* isolate, Global<ObjectTemplate>* tpl, const char* name, size_t name_length, const TemplateFunction* function, int arity, int attributes) {
     HandleScope handle_scope(isolate);
     if (IsolateData* record = isolateData(isolate)) record->function_templates_made++;
-    return trackHandle(new Global<FunctionTemplate>(isolate, templateOf(isolate, function)));
+    Local<FunctionTemplate> made = templateOf(isolate, function);
+    made->SetLength(arity);
+    made->RemovePrototype();
+    // (V8 gives the function the property's name as it makes it.)
+    tpl->Get(isolate)->Set(memberName(isolate, name, name_length), made, static_cast<PropertyAttribute>(attributes));
 }
 
 Global<Function>* v8_FunctionTemplate_GetFunction(Global<FunctionTemplate>* function_template, Global<Context>* context) {
@@ -21995,36 +22045,10 @@ void v8_ObjectTemplate_SetAccessor(
     local_tpl->SetNativeDataProperty(key, getter, setter, local_data);
 }
 
-// ObjectTemplate - set accessor property (creates visible accessor descriptor)
-// This version creates a FunctionTemplate for the getter/setter, making them
-// visible in Object.getOwnPropertyDescriptor as { get: [Function], set: [Function] }
-//
-// Uses FunctionCallback directly (same as methods) to avoid PropertyCallbackInfo issues.
-// Getter: receives no arguments, returns value via info.GetReturnValue()
-// Setter: receives new value as info[0], sets it on the object
-// Per WebIDL spec, getter functions must have name "get <propname>" and setter "set <propname>"
-void v8_ObjectTemplate_SetMemberAccessor(
-    Global<ObjectTemplate>* tpl,
-    Global<String>* name,
-    const TemplateFunction* getter,
-    const TemplateFunction* setter,
-    int attributes
-);
-
-void v8_ObjectTemplate_SetAccessorProperty(
-    Global<ObjectTemplate>* tpl,
-    Global<String>* name,
-    FunctionCallback getter,
-    FunctionCallback setter
-) {
-    const TemplateFunction get = {getter, true, 0, nullptr, nullptr};
-    const TemplateFunction set = {setter, true, 0, nullptr, nullptr};
-    v8_ObjectTemplate_SetMemberAccessor(tpl, name, &get, setter ? &set : nullptr, PropertyAttribute::None);
-}
-
-/// v8_ObjectTemplate_SetAccessorProperty, with what else each of the two
-/// functions is (TemplateFunction): its signature, its fast call, and whether
-/// it accepts any receiver (FunctionTemplate::SetAcceptAnyReceiver).
+/// The attribute `name` of an interface on `tpl`: an accessor property of two functions
+/// (accessorOf), which script sees in its descriptor. TemplateFunction says what each is:
+/// its signature, its fast call, and whether it accepts any receiver
+/// (FunctionTemplate::SetAcceptAnyReceiver). Every value of V8's in it lives for this call.
 /// One that does not runs WebIDL's "perform a security check" (HTML 7.2.1.1)
 /// before its callback: V8 asks the receiver's access check
 /// (IsPlatformObjectSameOrigin) for a WindowProxy or Location of another
@@ -22033,66 +22057,16 @@ void v8_ObjectTemplate_SetAccessorProperty(
 /// property's (PropertyAttribute): DontDelete for a [LegacyUnforgeable]
 /// attribute on an instance template. `setter` is null for an attribute with
 /// none.
-void v8_ObjectTemplate_SetMemberAccessor(
-    Global<ObjectTemplate>* tpl,
-    Global<String>* name,
-    const TemplateFunction* getter,
-    const TemplateFunction* setter,
-    int attributes
-) {
-    Isolate* isolate = Isolate::GetCurrent();
+void v8_ObjectTemplate_SetAttribute(Isolate* isolate, Global<ObjectTemplate>* tpl, const char* name, size_t name_length, const TemplateFunction* getter, const TemplateFunction* setter, int attributes) {
     HandleScope handle_scope(isolate);
-    Local<ObjectTemplate> local_tpl = tpl->Get(isolate);
-    Local<String> key = name->Get(isolate);
-    
-    // Get property name as UTF-8 for building "get <name>" / "set <name>"
-    String::Utf8Value prop_name_utf8(isolate, key);
-    const char* prop_name = *prop_name_utf8;
-    
-    Local<FunctionTemplate> getter_tpl = templateOf(isolate, getter);
-    
-    // Per WebIDL spec, getter function name must be "get <attribute name>"
-    // Build the getter name: "get " + property name
-    std::string getter_name = std::string("get ") + prop_name;
-    Local<String> getter_name_str = String::NewFromUtf8(
-        isolate, getter_name.c_str(), NewStringType::kNormal
-    ).ToLocalChecked();
-    getter_tpl->SetClassName(getter_name_str);
-
-    // Per WebIDL spec, getter.length should be 0
-    getter_tpl->SetLength(0);
-    // A built-in function that is no constructor (WebIDL 3.7.6 "create an
-    // attribute getter"): no `prototype`, and no object and map for one.
-    getter_tpl->RemovePrototype();
-    if (getter->receiver && std::strcmp(prop_name, "length") == 0) {
-        if (IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate)) record->length_getters.emplace_back(getter->receiver, Eternal<FunctionTemplate>(isolate, getter_tpl));
+    Local<FunctionTemplate> get = accessorOf(isolate, getter, "get ", name, name_length, 0);
+    if (getter->receiver && name_length == 6 && std::memcmp(name, "length", 6) == 0) {
+        if (IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate)) record->length_getters.emplace_back(getter->receiver, Eternal<FunctionTemplate>(isolate, get));
     }
-
-    // Create FunctionTemplate for setter (if provided)
-    Local<FunctionTemplate> setter_tpl;
-    if (setter != nullptr) {
-        setter_tpl = templateOf(isolate, setter);
-
-        // Per WebIDL spec, setter function name must be "set <attribute name>"
-        std::string setter_name = std::string("set ") + prop_name;
-        Local<String> setter_name_str = String::NewFromUtf8(
-            isolate, setter_name.c_str(), NewStringType::kNormal
-        ).ToLocalChecked();
-        setter_tpl->SetClassName(setter_name_str);
-
-        // Per WebIDL spec, setter.length should be 1
-        setter_tpl->SetLength(1);
-        setter_tpl->RemovePrototype();
-    }
-    
-    // Set as accessor property with proper attributes
-    // PropertyAttribute::None means enumerable=true, configurable=true (WebIDL default)
-    local_tpl->SetAccessorProperty(
-        key.As<Name>(),
-        getter_tpl,
-        setter ? setter_tpl : Local<FunctionTemplate>(),
-        static_cast<PropertyAttribute>(attributes)
-    );
+    Local<FunctionTemplate> set;
+    if (setter) set = accessorOf(isolate, setter, "set ", name, name_length, 1);
+    // PropertyAttribute::None: enumerable and configurable (WebIDL's own).
+    tpl->Get(isolate)->SetAccessorProperty(memberName(isolate, name, name_length), get, set, static_cast<PropertyAttribute>(attributes));
 }
 
 /// CSSOM 6.6.2's CSS property attributes: `count` accessor properties on
@@ -22138,7 +22112,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
         getter_tpl->SetLength(0);
-        getter_tpl->RemovePrototype();  // no constructor (v8_ObjectTemplate_SetMemberAccessor)
+        getter_tpl->RemovePrototype();  // no constructor (accessorOf)
         Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setters[i * setter_step], data);
         std::string setter_name = std::string("set ") + name;
         setter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(setter_name.data()), NewStringType::kNormal, static_cast<int>(setter_name.size())).ToLocalChecked());

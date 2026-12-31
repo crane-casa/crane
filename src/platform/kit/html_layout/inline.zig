@@ -1082,9 +1082,12 @@ pub const Collector = struct {
         const ended = &self.pieces.items[it.ended];
         if (ended.box == it.index and !ended.break_after) return face.joined(it.word.is_joined, before, cp);
         if (face.areOne(it.word.is_joined, before, cp)) {
-            const own = text_metrics.unitsOf(face, cp);
+            // (By the rules of a font of the page's own the alef keeps what they have for it, as in all three. What its table has for the letter may be another width than theirs.)
+            const by_rules = if (face.page) |page| page.alefBehind(it.word.is_joined, before, cp) else null;
+            const own: i32 = if (by_rules) |its| its.alone -| its.behind else text_metrics.unitsOf(face, cp);
             it.word.units -= own;
-            return face.widerBy(it.word.is_joined, before, cp) +| @as(i16, @intCast(@min(own, std.math.maxInt(i16))));
+            it.word.given = own + face.widerBy(false, joining.joiner, cp);
+            return std.math.lossyCast(i16, face.widerBy(it.word.is_joined, before, cp) + own);
         }
         it.word.units += face.widerBy(false, joining.joiner, cp);
         return face.widerBy(it.word.is_joined, before, joining.joiner);
@@ -1111,7 +1114,7 @@ pub const Collector = struct {
     /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
     fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) callconv(hot) Allocator.Error!void {
         const from = it.start.?;
-        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.has_syllables) it.font.width(data[from..to]) else it.word.width(it.font);
+        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.has_syllables) it.font.widthBehind(data[from..to], it.word.began_joined) - @as(f64, @floatFromInt(it.word.given)) * it.font.size / text_metrics.units_per_em else it.word.width(it.font);
         try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
         it.start = null;
         it.ended = self.pieces.items.len - 1;
@@ -1323,6 +1326,7 @@ pub fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
             .normal, .break_word => .normal,
             .break_all => .break_all,
             .keep_all => .keep_all,
+            .manual => .manual,
         },
         .strictness = switch (style.line_break) {
             .auto, .strict => .strict,
@@ -2311,9 +2315,23 @@ const Breaker = struct {
         result: Lines,
         stack: block.Stack,
         open: []const Index,
+        trims: box_tree.Trims,
+        lead: f64,
+        indents_next: bool,
+        behind_break: bool,
 
         fn of(self: *const Breaker, at: usize) Allocator.Error!Before {
-            return .{ .at = at, .line = self.lines.items.len, .result = self.result, .stack = self.stack, .open = try self.allocator.dupe(Index, self.open.items) };
+            return .{
+                .at = at,
+                .line = self.lines.items.len,
+                .result = self.result,
+                .stack = self.stack,
+                .open = try self.allocator.dupe(Index, self.open.items),
+                .trims = self.trims,
+                .lead = self.lead,
+                .indents_next = self.indents_next,
+                .behind_break = self.behind_break,
+            };
         }
     };
 
@@ -2328,6 +2346,10 @@ const Breaker = struct {
         try self.open.appendSlice(self.allocator, before.open);
         self.result = before.result;
         self.stack = before.stack;
+        self.trims = before.trims;
+        self.lead = before.lead;
+        self.indents_next = before.indents_next;
+        self.behind_break = before.behind_break;
         self.narrow = narrow;
         self.narrow_from = from;
         var at = before.at;
@@ -3933,12 +3955,14 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     const indents: Indents = .of(collector.ctx.tree, index, 0);
     var indent = indents.first;
     var letters: Collector.Letters = .{};
-    // Behind an indent of less than nothing the words, pictures and letters of the first line go on as long as they need no room at all: `run` has them all then,
-    // and is less than nothing. What is seen in part is on that line too, and takes the part.
+    // Behind an indent of less than nothing the words and letters of the first line go on as long as they need no room at all: `run` has them all then, and is less
+    // than nothing. What is seen in part is on that line too, and takes the part.
     // (By the letter - "Typically, the inline size that would fit around its contents if all soft wrap opportunities within the box were taken", CSS Sizing 3 2.1 -
-    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. So is one with pictures in Firefox 162 and
-    // Safari 27.3; in Chrome 160 it is as wide as the widest of them: docs/deviations.md, GitHub #2127.)
+    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. One with pictures or inline blocks is as wide
+    // as the widest of them, by the letter and in Chrome 159; in Firefox 162 and Safari 27.3 they are as words: docs/deviations.md, GitHub #2127, #2362.)
     var is_under = indent < 0;
+    // The line might have ended behind one of these.
+    var might_end = false;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -3992,6 +4016,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 if (is_under and run + width <= 0) {
                     run += width;
                     run_space = trailing_space;
+                    might_end = might_end or p.break_after;
                     continue;
                 }
                 is_under = false;
@@ -4013,6 +4038,13 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 // has one with no edges before the indent. GitHub #1157.)
                 const width = if (p.rare.tab) tabsIn(collector.ctx.tree, index, p.box, tabs).widthAt(line + indent) else if (p.kind == .open or p.kind == .close) p.width + p.hyphen else p.width;
                 line += indent + width;
+                if (is_under and p.kind == .atomic) {
+                    is_under = false;
+                    if (might_end) {
+                        out.min = @max(out.min, run - run_space);
+                        run = frames;
+                    }
+                }
                 run += indent;
                 indent = 0;
                 // Where a line ends at a soft hyphen there is room for the hyphen,
@@ -4054,7 +4086,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         framed = frames;
                     }
                 }
-                if (is_under and run <= 0) continue;
+                if (is_under and run <= 0) {
+                    might_end = might_end or p.break_after;
+                    continue;
+                }
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     is_under = false;
                     out.min = @max(out.min, run + hyphen + p.gives);

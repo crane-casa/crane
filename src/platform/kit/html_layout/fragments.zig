@@ -227,12 +227,11 @@ pub fn firstOnPage(tree: *const Tree, index: Index) Rect {
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
 /// answers for offset width and height - the border box's - and its client
 /// box, with nothing else `metrics` reads.
-pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+// inline: it has one caller, and whether the optimizer sees that goes by how much else the program has: 2 % of an offsetWidth.
+pub inline fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     // (A script asks for them in loops, and nearly no page has a space that lies otherwise than the page does.)
-    if (tree.has_turned) return turnedSizes(tree, frame, index);
-    const box = tree.get(index);
-    return .{
-        .offset = .{ .width = box.width, .height = box.height },
+    return if (tree.has_turned) turnedSizes(tree, frame, index) else .{
+        .offset = .{ .width = tree.get(index).width, .height = tree.get(index).height },
         .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else ownClientBox(tree, index),
     };
 }
@@ -445,8 +444,8 @@ fn ownClientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
     const size = tree.sizeOf(index);
-    const border = box.edges();
-    if (box.replaced == .text_input) return fieldClientBox(box, border);
+    const border = box.edgesAt();
+    if (box.replaced == .text_input) return fieldClientBox(box, border.*);
     const from = paddingTop(tree, index, box, border[top]);
     return .{
         .x = border[left],
@@ -1633,6 +1632,27 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
     }
 }
 
+/// A length from which on a box has an area: a narrower one is what is left of adding up others, which is 0 in one order and 0.00000000000003 px in another (GitHub #2312). Chrome 159 and Safari 27.3 count in
+/// 64ths of a px and have the same; Firefox 162 counts in 60ths, and a box has one from half of that on.
+const least_seen = 1.0 / 64.0;
+
 fn hasArea(box: *const Box) bool {
-    return box.width > 0 and box.height > 0;
+    return box.width >= least_seen and box.height >= least_seen;
+}
+
+/// Where the border box of `index` is seen before anything moves it, in the viewport of `frame`, without the captions of a table.
+pub fn placeOf(tree: *const Tree, frame: Frame, index: Index) Rect {
+    const framed = tree.framedIn(index);
+    // (Its captions stand outside of the turned box then, which has the borders.)
+    if (framed != box_tree.none) return placeOf(tree, frame, framed);
+    var at = tree.cornerOf(index).scrolled(frame.scrolledBy(tree, index));
+    const size = tree.sizeOf(index);
+    const above, const below = tree.captionsOf(index);
+    // (A turned box is as large as it is said to be where its own lines run.)
+    if (tree.get(index).html_role == .turned) {
+        const turn = tree.turnOf(index);
+        at = at.into(turn, turn.size(size));
+    }
+    // (One of several columns may be all that is left of a table, less high than its captions are.)
+    return at.rect(.{ .y = above, .width = size.width, .height = @max(0, size.height - above - below) });
 }

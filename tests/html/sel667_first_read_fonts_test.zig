@@ -23,11 +23,15 @@ const script =
     \\globalThis.told = []; globalThis.listen = () => { for (const n of ['loadingdone', 'loadingerror']) document.fonts.addEventListener(n, (e) => told.push(n + ' ' + e.fontfaces.length)); face().loaded.then(() => told.push('loaded')); };
 ;
 
+/// Lines whose end is an arrow, in a font of its own. What the fonts are is said when the page has loaded.
+const ends = "<style>@font-face { font-family: ends; src: url(/arrow); unicode-range: U+2192 } div { font: 20px ends, monospace; overflow: hidden; white-space: nowrap; text-overflow: '\\2192' }</style>" ++
+    "<script>addEventListener('load', () => { globalThis.atLoad = [...document.fonts].map((f) => f.status) + ' ' + document.fonts.status; })</script>";
+
 const Fixture = struct {
     server: *http.Server,
     browser: *Browser,
     font: []const u8,
-    routes: [7]http.Route,
+    routes: [12]http.Route,
     proxy: [64]u8 = undefined,
 
     fn start() !*Fixture {
@@ -40,6 +44,14 @@ const Fixture = struct {
             .{ .path = "/page", .content_type = "text/html", .body = markup, .cache_control = "no-store" },
             .{ .path = "/other", .content_type = "text/html", .body = markup, .cache_control = "no-store" },
             .{ .path = "/preloads", .content_type = "text/html", .body = "<!doctype html><link rel=preload as=font crossorigin href=/brought>" ++ markup[15..], .cache_control = "no-store" },
+            // (As two sheets of a page name one font, of which one has it asked for.)
+            .{ .path = "/units", .content_type = "text/html", .body = "<!DOCTYPE html>\n<title>t</title>\n<link rel=stylesheet href=/sheet>\n<style>\n@font-face { font-family: one; src: url(/font); }\n" ++
+                "div { font-family: one, monospace; font-size: 20px; white-space: pre; } div.ws { word-spacing: 1ch; }\n</style>\n<body>\n  <p>Text</p>\n  <div class=ws> a</div>\n  <div>  a</div>\n</body>\n", .cache_control = "no-store" },
+            .{ .path = "/sheet", .content_type = "text/css", .body = "@font-face { font-family: one; src: url(/font); }" },
+            // (The font has every letter, and the page has it for one that no text of it has.)
+            .{ .path = "/cut", .content_type = "text/html", .body = "<!doctype html>" ++ ends ++ "<div style='width: 60px'>a text that is longer</div>", .cache_control = "no-store" },
+            .{ .path = "/whole", .content_type = "text/html", .body = "<!doctype html>" ++ ends ++ "<div>short</div>", .cache_control = "no-store" },
+            .{ .path = "/arrow", .content_type = "font/ttf", .body = self.font, .cache_control = "no-store" },
             .{ .path = "/font", .content_type = "font/ttf", .body = self.font },
             // (Which no cache may keep: the document has it for the one who asks.)
             .{ .path = "/brought", .content_type = "font/ttf", .body = self.font, .cache_control = "no-store" },
@@ -254,4 +266,51 @@ fn figures() !void {
 
 test "a length made of a font's figures is that of a font at hand from the first read, and no script sees it change" {
     try helpers.onFreshThread(figures);
+}
+
+fn settles() !void {
+    if (!isTestingPlatform()) return error.SkipZigTest;
+    const page: *Fixture = try .start();
+    defer page.stop();
+    // The first time the font comes over the network. From then on it is at hand, and the look for fonts that has it loaded makes a length of its figures too.
+    for (0..3) |_| {
+        try page.browser.navigate("http://first.test/units", .window);
+        // Its frames go by before a script asks: one that asks is looked at itself.
+        for (0..20) |_| _ = try page.browser.runEventLoopBlocking(1);
+        try page.run("globalThis.said = ''; document.fonts.ready.then((set) => { said = set.status + ' ' + [...set].map((f) => f.status); })");
+        try page.until("said !== ''");
+        try page.expectSays("loaded unloaded,loaded", "said");
+    }
+}
+
+test "fonts: the set is ready on every visit of a page whose lengths are made of its font's figures" {
+    try helpers.onFreshThread(settles);
+}
+
+fn whereCutOff() !void {
+    if (!isTestingPlatform()) return error.SkipZigTest;
+    const page: *Fixture = try .start();
+    defer page.stop();
+    // The font of what stands where a line is cut off (GitHub #2370) is the page's like that of a text: the load event waits for it, and `ready`.
+    try page.open("cut");
+    try page.until("globalThis.atLoad !== undefined");
+    try page.expectSays("loaded", "atLoad.split(' ')[0]");
+    try page.run("document.fonts.ready.then(() => { globalThis.ready = [...document.fonts].map((f) => f.status) + ''; })");
+    try page.until("globalThis.ready !== undefined");
+    try page.expectSays("loaded", "ready");
+    try testing.expectEqual(1, page.server.count("/arrow"));
+    // Nobody asks for it where no line is.
+    try page.open("whole");
+    try page.until("globalThis.atLoad !== undefined");
+    for (0..20) |_| _ = try page.browser.runEventLoopBlocking(1);
+    try page.expectSays("unloaded loaded", "[...document.fonts].map((f) => f.status) + ' ' + document.fonts.status");
+    try testing.expectEqual(1, page.server.count("/arrow"));
+    // Until one is, once.
+    try page.run("document.querySelector('div').style.width = '20px'");
+    try page.until("[...document.fonts][0].status === 'loaded'");
+    try testing.expectEqual(2, page.server.count("/arrow"));
+}
+
+test "fonts: what stands where a line is cut off has its font before the page has loaded, and a page that cuts off none asks for none" {
+    try helpers.onFreshThread(whereCutOff);
 }

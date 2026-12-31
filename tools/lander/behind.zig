@@ -12,6 +12,11 @@
 //! newest that all of those have passed, so that now and then a commit has passed everything:
 //! the last of them is where main goes back to, and what a nightly is made from.
 //!
+//! At eight in the evening the program chooses main's newest commit for the nightly (`Night`), and each check that has not
+//! passed it takes it next, however many landings come after it: with fifteen checks of which some need two hours, a
+//! commit that all of them have passed was six hours old at noon on December 31, 2026. Where none has passed everything
+//! by half past one, the nightly gets the newest that passed what stands in front and the web tests, and that is told.
+//!
 //! A check that is `daily` begins once a day, on the commit that main could go back to: soon after
 //! midnight that is the nightly's. It takes changes out as the others do, and nothing waits for it.
 //!
@@ -74,27 +79,114 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     };
     defer l.write(arena, "passes.json", passes.items) catch {};
     if (try l.read(arena, Search, "search.json")) |s| try search(l, arena, s);
+    const night = try nightOf(l, arena, chain);
+    // Asked once for all of them, and only when one would begin: it looks at each machine.
+    var may: ?bool = null;
     for (passes.items) |*p| {
         const c = for (l.checks) |*c| {
             if (std.mem.eql(u8, c.name, p.check)) break c;
         } else unreachable;
-        if (try lookAt(l, arena, chain, passes.items, p, c)) return true;
+        if (try lookAt(l, arena, chain, passes.items, p, c, night, &may)) return true;
     }
-    if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, commit);
+    if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, chain, commit);
+    try nightWithout(l, arena, chain, passes.items);
     return false;
 }
 
+/// One turn of the program: the round, and what stands behind main. The round first: after a landing all
+/// of the checks behind it begin at once, each with a tree of its own, and on December 31, 2026 the next round
+/// waited four minutes for that. As long as the round has more to do at once, they wait.
+pub fn turn(l: *Lander, arena: Allocator, w: *Io.Writer, takes_out: bool) !Lander.Step {
+    // What git or the network did not do now it may do later. It is said, and tried again.
+    const next: Lander.Step = l.step(arena) catch |err| blk: {
+        try w.print("lander: {t}\n", .{err});
+        break :blk .idle;
+    };
+    if (takes_out and next != .again) if (step(l, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
+    return next;
+}
+
+const Named = struct { commit: []const u8 };
+
 /// Tells the remote which commit has passed every check, once for each.
-fn tellProven(l: *Lander, arena: Allocator, commit: []const u8) !void {
+fn tellProven(l: *Lander, arena: Allocator, chain: []const []const u8, commit: []const u8) !void {
     if (l.settings.proven.len == 0 or !l.moves_main) return;
-    const Named = struct { commit: []const u8 };
-    if (try l.read(arena, Named, "proven.json")) |n| if (std.mem.eql(u8, n.commit, commit)) return;
+    // One that a night had without all of the checks is newer than what has passed them all.
+    if (try l.read(arena, Named, "proven.json")) |n| if (placeOf(chain, n.commit)) |there| if (there <= placeOf(chain, commit) orelse chain.len) return;
     // Main may have gone back: the branch follows it.
     if ((try l.git.run(arena, &.{ "push", "-q", "--force", l.settings.remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, l.settings.proven }) })) == null) return;
     try l.write(arena, "proven.json", Named{ .commit = commit });
 }
 
-fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check) !bool {
+/// What the nightly after an evening is to be made of.
+const Night = struct {
+    /// The day of the evening.
+    day: []const u8,
+    commit: []const u8,
+    /// What the last nightly was made of.
+    had: []const u8 = "",
+    /// The day on which it was looked at half an hour before the nightly.
+    asked: []const u8 = "",
+};
+
+const evening = 20 * 60;
+const last_moment = 60 + 30;
+/// The nightly begins.
+const its_begin = 2 * 60;
+
+fn minuteOfDay(now: i64) i64 {
+    return @mod(@divFloor(now, 60) + change_times.common.easternOffsetHours(now) * 60, 24 * 60);
+}
+
+/// The commit that this evening chose, from eight o'clock until the nightly has begun.
+fn nightOf(l: *Lander, arena: Allocator, chain: []const []const u8) !?[]const u8 {
+    if (l.settings.proven.len == 0) return null;
+    const minute = minuteOfDay(l.now);
+    const known = try l.read(arena, Night, "night.json");
+    if (minute < its_begin) return if (known) |n| n.commit else null;
+    if (minute < evening) return null;
+    const day = try land.dayOf(arena, l.now);
+    if (known) |n| if (std.mem.eql(u8, n.day, day)) return n.commit;
+    try l.write(arena, "night.json", Night{ .day = day, .commit = chain[0], .had = if (known) |n| n.had else "", .asked = if (known) |n| n.asked else "" });
+    return chain[0];
+}
+
+/// Whether the night's commit is newer than the last one that a check passed, and says something about main.
+fn isAhead(chain: []const []const u8, p: *const Pass, night: ?[]const u8, undone: []const Undone) bool {
+    const there = placeOf(chain, night orelse return false) orelse return false;
+    return there < placeOf(chain, p.passed[p.passed.len - 1]) orelse chain.len and !hasUndone(undone, chain, chain[there]);
+}
+
+/// Half an hour before the nightly begins: it is never left out because no newer commit has passed everything.
+fn nightWithout(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []const Pass) !void {
+    const minute = minuteOfDay(l.now);
+    if (minute < last_moment or minute >= its_begin or l.settings.proven.len == 0) return;
+    var n = (try l.read(arena, Night, "night.json")) orelse return;
+    const named = (try l.read(arena, Named, "proven.json")) orelse return;
+    const day = try land.dayOf(arena, l.now);
+    if (std.mem.eql(u8, n.asked, day)) {
+        // What passes everything in the last minutes it has too.
+        if (std.mem.eql(u8, n.had, named.commit)) return;
+        n.had = named.commit;
+        return l.write(arena, "night.json", n);
+    }
+    n.asked = day;
+    const is_old = std.mem.eql(u8, n.had, named.commit);
+    n.had = named.commit;
+    const web = for (passes) |*p| {
+        if (std.mem.eql(u8, p.check, "web")) break p.passed[p.passed.len - 1];
+    } else named.commit;
+    if (is_old) if (placeOf(chain, web)) |there| if (there < placeOf(chain, named.commit) orelse chain.len) {
+        try tellProven(l, arena, chain, web);
+        n.had = web;
+        var lacks: std.ArrayList([]const u8) = .empty;
+        for (passes) |*p| if (!p.daily and !hasPassed(p, web)) try lacks.append(arena, p.check);
+        try l.tell(arena, .{ .at = l.now, .what = .for_the_night, .commit = web, .text = try std.fmt.allocPrint(arena, "no commit has passed everything since the last nightly; this one passed what stands in front of main and the web tests, and not {s}", .{try std.mem.join(arena, ", ", lacks.items)}) });
+    };
+    try l.write(arena, "night.json", n);
+}
+
+fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check, night: ?[]const u8, may: *?bool) !bool {
     const undone = if (p.at == null or p.told.len > 0) try undoneIn(arena, l.git, chain, p.passed[p.passed.len - 1]) else &.{};
     // Somebody looked at what it found, and took a landing out: the check goes on behind that.
     if (p.at) |at| if (p.told.len > 0 and hasUndone(undone, chain, at)) {
@@ -126,14 +218,15 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         p.waits_for = &.{};
         const day = if (c.daily) try land.dayOf(arena, l.now) else "";
         if (c.daily and std.mem.eql(u8, p.day, day)) return false;
-        const newest = (if (c.daily) lastGood(chain, passes) else pick(chain, passes, p, l.checks, c.within <= soon, undone)) orelse return false;
+        const newest = (if (c.daily) lastGood(chain, passes) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon, undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
         const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
-        const about: checks_.About = .{ .paths = paths, .tests = try reaches.testFiles(arena, l.git, next, paths), .commit = next, .base = range.main };
+        const files = try reaches.testFiles(arena, l.git, next, paths);
+        const about: checks_.About = .{ .paths = paths, .tests = files, .touched = try reaches.touched(arena, l.git, range.main, next, files), .commit = next, .base = range.main };
         const only_text = for (paths) |path| {
             if (!reaches.isText(path)) break false;
         } else paths.len > 0;
@@ -141,7 +234,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             try pass(arena, p, next);
             return false;
         }
-        if (!try l.mayBegin(arena)) return false;
+        if (may.* == null) may.* = try l.mayBegin(arena);
+        if (!may.*.?) return false;
         p.at = next;
         p.day = day;
         p.since = l.now;
@@ -569,7 +663,10 @@ fn comeAgain(l: *Lander, arena: Allocator, m: join.Member, onto: []const u8) !vo
         return l.sendBack(arena, 0, m.change, m.commit, "main went back to a commit from before it, and it does not come again by itself: hand it in anew on main\n");
     }
     const message = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse "";
-    try l.handIn(arena, try std.fmt.allocPrint(arena, "again-{s}", .{m.change}), (try checkout.commit(arena, "HEAD")).?, message, false);
+    // It has a name of its own now, and the first line of its message says it.
+    const name = try std.fmt.allocPrint(arena, "again-{s}", .{m.change});
+    const commit = (try checkout.commit(arena, "HEAD")).?;
+    try l.handIn(arena, name, commit, try join.withCommit(arena, message, name, commit), false);
 }
 
 const testing = std.testing;
@@ -714,6 +811,38 @@ test "what somebody landed by hand is not taken out by a program, and that is sa
     try testing.expectEqualStrings("stuck\npassed\n", try d.told());
     const said = (try d.lander.journal(arena))[0].text;
     try testing.expect(std.mem.find(u8, said, "web behind main: it fails with batch, which the lander did not land: ") != null);
+}
+
+test "the next round begins before the checks behind main do, and these ask once whether they may" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const asked = try std.fmt.allocPrint(arena, "{s}/asked", .{std.fs.path.dirname(d.settings.state).?});
+    d.settings.may_begin = try arena.dupe([]const u8, &.{ "sh", "-c", try std.fmt.allocPrint(arena, "echo x >> {s}", .{asked}) });
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    var said: Io.Writer.Allocating = .init(arena);
+    var landed = false;
+    while (!landed) {
+        _ = try turn(&d.lander, arena, &said.writer, true);
+        landed = std.mem.find(u8, try d.told(), "landed one") != null;
+    }
+    // Another change waits. Nothing behind main has begun before its round has its checks.
+    try d.handIn("two", "main", "src/b.zig", "2", 8);
+    d.fake.started.clearRetainingCapacity();
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = asked, .data = "" });
+    for (0..4) |_| _ = try turn(&d.lander, arena, &said.writer, true);
+    try testing.expectEqualStrings("tests", d.fake.started.items[0].name);
+    var names: std.ArrayList(u8) = .empty;
+    for (d.fake.started.items) |a| try names.print(arena, "{s} ", .{a.name});
+    try testing.expect(std.mem.find(u8, names.items, "web mac ") != null);
+    // Once for the round, and once for both checks that began in one turn: a look at each machine takes seconds.
+    const n = (try Io.Dir.cwd().readFileAlloc(testing.io, asked, arena, .unlimited)).len / 2;
+    try testing.expect(n <= 3);
 }
 
 test "a landing of text alone asks nothing behind main" {
@@ -1023,7 +1152,7 @@ test "no check takes a commit that has what was taken out again, and what measur
     try d.handIn("fast", "main", "src/a.zig", "1", 7);
     try d.work();
     const slow = try d.at("main");
-    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }});
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{ .{ .name = try std.fmt.allocPrint(arena, "pair@{s}", .{slow[0..12]}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" }, .{ .name = try std.fmt.allocPrint(arena, "again-pair-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "dom.many")))}), .exit = 1, .log = "crane-remote: tree {commit} clean\nlander: row dom.many memory: 1.040\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" } });
     // What lands with the revert is of speed too, and so is the revert, by the issue that it names.
     try d.handIn("other", "main", "src/c.zig", "3", 9);
     try t.work(arena);
@@ -1101,6 +1230,81 @@ test "a check that may take its time takes the newest commit that the quick ones
     try testing.expectEqualStrings("3", lastGood(&chain, &later).?);
     const newest = [_]Pass{.{ .check = "slow", .passed = &.{"5"} }};
     try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false, &.{}));
+}
+
+test "in the evening every check takes one and the same commit next, for the nightly; without one the nightly has what stands in front and the web tests" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const proven = struct {
+        fn proven(desk: *land.Desk, a: Allocator) ![]const u8 {
+            return (try desk.world.repository.git.run(a, &.{ "ls-remote", desk.settings.remote, "refs/heads/proven" })).?[0..40];
+        }
+    }.proven;
+    const at = struct {
+        /// The commit at which `check` runs or ran last.
+        fn at(desk: *const land.Desk, check: []const u8) []const u8 {
+            var last: []const u8 = "";
+            for (desk.fake.started.items) |a| if (std.mem.eql(u8, a.name, check)) {
+                last = a.commit;
+            };
+            return last;
+        }
+    }.at;
+    // December 31, 2026, 8:00 PM ET.
+    const eight = 1_798_765_200;
+    d.lander.now = eight - 2 * std.time.s_per_hour;
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    d.fake.slow = &.{"mac"};
+    try t.work(arena);
+    const first = try d.at("main");
+    // Eight o'clock comes with the slow check still at the first one, and one landing more. What lands later is not the night's.
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const second = try d.at("main");
+    d.lander.now = eight;
+    try t.work(arena);
+    try d.handIn("three", "main", "src/c.zig", "3", 7);
+    try t.work(arena);
+    const third = try d.at("main");
+    try testing.expectEqualStrings(third, at(d, "web"));
+    try testing.expectEqualStrings(first, at(d, "mac"));
+    d.lander.now = eight + std.time.s_per_hour;
+    d.fake.slow = &.{try std.fmt.allocPrint(arena, "mac@{s}", .{second[0..12]})};
+    try t.work(arena);
+    try testing.expectEqualStrings(second, at(d, "mac"));
+    try testing.expectEqualStrings(first, try proven(d, arena));
+    // It has passed everything: the nightly is made of it.
+    d.fake.slow = &.{};
+    try t.work(arena);
+    try testing.expectEqualStrings(third, try good(&d.lander, arena) orelse "");
+    try testing.expectEqualStrings(third, try proven(d, arena));
+    // Half past one: there is a newer one than the last nightly had, and nobody is told anything.
+    d.lander.now = eight + 5 * std.time.s_per_hour + 31 * std.time.s_per_min;
+    try t.work(arena);
+    try testing.expectEqual(0, std.mem.count(u8, try d.told(), "for_the_night\n"));
+    // The next night the slow check has no end at all: at half past one the nightly gets what the web tests passed, and that is said once.
+    d.lander.now = eight + std.time.s_per_day;
+    d.fake.slow = &.{"mac"};
+    try d.handIn("four", "main", "src/d.zig", "4", 8);
+    try t.work(arena);
+    const fourth = try d.at("main");
+    d.lander.now = eight + std.time.s_per_day + 5 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqualStrings(third, try proven(d, arena));
+    d.lander.now += 31 * std.time.s_per_min;
+    try t.work(arena);
+    try testing.expectEqualStrings(fourth, try proven(d, arena));
+    d.lander.now += 60;
+    try t.work(arena);
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "for_the_night\n"));
+    // And it stays there: what has passed everything is older.
+    try testing.expectEqualStrings(fourth, try proven(d, arena));
 }
 
 test "a daily check begins once a day, on the commit that the others have passed, and holds nothing back" {

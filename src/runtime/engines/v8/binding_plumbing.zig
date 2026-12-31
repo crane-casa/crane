@@ -2939,8 +2939,9 @@ fn templateFunction(callback: v8.FunctionCallback, kind: v8.FunctionKind, templa
 /// Register attribute `name` on `tmpl`: an accessor property of `getter`, whose fast call is `fast` if it has one, and of `setter` if the
 /// attribute has one. Never inlined: what V8 is told of the two is written here, and is no constant of the program (v8.FunctionKind).
 pub noinline fn registerAttribute(
+    isolate: *v8.Isolate,
     tmpl: *v8.ObjectTemplate,
-    name: *v8.String,
+    name: []const u8,
     template: ?*v8.FunctionTemplate,
     getter: v8.FunctionCallback,
     getter_kind: v8.FunctionKind,
@@ -2951,7 +2952,7 @@ pub noinline fn registerAttribute(
 ) void {
     const get = templateFunction(getter, getter_kind, template, fast);
     const set = templateFunction(setter orelse getter, setter_kind, template, null);
-    v8.v8_ObjectTemplate_SetMemberAccessor(tmpl, name, &get, if (setter != null) &set else null, attributes);
+    v8.v8_ObjectTemplate_SetAttribute(isolate, tmpl, name.ptr, name.len, &get, if (setter != null) &set else null, attributes);
 }
 
 /// Register operation `method_name` on `proto_tmpl`: a FunctionTemplate of
@@ -2977,41 +2978,9 @@ pub noinline fn registerMethod(
     attributes: c_int,
 ) void {
     const function = templateFunction(callback, kind, template, fast);
-    const method_tmpl = v8.v8_FunctionTemplate_NewMember(isolate, &function) orelse {
-        std.debug.panic("Failed to create function template for method", .{});
-    };
-    // ObjectTemplate::Set below keeps the method template itself.
-    defer v8.v8_FunctionTemplate_Dispose(method_tmpl);
-
-    // Set method length (arity) - number of required parameters
-    v8.v8_FunctionTemplate_SetLength(method_tmpl, arity);
-
-    // Remove prototype property from method functions.
-    // Per WebIDL spec, methods are not constructible and should not have
-    // the legacy "arguments"/"caller" properties.
-    // This ensures Reflect.ownKeys(method) returns ["length", "name"].
-    v8.v8_FunctionTemplate_RemovePrototype(method_tmpl);
-
-    // Add FunctionTemplate to prototype (not the function itself)
-    // ObjectTemplate::Set accepts Templates or primitives
-    // Set with DontEnum attribute to make methods non-enumerable (spec-compliant)
-    const name_str = v8.v8_String_NewFromUtf8(
-        isolate,
-        method_name.ptr,
-        @intCast(method_name.len),
-    ) orelse {
-        std.debug.panic("Failed to create string for method name", .{});
-    };
-    defer v8.v8_String_Dispose(name_str);
-    // Per WebIDL spec §3.7.6, method properties should be:
-    // { writable: true, enumerable: true, configurable: true } -
-    // an unforgeable one's neither writable nor configurable.
-    v8.v8_ObjectTemplate_SetWithAttributes(
-        proto_tmpl,
-        @ptrCast(name_str),
-        @ptrCast(method_tmpl),
-        attributes,
-    );
+    // WebIDL 3.7.6: the function is no constructor, and its property is writable, enumerable and
+    // configurable - an unforgeable one's neither writable nor configurable.
+    v8.v8_ObjectTemplate_SetOperation(isolate, proto_tmpl, method_name.ptr, method_name.len, &function, arity, attributes);
 }
 
 // ============================================================================

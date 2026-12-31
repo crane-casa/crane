@@ -1166,7 +1166,7 @@ pub const NetworkRelay = struct {
         if (is_wanted) if (ended) |last| last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
         const last = if (ended != null and self.takeOut(ex.id, ex)) ended else null;
         if (is_wanted) for (ex.taken.items) |*buffer| saying.body(buffer.items);
-        saying.done(if (last) |of| endOf(of.result.stream, .{ .at_ns = of.at_ns, .requests_sent = of.requests_sent, .by_proxy = relayed.isThroughProxy() }) else null);
+        saying.done(if (last) |of| endOf(of.result.stream, .{ .at_ns = of.at_ns, .requests_sent = of.requests_sent, .by_proxy = relayed.isThroughProxy(), .framing = of.framing }) else null);
     }
 
     const out_of_memory: Exchange.End = .{ .result = .{ .stream = NetworkError.OutOfMemory }, .at_ns = 0 };
@@ -1307,7 +1307,7 @@ pub const NetworkRelay = struct {
         }
     };
 
-    const Told = struct { at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false };
+    const Told = struct { at_ns: u64 = 0, requests_sent: u32 = 0, by_proxy: bool = false, framing: u64 = 0 };
 
     fn sayEnd(self: *NetworkRelay, id: messages.Id, result: NetworkError!void, told: Told) void {
         self.say(.{ .news = .{ .id = id, .end = endOf(result, told) } });
@@ -1319,6 +1319,7 @@ pub const NetworkRelay = struct {
             .at_ns = if (told.at_ns != 0) told.at_ns else platform.monotonicNow().ns,
             .requests_sent = told.requests_sent,
             .by_proxy = told.by_proxy,
+            .framing = told.framing,
         };
     }
 };

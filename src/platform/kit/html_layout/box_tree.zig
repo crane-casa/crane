@@ -607,17 +607,28 @@ pub const Box = struct {
     /// columns, row groups, and column groups cannot have borders" (CSS 2 17.6.1),
     /// and in the other one theirs are the cells' (table_borders.zig).
     pub fn border(self: *const Box) [4]f64 {
+        return self.borderAt().*;
+    }
+
+    fn borderAt(self: *const Box) *const [4]f64 {
         return switch (self.kind) {
-            .text, .line_break => @splat(0),
-            else => if (self.style.display.box == .internal and self.part().isBare()) @splat(0) else self.style.border,
+            .text, .line_break => &nothing,
+            else => if (self.style.display.box == .internal and self.part().isBare()) &nothing else &self.style.border,
         };
     }
+
+    const nothing: [4]f64 = @splat(0);
 
     /// How far in from its border box its padding edge is: its borders, but none for a table, whose box is that of its wrapper, which has none ("the
     /// containing block corresponds to the area around which the table margins are applied, including the area where the table border is drawn and the
     /// margin area of any table-caption", CSS Tables 3 4.1; so are `clientTop` and `clientWidth`, WPT css/cssom-view/table-client-props.html).
     pub fn edges(self: *const Box) [4]f64 {
-        return if (self.part() == .table) @splat(0) else self.border();
+        return self.edgesAt().*;
+    }
+
+    /// The same where they stand, for who asks in a loop.
+    pub fn edgesAt(self: *const Box) *const [4]f64 {
+        return if (self.part() == .table) &nothing else self.borderAt();
     }
 
     pub fn baselineOrNull(self: *const Box) ?f64 {
@@ -3380,6 +3391,8 @@ pub const Builder = struct {
             .bottom => .{ .position = .end },
             else => .{ .position = .start },
         };
+        // (Where they run beside the table's own the cell moves this box as a whole, by either of the two: table.zig `alignCells`.)
+        if (style.display.box == .internal and style.display.internal == .table_cell and !box.html_role.isButton() and !Turn.of(box.style.writing_mode).crosses) value.align_content = .{};
         // (One that says nothing is as high as a line all the same.)
         if (box.html_role == .input_button) value.line_if_empty = true;
         return value;

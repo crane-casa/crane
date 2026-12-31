@@ -178,11 +178,12 @@ pub const Runner = struct {
         return out;
     }
 
-    /// Flow `id`, of a box that stands across the columns, begins at `here`, in the first of the columns of another container that `rooms` has the heights of.
-    pub fn runAcross(self: *Runner, id: u32, here: Place, rooms: []const f64) Allocator.Error!Flowed {
-        const own = .{ self.folds, self.per_fold, self.row };
-        defer self.folds, self.per_fold, self.row = own;
-        self.folds, self.per_fold, self.row = .{ rooms, 1, here.row };
+    /// Flow `id`, of a box that stands across the columns, begins at `here`, in the first of the columns of another container that `rooms` has the heights of. `endless`: the one of these that
+    /// goes on without an end, which no break ends either.
+    pub fn runAcross(self: *Runner, id: u32, here: Place, rooms: []const f64, endless: u32) Allocator.Error!Flowed {
+        const own = .{ self.folds, self.per_fold, self.row, self.endless };
+        defer self.folds, self.per_fold, self.row, self.endless = own;
+        self.folds, self.per_fold, self.row, self.endless = .{ rooms, 1, here.row, @min(self.endless, endless) };
         self.measuring = false;
         return self.runBeside(id, here, self.list.flows.items[id].top);
     }

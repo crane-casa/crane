@@ -37,8 +37,10 @@ const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
 const css = @import("css");
+const control_paint = @import("control_paint.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
+const box_paint = @import("box_paint.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
 const shown_text = @import("shown_text.zig");
@@ -240,6 +242,8 @@ pub const Source = struct {
     /// Browser's reads: what a test reads to see that an element that
     /// cannot be an editing host's root asks none (GitHub #637).
     read_write_tests: u64 = 0,
+    /// A picture is made (box_paint.zig), and this is its.
+    picturing: ?*box_paint.Picturing = null,
 
     /// The source of `scope`'s Browser. Its heap may not exist yet - the
     /// platform state is made as the Browser starts, the heap with its first
@@ -539,6 +543,10 @@ pub const Source = struct {
             .clipPathAt = clipPathAt,
             .floatShape = floatShape,
             .foreignObjects = foreignObjects,
+            .paint = paintBox,
+            .textLook = textLook,
+            .caret = caretOf,
+            .controlLabel = controlLabel,
             .markerOf = markerOf,
             .fontFile = fontFile,
             .wordsIn = wordsIn,
@@ -1406,7 +1414,10 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
         .number => {
-            return countedText(source, id, resolved.node);
+            const counted = try countedText(source, id, resolved.node);
+            if (counted.len != 0) return counted;
+            const document = documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "";
+            return if (source.picturing) |picturing| picturing.markerText(document, id.id) else try generated_text.markerText(document, id.id);
         },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
@@ -1951,7 +1962,8 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,
-        .relevance = is_auto,
+        // (All of a picture is seen, and of what is printed: content_visibility.isIrrelevant.)
+        .relevance = is_auto and style_engine.paperOf(document) == null,
     })) orelse return;
     if (its.relevance.isSkipped()) {
         // (A count may have been made before this was read, and had what is in it.)
@@ -2137,6 +2149,66 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
     return true;
 }
 
+/// What is seen of `id`'s box (LayoutSource.paint).
+fn paintBox(context: ?*anyopaque, id: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return 0;
+    const resolved = source.resolveRead(id) orelse return 0;
+    const pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    const held = ((if (pseudo == null) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudo)) catch return -1) orelse return 0;
+    defer held.release();
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator(), .zoom = zoomOf(resolved, held.style) }, held.style) catch return -1;
+    return @intCast(opened);
+}
+
+/// The caret of `document` (LayoutSource.caret).
+fn caretOf(context: ?*anyopaque, document: LayoutNode, out: *platform.TextCaret) callconv(.c) bool {
+    const source = sourceOf(context);
+    if (source.picturing == null) return false;
+    const resolved = source.resolveRead(document) orelse return false;
+    return @import("caret_paint.zig").of(source, resolved.node, out);
+}
+
+/// How the letters look of the text `id` (LayoutSource.textLook).
+fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    const base = resolved.nodeBase() orelse return false;
+    const element = if (base.node_type == NodeBase.ELEMENT_NODE) resolved.node else source.elementAround(resolved.node) orelse return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    // (What stands right in a details element is in its ::details-content.)
+    const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
+    if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
+    const chosen = if (base.node_type == NodeBase.ELEMENT_NODE and resolved.pseudo == .none) @import("caret_paint.zig").selectedIn(element) else null;
+    if (is_seen and (base.node_type != NodeBase.ELEMENT_NODE or chosen != null)) {
+        // (The next read has the room of its lines and its shadows.)
+        const lines = picturing.keep.dupe(platform.TextLine, if (out.lines) |lines| lines[0..out.line_count] else &.{}) catch return false;
+        const thrown = picturing.keep.dupe(platform.TextShadow, if (out.shadows) |its| its[0..out.shadow_count] else &.{}) catch return false;
+        out.lines = lines.ptr;
+        out.shadows = thrown.ptr;
+        (if (chosen) |own| box_paint.fieldParts(source, picturing, arena.allocator(), element, own, out) else box_paint.textParts(source, picturing, arena.allocator(), element, base, out)) catch return false;
+    }
+    return is_seen;
+}
+
+/// `look`, whose lengths are an element's own, in px of the page.
+fn zoomLook(look: *platform.TextLook, zoom: f64) void {
+    if (zoom == 1) return;
+    look.stroke *= zoom;
+    if (look.lines) |lines| for (@constCast(lines[0..look.line_count])) |*line| {
+        inline for (.{ "thickness", "offset", "font_size" }) |length| @field(line, length) *= zoom;
+        for (&line.inset) |*side| side.* *= zoom;
+    };
+    if (look.shadows) |thrown| for (@constCast(thrown[0..look.shadow_count])) |*shadow| {
+        inline for (.{ "x", "y", "blur" }) |length| @field(shadow, length) *= zoom;
+    };
+}
+
 /// The ::marker of a list item (LayoutSource.markerOf).
 fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const source = sourceOf(context);
@@ -2149,6 +2221,45 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const own = (source.readStyleOf(resolved.node, pseudoName(marker)) catch return .none) orelse return .none;
     defer own.release();
     return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, marker);
+}
+
+/// What a control says (LayoutSource.controlLabel).
+fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabel) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    if (!(box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false)) return false;
+    const zoom = @import("zoom.zig").used(resolved.node);
+    zoomLook(&out.look, zoom);
+    if (control_paint.kindOf(resolved.node)) |control| if (control == .text or control == .area) {
+        const held = (source.readStyleOf(resolved.node, "placeholder") catch null) orelse return true;
+        defer held.release();
+        dropping.all(&source.steps);
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.hint = .{};
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+    } else if (control == .file) {
+        const held = (source.readStyleOf(resolved.node, "file-selector-button") catch null) orelse return true;
+        defer held.release();
+        if (held.style.display().box == .none) return true;
+        dropping.all(&source.steps);
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.button = .{ .text = .from(@import("control_labels.zig").choose_file) };
+        const button = &out.button.?;
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &button.style) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &button.style);
+        button.look.color = box_paint.lettersColor(held.style);
+        button.look.language = out.look.language;
+        button.border = button.style.border;
+        // (A percentage of either is of nothing: APPROXIMATION.)
+        for (&button.margin, button.style.margin) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+        for (&button.padding, button.style.padding) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+    };
+    return true;
 }
 
 fn isFileControl(resolved: Resolved) bool {
@@ -2919,7 +3030,7 @@ fn partSeen(element: *Instance, computed: *const ComputedStyle, size: platform.N
     if (!whole.has_width) whole = sizeOfCanvas(element) orelse return size;
     if (!whole.has_width or !whole.has_height) return size;
     const part = viewOf(element, computed, whole.width, whole.height) orelse return size;
-    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = part.width / part.height };
+    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = ratioOf(part.width, part.height) };
 }
 
 /// Which part of its picture, which is so large, `element` shows by its style `computed`; null for all of it. (The drawing of an `<svg>` in the page has its `viewBox` for that.)
@@ -3034,11 +3145,11 @@ pub fn drawingsSize(svg: *Instance) platform.NaturalSize {
         has.* = true;
     }
     if (out.has_width and out.has_height and out.width > 0 and out.height > 0) {
-        out.ratio = out.width / out.height;
+        out.ratio = ratioOf(out.width, out.height);
     } else {
         const view: svg_view.View = (if (bridge.getNodeBase(svg)) |node| svg_view.View.of(node) else null) orelse .{};
         const box = (if (view.in_percent) null else view.box) orelse svg_reflection.viewBox(svg, .animated);
-        if (box.width > 0 and box.height > 0) out.ratio = box.width / box.height;
+        if (box.width > 0 and box.height > 0) out.ratio = ratioOf(box.width, box.height);
     }
     return out;
 }
@@ -3340,6 +3451,31 @@ pub const effect_longhands = [_]Longhand{
 /// The longhands that `transform` makes its matrices of.
 pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .scale, .transform_origin, .transform_box, .perspective, .perspective_origin, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
 
+/// What is made by the values of a property as they move, of an element whose animation or transition of it runs.
+pub const Made = enum {
+    /// Nothing that a layout reads.
+    nothing,
+    /// Where the box is seen, and not the box (InvalidationReason.transform).
+    place,
+    /// The box itself, or it may be.
+    boxes,
+};
+
+const made_by: std.EnumArray(Longhand, Made) = made: {
+    @setEvalBranchQuota(100_000);
+    var out: std.EnumArray(Longhand, Made) = .initFill(.nothing);
+    for (layout_longhands ++ effect_longhands) |l| out.set(l, .boxes);
+    for (transform_longhands) |l| out.set(l, .place);
+    // Such an element is a stacking context while its effect runs, whatever the value is, and holds what is fixed in it by a filter (`Effects.of`).
+    for ([_]Longhand{ .opacity, .filter, .backdrop_filter }) |l| out.set(l, .nothing);
+    for (std.enums.values(Longhand)) |l| if (l.logical() != null) out.set(l, .boxes);
+    break :made out;
+};
+
+pub fn madeBy(l: Longhand) Made {
+    return made_by.get(l);
+}
+
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)
 pub const Effects = packed struct(u15) {
@@ -3370,8 +3506,12 @@ pub const Effects = packed struct(u15) {
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             // (One with a name makes one too: CSS View Transitions 1 3.1.)
-            .stacks = is_one_picture or !isKeyword(style_values, .view_transition_name, .none),
-            .transformed = moves or seen_through,
+            // (By an `opacity` or a filter that an animation moves it is one all the same, whatever the value is, and the animation says it: `animatedLayers`.
+            // Nothing is told of the frames in which the value comes to 1 or `none`, or goes from there; GitHub #1269.)
+            .stacks = is_seen_through and !style_values.about.animated.fades or filtered and !style_values.about.animated.filters or !isKeyword(style_values, .mix_blend_mode, .normal) or
+                isKeyword(style_values, .isolation, .isolate) or clips or !isKeyword(style_values, .mask_image, .none) or !isKeyword(style_values, .view_transition_name, .none),
+            // (While an animation of it runs its value may be `none` for some frames, of which the layout hears that it is seen somewhere else.)
+            .transformed = moves or seen_through or style_values.about.animated.moves,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
             .hides_back = isKeyword(style_values, .backface_visibility, .hidden),
@@ -3940,6 +4080,8 @@ noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculatio
         .break_all => .break_all,
         .keep_all => .keep_all,
         .break_word => .break_word,
+        .manual => .manual,
+        // (`auto-phrase` too: "must behave as normal" where nobody "know[s] how to detect phrase boundaries", CSS Text 4 6.1.)
         else => .normal,
     };
     out.line_break = switch (computed.keyword(.line_break)) {
@@ -4863,8 +5005,21 @@ fn aspectRatio(value: Value, out: *LayoutStyle) void {
         else => {},
     };
     out.aspect_ratio_auto = auto;
-    if (count == 2 and numbers[1] > 0) out.aspect_ratio = bounded(numbers[0] / numbers[1]);
-    if (count == 1) out.aspect_ratio = bounded(numbers[0]);
+    if (count == 2) out.aspect_ratio = bounded(ratioOf(numbers[0], numbers[1]));
+    if (count == 1) out.aspect_ratio = bounded(ratioOf(numbers[0], 1));
+}
+
+/// `across` to `down`, or 0, which is no ratio, where that is a degenerate one: "if either number in the <ratio> is 0 or infinite" (CSS Values 4 5.7), with which `aspect-ratio` "behaves as auto" (CSS
+/// Sizing 4 4.1). The numbers are of 32 bits: a larger one is the largest there is, as in Chrome 159, Firefox 162 and Safari 27.3, so that `1e300` alone is a ratio still; a smaller one is 0. What the two
+/// make is looked at in the same way, and `1e300 / 1e-9` is none: so in Chrome and in Firefox, while Safari makes a longest length of it (GitHub #2340).
+fn ratioOf(across: f64, down: f64) f64 {
+    if (!(across > 0) or !(down > 0)) return 0;
+    const own = [2]f64{ @min(across, std.math.floatMax(f32)), @min(down, std.math.floatMax(f32)) };
+    for ([_]f64{ own[0], own[1], own[0] / own[1] }) |number| {
+        const small: f32 = @floatCast(number);
+        if (small == 0 or std.math.isInf(small)) return 0;
+    }
+    return own[0] / own[1];
 }
 
 /// A value unlike `v`: what the comparison must tell apart (it compares

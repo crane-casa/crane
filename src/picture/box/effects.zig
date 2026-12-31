@@ -27,18 +27,28 @@ pub fn open(asked: *const Asked) Error!u32 {
     const below = if (asked.is_root) dl.Range{} else try filtersOf(asked, style.get(.backdrop_filter));
     // (What a mask leaves is cut out of a sheet of its own.)
     const is_apart = opacity != 1 or mode != .normal or filters.len != 0 or below.len != 0 or isCut(asked);
-    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (isRoot(style)) .alone else .passes;
+    // (The canvas is the root element's own, and what is on it is on the canvas's sheet; it has a name in view transitions, by the browser's own sheet.)
+    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (!asked.is_root and isRoot(style)) .alone else .passes;
     if (root_ == .passes and style.keyword(.isolation) != .isolate) return 0;
     // "First any filter effect is applied, then any clipping, masking and opacity" (Filter Effects 1 5): the sheet of the filters lies on that of the others.
     const is_split = isSplit(asked);
+    // (What is behind the box is seen through its border box with the corners that it has. The sheet knows round ones: where another shape stands alone, it is a sheet of its own before the box.)
+    const edge: shapes.Edge = if (below.len != 0) (try shapes.Shapes.of(asked)).border else .{};
+    const is_before = edge.contour != null and opacity == 1 and mode == .normal and filters.len == 0 and !isCut(asked);
+    if (is_before) {
+        try edge.clip(asked.to);
+        try asked.to.add(.layer, .{ .bounds = everywhere, .backdrop_filters = below, .behind = .{ .rect = edge.rect }, .root = .passes });
+        try asked.to.pop();
+        try asked.to.pop();
+    }
     if (is_split) try asked.to.add(.layer, .{ .bounds = everywhere, .opacity = opacity, .mode = mode, .root = .passes });
     try asked.to.add(.layer, .{
         .bounds = everywhere,
         .opacity = if (is_split) 1 else opacity,
         .mode = if (is_split) .normal else mode,
         .filters = filters,
-        .backdrop_filters = below,
-        .behind = if (below.len != 0) (try shapes.Shapes.of(asked)).border.round() else .{},
+        .backdrop_filters = if (is_before) .{} else below,
+        .behind = if (below.len != 0 and !is_before) edge.round() else .{},
         .root = root_,
     });
     return if (is_split) 2 else 1;
@@ -53,21 +63,22 @@ fn isSplit(asked: *const Asked) bool {
     return asked.style.get(.filter) == .filter and isCut(asked);
 }
 
-/// Whether a backdrop filter in it sees nothing beyond it by a property that needs no sheet itself (Filter Effects 2 2.1): `clip-path`, and `will-change` with a property that would make one.
+/// Whether a backdrop filter in it sees nothing beyond it by a property that needs no sheet itself (Filter Effects 2 2.1): `clip-path`, a name in view transitions (CSS View Transitions 1 3.1), and
+/// `will-change` with a property that would make one.
 fn isRoot(style: *const css.computed_style.ComputedStyle) bool {
-    if (style.get(.clip_path) != .keyword) return true;
+    if (style.get(.clip_path) != .keyword or !style.get(.view_transition_name).isKeyword(.none)) return true;
     const will = style.get(.will_change);
     if (will != .text) return false;
     var names = std.mem.tokenizeAny(u8, will.text.bytes, ", ");
-    while (names.next()) |name| for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border" }) |one| {
+    while (names.next()) |name| for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border", "view-transition-name" }) |one| {
         if (std.ascii.eqlIgnoreCase(name, one)) return true;
     };
     return false;
 }
 
-/// Before the group is closed: what its clip path and its mask leave of it.
-pub fn close(asked: *const Asked) Error!void {
-    if (!isCut(asked)) return;
+/// Before the group is closed: what its clip path and its mask leave of it. The answer is how many sheets are open, of a box whose pieces have a mask each.
+pub fn close(asked: *const Asked, in_pieces: bool) Error!u32 {
+    if (!isCut(asked)) return 0;
     // (What `open` opened is closed by who asked for it: something is to be there in the place of the filters' sheet.)
     if (isSplit(asked)) {
         try asked.to.pop();
@@ -79,10 +90,12 @@ pub fn close(asked: *const Asked) Error!void {
         try cut.draw(cut.context, asked.to);
         try asked.to.pop();
     }
-    if (!backgrounds.hasMask(asked)) return;
+    if (!backgrounds.hasMask(asked)) return 0;
     try asked.to.add(.layer, inside);
+    if (in_pieces) return 1;
     try backgrounds.mask(asked);
     try asked.to.pop();
+    return 0;
 }
 
 pub fn modeOf(keyword: Keyword) dl.Mode {
@@ -96,10 +109,12 @@ pub fn modeOf(keyword: Keyword) dl.Mode {
 pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
     if (value != .filter) return .{};
     var out: std.ArrayList(dl.Filter) = .empty;
+    // Whether what comes out has the colour of the text (Filter Effects 1 15.1): a link's says whether somebody was there.
+    var is_tainted = false;
     for (value.filter.items) |*item| {
         if (item.* == .reference) {
             // 5: "A url reference to a non-existent or non-filter element" and all that stands beside it do nothing.
-            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, asked.to) orelse return .{});
+            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, is_tainted, asked.to) orelse return .{});
             continue;
         }
         const function = &item.function;
@@ -113,6 +128,7 @@ pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
                 const shadow = &function.argument.shadow;
                 var numbers: [20]f32 = @splat(0);
                 for (shadow.lengths[0..shadow.count], numbers[0..shadow.count]) |length, *to| to.* = @floatCast(try lengths.of(asked.scratch, length, 0) orelse 0);
+                if (if (shadow.color) |own| own.containsCurrentColor() else true) is_tainted = true;
                 const color = if (shadow.color) |own| try colors.within(asked.scratch, asked.style, own) else colors.used(asked.style, .color);
                 numbers[4..8].* = .{ color.red, color.green, color.blue, color.alpha };
                 try out.append(asked.scratch, .{ .kind = .drop_shadow, .numbers = numbers });

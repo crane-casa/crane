@@ -29,7 +29,8 @@
 //! (`Index.trim`), the list read longest ago let go first; what the query then
 //! makes and later changes note may pass that until the next one asks. And all
 //! of them go when their Browser's loop has been idle and when the system is
-//! short of memory (`releaseAll`).
+//! short of memory (`releaseAll`), and with them what the document's searches
+//! found last (selector.answer; GitHub #2354).
 //!
 //! ONLY WHAT QUERIES ASK FOR, ONCE THEY PAID FOR IT ([rulings qperf1-13,
 //! sel667-33], GitHub #743). What a query visited - walking, or reading another list -
@@ -1164,6 +1165,7 @@ pub const Slot = struct {
     /// Frees the index: its document's end, or `releaseAll`.
     pub fn release(self: *Slot) void {
         const index = self.index orelse return;
+        @import("tree_ordered_map.zig").forgetAnswers(self);
         const allocator = index.allocator;
         if (index.scope.existingTable(.query_indexes, Kept)) |kept| kept.remove(index);
         index.deinit();

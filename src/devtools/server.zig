@@ -348,6 +348,10 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?ipc.Only(remote_renderer.Started) = null,
+    /// When it has waited for long enough (platform.monotonicMillis), if ever: `Program.ready_stays_ms`.
+    ready_until_ms: ?i64 = null,
+    /// How many of them waited for so long that they were let go (`readyRested`).
+    ready_rests: u64 = 0,
     /// With a process for each page: who looks whether they rest (`hasLetGo`). Settled by `start`, before there is a thread of a client's: those
     /// read this, and nothing of `options` that anybody writes while the server runs.
     pages_rest: ?ipc.Channel.AfterRead = null,
@@ -819,6 +823,7 @@ pub const Server = struct {
             self.checkAbortWatches();
             self.checkFarewells();
             self.checkDisposals(null);
+            self.checkReady();
         }
     }
 
@@ -1058,10 +1063,10 @@ pub const Server = struct {
         }
     }
 
-    /// The wait until the nearest navigation's deadline or abort renewal
-    /// (null: none).
+    /// The wait until the nearest navigation's deadline or abort renewal, or
+    /// the end of the process that waits (null: none).
     fn nextWatchWaitNs(self: *Server) ?u64 {
-        var nearest: i64 = std.math.maxInt(i64);
+        var nearest: i64 = self.ready_until_ms orelse std.math.maxInt(i64);
         for (self.farewells.items) |f| nearest = @min(nearest, f.deadline_ms);
         for (self.disposals.items) |d| nearest = @min(nearest, d.deadline_ms);
         for (self.page_watches.items) |w| if (!w.ended) {
@@ -1327,7 +1332,9 @@ pub const Server = struct {
     /// a rule: a page that has something else gets a process of its own (`startRemote`).
     fn prepareOne(self: *Server, process: platform.Error!platform.PageProcess) !void {
         const settings = self.settingsOf(&self.options.context_config);
-        self.ready = try self.madeOf(try process, settings);
+        const waiting = try self.madeOf(try process, settings);
+        self.ready = waiting;
+        self.ready_until_ms = if (waiting.copier == null) if (self.options.page_processes.?.ready_stays_ms) |ms| platform.monotonicMillis() + ms else null else null;
     }
 
     /// `config` as a page's process has it. All of them measure their times from one moment, the browser's
@@ -1346,6 +1353,7 @@ pub const Server = struct {
     fn takeReady(self: *Server, waiting: remote_renderer.Started, program: remote_renderer.Program, settings: remote_renderer.Settings) ?remote_renderer.Started {
         const copier = waiting.copier orelse {
             self.ready = null;
+            self.ready_until_ms = null;
             return waiting;
         };
         if (self.endReadyIfOver(waiting)) return null;
@@ -1382,9 +1390,25 @@ pub const Server = struct {
         }
     }
 
+    /// The process that waits has waited for long enough (`Program.ready_stays_ms`): it goes. (A test says so itself.) The devtools thread's.
+    ///
+    /// A tab that is asked for has taken it by then, or asks after this and starts its own: both are this thread's work, one after the other.
+    pub fn readyRested(self: *Server) void {
+        const waiting = self.ready orelse return;
+        if (waiting.copier != null) return;
+        self.ready_rests += 1;
+        self.endReadyProcess();
+    }
+
+    fn checkReady(self: *Server) void {
+        const until = self.ready_until_ms orelse return;
+        if (platform.monotonicMillis() >= until) self.readyRested();
+    }
+
     fn endReadyProcess(self: *Server) void {
         if (self.ready) |ready| ready.end(self.allocator);
         self.ready = null;
+        self.ready_until_ms = null;
     }
 
     /// The server ends: every page's process has gone after this, and the thread that heard it.
@@ -3560,14 +3584,18 @@ pub const Server = struct {
     /// and its targets' from then on.
     fn rendererCrashed(self: *Server, context: *targets.Context, keep: ?*browser_side.CrashKeep) void {
         if (context.crashed) return;
-        // A process of shared workers has no tab that comes back: its record is the next one's.
+        context.crashed = true;
+        if (self.beginsAgain(context)) return;
+        // A process of a site's workers has no tab that comes back: its record is the next one's. Who waits for one of them that no process has heard
+        // of hears that there will be none.
         if (context.workers != 0) {
+            if (comptime ipc.built_in) if (context.group().profile) |profile| if (profile.scope.existing(WorkerProcesses)) |processes| processes.failed(context.workers);
             context.workers = 0;
+            context.began_again = false;
+            context.crashed = false;
             context.retired = true;
             return;
         }
-        context.crashed = true;
-        if (self.beginsAgain(context)) return;
         const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
         // Whatever its pages had time for is over: the next page has its own.
         self.dropWatches(context);
@@ -3668,7 +3696,10 @@ pub const Server = struct {
     }
 
     /// Whether another process stands in for `context`'s, which went before it had begun: none of its
-    /// clients hears of that. Once: what ends the second as well is no accident.
+    /// clients hears of that, nor a page that waits for a worker of its site's. Once: what ends the second as well is no accident.
+    ///
+    /// So the process that waits ready is not asked whether it is still there before it is taken (`startRemote`): it can go behind any answer, and
+    /// what is asked of one that has gone comes here all the same.
     fn beginsAgain(self: *Server, context: *targets.Context) bool {
         const gone = context.side.remote orelse return false;
         if (context.began_again or gone.hasBegun()) return false;
@@ -4778,7 +4809,10 @@ const WorkersTask = struct {
                 renderer.workers = self.home;
                 // Before it has a worker: which of them wait for the sessions of pages in other processes.
                 server.updateWorkerHolds();
-                if (!renderer.side.remote.?.beWorkersHome(self.home)) letGo(server, renderer);
+                if (!renderer.side.remote.?.beWorkersHome(self.home)) {
+                    self.processes.failed(self.home);
+                    letGo(server, renderer);
+                }
                 server.keepOneReady();
             },
             .end => for (server.contexts.items) |c| if (c.workers == self.home and c.group() == context) return letGo(server, c),
@@ -4787,6 +4821,7 @@ const WorkersTask = struct {
 
     fn letGo(server: *Server, renderer: *targets.Context) void {
         renderer.workers = 0;
+        renderer.began_again = false;
         server.retireIfUnused(renderer);
     }
 };

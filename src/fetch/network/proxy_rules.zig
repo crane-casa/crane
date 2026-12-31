@@ -343,7 +343,8 @@ pub fn stripBrackets(text: []const u8) []const u8 {
     return text;
 }
 
-fn hostAndPort(raw: []const u8) ?struct { host: []const u8, port: ?u16 } {
+/// `raw`, "<host>" or "<host>:<port>"; an IPv6 literal without brackets has no port.
+pub fn hostAndPort(raw: []const u8) ?struct { host: []const u8, port: ?u16 } {
     if (std.mem.startsWith(u8, raw, "[")) {
         const close = std.mem.indexOfScalar(u8, raw, ']') orelse return null;
         if (close + 1 == raw.len) return .{ .host = raw[0 .. close + 1], .port = null };

@@ -848,11 +848,15 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.addData(request.request_id, bytes);
-        if (announce) s.emit(N.dataReceived, .{
+        if (!announce) continue;
+        const told = if (s.network.resources) |*res| res.told(request.request_id, bytes) else null;
+        defer if (told) |text| s.network.resources.?.allocator.free(text);
+        s.emit(N.dataReceived, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
             .dataLength = @intCast(bytes.len),
             .encodedDataLength = 0,
+            .data = told,
         });
     }
 }
@@ -919,10 +923,12 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     });
     var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
     defer arena_state.deinit();
-    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, "") catch null;
+    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, relay.script_url) catch null;
     const failure: Failure = .of(request, error_text, canceled, refused, refusal);
+    if (refusal) |told| if (told.said) |said| @import("domains/worker_log.zig").refused(relay, arena_state.allocator(), said);
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
+        if (s.network.resources) |*res| res.hasFailed(request.request_id);
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
