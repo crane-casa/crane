@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-shadow/"><code>css-<wbr>shadow/</code></a></li><li aria-current="page"><code>part/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>shadow/<wbr>part/</code></h1>
 <div class="figures" role="group" aria-label="css/css-shadow/part/">
-<p class="figures-main"><span class="fg-pass">178</span><span class="fg-of"> / 180</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>41</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">179</span><span class="fg-of"> / 180</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>1</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>41</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>12</b> / 12 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">31 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-shadow/part/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">41 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="39 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 41 files"><span class="m-clean" style="width:95.122%"></span><span class="m-partial" style="width:4.878%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>39</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="40 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 41 files"><span class="m-clean" style="width:97.561%"></span><span class="m-partial" style="width:2.439%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>40</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -414,24 +414,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="pseudo-elements-after-part.html" data-gate="partial" data-pass="43" data-of="44" data-failed="1"><summary><span class="tf-name"><code>pseudo-<wbr>elements-<wbr>after-<wbr>part.<wbr>html</code></span><span class="tf-n"><b>43</b> / 44<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="pseudo-elements-after-part.html" data-gate="clean" data-pass="44" data-of="44" data-failed="0"><summary><span class="tf-name"><code>pseudo-<wbr>elements-<wbr>after-<wbr>part.<wbr>html</code></span><span class="tf-n"><b>44</b> / 44<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/pseudo-elements-after-part.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>pseudo-<wbr>elements-<wbr>after-<wbr>part.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-bcfce57d38fd"><details><summary><span class="mark">FAIL</span><span class="sub-name">::part styles with ::part(mypart)::file-selector-button {
-                  height: 94px;
-                  padding: 0;
-                  margin: 0;
-                  border: none;
-                  appearance: none;
-                } and &lt;input type=file part=mypart&gt;</span></summary><pre class="msg">assert_equals: expected 94 but got 21</pre></details><a class="self" href="#s-bcfce57d38fd" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>43 passing subtests</summary><ol class="pass-list"><li>&quot;::part(mypart)::part(anotherpart)&quot; should be an invalid selector</li><li>&quot;::part(mypart)::notarealpseudoelement&quot; should be an invalid selector</li><li>&quot;::part(mypart)::after&quot; should be a valid selector</li><li>&quot;::part(mypart)::backdrop&quot; should be a valid selector</li><li>&quot;::part(mypart)::before&quot; should be a valid selector</li><li>&quot;::part(mypart)::cue&quot; should be a valid selector</li><li>&quot;::part(mypart)::details-content&quot; should be a valid selector</li><li>&quot;::part(mypart)::file-selector-button&quot; should be a valid selector</li><li>&quot;::part(mypart)::first-letter&quot; should be a valid selector</li><li>&quot;::part(mypart)::first-line&quot; should be a valid selector</li><li>&quot;::part(mypart)::grammar-error&quot; should be a valid selector</li><li>&quot;::part(mypart)::highlight(myhighlight)&quot; should be a valid selector</li><li>&quot;::part(mypart)::marker&quot; should be a valid selector</li><li>&quot;::part(mypart)::placeholder&quot; should be a valid selector</li><li>&quot;::part(mypart)::search-text&quot; should be a valid selector</li><li>&quot;::part(mypart)::selection&quot; should be a valid selector</li><li>&quot;::part(mypart)::spelling-error&quot; should be a valid selector</li><li>&quot;::part(mypart)::target-text&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-group(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-image-pair(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-new(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-old(*)&quot; should be a valid selector</li><li>computed style for ::part()::after</li><li>computed style for ::part()::backdrop</li><li>computed style for ::part()::before</li><li>computed style for ::part()::details-content</li><li>computed style for ::part()::file-selector-button</li><li>computed style for ::part()::first-letter</li><li>computed style for ::part()::first-line</li><li>computed style for ::part()::grammar-error</li><li>computed style for ::part()::highlight(myhighlight)</li><li>computed style for ::part()::placeholder</li><li>computed style for ::part()::search-text</li><li>computed style for ::part()::selection</li><li>computed style for ::part()::spelling-error</li><li>computed style for ::part()::target-text</li><li>::part styles with ::part(mypart)::after {
+<details class="passing"><summary>44 passing subtests</summary><ol class="pass-list"><li>&quot;::part(mypart)::part(anotherpart)&quot; should be an invalid selector</li><li>&quot;::part(mypart)::notarealpseudoelement&quot; should be an invalid selector</li><li>&quot;::part(mypart)::after&quot; should be a valid selector</li><li>&quot;::part(mypart)::backdrop&quot; should be a valid selector</li><li>&quot;::part(mypart)::before&quot; should be a valid selector</li><li>&quot;::part(mypart)::cue&quot; should be a valid selector</li><li>&quot;::part(mypart)::details-content&quot; should be a valid selector</li><li>&quot;::part(mypart)::file-selector-button&quot; should be a valid selector</li><li>&quot;::part(mypart)::first-letter&quot; should be a valid selector</li><li>&quot;::part(mypart)::first-line&quot; should be a valid selector</li><li>&quot;::part(mypart)::grammar-error&quot; should be a valid selector</li><li>&quot;::part(mypart)::highlight(myhighlight)&quot; should be a valid selector</li><li>&quot;::part(mypart)::marker&quot; should be a valid selector</li><li>&quot;::part(mypart)::placeholder&quot; should be a valid selector</li><li>&quot;::part(mypart)::search-text&quot; should be a valid selector</li><li>&quot;::part(mypart)::selection&quot; should be a valid selector</li><li>&quot;::part(mypart)::spelling-error&quot; should be a valid selector</li><li>&quot;::part(mypart)::target-text&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-group(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-image-pair(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-new(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-old(*)&quot; should be a valid selector</li><li>computed style for ::part()::after</li><li>computed style for ::part()::backdrop</li><li>computed style for ::part()::before</li><li>computed style for ::part()::details-content</li><li>computed style for ::part()::file-selector-button</li><li>computed style for ::part()::first-letter</li><li>computed style for ::part()::first-line</li><li>computed style for ::part()::grammar-error</li><li>computed style for ::part()::highlight(myhighlight)</li><li>computed style for ::part()::placeholder</li><li>computed style for ::part()::search-text</li><li>computed style for ::part()::selection</li><li>computed style for ::part()::spelling-error</li><li>computed style for ::part()::target-text</li><li>::part styles with ::part(mypart)::after {
                   display: block;
                   content: &quot;&quot;;
                   height: 77px;
@@ -441,7 +432,13 @@
                   height: 46px;
                 } and &lt;div part=&#39;mypart&#39;&gt;&lt;/div&gt;</li><li>::part styles with ::part(mypart)::details-content {
                   height: 371px;
-                } and &lt;details part=&#39;mypart&#39;&gt;&lt;summary style=&quot;height:47px&quot;&gt;summary&lt;/summary&gt;details&lt;/details&gt;</li><li>::part styles with ::part(mypart) {
+                } and &lt;details part=&#39;mypart&#39;&gt;&lt;summary style=&quot;height:47px&quot;&gt;summary&lt;/summary&gt;details&lt;/details&gt;</li><li>::part styles with ::part(mypart)::file-selector-button {
+                  height: 94px;
+                  padding: 0;
+                  margin: 0;
+                  border: none;
+                  appearance: none;
+                } and &lt;input type=file part=mypart&gt;</li><li>::part styles with ::part(mypart) {
                   font: 20px/1 Ahem;
                 }
                 ::part(mypart)::first-letter {
