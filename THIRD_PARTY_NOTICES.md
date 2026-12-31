@@ -510,6 +510,15 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the order in which the scopes of a document are searched for the next element that takes the focus.
 - License: BSD-2-Clause, text A below (`focus_controller.cc`) and text AU below (WebKit's). Copyright lines: Copyright (C) 2006, 2007 Apple Inc. All rights reserved. (WebKit's: 2006, 2007, 2013) Copyright (C) 2008 Nuanti Ltd. (both files).
 
+### `src/runtime/native_timer.zig`
+
+- Upstream project: WebKit, https://github.com/WebKit/WebKit; Chromium, https://chromium.googlesource.com/chromium/src
+- Upstream files:
+  - WebKit's `Source/WebCore/platform/Timer.cpp` and `Source/WebCore/platform/ThreadTimers.cpp` at `596a0c06d6d9`
+  - `base/task/sequence_manager/task_queue_impl.cc` at tag `160.0.8195.19`
+- What was derived: that armed timers stand in one heap, in the order in which they fire, and each knows its place in it. No text of them.
+- License: WebKit's: BSD-2-Clause, text AU below. Copyright lines: Copyright (C) 2006, 2008 Apple Inc. All rights reserved. Copyright (C) 2009 Google Inc. All rights reserved. (`Timer.cpp`), Copyright (C) 2006-2016 Apple Inc. All rights reserved. Copyright (C) 2009 Google Inc. All rights reserved. (`ThreadTimers.cpp`). Chromium's: BSD-3-Clause, its `LICENSE`, text C below. Copyright line: Copyright 2015 The Chromium Authors.
+
 ### `src/platform/kit/curl/system_trust.zig` (`statusOf`, `statusAcrossDomains`, `anchorsOf`)
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
