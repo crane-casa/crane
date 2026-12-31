@@ -671,6 +671,8 @@ pub const Session = struct {
     categories: tools_mod.Categories = .{},
     /// Loaded and cached heap snapshots (HeapSnapshotManager).
     heap_snapshots: heap_snapshot_mod.Cache = .{},
+    /// How long performance_start_trace lets a page that has loaded go on, where it ends the trace by itself.
+    trace_rest_ms: u32 = 5000,
     /// What the pages have downloaded.
     downloads: downloads_mod.Downloads = .{},
     /// `--blockedUrlPattern` / `--allowedUrlPattern` (url_policy.zig): the
