@@ -730,3 +730,37 @@ test "the script of a set has the common part before it, and the cases as they a
     try testing.expect(std.mem.indexOf(u8, script, "const NUMBERS = ").? < case);
     try testing.expect(std.mem.indexOf(u8, script, "run(tasks") != null);
 }
+
+test "each kind of worker has the calls and the steps, started by its page" {
+    for ([_]struct { Set, Set, []const u8 }{
+        .{ .shared, .shared_steps, "new SharedWorker('/hunt.js' + location.search)" },
+        .{ .service, .service_steps, "navigator.serviceWorker.register('/hunt.js' + location.search)" },
+    }) |row| {
+        try testing.expect(row[0].hasCalls() and row[1].hasSteps());
+        for ([_]Set{ row[0], row[1] }) |set| try testing.expect(std.mem.indexOf(u8, pageOf(set), row[2]) != null);
+    }
+}
+
+test "the sets of WebDriver and the MCP server ask another program, and WebDriver's has to be named" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectError(error.OptionMissing, parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=webdriver" }));
+    try testing.expectEqualStrings("w", (try parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=webdriver", "--webdriver=w" })).webdriver);
+    _ = try parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=mcp" });
+    for ([_]Set{ .client, .webdriver, .mcp }) |set| {
+        try testing.expect(set.asksAnother());
+        const script = try scriptOf(a, set, "", &.{});
+        try testing.expect(std.mem.indexOf(u8, script, "const SENT = ").? < std.mem.indexOf(u8, script, "run(tasks").?);
+    }
+    try testing.expect(!Set.service.asksAnother());
+}
+
+test "a line of the MCP server is the answer where it has the number of the question, and not one of its own" {
+    try testing.expect(isAnswer(testing.allocator, "{\"jsonrpc\": \"2.0\", \"id\": 4, \"result\": {}}"));
+    // One that could not be read is answered without its number.
+    try testing.expect(isAnswer(testing.allocator, "{\"jsonrpc\": \"2.0\", \"id\": null, \"error\": {\"code\": -32700, \"message\": \"\"}}"));
+    try testing.expect(!isAnswer(testing.allocator, "{\"jsonrpc\": \"2.0\", \"id\": 0, \"method\": \"roots/list\"}"));
+    try testing.expect(!isAnswer(testing.allocator, "{\"jsonrpc\": \"2.0\", \"method\": \"notifications/message\", \"params\": {}}"));
+    try testing.expect(!isAnswer(testing.allocator, "no message"));
+}
