@@ -368,7 +368,9 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
             // A press or release where the pointer is not yet: Chrome finds
             // the element there, and tells the page of no move.
             const over = pointer.currentTarget();
-            if (over == null or over.? != hit or pointer.stream_ended) {
+            // (A drag has the pointer where it was moved to: its stream of
+            // events has ended for the page alone, and the release is no move.)
+            if (over == null or over.? != hit or (pointer.stream_ended and pointer.drag == null)) {
                 // The events that bring it there say of the button what the press says, or the release.
                 const before = pointer.buttons;
                 defer pointer.buttons = before;
