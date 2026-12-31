@@ -147,8 +147,12 @@ pub const Options = struct {
     /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
     /// a page of the public web may ask the network around this machine, and
     /// the machine itself, without a permission (BrowserConfig.local_network).
-    /// No other feature of Chrome's list is one of Crane's.
     local_network_allowed: bool = false,
+    /// Chrome's `--disable-features=ThirdPartyStoragePartitioning` (GitHub
+    /// #2373), which Playwright passes: a frame of another site has its site's
+    /// own storage (BrowserConfig.third_party_storage_partitioning). No other
+    /// feature of Chrome's list is one of Crane's.
+    storage_undivided: bool = false,
     /// Chrome's `--ip-address-space-overrides=<ip:port=space,...>`
     /// (network_switches.cc kIpAddressSpaceOverrides): addresses that are not
     /// what the table of Local Network Access says
@@ -1103,10 +1107,10 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             continue;
         }
         if (valueOf(arg, "--disable-features")) |features| {
-            if (namesFeature(features, "LocalNetworkAccessChecks")) {
-                options.local_network_allowed = true;
-                continue;
-            }
+            const reaches_all, const undivided = .{ namesFeature(features, "LocalNetworkAccessChecks"), namesFeature(features, "ThirdPartyStoragePartitioning") };
+            if (reaches_all) options.local_network_allowed = true;
+            if (undivided) options.storage_undivided = true;
+            if (reaches_all or undivided) continue;
         }
         // A dump's wait (#465: "give up and dump what is there").
         if (valueOf(arg, "--timeout")) |value| {
@@ -1768,6 +1772,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .third_party_storage_partitioning = !options.storage_undivided,
         .global_privacy_control = options.global_privacy_control,
         .first_page = !options.no_startup_window,
         .local_network = if (options.local_network_allowed) .allow else .permission,
@@ -1792,7 +1797,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
 pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser_mod.Profile {
     if (!options.process_per_tab and browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
     const profile_dir = if (options.isolated) null else options.user_data_dir;
-    return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils });
+    return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils, .third_party_storage_partitioning = !options.storage_undivided });
 }
 
 /// Says why the browser could not start, and answers the exit status. A client that
