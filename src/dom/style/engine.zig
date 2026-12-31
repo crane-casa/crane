@@ -4146,9 +4146,13 @@ pub fn repeatedStyle(element: *runtime.Instance) Error!?HeldStyle {
 }
 
 /// The color scheme that the element whose frame shows `window` is shown in; null for a window in no frame, and for an element without a style. Asked once in
-/// a read (dom.frame_reads).
+/// a read (dom.frame_reads). One that a client emulates for the tab is every frame's, whatever its element says, as in Chrome 160 (GitHub #2372).
 pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
     const container = navigable_container.of(window) orelse return null;
+    if (@import("../browser_state.zig").browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| if (media.color_scheme) |emulated| return switch (emulated) {
+        .light => .light,
+        .dark => .dark,
+    };
     const read: frame_reads.Read = .begin(window);
     defer read.end();
     if (read.scheme()) |known| return known;
@@ -6033,6 +6037,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             false;
         // What came of the last one that was as it is, which an update asks for itself (`UpdateWalk.update`).
         var known: if (builtin.mode == .debug) ?Known else void = if (builtin.mode == .debug) null else {};
+        defer if (builtin.mode == .debug) if (known) |*it| Known.compared(&it.outcome);
         var is_taken = false;
         const is_candidate = must_resolve and Known.isCandidate(state);
         if (is_candidate) if (reader) |r| if (i != 0 or !(res.in_walk or known_asked)) {
@@ -6318,6 +6323,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     var known: ?restyle_memo.Outcome = null;
+    defer if (known) |*outcome| Known.compared(outcome);
     if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
         if (try Known.readPseudo(&res, r, prepared, node, element, state, part, &forced, &known)) |style| return style;
     };
@@ -6560,6 +6566,17 @@ const Known = struct {
         return if (builtin.mode == .debug) engine.rare.?.takes_known else true;
     }
 
+    /// Debug builds: `outcome` is compared (`checkKnown`) once the element was made the full way, and that writes its outcome down anew, in the
+    /// place of this one, whose style may have no other holder than the table: it is held until then (`compared`).
+    fn toCompare(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.retain();
+    }
+
+    /// `toCompare`'s end, on every path.
+    fn compared(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.release();
+    }
+
     /// Debug: something is asked, or written down, that only an element can have use of which had a style before.
     fn noteAsked(engine: *StyleEngine) callconv(hot) void {
         if (builtin.mode == .debug) if (engine.rare) |rare| {
@@ -6614,7 +6631,10 @@ const Known = struct {
     /// hand out what is known, to be compared.
     noinline fn takeOnTheWay(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, forced: *?script_timing.StyleWork, place: *Place, out: if (builtin.mode == .debug) *?Known else void) Error!bool {
         const known = try below(reader, prepared, node, element) orelse return false;
-        if (builtin.mode == .debug) out.* = known;
+        if (builtin.mode == .debug) {
+            toCompare(&known.outcome);
+            out.* = known;
+        }
         if (!isTaken(prepared.engine)) return false;
         beginForced(prepared.document, reader, forced);
         try known.takeByRead(reader, prepared, node, element);
@@ -6633,6 +6653,7 @@ const Known = struct {
         res.pseudo_path = at.path;
         out.* = ofPseudo(prepared, element, state, part, at.path);
         const outcome = if (out.*) |*known| known else return null;
+        toCompare(outcome);
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
         try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
@@ -7054,10 +7075,12 @@ fn isWithoutHints(kinds: match_sharing.HintKinds, data: element_data.View) bool 
     return true;
 }
 
-/// How many outcomes there may be: two for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// How many outcomes there may be: some for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// (Three, so that a table for a cache that is nearly full has four places for each, a power of two: with two of them one in sixteen found the four of
+/// its row taken.)
 fn outcomeRoom(engine: *const StyleEngine) usize {
     const cache = engine.matched_properties orelse return 0;
-    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 2 * @as(usize, cache.room) else 0;
+    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 3 * @as(usize, cache.room) else 0;
 }
 
 /// What the rules are kept by, with the values of their conditions (`cascadeOrHit`'s generation).
@@ -10703,7 +10726,8 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         assigned = slot;
     }
     // CSS Shadow Parts §5.1: start with this element's part names, match
-    // each host in its own scope, then forward ONLY its exportparts names.
+    // each host from inside and in its own scope, then forward ONLY its
+    // exportparts names.
     if (isShadowRoot(root)) if (data.findAttribute(null, "part")) |part| part: {
         const parts = css.shadow_parts;
         var buffers = [_]parts.NameBuffer{ parts.nameBuffer(res.allocator), parts.nameBuffer(res.allocator) };
@@ -10715,6 +10739,18 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         while (names.items.len != 0 and isShadowRoot(part_root)) {
             const host = interfaces.ShadowRoot.get_host(instanceOf(part_root) orelse break :part) catch break :part;
             const host_node = instance_bridge.getNodeBase(host) orelse break :part;
+            // The rules of its own tree name it through their host, `:host::part(x)`: those of the tree that it is in, and none of a tree that it is handed on to by
+            // exportparts, though CSS Shadow 1 5's "part element map" of that one has it too. Chrome 160, Firefox 162 and Safari 27.3 leave these out, and a component
+            // that has a part and a component with one of that name was made with that (docs/deviations.md).
+            if (part_root == root) if (res.active.scopeOf(root)) |scope| {
+                var own_matcher: ?selector_matching.StyleMatcher = null;
+                for (scope.sheets.items) |*s| {
+                    if (s.contents.buckets.part.items.len == 0) continue;
+                    if (own_matcher == null) own_matcher = selector_matching.StyleMatcher.initForHost(host, instanceOf(root) orelse break :part, reads, res.has_cache) orelse break :part;
+                    generated = generated.with(s.facts.of_part);
+                    try matchAroundRules(res, &own_matcher.?, .host_part, element, host, names.items, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(root) } }, s);
+                }
+            };
             var host_root = host_node;
             while (host_root.parent_node) |p| host_root = p;
             var part_matcher = selector_matching.StyleMatcher.init(host, reads, res.has_cache) orelse break :part;
@@ -10991,22 +11027,30 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
     }
 }
 
-const AroundKind = enum { slotted, part };
+const AroundKind = enum { slotted, part, host_part };
 
 /// A sheet's ::slotted() or ::part() rules that match `element` through
-/// `outer` - the slot it is assigned to, the host whose part it is.
+/// `outer` - the slot it is assigned to, the host whose part it is; `host_part`:
+/// those of the host's own shadow tree, which see it from inside.
 fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, exposed: []const []const u8, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
     const candidates = switch (kind) {
         .slotted => contents.buckets.slotted.items,
-        .part => contents.buckets.part.items,
+        .part, .host_part => contents.buckets.part.items,
     };
     // A scoped ::slotted() or ::part() rule: the slot or host - the element
     // its selector's combinators start from, in the sheet's tree - is what
     // must be in scope, and its proximity is the rule's.
     var subject: ScopeRoot = undefined;
     if (contents.scopes.items.len != 0) {
-        subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
-        try beginScopes(res, contents, active_sheet, subject.node);
+        if (kind == .host_part) {
+            // (As in `matchHostRules`.)
+            subject = selector_matching.StyleMatcher.hostSubject(outer) orelse return;
+            const shadow = custom_elements.shadowRootOf(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
+        } else {
+            subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, subject.node);
+        }
     }
     const Args = struct { kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8, exposed: []const []const u8 };
     const Scoped = struct {
@@ -11014,6 +11058,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             return switch (args.kind) {
                 .slotted => m.matchesSlotted(args.element, args.outer, args.complex, args.pseudo),
                 .part => m.matchesPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
+                .host_part => m.matchesHostPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
             };
         }
     };
@@ -11033,11 +11078,12 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             const matched = switch (kind) {
                 .slotted => matcher.matchesSlotted(element, outer, rule.complex, pseudo),
                 .part => matcher.matchesPart(element, outer, rule.complex, pseudo, exposed),
+                .host_part => matcher.matchesHostPart(element, outer, rule.complex, pseudo, exposed),
             };
             if (!matched) continue;
         }
         var source = base;
-        source.tree_count_allowed = kind != .part;
+        if (kind == .part) source.tree_count_allowed = false;
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;
@@ -12529,6 +12575,8 @@ const UpdateWalk = struct {
             reader.at = null;
         };
         const known: ?Known = if (self.reader) |reader| try Known.of(reader, node, element) else null;
+        if (known) |*it| Known.toCompare(&it.outcome);
+        defer if (known) |*it| Known.compared(&it.outcome);
         if (known) |*it| if (Known.isTaken(self.reader.?.prepared.?.engine)) {
             const reader = self.reader.?;
             it.take(reader, &reader.prepared.?, node, element, .update);
@@ -12596,6 +12644,8 @@ const UpdateWalk = struct {
                 if (!Known.isEntered(reader, reader.prepared.?.engine.rare.?)) break :known null;
                 break :known Known.ofPseudo(&reader.prepared.?, element, state, restyle_memo.Key.Part.of(n) orelse break :known null, reader.of_pseudos.path);
             } else null;
+            if (known) |*outcome| Known.toCompare(outcome);
+            defer if (known) |*outcome| Known.compared(outcome);
             _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
                 if (err == error.Unsized) return err;
                 continue;

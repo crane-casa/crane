@@ -31,7 +31,8 @@ for (const n in make) {
   let o;
   // (Some come after a wait, and one that does not come is none.)
   try { o = make[n](); if (typeof o?.then === 'function') o = await Promise.race([o, rest(2000)]); } catch { continue; }
-  if (o == null) continue;
+  // (document.all is no object to ==.)
+  if (o === undefined || o === null) continue;
   objects[n] = o;
   for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p)) { const c = Object.hasOwn(p, 'constructor') && p.constructor?.name; if (c) (makersOf[c] ??= []).push(n); }
 }

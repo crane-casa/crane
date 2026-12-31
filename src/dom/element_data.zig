@@ -1034,8 +1034,7 @@ pub const SourceMemo = struct {
 /// so equal sets are equal bytes. The hash only picks the slot.
 ///
 /// LIFETIME: its owner's. A Document owns the one its parsers share
-/// through, from its first parser run with an attribute until a while after
-/// its parse (dom.attribute_block_cache, lane nd2 batch 5). Batch 4 gave every parser run a
+/// through (when: dom.attribute_block_cache, lane nd2 batch 5). Batch 4 gave every parser run a
 /// table of its own, freed with the run; measured over the node-memory
 /// walker's 17 pages, that lost 3,136 B (load-news) and 4,128 B (grid)
 /// against the Document's - their innerHTML calls after the parse - and
@@ -1170,6 +1169,18 @@ pub const SharingCache = struct {
     /// Before the cache lets go of a block: none is found by its text any more.
     fn forgetTexts(self: *SharingCache) void {
         if (self.texts) |texts| texts.forget();
+    }
+
+    /// Let go of the blocks no element holds any more, and of the places that they leave empty. Without memory for a shorter table it
+    /// stays as it is. How many went.
+    pub fn letGoOfUnheld(self: *SharingCache) usize {
+        const scope = self.scope orelse return 0;
+        const had = self.count;
+        for (self.slots()) |slot| {
+            if ((slot orelse continue).holders == 1) break;
+        } else return 0;
+        self.grow(scope) catch return 0;
+        return had - self.count;
     }
 
     /// Room for one more block. FIRST the blocks no element holds any more

@@ -58,6 +58,9 @@ const hot = invariant.hot;
 
 const SelectorList = selector.SelectorList;
 const SelectorQueryCache = selector.SelectorQueryCache;
+/// What a search of a text last found (not `Answer`, of one element).
+const LastFound = selector.answer.Answer;
+const refcount = @import("refcount.zig");
 const ComplexSelector = selector.ComplexSelector;
 const CompoundSelector = selector.CompoundSelector;
 const SimpleSelector = selector.SimpleSelector;
@@ -97,7 +100,8 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     // DOM "scope-match a selectors string" steps 1-2: parse, or throw.
     const parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
-    const found = call.first(scope_node, scope, parsed.list, parsed.plan);
+    var worked = false;
+    const found = call.first(scope_node, scope, parsed.list, parsed.plan, &worked);
     // The query's one failure.
     if (found == .ask) return error.OutOfMemory;
     return instanceOf(@constCast(found.node() orelse return null));
@@ -109,12 +113,21 @@ pub fn querySelectorText(scope: *const NodeBase, selectors: *CallText) FoundNode
     const instance = scope.instance();
     const call: DomCall = .of(scope_node, instance);
     const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
-    return call.first(scope_node, instance, &entry.list, &entry.plan);
+    if (entry.plan.answer.stamp != 0) if (Remembered.of(&call, scope_node, entry, false)) |answer| {
+        const found: FoundNode = if (answer.len == 0) .none else @fromBackingInt(answer.addresses()[0]);
+        if (debug_checks) Remembered.checkFirst(&call, scope_node, instance, entry, found);
+        return found;
+    };
+    var worked = false;
+    const found = call.first(scope_node, instance, &entry.list, &entry.plan, &worked);
+    if (worked and entry.plan.lasts and found != .ask) Remembered.keepFirst(&call, scope_node, entry, found);
+    return found;
 }
 
 /// `DomCall.first` with its buffers: the first match into `first`, which is
-/// null.
-inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, first: *?*NodeBase) error{OutOfMemory}!void {
+/// null. `worked`, which is false: whether it visited more than a few elements.
+inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, first: *?*NodeBase, worked: *bool) error{OutOfMemory}!void {
+    work_counts.add(.searches);
     var matcher = call.matcher(scope_node);
     const narrowing = &plan.narrowing;
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
@@ -142,6 +155,7 @@ inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_no
     }
     var asked: Asked = .{};
     if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, call.caches(), first, Sink.take)) |read| {
+        worked.* = read > Asked.cheap(scope_node);
         asked.pay(&matcher, scope_node, read);
         return;
     };
@@ -150,6 +164,7 @@ inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_no
     if (read == .none) {
         const visited = try walkMatches(&matcher, scope_node, list, fast, first, Sink.take);
         plan.ends_early = visited <= Asked.cheap(scope_node);
+        worked.* = !plan.ends_early;
         asked.pay(&matcher, scope_node, visited);
         return;
     }
@@ -157,6 +172,7 @@ inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_no
         .roots, .tag => |visited| visited,
         .none, .nothing => 0,
     };
+    worked.* = visited > Asked.cheap(scope_node);
     asked.pay(&matcher, scope_node, visited);
 }
 
@@ -168,22 +184,133 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     const call: DomCall = .of(scope_node, scope);
     const parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
-    return call.every(allocator, scope_node, parsed.list, parsed.plan, allocator, out);
+    _ = try call.every(allocator, scope_node, parsed.list, parsed.plan, allocator, out);
 }
 
-/// `querySelectorAll` for a direct member, as `querySelectorText` is `querySelector`'s; `out` grows with `room`. False, and nothing
-/// found, where the generic callback has to answer: a selector that does not parse, a document that keeps none.
-pub fn querySelectorAllText(scope: *const NodeBase, selectors: *CallText, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!bool {
+/// What `querySelectorAllText` has, in one word, as `FoundNode`.
+pub const Every = enum(usize) {
+    /// The generic callback has to answer: a selector that does not parse, a document that keeps none, no memory.
+    ask = 0,
+    /// `out` has what was found, and it is not worth remembering.
+    found = 1,
+    /// An address: of the parse whose answer `out` is worth to be, or with `again_bit` of the answer that it has.
+    _,
+
+    const again_bit = 2;
+
+    comptime {
+        if (@alignOf(SelectorQueryCache.Entry) <= again_bit or @alignOf(LastFound) <= again_bit) @compileError("an address has no room for the bit");
+    }
+
+    /// It was asked before, and nothing has changed: `out` has nothing, and this has. Right until the tree is changed.
+    pub fn again(self: Every) callconv(hot) ?*const LastFound {
+        return if (@backingInt(self) & again_bit != 0) @ptrFromInt(@backingInt(self) - again_bit) else null;
+    }
+
+    /// Not of one that was asked before: whoever made a list of `out` gives it to `rememberEvery` with this, and runs no script before.
+    pub fn worth(self: Every) callconv(hot) ?*SelectorQueryCache.Entry {
+        return if (@backingInt(self) > @backingInt(Every.found)) @ptrFromInt(@backingInt(self)) else null;
+    }
+};
+
+/// `querySelectorAll` for a direct member, as `querySelectorText` is `querySelector`'s; `out` grows with `room`.
+pub fn querySelectorAllText(scope: *const NodeBase, selectors: *CallText, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) Every {
     const scope_node: *NodeBase = @constCast(scope);
     const instance = scope.instance();
     const call: DomCall = .of(scope_node, instance);
-    const entry = Selectors.kept(call.caches(), selectors) orelse return false;
-    try call.every(instance.ctx.getAllocator(), scope_node, &entry.list, &entry.plan, room, out);
-    return true;
+    const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
+    if (entry.plan.answer.stamp != 0) if (Remembered.of(&call, scope_node, entry, true)) |answer| {
+        if (debug_checks) Remembered.checkEvery(&call, scope_node, entry, answer) catch return .ask;
+        return @fromBackingInt(@intFromPtr(answer) + Every.again_bit);
+    };
+    const before = out.items.len;
+    const worked = call.every(instance.ctx.getAllocator(), scope_node, &entry.list, &entry.plan, room, out) catch return .ask;
+    if (!worked and out.items.len <= before + LastFound.most_few) return .found;
+    return if (entry.plan.lasts and Remembered.stands(scope_node)) @fromBackingInt(@intFromPtr(entry)) else .found;
 }
 
-/// `DomCall.every` with its buffers.
-inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
+/// `answer`, what a search of `scope` for the text of `entry` has just found, is remembered.
+pub fn rememberEvery(scope: *const NodeBase, entry: *SelectorQueryCache.Entry, answer: *const LastFound) void {
+    const call: DomCall = .of(@constCast(scope), scope.instance());
+    Remembered.keep(&call, scope, entry, answer.*);
+}
+
+/// What the last search of a text found, for the next (GitHub #2354; selector.answer).
+///
+/// An answer is of one node and one version of its document, which every change of an element, an attribute or a text moves
+/// (refcount.DocumentCounts.version), in a shadow tree and in a tree outside the document too; and of the document's mode, by which
+/// classes and IDs are compared. What a selector can ask for besides is never remembered (QueryPlan.lasts).
+///
+/// It holds no node, and needs none held: the node that was asked is in its document, or is the document (`stands`), and so is all that
+/// was found below it; an element of the document ends only after it was taken out, and that moves the version. So while the version is the
+/// same every address is the element that it was. Of a node in no document this is not so: it can end with nothing changed, and another
+/// one be made in its place.
+///
+/// Only a search that did some work is remembered, or one with more than a few finds. One that is not asked again pays for what it can
+/// not know: a look at one word before it, and a few stores after it.
+///
+/// On 43 recorded pages 29 % of 92,878 searches were asked again with nothing changed, and 3.9 % more after changes that could not touch
+/// them, which a finer rule than the document's version would answer (December 30, 2026).
+const Remembered = struct {
+    fn stands(scope: *const NodeBase) bool {
+        return scope.is_connected or scope.node_type == DOCUMENT_NODE;
+    }
+
+    /// The version and the mode of the document of `call`, never 0; 0 for no live document.
+    fn stampOf(call: *const DomCall, counts: *const refcount.DocumentCounts) callconv(hot) u64 {
+        return @as(u64, counts.version.tree) << 3 | @as(u64, @intFromBool(call.context.quirks)) << 2 | @as(u64, @intFromBool(call.context.html_document)) << 1 | 1;
+    }
+
+    fn countsOf(scope: *const NodeBase) callconv(hot) ?*refcount.DocumentCounts {
+        return refcount.countsOfDocumentNode(@constCast(scope.getNodeDocumentConst() orelse return null));
+    }
+
+    /// The answer that `entry` has, if it is one of `scope` as the document is now, and has all that is asked for.
+    fn of(call: *const DomCall, scope: *const NodeBase, entry: *const SelectorQueryCache.Entry, whole: bool) callconv(hot) ?*const LastFound {
+        const answer = &entry.plan.answer;
+        if (answer.scope != @intFromPtr(scope) or (whole and !answer.whole)) return null;
+        return if (answer.stamp == stampOf(call, countsOf(scope) orelse return null)) answer else null;
+    }
+
+    fn keepFirst(call: *const DomCall, scope: *const NodeBase, entry: *SelectorQueryCache.Entry, found: FoundNode) void {
+        if (!stands(scope)) return;
+        keep(call, scope, entry, .{ .len = @intFromBool(found != .none), .found = .{ .few = .{ @backingInt(found), 0 } } });
+    }
+
+    fn keep(call: *const DomCall, scope: *const NodeBase, entry: *SelectorQueryCache.Entry, found: LastFound) void {
+        const caches = call.caches() orelse return;
+        const counts = countsOf(scope) orelse return;
+        // An idle loop finds the arrays by the document's index.
+        if (found.isShared() and !tree_ordered_map.hasIndexPlace(caches, call.document orelse return, counts.referencing_nodes)) return;
+        var answer = found;
+        answer.stamp = stampOf(call, counts);
+        answer.scope = @intFromPtr(scope);
+        caches.selectors.remember(entry, answer, query_index.Index.most_held *| @as(usize, counts.referencing_nodes));
+    }
+
+    /// Debug: what is remembered is what a search finds now, which nobody counts.
+    fn checkFirst(call: *const DomCall, scope: *NodeBase, instance: *runtime.Instance, entry: *SelectorQueryCache.Entry, answer: FoundNode) void {
+        const aside: work_counts.Aside = .begin();
+        defer aside.end();
+        var worked = false;
+        const found = call.first(scope, instance, &entry.list, &entry.plan, &worked);
+        if (found != .ask and found != answer) invariant.fail(@src(), "a remembered querySelector() is not what a search finds");
+    }
+
+    fn checkEvery(call: *const DomCall, scope: *NodeBase, entry: *SelectorQueryCache.Entry, answer: *const LastFound) error{OutOfMemory}!void {
+        const aside: work_counts.Aside = .begin();
+        defer aside.end();
+        const allocator = scope.instance().ctx.getAllocator();
+        var found: std.ArrayList(*NodeBase) = .empty;
+        defer found.deinit(allocator);
+        _ = try call.every(allocator, scope, &entry.list, &entry.plan, allocator, &found);
+        if (!std.mem.eql(usize, @ptrCast(found.items), answer.addresses())) invariant.fail(@src(), "a remembered querySelectorAll() is not what a search finds");
+    }
+};
+
+/// `DomCall.every` with its buffers. Whether it visited more than a few elements.
+inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!bool {
+    work_counts.add(.searches);
     var matcher = call.matcher(scope_node);
     const narrowing = &plan.narrowing;
     var nth_cache = NthIndexCache{ .allocator = allocator };
@@ -210,20 +337,23 @@ inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocato
         }
     };
     const sink: Sink = .{ .list = out, .allocator = room };
-    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return;
+    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return false;
     // Below an element there are a few, most often: a page asks for the parts
     // of a row, a card or a component, and the lists are of the page. Where
     // there are more, those few were for nothing, once in sixteen queries.
     if (scope_node.node_type != DOCUMENT_NODE) {
         if (plan.many_below == 0) {
             const before = out.items.len;
-            if (try walkFew(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
+            if (try walkFew(&matcher, scope_node, list, fast, &sink, Sink.take)) return false;
             plan.many_below = 15;
             out.shrinkRetainingCapacity(before);
         } else plan.many_below -= 1;
     }
     var asked: Asked = .{};
-    if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, call.caches(), &sink, Sink.take)) |read| return asked.pay(&matcher, scope_node, read);
+    if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, call.caches(), &sink, Sink.take)) |read| {
+        asked.pay(&matcher, scope_node, read);
+        return read > Asked.cheap(scope_node);
+    };
     const start = out.items.len;
     asked.tag = narrowing.tagOf(fast);
     const read: Narrowed = if (asked.collect != null) .none else try forEachByTagOrRoots(true, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), &sink, Sink.take);
@@ -237,6 +367,7 @@ inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocato
     };
     if (debug_checks and read != .none) try checkNarrowedAnswer(allocator, &matcher, scope_node, list, fast, out.items[start..]);
     asked.pay(&matcher, scope_node, visited);
+    return visited > Asked.cheap(scope_node);
 }
 
 /// The tree walk of querySelector and querySelectorAll: each element of
@@ -1375,17 +1506,17 @@ const DomCall = struct {
     /// only - the user's approval, 2026-11-06 ("ok to turn off ReleaseSafe's
     /// safety around the buffer"): the function that uses them keeps every
     /// check (dom/mutation.zig `insert`).
-    inline fn first(self: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan) FoundNode {
+    inline fn first(self: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, worked: *bool) FoundNode {
         @setRuntimeSafety(false);
         var operands: AttributeOperands = undefined;
         var found: ?*NodeBase = null;
-        findFirst(&operands, self, scope_node, scope, list, plan, &found) catch return .ask;
+        findFirst(&operands, self, scope_node, scope, list, plan, &found, worked) catch return .ask;
         return .of(found);
     }
 
     /// DOM querySelectorAll's search below `scope_node`: each match to `out`, which grows with `room`. It declares the query's
     /// buffers and nothing else, as `first` does.
-    inline fn every(self: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
+    inline fn every(self: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!bool {
         @setRuntimeSafety(false);
         var operands: AttributeOperands = undefined;
         return findEvery(&operands, self, allocator, scope_node, list, plan, room, out);
@@ -1771,7 +1902,7 @@ const QueryHas = struct {
         matcher.has_cache = cache;
     }
 
-    fn end(matcher: *const Matcher) void {
+    fn end(matcher: *const Matcher) callconv(hot) void {
         const cache = matcher.has_cache orelse return;
         if (debug_checks) tally(matcher.document, cache);
         cache.endQuery();
@@ -3453,7 +3584,7 @@ pub const StyleMatcher = struct {
     pub inline fn matchesSlotted(self: *StyleMatcher, element: *runtime.Instance, slot: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8) bool {
         const node = instance_bridge.getNodeBase(element) orelse return false;
         const slot_node = instance_bridge.getNodeBase(slot) orelse return false;
-        return self.matchesAround(node, slot_node, complex, "slotted", pseudo, &.{});
+        return self.matchesAround(node, .{ .node = slot_node }, complex, "slotted", pseudo, &.{});
     }
 
     /// Whether `complex`, a rule of the tree `host` is in (the matcher is
@@ -3466,22 +3597,38 @@ pub const StyleMatcher = struct {
     pub inline fn matchesPart(self: *StyleMatcher, element: *runtime.Instance, host: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8, exposed: []const []const u8) bool {
         const node = instance_bridge.getNodeBase(element) orelse return false;
         const host_node = instance_bridge.getNodeBase(host) orelse return false;
-        return self.matchesAround(node, host_node, complex, "part", pseudo, exposed);
+        return self.matchesAround(node, .{ .node = host_node }, complex, "part", pseudo, exposed);
+    }
+
+    /// `matchesPart` for a rule of the host's own shadow tree (`initForHost`):
+    /// what stands before ::part() matches the host as it is seen from inside,
+    /// featureless, so that `:host::part(x)` names a part and `::part(x)` none.
+    /// `inline`: as matchesHost.
+    pub inline fn matchesHostPart(self: *StyleMatcher, element: *runtime.Instance, host: *runtime.Instance, complex: *const ComplexSelector, pseudo: ?[]const u8, exposed: []const []const u8) bool {
+        const node = instance_bridge.getNodeBase(element) orelse return false;
+        const host_node = instance_bridge.getNodeBase(host) orelse return false;
+        return self.matchesAround(node, .{ .node = host_node, .featureless = true }, complex, "part", pseudo, exposed);
     }
 
     /// ::slotted() and ::part(): the subject compound split at the
     /// pseudo-element named `name` - its left part matched against `outer`
     /// (the slot, the host) and its argument, part names and right part
     /// against `element` - then the combinators from `outer`.
-    fn matchesAround(self: *StyleMatcher, element: *NodeBase, outer: *NodeBase, complex: *const ComplexSelector, name: []const u8, pseudo: ?[]const u8, exposed: []const []const u8) bool {
-        if (element.node_type != ELEMENT_NODE or outer.node_type != ELEMENT_NODE) return false;
+    fn matchesAround(self: *StyleMatcher, element: *NodeBase, outer: Subject, complex: *const ComplexSelector, name: []const u8, pseudo: ?[]const u8, exposed: []const []const u8) bool {
+        if (element.node_type != ELEMENT_NODE or outer.node.node_type != ELEMENT_NODE) return false;
         const simples = complex.compound.simple_selectors;
         const at = for (simples, 0..) |*simple, i| {
             if (simple.* == .PseudoElement and std.mem.eql(u8, simple.PseudoElement.name, name)) break i;
         } else return false;
-        const outer_data = self.matcher.dataOfIn(outer) orelse return false;
-        for (simples[0..at]) |*simple| {
-            if (!self.matcher.matchesSimple(outer, outer_data, simple)) return false;
+        if (outer.featureless) {
+            var before = complex.compound;
+            before.simple_selectors = simples[0..at];
+            if (!self.matcher.matchesFeaturelessCompound(outer, &before)) return false;
+        } else {
+            const outer_data = self.matcher.dataOfIn(outer.node) orelse return false;
+            for (simples[0..at]) |*simple| {
+                if (!self.matcher.matchesSimple(outer.node, outer_data, simple)) return false;
+            }
         }
         // The pseudo-element's own condition, then the rest of the compound,
         // matched against `element` in its own tree.
@@ -3496,15 +3643,16 @@ pub const StyleMatcher = struct {
         if (own.part_names.len != 0 and !hasPartNames(exposed, own.part_names)) return false;
         // A sub-pseudo-element (::slotted(x)::before) is what `pseudo` asks
         // for, exactly when one is asked for.
-        var sub: ?[]const u8 = null;
+        var sub: ?*const selector.PseudoElementSelector = null;
         for (simples[at + 1 ..]) |*simple| switch (simple.*) {
-            .PseudoElement => |p| sub = p.name,
+            .PseudoElement => |p| sub = p,
             else => if (!inner.matchesSimple(element, data, simple)) return false,
         };
         if ((sub == null) != (pseudo == null)) return false;
-        if (sub) |own_sub| if (!std.ascii.eqlIgnoreCase(own_sub, pseudo.?)) return false;
+        // (A marker of a ::before is none of these.)
+        if (sub) |own_sub| if (std.mem.indexOf(u8, pseudo.?, "::") != null or !pseudoTargetMatches(pseudo.?, own_sub, element)) return false;
         if (complex.combinators.len == 0) return true;
-        return self.matcher.matchCombinators(complex, 0, .{ .node = outer }) == .matched;
+        return self.matcher.matchCombinators(complex, 0, outer) == .matched;
     }
 
     /// `matches` for a candidate rule of the element whose style is being
@@ -5294,6 +5442,10 @@ const Matcher = struct {
             .PopoverOpen => html_pseudo_classes.matches(element, .popover_open),
             .Modal => html_pseudo_classes.matches(element, .modal),
             .Fullscreen => html_pseudo_classes.matches(element, .fullscreen),
+            // Nothing is shown in a window of its own (`document.pictureInPictureEnabled` is false), and nothing by the time.
+            .PictureInPicture, .Past, .Future => false,
+            .ActiveViewTransition => isDocumentElement(node) and @import("style/hooks.zig").inViewTransition(element, null),
+            .ActiveViewTransitionType => |types| isDocumentElement(node) and @import("style/hooks.zig").inViewTransition(element, types),
             .Playing => html_pseudo_classes.matches(element, .playing),
             .Paused => html_pseudo_classes.matches(element, .paused),
             .Seeking => html_pseudo_classes.matches(element, .seeking),
@@ -5309,6 +5461,11 @@ const Matcher = struct {
             .InternalLastInCell => margin_quirks.isLastInCell(node),
             .InternalBlank => margin_quirks.isBlank(node),
         };
+    }
+
+    fn isDocumentElement(node: *const NodeBase) bool {
+        const parent = node.parent_node orelse return false;
+        return parent.node_type == DOCUMENT_NODE;
     }
 
     /// Selectors 4 8.4 :scope - the scoping root when it is an element. A
@@ -5849,8 +6006,8 @@ const NthIndexCache = struct {
         last_of_type: i64,
     };
 
-    fn deinit(self: *NthIndexCache) void {
-        self.map.deinit(self.allocator);
+    fn deinit(self: *NthIndexCache) callconv(hot) void {
+        if (self.map.capacity() != 0) self.map.deinit(self.allocator);
     }
 
     /// Every element child of `parent`, indexed: forward for the positions

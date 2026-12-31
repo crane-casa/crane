@@ -111,6 +111,12 @@ pub const Hooks = struct {
     /// has no sibling in the view transition tree. Installed by
     /// ViewTransition beside view_transition_of.
     view_transition_only_child: ?*const fn (originating: *runtime.Instance, pseudo: []const u8) bool = null,
+    /// View Transitions 2 9.3: whether the document of `root`, its document element, has an active view transition, and one that has any of `types`. Installed by
+    /// ViewTransition.
+    in_view_transition: ?*const fn (root: *runtime.Instance, types: ?[]const []const u8) bool = null,
+    /// `types`, the ViewTransitionTypeSet of `transition`, tells the transition of each change of it (view_transitions.typesChanged). Installed by
+    /// ViewTransitionTypeSet.
+    follow_view_transition_types: ?*const fn (types: *runtime.Instance, transition: *runtime.Instance) void = null,
     /// CSS View Transitions 1 §6.2: the model of a ViewTransition object
     /// (dom.view_transitions.Transition). Installed by ViewTransition.
     view_transition_of: ?*const fn (instance: *runtime.Instance) ?*@import("../view_transitions.zig").Transition = null,
@@ -343,6 +349,15 @@ pub fn viewTransitionOnlyChild(originating: *runtime.Instance, pseudo: []const u
 pub fn importInserted(record: *sheet.SheetRecord, slot: u16, href: []const u8) void {
     const f = hooks.read().import_inserted orelse return;
     f(record, slot, href);
+}
+
+pub fn inViewTransition(root: *runtime.Instance, types: ?[]const []const u8) bool {
+    const f = hooks.read().in_view_transition orelse return false;
+    return f(root, types);
+}
+
+pub fn followViewTransitionTypes(types: *runtime.Instance, transition: *runtime.Instance) void {
+    if (hooks.read().follow_view_transition_types) |f| f(types, transition);
 }
 
 pub fn viewTransitionOf(instance: *runtime.Instance) ?*@import("../view_transitions.zig").Transition {
