@@ -132,6 +132,7 @@ const Judging = struct {
         for (1..4) |try_| {
             // The command of a program says which commit it is about.
             const own = try std.mem.replaceOwned(u8, d.arena, command, "{commit}", commit);
+            const again = if (try_ == 1) "" else try std.fmt.allocPrint(d.arena, "-{d}", .{try_});
             var ask: jobs_.Ask = .{
                 .name = if (try_ == 1) name else try std.fmt.allocPrint(d.arena, "{s}-{d}", .{ name, try_ }),
                 .commit = commit,
@@ -139,12 +140,13 @@ const Judging = struct {
                 // As many trees on the machines as may run at once, whatever the rounds are about.
                 // What a landing waits for goes first there, by this name.
                 // What is asked at the round's own commit takes the tree that the check had: what it built is there.
+                // Another tree each time: the one before may be on a machine that is closed, and cannot leave it.
                 .place = if (std.mem.eql(u8, commit, self.round.head()))
-                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, check.name, if (try_ == 1) "" else "-2" })
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, check.name, again })
                 else if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-") or std.mem.startsWith(u8, name, "whole-"))
                     try std.fmt.allocPrint(d.arena, "{s}-q{d}", .{ stands, std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8 })
                 else
-                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, if (try_ == 1) "" else "-2" }),
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, again }),
                 .system = check.system,
                 .command = own,
                 .minutes = check.minutes,
@@ -1122,6 +1124,10 @@ test "a job that its machine ended is given again, and three such ends are the i
     try testing.expectEqualStrings("tests@words repeated@words tests-2@words tests-3@words", try t.started(arena));
     const stuck = try t.verdict(arena, &.{ killed, never, .{ .name = "tests-3", .exit = 124, .log = "crane-remote: tree {commit} clean\nWALL LIMIT\n" } });
     try testing.expect(std.mem.startsWith(u8, stuck.stuck, "tests did not run to its end three times"));
+    // Each time in a tree of another name: that of the one before may be on the machine that is closed.
+    var places: std.ArrayList([]const u8) = .empty;
+    for (t.fake.started.items) |j| if (std.mem.startsWith(u8, j.name, "tests")) try places.append(arena, j.place);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "land-tests", "land-tests-2", "land-tests-3" }), places.items);
     // The machines let what stands in front of a landing go first, by the name of its tree.
     for (t.fake.started.items) |j| try testing.expect(std.mem.startsWith(u8, j.place, "land-"));
     const d: Desk = .{ .arena = arena, .io = testing.io, .git = t.world.repository.git, .jobs = t.fake.jobs(), .settings = &t.settings, .checks = t.checks, .behind = true };
