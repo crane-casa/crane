@@ -549,6 +549,7 @@ pub const Source = struct {
             .controlLabel = controlLabel,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .pageName = pageNameOf,
             .wordsIn = wordsIn,
         };
     }
@@ -2207,6 +2208,24 @@ fn zoomLook(look: *platform.TextLook, zoom: f64) void {
     if (look.shadows) |thrown| for (@constCast(thrown[0..look.shadow_count])) |*shadow| {
         inline for (.{ "x", "y", "blur" }) |length| @field(shadow, length) *= zoom;
     };
+}
+
+/// LayoutSource.pageName: `page`, as `pageNameNumber` has it.
+fn pageNameOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return 0;
+    if (resolved.pseudo != .none) return 0;
+    const held = (source.heldStyleOf(id, resolved.node) catch return 0) orelse return 0;
+    defer held.release();
+    return switch (held.style.get(.page)) {
+        .text => |own| pageNameNumber(own.bytes),
+        else => 0,
+    };
+}
+
+/// The number that stands for the page name `name`, as CSS writes it, in a layout on paper: never 0. (Two names in one document with the same 32 bits would be one page.)
+pub fn pageNameNumber(its_name: []const u8) u32 {
+    return @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, its_name))));
 }
 
 /// The ::marker of a list item (LayoutSource.markerOf).

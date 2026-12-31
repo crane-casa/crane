@@ -1156,7 +1156,7 @@ fn reuseAvailableImage(instance: *runtime.Instance) bool {
     return true;
 }
 
-/// An img of a drawing in a picture that has HTML in it (dom.box_paint), whose document no window shows and nothing is fetched for: the picture that its `data:` address brings is there at
+/// An img of what is printed in the margins of a sheet (html.print_margins), whose document no window shows and nothing is fetched for: the picture that its `data:` address brings is there at
 /// once, and nobody hears of it. False for any other img and any other address.
 fn showBroughtImage(instance: *runtime.Instance) bool {
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;

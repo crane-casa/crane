@@ -296,6 +296,11 @@ pub const Options = struct {
     /// `--screenshot=<file>`: a picture of what the window shows, as a PNG file, or as a JPEG or a
     /// WebP where the file's name says so (GitHub #717). `screenshot.png` where no file is named.
     screenshot: ?[]const u8 = null,
+    /// `--print-to-pdf=<file>`: the page on paper. `output.pdf` where no file is named.
+    print_to_pdf: ?[]const u8 = null,
+    /// `--pdf-header-footer`: with date, title, address and number on each sheet. Chrome prints them where nobody writes `--no-pdf-header-footer`; here nobody has to, for who asks a program for
+    /// a file wants the page.
+    pdf_margins: bool = false,
     /// `--html-dump-selector=<css>`: dump only the first element it matches.
     html_dump_selector: ?[]const u8 = null,
     /// `--html-dump-max-bytes=<n>`: a soft cap on each dump.
@@ -347,7 +352,7 @@ pub const Options = struct {
 
     /// Whether a dump is asked for: the run is `runDump`'s.
     pub fn dumping(self: *const Options) bool {
-        return self.html_dump_count > 0 or self.screenshot != null;
+        return self.html_dump_count > 0 or self.screenshot != null or self.print_to_pdf != null;
     }
 
     /// The formats asked for, in order.
@@ -1271,6 +1276,14 @@ fn takeDumpFlag(args: []const []const u8, index: *usize, options: *Options, bad:
     // As in Chrome: `=` and a file, or nothing, never the next argument.
     if (std.mem.eql(u8, arg, "--screenshot") or std.mem.startsWith(u8, arg, "--screenshot=")) {
         options.screenshot = if (arg.len > "--screenshot=".len) arg["--screenshot=".len..] else "screenshot.png";
+        return true;
+    }
+    if (std.mem.eql(u8, arg, "--print-to-pdf") or std.mem.startsWith(u8, arg, "--print-to-pdf=")) {
+        options.print_to_pdf = if (arg.len > "--print-to-pdf=".len) arg["--print-to-pdf=".len..] else "output.pdf";
+        return true;
+    }
+    if (std.mem.eql(u8, arg, "--pdf-header-footer") or std.mem.eql(u8, arg, "--no-pdf-header-footer")) {
+        options.pdf_margins = arg[2] == 'p';
         return true;
     }
     if (try takeFlagValue(args, index, "--html-dump-selector")) |value| {
@@ -2261,6 +2274,15 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             const kind: PictureKind = .of(path);
             browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{ .mime_type = kind.mime_type, .quality = @as(f64, @floatFromInt(kind.quality)) / 100 }) catch |err| {
                 try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
+                code = 1;
+            };
+        };
+        if (options.print_to_pdf) |path| if (page == &pages[0]) {
+            const request: browser_mod.page_print.Request = .{ .has_backgrounds = true, .is_of_page = true, .margins_have = if (options.pdf_margins) .{} else null };
+            if (!crashed) browser_mod.page_print.settle(browser, tab, &request) catch {};
+            if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
+            browser_mod.page_print.writeTraversable(browser, tab, path, allocator, request) catch |err| {
+                try err_out.print("{s}: --print-to-pdf={s}: {t}\n", .{ program, path, err });
                 code = 1;
             };
         };

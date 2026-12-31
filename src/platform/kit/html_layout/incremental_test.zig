@@ -5507,6 +5507,16 @@ const Painting = struct {
         return @floatCast(std.math.clamp(n, -1e9, 1e9));
     }
 
+    /// (Sheets of many heights, and an element in seven has a page of another name.)
+    fn sheetLook(_: ?*anyopaque, n: u32, printed: *const platform.PrintedSheet, out: *platform.PrintPage) callconv(.c) void {
+        out.height = @floatFromInt(1 + (n *% 97 +% printed.name *% 31) % 700);
+        out.around = @splat(@floatFromInt(printed.name % 3 * 10));
+    }
+
+    fn pageName(_: ?*anyopaque, node: platform.LayoutNode) callconv(.c) u32 {
+        return if (node.id % 7 == 0) @intCast(node.id % 5) else 0;
+    }
+
     /// (To the layout every error of its source is a want of memory: a box that is none has its own name here.)
     fn check(f: *Fixture, r: std.Random, on_paper: bool) !void {
         return draw(f, r, on_paper) catch |err| if (f.has_wrong_box) error.WrongBox else err;
@@ -5514,6 +5524,7 @@ const Painting = struct {
 
     fn draw(f: *Fixture, r: std.Random, on_paper: bool) !void {
         f.layout.source.?.paint = paint;
+        f.layout.source.?.pageName = pageName;
         {
             var to: platform.display_list.Builder = .init(testing.allocator);
             defer to.deinit();
@@ -5526,8 +5537,8 @@ const Painting = struct {
         if (!on_paper) return;
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
-        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1, .first = if (r.uintLessThan(u32, 3) == 0) @floatFromInt(1 + r.uintLessThan(u32, 900)) else 0 };
-        errdefer std.debug.print("on sheets of {d} by {d}, {d} apart\n", .{ sheet.width, sheet.height, sheet.gap });
+        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .step = 1500, .most = if (r.boolean()) 2 else 1, .window = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, 700)) }, .look = if (r.uintLessThan(u32, 3) == 0) sheetLook else null };
+        errdefer std.debug.print("on sheets of {d} by {d}\n", .{ sheet.width, sheet.height });
         const made = try f.layout.printList(TestTree.document, sheet, &to);
         try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);
         var list = try to.finish(.{ .x = 1, .y = 1 });

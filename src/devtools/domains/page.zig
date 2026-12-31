@@ -42,6 +42,7 @@ const contexts = @import("../contexts.zig");
 const ids = @import("../ids.zig");
 const document_watch = @import("document_watch.zig");
 const DownloadStore = @import("html").downloads.Store;
+const printing = @import("printing.zig");
 const browser_page_picture = @import("browser").page_picture;
 const P = protocol.Page;
 
@@ -64,6 +65,8 @@ pub const State = struct {
     pending: std.ArrayListUnmanaged(Pending) = .empty,
     /// Page.captureScreenshot calls that wait for the page's next frame.
     pictures: std.ArrayListUnmanaged(*PictureWait) = .empty,
+    /// Page.printToPDF calls that wait for what the page loads for them.
+    prints: printing.Waiting = .empty,
     /// While this session's Page.navigate runs: same-document navigations
     /// it makes wait here, so its answer goes first (Chrome answers a
     /// fragment navigation before navigatedWithinDocument).
@@ -330,6 +333,7 @@ pub fn sessionEnded(session: *PageSession) void {
         session.allocator.destroy(wait);
     }
     s.pictures.deinit(session.allocator);
+    printing.sessionEnded(session, &s.prints);
     for (s.deferred.items) |d| session.allocator.free(d.url);
     s.deferred.deinit(session.allocator);
     for ([_]?[]u8{ s.script_on_next_load, s.script_on_load }) |script| if (script) |source| session.allocator.free(source);
@@ -1230,6 +1234,9 @@ fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const
     const encoder = std.base64.standard.Encoder;
     return encoder.encode(try session.allocator.alloc(u8, encoder.calcSize(file.len)), file);
 }
+
+/// The page on paper (printing.zig).
+pub const printToPDF = printing.printToPDF;
 
 pub fn startScreencast(session: *PageSession, params: P.startScreencast.Params) !P.startScreencast.Result {
     _ = params;

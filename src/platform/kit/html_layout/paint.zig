@@ -276,9 +276,8 @@ pub const Painter = struct {
         }
         const from = whole.y;
         for (0..sheets.count) |n| {
-            const area = sheets.areaOf(@intCast(n));
-            whole.y = from + area.y - sheets.heightBefore(@intCast(n));
-            _ = try self.ask(root, .canvas, lines.rect(area), .{ .whole = lines.rect(whole) });
+            whole.y = from + sheets.areaOf(@intCast(n)).y - sheets.heightBefore(@intCast(n));
+            _ = try self.ask(root, .canvas, sheets.canvasOf(self.tree, @intCast(n)), .{ .whole = lines.rect(whole) });
         }
     }
 

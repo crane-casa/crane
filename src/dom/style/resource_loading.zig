@@ -1338,6 +1338,29 @@ pub fn waits(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Everything that `document` shows is looked at, as its media are now: a page that goes on paper may have pictures and fonts there that no screen has.
+pub fn lookAgain(document: *runtime.Instance) Allocator.Error!void {
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    state.touchAll();
+    state.pending = true;
+    updateRendering(document);
+    // (And as they are on the screen, where they are that again.)
+    state.touchAll();
+    state.invalidate();
+}
+
+/// What `style` shows is asked for, for `page`: of an element of a document that is for paper around it (engine.setPaper) and loads nothing by itself. `text`: what is written there, in the fonts of the
+/// page.
+pub fn askForPaper(page: *runtime.Instance, style: *const css.computed_style.ComputedStyle, text: []const u8) !void {
+    const style_engine = hooks.engineOf(page) orelse return;
+    const state = try style_engine.ensureResourceState(page);
+    if (!document_activity.fullyActive(page, state.document_generation)) return;
+    var shown: Shown = .{ .selection = undefined, .element = page, .known = true };
+    try selectStyleResources(state, style, &shown);
+    if (text.len != 0) if (state.fontSet()) |set| try font_loading.selectForText(set, style, text);
+}
+
 /// Whether the lines of something in `document` may end with a letter for which nobody has asked for the font: who has it so hears of each new layout.
 pub fn waitsForLines(document: *runtime.Instance) bool {
     const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
@@ -2029,6 +2052,8 @@ fn sizeOfRequested(state: *State, key: RequestKey, reader: u64) Allocator.Error!
 /// The image that `occurrence` names in a style of `document`, if it is there. BORROWED: the document's.
 pub fn pictureOf(document: *runtime.Instance, occurrence: css.style_values.ResourceUrl) ?Fetched {
     if (!occurrence.valid or occurrence.local_fragment) return null;
+    // (What the rules of a page put around it on paper is a document of its own: `askForPaper`.)
+    if (@import("engine.zig").placeOf(document)) |place| if (place.is_printed and place.page != document) return pictureOf(place.page, occurrence);
     const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
     // (As a background asks for it, or as a mask does.)
     const entry = state.cache.entries.get(imageKey(occurrence, .no_cors, .include)) orelse state.cache.entries.get(imageKey(occurrence, .cors, .same_origin)) orelse return null;

@@ -3392,36 +3392,37 @@ pub const LayoutSource = extern struct {
     controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
+    /// What `node`, an element, says of the pages that it is on (CSS Paged Media 3 8.1, `page`): a number for each name, 0 for `auto`. Asked for a layout on paper alone (`printList`). Optional: 0.
+    pageName: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
 };
 
-/// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
+/// What is printed on of the sheets of paper, in px, one behind the other in a list (`printList`), as the lines of the page run: "across" is along them and "down" where the next line is, which in a page
+/// with vertical lines is the height of the paper and its width. All of them have lines as long in one list: pages of several widths are several lists.
 pub const PrintSheet = extern struct {
     width: f64,
     height: f64,
-    gap: f64,
+    /// The window, by which viewport lengths and fixed boxes go: as large as what is printed on of the first sheet, also where this list is of others. As the paper lies.
+    window: Size,
+    /// From one to the next: more than the highest of them has.
+    step: f64,
     /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
     most: f64 = 1,
-    /// How high that of the first sheet is, where that is another height; 0: it is as high as the others.
-    first: f64 = 0,
-
-    /// `times` as large.
-    pub fn larger(self: PrintSheet, times: f64) PrintSheet {
-        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times, .first = self.first * times };
-    }
-
-    pub fn heightOf(self: *const PrintSheet, n: u32) f64 {
-        return if (n == 0 and self.first > 0) self.first else self.height;
-    }
-
-    /// From the top of one to that of the next.
-    pub fn step(self: *const PrintSheet) f64 {
-        return @max(self.height, self.first) + self.gap;
-    }
+    context: ?*anyopaque = null,
+    /// How sheet `n` is, from 0, that `sheet` says so much of. Null: all are as high as `height`.
+    look: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet, out: *PrintPage) callconv(.c) void = null,
+    /// What sheet `n` has come to, each once, before anything of them is written.
+    tell: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet) callconv(.c) void = null,
 };
 
-/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`). `is_first_apart`: the second begins where a break is asked for, so that what is on
-/// the first one is the same whatever the others have.
-pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_first_apart: bool = false };
+/// One of them: how high, as `PrintSheet.height` is; how much further the page's own background goes than what is printed on, as the paper lies, from the top one round; and which side of a bound book it is.
+pub const PrintPage = extern struct { height: f64, around: [4]f64 = @splat(0), is_right: bool = true };
+
+/// `name`: of the page that it begins with (`LayoutSource.pageName`), 0 for one without. `begins`: what the first thing on it is, the same number for the same thing in each list of the document as it is; 0 where that began before. `is_blank`: it is
+/// there so that the next one is a left one, or a right one (CSS Paged Media 3 4.2.3). `area`: where what is printed on of it is in the list, known when it is told.
+pub const PrintedSheet = extern struct { name: u32 = 0, begins: u32 = 0, is_blank: bool = false, area: Rect = .{} };
+
+/// How many sheets there are, 0 where nothing is written, how much larger they are than was asked (`PrintSheet.most`), and whether the lines of the page are vertical.
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_vertical: bool = false };
 
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
@@ -4140,10 +4141,9 @@ pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canva
     return impl.displayList(browser, document, canvas, to);
 }
 
-/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. What is printed on of sheet `n` is
-/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down, or all of that as many times larger as the answer says; a box that sticks out of that is in the gap, and what is seen on every sheet is in
-/// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
-/// that its media are those of paper.
+/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. Where each is `sheet.tell` hears; a box that sticks out of one is between that and
+/// the next, and what is seen on every sheet is in the list as often. The document is laid out for that alone, with the styles and the pictures that its source has now: who asks says before that its
+/// media are those of paper.
 pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!PrintedSheets {
     comptime gate(.layout, "printList");
     return impl.printList(browser, document, sheet, to);

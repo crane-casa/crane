@@ -2787,8 +2787,10 @@ noinline fn offerOf(ctx: *Context, child: Index, offering: *const Available, par
     offer.reach = std.math.nan(f64);
     ctx.beside.box = box_tree.none;
     if (available.floats) |floats| if (floats.count > 0) {
-        if (c.style.clear != .none) {
-            offer.clears = try clearanceOf(ctx, child, floats, offered.top, available);
+        // (On paper the one that a sheet begins with is below them all: sheets.zig `findBegins`.)
+        const clear = if (tree.sheets != null and tree.sheets.?.begins.contains(child)) .both else c.style.clear;
+        if (clear != .none) {
+            offer.clears = try clearanceOf(ctx, child, clear, floats, offered.top, available);
             // CSS 2 9.5.2: below the floats that it clears, where `settle` puts
             // it, so that what is in it is beside none of them (GitHub #1128).
             if (offer.clears) |bottom_edge| {
@@ -2918,9 +2920,8 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
 /// no clearance (CSS 2 9.5.2: "its hypothetical position"). The floats that wait
 /// at that top are there then, and where the box that they are in has its top
 /// without those margins, if there is clearance: they join none above it.
-fn clearanceOf(ctx: *Context, child: Index, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
+fn clearanceOf(ctx: *Context, child: Index, clear: LayoutStyle.Clear, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
     const tree = ctx.tree;
-    const clear = tree.get(child).style.clear;
     const hypothetical = top_edge.with(marginsInside(tree, child, available.width)).at();
     try floats.moveTop(tree, ctx.allocator, hypothetical);
     const bottom_edge = floats.clearance(clear) orelse return null;
