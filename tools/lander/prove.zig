@@ -301,7 +301,6 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
             _ = try r.git.run(r.arena, &.{ "worktree", "remove", "--force", left });
         } else |_| {}
     }
-    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
 }
 
@@ -462,7 +461,20 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
-    try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
+    const of_mine = try std.fmt.allocPrint(arena, "{s}/last/{s}", .{ r.settings.runs, place });
+    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(of_mine).?);
+    // Held until this call ends, however it ends. On December 31, 2026 a second branch was proven in the same checkout
+    // while the first one's jobs ran, and ended them, for they looked like what a stopped call had left.
+    const under_way: ?Io.File = Io.Dir.cwd().createFile(r.io, try std.fmt.allocPrint(arena, "{s}.lock", .{of_mine}), .{ .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+        error.WouldBlock => null,
+        else => return err,
+    };
+    defer if (under_way) |file| file.close(r.io);
+    if (under_way == null) {
+        const theirs = Io.Dir.cwd().readFileAlloc(r.io, try std.fmt.allocPrint(arena, "{s}.txt", .{of_mine}), arena, .limited(1 << 16)) catch "";
+        if (std.mem.find(u8, theirs, tip) == null)
+            return refuse(r, "another proof is under way in this checkout, at {s}, and this one would end its jobs: wait until it has ended, stop it if nobody needs it, or prove {s} in a checkout of its own", .{ theirs[0..@min(9, theirs.len)], branch });
+    } else try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
     // For each commit its own: another command may be under way for the same tree.
     const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
