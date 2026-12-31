@@ -44,7 +44,7 @@
     .{
         .name = "tools",
         .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line",
-        .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
+        .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "tests/wpt_*.txt", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
         .minutes = 60,
     },
     .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
@@ -53,6 +53,16 @@
     .{ .name = "worklist", .program = "worklist", .when = .{ .paths = .{ "tests/wpt", "tests/wpt_0_1_*.txt", "tools/wpt_subset.py" } }, .minutes = 10 },
 
     .{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .within = 3, .minutes = 240 },
+    // The reference tests that pass, tests/wpt_reference_guard.txt (GitHub #2442): two pages are drawn, and the pictures compared.
+    .{
+        .name = "reference",
+        .program = "reference",
+        .retry_program = "reference-file",
+        .stands = .behind,
+        .within = 5,
+        .when = .{ .paths = .{ "src/**", "build.zig", "build.zig.zon", "tests/wpt", "tests/wpt_reference_guard.txt" } },
+        .minutes = 180,
+    },
     .{
         .name = "release-mac",
         .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ]",
