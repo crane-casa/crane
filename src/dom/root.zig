@@ -568,6 +568,7 @@ pub const canvas_filters = @import("canvas_filters.zig");
 pub const canvas_frames = @import("canvas_frames.zig");
 /// What was drawn on one and is not painted yet.
 pub const canvas_drawing = @import("canvas_drawing.zig");
+pub const kept_drawing = @import("kept_drawing.zig");
 pub const css_parser_records = @import("css_parser_records.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.
