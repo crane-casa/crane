@@ -1985,7 +1985,11 @@ const Moving = struct {
             const static = if (filling.met.get(index)) |unit| where: {
                 const own = &filling.list.units.items[unit];
                 const y = if (by_top) filling.cornerIn(index).y - self.droppedAround(index) else own.top;
-                if (own.how != .row) break :where self.whereMet(filling.runner.places[unit], own.top);
+                if (own.how != .row) {
+                    // (Its place is among all columns as the positioned box has them that it was met in: `goesOn`.)
+                    if (self.positionedAround(tree.get(index).parent)) |outer| if (self.taken.get(outer)) |last| try filling.stitch(last);
+                    break :where self.whereMet(filling.runner.places[unit], own.top);
+                }
                 try filling.stitch(filling.runner.places[unit].row);
                 break :where self.whereMet(filling.runner.settled(filling.inAll(filling.placeMet(unit, y)), false), y);
             } else self.around(index);
