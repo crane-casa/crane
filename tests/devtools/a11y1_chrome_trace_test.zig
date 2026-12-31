@@ -1325,7 +1325,7 @@ test "data URLs keep the page's text and escape what would end or alter it" {
     try testing.expectEqualStrings("data:text/html,<p>a%25b%23c%0Ad</p>", url);
 }
 
-test "user-agent nodes: a select's pop-up kept nodeless, other user-agent nodes gone with their nodeless children, page nodes given to the nearest kept ancestor" {
+test "user-agent nodes: a select's pop-up and what a text field shows kept nodeless, other user-agent nodes gone with their nodeless children, page nodes given to the nearest kept ancestor" {
     const allocator = testing.allocator;
     const raw =
         \\page p
@@ -1338,10 +1338,13 @@ test "user-agent nodes: a select's pop-up kept nodeless, other user-agent nodes 
     try testing.expectEqualStrings(
         \\page p
         \\step full
-        \\  node {backendDOMNodeId:n1,childIds:[],nodeId:n1,role:{value:"textbox"}}
-        \\  node {backendDOMNodeId:n2,childIds:[g1],nodeId:n2,role:{value:"combobox"}}
-        \\  node {childIds:[n3],nodeId:g1,parentId:n2,role:{value:"MenuListPopup"}}
-        \\  node {backendDOMNodeId:n3,childIds:[],nodeId:n3,parentId:g1,role:{value:"option"}}
+        \\  node {backendDOMNodeId:n1,childIds:[g1],nodeId:n1,role:{value:"textbox"}}
+        \\  node {backendDOMNodeId:n2,childIds:[g2],nodeId:n2,role:{value:"combobox"}}
+        \\  node {childIds:[g3],nodeId:g1,parentId:n1,role:{value:"generic"}}
+        \\  node {childIds:[n3],nodeId:g2,parentId:n2,role:{value:"MenuListPopup"}}
+        \\  node {childIds:[g4],nodeId:g3,parentId:g1,role:{value:"StaticText"}}
+        \\  node {childIds:[],nodeId:g4,parentId:g3,role:{value:"InlineTextBox"}}
+        \\  node {backendDOMNodeId:n3,childIds:[],nodeId:n3,parentId:g2,role:{value:"option"}}
         \\
     , got);
 }
