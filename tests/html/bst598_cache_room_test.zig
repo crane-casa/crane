@@ -1,10 +1,10 @@
 //! Lane bst598 (GitHub #1086): how many computed styles a page's cache keeps for when the page comes back to them.
 //!
-//! The cache of computed styles by matched rules (dom.style.matched_properties_cache) begins with room for 500 and gets twice as much when what
-//! it let go of is asked for again, up to 8,000: a page that goes from one state to another and back finds the styles of the first. It read that
+//! The cache of computed styles by matched rules (dom.style.matched_properties_cache) begins with a first room and gets twice as much when what
+//! it let go of is asked for again, up to a most: a page that goes from one state to another and back finds the styles of the first. It read that
 //! in a style's key, which has the parent's custom properties and inherited values by address, and the page's allocator gives an address out
 //! again. So a page whose values never came back seemed to ask for the same styles again and again: two elements and one custom property that
-//! moves had the cache at its full 8,000, ten megabytes.
+//! moves had the cache at its most, ten megabytes.
 //!
 //! Held here: values that never come back leave the room as it was, whatever they are values of; and ones that do come back get it, but not
 //! more than a few times what the page asks for at once.
@@ -36,7 +36,7 @@ fn boxOf(page: helpers.Page, below: usize) !void {
 }
 
 fn valuesThatNeverComeBack() !void {
-    // Some 2,000 styles each: of two elements asked for at once, and of more than a quarter of the cache's first room.
+    // Some 2,000 styles each: of two elements asked for at once, and of many.
     for ([_][2]usize{ .{ 1, 1000 }, .{ 200, 12 } }) |case| {
         const page = try helpers.Page.open();
         defer page.close();

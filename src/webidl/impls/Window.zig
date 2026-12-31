@@ -240,6 +240,8 @@ pub const InternalState = struct {
     /// use, for the environment the Window's document is
     /// (`settingsStorageKey`), and dropped when its document changes. OWNED.
     storage_key: ?[]u8 = null,
+    /// `settingsUndividedKey`'s, kept as long.
+    undivided_storage_key: ?[]u8 = null,
 
     /// IndexedDB factory (lazily created)
     /// IndexedDB spec: window.indexedDB getter
@@ -349,6 +351,8 @@ pub const InternalState = struct {
 
         if (self.storage_key) |key| self.allocator.free(key);
         self.storage_key = null;
+        if (self.undivided_storage_key) |key| self.allocator.free(key);
+        self.undivided_storage_key = null;
 
         // Clean up storage backends
         if (self.local_storage_backend) |storage_backend| {
@@ -491,6 +495,7 @@ pub fn installHooks() void {
         .top_level_site = &settingsTopLevelSite,
         .top_level_origin = &settingsTopLevelOrigin,
         .storage_key = &settingsStorageKey,
+        .undivided_storage_key = &settingsUndividedKey,
     });
 }
 
@@ -925,6 +930,16 @@ fn settingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u
     }
     internal.storage_key = try key.serialize(allocator);
     return internal.storage_key;
+}
+
+/// The key that a tab of this window's own origin has
+/// (dom.global_settings.undividedKey), kept as `settingsStorageKey`'s.
+fn settingsUndividedKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u8 {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.undivided_storage_key) |key| return key;
+    const own = storage.StorageKey.parse((try settingsStorageKey(instance)) orelse return null) orelse return null;
+    internal.undivided_storage_key = try @import("dom").global_settings.undividedKey(internal.allocator, own);
+    return internal.undivided_storage_key;
 }
 
 fn topLevelWindowForStorage(instance: *runtime.Instance) ?*runtime.Instance {
@@ -1463,13 +1478,20 @@ fn dropNavigable(instance: *runtime.Instance) void {
 
 /// CSSOM View "set up browsing context features", as a Window of the
 /// browsing context reports it: the requested position (screenX/screenY)
-/// and viewport size (innerWidth/innerHeight), each that was given.
+/// and viewport size (innerWidth/innerHeight), each that was given - and
+/// with it the window's (outerWidth/outerHeight), which has no frame.
 fn applyRequestedWindow(internal: *InternalState) void {
     const requested = internal.browsing_context.requested_window;
     if (requested.x) |x| internal.screen_x = x;
     if (requested.y) |y| internal.screen_y = y;
-    if (requested.width) |width| internal.inner_width = width;
-    if (requested.height) |height| internal.inner_height = height;
+    if (requested.width) |width| {
+        internal.inner_width = width;
+        internal.outer_width = width;
+    }
+    if (requested.height) |height| {
+        internal.inner_height = height;
+        internal.outer_height = height;
+    }
     // innerWidth and innerHeight are an input of its documents' layouts
     // (GitHub #585).
     if (requested.width != null or requested.height != null) internal.browsing_context.layoutInputsMoved();
@@ -1513,6 +1535,8 @@ pub fn setDocument(instance: *runtime.Instance, document: *runtime.Instance) voi
     // A new document is a new environment: its storage key is computed anew.
     if (internal.storage_key) |key| internal.allocator.free(key);
     internal.storage_key = null;
+    if (internal.undivided_storage_key) |key| internal.allocator.free(key);
+    internal.undivided_storage_key = null;
     _ = @import("dom").custom_elements.ensureGlobalRegistry(document) catch {};
     // A Window's associated Document is its browsing context's active
     // document while the Window is that context's active window.
@@ -3765,11 +3789,9 @@ pub fn call_showOpenFilePicker(instance: *runtime.Instance, options: webidl.Opt(
 }
 
 /// Operation: scrollBy(options)
-/// CSSOM View: "2. Normalize non-finite values for the left and top
-/// dictionary members of options. 3. Add the value of scrollX to the left
-/// dictionary member. 4. Add the value of scrollY to the top dictionary
-/// member. 5. Act as if the scroll() method was invoked with options as the
-/// only argument, and return the resulting promise." An absent member is 0
+/// CSSOM View 4: steps 2 to 4 make the two members finite and add the
+/// viewport's place to them, and step 5 is scroll() with what came of it,
+/// and its promise. An absent member is 0
 /// by then: the WebIDL default of neither is given, and adding the current
 /// position to it scrolls nowhere on that axis.
 pub fn call_scrollBy(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
@@ -4681,8 +4703,10 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         // html/browsers/the-window-object/noopener-noreferrer-sizing.window.js).
         if (!is_popup and window_features.geometry.width == null and window_features.geometry.height == null) {
             if (getInternal(this)) |opener_internal| {
-                if (opener_internal.browsing_context.getTop().viewport) |size| {
+                const opener_top = opener_internal.browsing_context.getTop();
+                if (opener_top.viewport) |size| {
                     created_internal.browsing_context.viewport = size;
+                    created_internal.browsing_context.window_rect = opener_top.window_rect;
                     created_internal.browsing_context.layoutInputsMoved();
                 }
             }

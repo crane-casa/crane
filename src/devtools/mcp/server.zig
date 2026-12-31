@@ -171,6 +171,9 @@ pub const McpServer = struct {
         session.categories = options.categories;
         session.category_webauthn = options.category_webauthn;
         session.screenshot_format = options.screenshot_format;
+        session.screenshot_quality = options.screenshot_quality;
+        session.screenshot_max_width = options.screenshot_max_width;
+        session.screenshot_max_height = options.screenshot_max_height;
         session.experimental_structured_content = options.experimental_structured_content;
         session.clock = options.clock;
         session.downloads.options = options.downloads;
@@ -503,6 +506,7 @@ pub fn serveStdio(allocator: Allocator, devtools: *DevtoolsServer, stdio: *Stdio
         defer allocator.free(line);
         const served = if (std.mem.eql(u8, line, Stdio.to_tell)) tellAll(allocator, server, stdio, &subscriber, &listens) else serveLine(allocator, server, stdio, &waits, line);
         served catch |err| return if (err == error.Stopped) {} else err;
+        server.link.hasLetGo();
     }
 }
 

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const NodeTable = @import("node_table.zig").NodeTable;
 
 pub fn Few(comptime Key: type) type {
     return struct {
@@ -15,7 +16,8 @@ pub fn Few(comptime Key: type) type {
         /// The first `count` of these are the members, as long as `all` has none.
         few: [most]Key = undefined,
         count: u32 = 0,
-        all: std.AutoHashMapUnmanaged(Key, void) = .empty,
+        /// (The numbers of nodes have a table of their own.)
+        all: if (Key == u64) NodeTable(void) else std.AutoHashMapUnmanaged(Key, void) = .empty,
 
         pub fn contains(self: *const Self, key: Key) bool {
             return if (self.all.count() != 0) self.all.contains(key) else self.isAmongFew(key);
@@ -31,9 +33,9 @@ pub fn Few(comptime Key: type) type {
                     return true;
                 }
                 try self.all.ensureTotalCapacity(allocator, 4 * most);
-                for (self.few) |member| self.all.putAssumeCapacity(member, {});
+                for (self.few) |member| if (Key == u64) try self.all.put(allocator, member, {}) else self.all.putAssumeCapacity(member, {});
             }
-            return !(try self.all.getOrPut(allocator, key)).found_existing;
+            return if (Key == u64) self.all.add(allocator, key, {}) else !(try self.all.getOrPut(allocator, key)).found_existing;
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -53,12 +55,12 @@ test "a member is new once, however many there are" {
     var set: Few(u64) = .{};
     defer set.deinit(testing.allocator);
     for (0..40) |n| {
-        const key = n * 7919;
+        const key = (n + 1) * 7919;
         try testing.expect(!set.contains(key));
         try testing.expect(try set.add(testing.allocator, key));
         for (0..n + 1) |before| {
-            try testing.expect(set.contains(before * 7919));
-            try testing.expect(!try set.add(testing.allocator, before * 7919));
+            try testing.expect(set.contains((before + 1) * 7919));
+            try testing.expect(!try set.add(testing.allocator, (before + 1) * 7919));
         }
         try testing.expect(!set.contains(key + 1));
     }

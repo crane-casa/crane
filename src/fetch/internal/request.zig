@@ -542,6 +542,15 @@ pub const Referrer = union(enum) {
     url: []const u8,
 };
 
+/// `InternalRequest.asked_at`.
+pub const AskedAt = union(enum) {
+    /// A script element's: the line and the column behind its tag, from 1.
+    place: struct { line: u32, column: u32 },
+    /// The speculative parser's: an offset in the input stream of its
+    /// document's parser (html.script_element.positionAt).
+    offset: u32,
+};
+
 /// Traversable for user prompts: "no-traversable", "client", or a traversable
 /// navigable.
 pub const TraversableForUserPrompts = union(enum) {
@@ -674,6 +683,10 @@ pub const InternalRequest = struct {
     /// CanLoadLocalResources). Captured from the client at population, kept
     /// across clones and redirects.
     local_file_access: bool = false,
+
+    /// Its current URL is a file's that it may have, and somebody holds requests (observer.zig `may_hold`): it goes the way of one that
+    /// the network answers, where it can be held, and the file is the network's answer (FetchJob `fileAnswer`). Not a clone's.
+    is_held_file: bool = false,
 
     /// Reserved client for navigation/worker requests (internal HTML spec concept)
     reserved_client: ?*anyopaque = null,
@@ -857,6 +870,11 @@ pub const InternalRequest = struct {
     /// 157 does (Blink `RequestContextType::FAVICON` / `InspectorPageAgent`).
     is_favicon: bool = false,
 
+    /// Its observer gives a name and a password where the server asks for them (network/observer.zig
+    /// `answers_prompts`), as FetchJob has asked it. A request with no traversable for user prompts, a
+    /// worker's, asks no user, and asks that one (`asksForPassword`; GitHub #1736).
+    observer_answers_prompts: bool = false,
+
     /// CDP Network.loadNetworkResource: a client's own load, which has a frame's origin,
     /// cookies and policies and is no request of the page's: no observer hears of it
     /// (FetchJob.observer), and no opaque response check keeps its bytes back
@@ -889,6 +907,11 @@ pub const InternalRequest = struct {
     /// own fetch to consume (Fetch step 11) - Blink's speculative preload,
     /// which the element's request matches (ResourceFetcher::MatchPreload).
     speculative_preload: bool = false,
+
+    /// Where the tag is that asks for this, for whoever says where a request
+    /// comes from: where the HTML parser has gone on since, or has not come to
+    /// yet. Null: where the parser is.
+    asked_at: ?AskedAt = null,
 
     /// SRI policy reports go to the client's global. BORROWED with the CSP
     /// reporter's lifetime: a fetch whose client is gone is terminated, or
@@ -1507,6 +1530,7 @@ pub const InternalRequest = struct {
             .is_devtools_load = self.is_devtools_load,
             .is_event_source = self.is_event_source,
             .speculative_preload = self.speculative_preload,
+            .asked_at = self.asked_at,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,
             // Cloned below: each request owns its own.

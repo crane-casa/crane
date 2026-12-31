@@ -187,6 +187,7 @@ test "a failed navigation's page is not kept, and says so: navigation-failure" {
     const tab = try browser.createTab(.{});
     const bc = tabBrowsingContext(browser, tab) orelse return error.NoTab;
     try browser.navigateTraversable(tab, failing_url);
-    try fixture.waitFor(bc, "/bfh1-refused.html");
-    try expectReasons(try fixture.reasonsAfterBack(tab, bc, "/bfh1-refused.html"), "[\"navigation-failure\"]");
+    // (The document that says so is at an address of its own: GitHub #1551.)
+    try fixture.waitFor(bc, "chrome-error://");
+    try expectReasons(try fixture.reasonsAfterBack(tab, bc, "chrome-error://"), "[\"navigation-failure\"]");
 }

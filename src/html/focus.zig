@@ -127,6 +127,12 @@ fn named(element: *Instance, comptime name: []const u8) bool {
     return form_associated.isElementNamed(element, name);
 }
 
+/// The focused element of `document`, if the user may write a text in it: an editing host, or a text control that is mutable.
+pub fn editedArea(document: *Instance) ?*Instance {
+    const element = designatedAreaOf(document) orelse return null;
+    return if (isEditingHost(element) or @import("user_input.zig").isMutableTextControl(element)) element else null;
+}
+
 /// Whether `element` is an editing host: contenteditable in the true or
 /// plaintext-only state.
 fn isEditingHost(element: *Instance) bool {

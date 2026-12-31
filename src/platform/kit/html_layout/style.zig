@@ -50,6 +50,15 @@ pub fn resolveOr(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, f
     return resolve(style, length, basis) orelse fallback;
 }
 
+/// How much room a size that is `fit-content` has: `there_is`, or what `fit-content()` says of that, percentages of `basis`, without the `extra` that `box-sizing` adds to it. `cyclic`: where
+/// nothing says what a percentage is of, "we treat width as the initial value" (CSS Sizing 3 5.2.1).
+pub fn roomToFit(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, extra: f64, there_is: f64, cyclic: f64) f64 {
+    if (!length.says_room) return there_is;
+    var said = length;
+    said.kind = .length;
+    return @max(0, (resolve(style, said, basis) orelse return cyclic) - extra);
+}
+
 /// How wide `gap` is between two items or two columns: `basis` null, a percentage of it is one of 0 ("cyclic percentages resolve against zero", CSS Box Alignment 3 8.3), which leaves the
 /// lengths beside it. `normal` is 0 here.
 pub fn gapOf(style: *const LayoutStyle, gap: LayoutLength, basis: ?f64) f64 {
@@ -448,10 +457,10 @@ test "equal computed values are the same style whatever their padding bytes; any
     var a: LayoutStyle = .{};
     a.width = LayoutLength.fixed(10);
     var b = a;
-    // A LayoutLength's step_count is followed by padding before its px: flip a
-    // padding byte.
-    const padding = @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "step_count") + @sizeOf(u16);
-    try testing.expect(padding < @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "px"));
+    // A LayoutLength's says_room is followed by padding before its first_step: flip
+    // that byte.
+    const padding = @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "says_room") + @sizeOf(bool);
+    try testing.expect(padding < @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "first_step"));
     std.mem.asBytes(&b)[padding] ^= 0xFF;
     try testing.expect(sameStyle(&a, &b));
     try testing.expectEqual(hashStyle(&a), hashStyle(&b));

@@ -211,9 +211,8 @@ pub fn mainFetchStart(
         return .{ .response = try internal_response.networkErrorWith(allocator, .unsafe_port) };
     }
 
-    // Step 7 (CSP's part): "If ... should request be blocked by Content
-    // Security Policy ... returns blocked, then set response to a network
-    // error." Each redirect runs main fetch again, so a redirect to a URL
+    // Step 7 (CSP's part): a request that a policy of its client blocks ends
+    // in a network error. Each redirect runs main fetch again, so a redirect to a URL
     // the policy does not allow is blocked too.
     if (csp_check.shouldRequestBeBlocked(request)) {
         request.refuse(.csp, "");
@@ -235,8 +234,7 @@ pub fn mainFetchStart(
     // policy."
     request.referrer_policy = referrerPolicyOf(request);
 
-    // Step 9: If request's referrer is not "no-referrer", set request's
-    // referrer to the result of invoking determine request's referrer.
+    // Step 9: the referrer that is sent, by the policy, unless there is none.
     // ("client" was resolved to its URL where the client is known - fetch()
     // and XMLHttpRequest's send() - and a request still carrying "client"
     // was made by the user agent itself, with no document to name.)
@@ -482,7 +480,7 @@ fn splitSerializedOrigin(origin: []const u8) ?OriginParts {
 /// (scheme fetch's "HTTP(S) scheme" branch), the scheme's own steps
 /// otherwise.
 fn schemeFetch(allocator: Allocator, request: *const InternalRequest, scheme: []const u8) MainFetchError!MainFetchStart {
-    if (scheme_fetch.isHttpScheme(scheme)) return .http_fetch;
+    if (scheme_fetch.isHttpScheme(scheme) or request.is_held_file) return .http_fetch;
     const scheme_result = scheme_fetch.schemeFetchRequest(allocator, request) catch |err| {
         switch (err) {
             error.OutOfMemory => return MainFetchError.OutOfMemory,

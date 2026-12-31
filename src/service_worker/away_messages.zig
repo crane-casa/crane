@@ -51,7 +51,7 @@ pub const Controller = struct {
 pub const Handed = ipc.wire.Part(Delivery, &.{ "controller_change", "client_message", "run_held" });
 
 /// What a service worker's thread reports, but for what has a message of its own.
-pub const Reported = ipc.wire.Part(Manager.Report, &.{ "skip_waiting", "claim", "post_message", "window_data_missing", "fetch", "soft_update", "add_routes", "cookie_change", "cookie_subscriptions", "ended" });
+pub const Reported = ipc.wire.Part(Manager.Report, &.{ "skip_waiting", "claim", "post_message", "window_data_missing", "fetch", "soft_update", "add_routes", "cookie_change", "cookie_subscriptions", "ended", "script_fetched" });
 
 /// A realm that is an environment from now on (`Manager.addEnvironment`).
 pub const NewEnvironment = struct {
@@ -143,6 +143,7 @@ pub const Start = struct {
     script_is_new: bool,
     policy: ?WirePolicyContainer,
     force_bypass_cache: bool,
+    ask: ?struct { referrer: ?[]const u8, bypass_http_cache: bool, referrer_policy: u8, reach: u8 },
 
     /// The arena's, and borrowed of `values`.
     pub fn of(arena: Allocator, values: *const manager_mod.WorkerStart) Allocator.Error!Start {
@@ -159,6 +160,7 @@ pub const Start = struct {
             .script_is_new = values.script_is_new,
             .policy = if (policy) |box| try .of(arena, &box.container) else null,
             .force_bypass_cache = values.force_bypass_cache,
+            .ask = if (values.ask) |ask| .{ .referrer = ask.referrer, .bypass_http_cache = ask.bypass_http_cache, .referrer_policy = ask.referrer_policy, .reach = ask.reach } else null,
         };
     }
 };
@@ -254,6 +256,8 @@ pub const FromProcess = union(enum) {
 
     // -- A home's -------------------------------------------------------------
     report: Reported,
+    /// What came for the main script that the service worker's thread asked for itself (`Manager.Report.script_fetched`).
+    script_fetched: struct { worker: u64, failure: ?registry_mod.FetchOutcome.Failure, detail: registry_mod.Detail, script: ?registry_mod.Resource, policy: ?WirePolicyContainer, checked_network: bool },
     /// The service worker's thread has ended.
     ended: u64,
     /// skipWaiting() and clients.claim() in the service worker whose global `environment` is.

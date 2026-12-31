@@ -1,0 +1,148 @@
+//! The picture of a document (GitHub #717): what there is to be seen of it as a display list, which a raster makes pixels of.
+//!
+//! The renderer writes the list (protocol 6.9 `displayList`), from its boxes and from what dom.layout_source tells it of their looks (dom.box_paint). It is made when somebody
+//! asks - Page.captureScreenshot, `crane --screenshot` - and nothing of it is kept after.
+
+const std = @import("std");
+const dom = @import("dom");
+const interfaces = @import("interfaces");
+const invariant = @import("invariant");
+const platform = @import("platform");
+const raster = @import("raster");
+const runtime = @import("runtime");
+const focus = @import("focus.zig");
+const layout_reads = @import("layout_reads.zig");
+const platform_state = @import("platform_state.zig");
+
+const Allocator = std.mem.Allocator;
+
+/// A list, and what it has slices of. The fonts are the page's and the renderer's: it is to be used before the page goes on.
+pub const Picture = struct {
+    list: platform.display_list.Owned,
+    keep: std.heap.ArenaAllocator,
+    /// What a page in a dark color scheme has under it.
+    canvas: ?platform.display_list.Color = null,
+
+    pub fn deinit(self: *Picture) void {
+        self.list.deinit();
+        self.keep.deinit();
+    }
+
+    /// `asked`, or the page's own canvas in its place. (Whoever wants nothing under a page, for a picture that is to be laid on something, has nothing there.)
+    fn under(self: *const Picture, asked: platform.display_list.Color) platform.display_list.Color {
+        return if (asked.alpha == 1) self.canvas orelse asked else asked;
+    }
+};
+
+/// Whether an image that `document` has asked for is not there yet: it is on its way, or it has come and nobody has read it. (One that waits until it comes near the window is not asked for.)
+pub fn awaitsImage(document: *runtime.Instance) bool {
+    if (dom.style.engine.resource_loading.awaitsImage(document)) return true;
+    var walk: dom.tree_helpers.ShadowIncludingWalk = .init(dom.instance_bridge.getNodeBase(document) orelse return false);
+    while (walk.next()) |node| {
+        if (node.node_type != dom.NodeBase.ELEMENT_NODE or !dom.element_data.ofElement(node).name.is(.html, "img")) continue;
+        const image = node.instance();
+        if (!(interfaces.HTMLImageElement.get_complete(image) catch true) and !dom.lazy_load_observer.isTarget(document, image)) return true;
+    }
+    return false;
+}
+
+/// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it.
+pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error)!?Picture {
+    if (platform.capabilities.layout == .unsupported or !isShown(document)) return null;
+    const browser = layout_reads.shownDocument(document, .place) orelse return null;
+    const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
+    // (A page in a page's picture is the outer one's: its own element asks for it.)
+    if (source.picturing != null) return null;
+    const id = dom.layout_source.nodeId(document);
+    var keep: std.heap.ArenaAllocator = .init(allocator);
+    errdefer keep.deinit();
+    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
+    source.picturing = &picturing;
+    defer source.picturing = null;
+    defer picturing.deinit();
+    var to: platform.display_list.Builder = .init(allocator);
+    defer to.deinit();
+    var sizes_known = dom.style.engine.asksForContainers(document);
+    while (true) {
+        {
+            var reader: dom.style.engine.TreeStyleReader = .init(allocator);
+            defer reader.deinit();
+            const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
+            defer if (scope) |open| open.close();
+            if (!try platform.displayList(browser, id, area, &to)) return null;
+        }
+        // (The pictures that are drawings are read when the page is known to show them, and then it is written once more. So it is where a style that only a picture asks for, a highlight's, is the first
+        // one that asks how large a container is, for the layout says that.)
+        const has_read = picturing.readDrawings();
+        const asks = !sizes_known and dom.style.engine.asksForContainers(document);
+        if (!has_read and !asks) break;
+        if (asks) _ = isShown(document);
+        sizes_known = sizes_known or asks;
+        to.deinit();
+        to = .init(allocator);
+    }
+    return .{ .list = to.finish(.{ .x = @floatCast(area.width), .y = @floatCast(area.height) }) catch return error.OutOfMemory, .keep = keep, .canvas = picturing.canvas };
+}
+
+/// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture
+/// another.
+pub fn isShown(document: *runtime.Instance) bool {
+    if (platform.capabilities.layout == .unsupported) return false;
+    const browser = layout_reads.shownDocument(document, .place) orelse return false;
+    const id = dom.layout_source.nodeId(document);
+    _ = platform.boxSize(browser, id, id);
+    return true;
+}
+
+/// `picture` of `area` as pixels, `scale` of them to a CSS pixel: red, green, blue and alpha of each, not multiplied with it, rows from the top. OWNED.
+/// `background` is under all of it.
+pub fn pixels(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})![]u8 {
+    if (@as(u64, widthOf(area.width, scale)) * widthOf(area.height, scale) > most_pixels) return error.TooLarge;
+    return raster.draw(allocator, &picture.list.list, .{ .width = widthOf(area.width, scale), .height = widthOf(area.height, scale), .scale = scale, .x = area.x, .y = area.y, .background = picture.under(background) });
+}
+
+/// `pixels` as they are asked for, from the top (platform.RowSource): of a long page there is no more at once than of one window.
+pub const Rows = struct {
+    bands: raster.Bands,
+    width: u32,
+    height: u32,
+    is_opaque: bool,
+
+    /// How many bytes of them are made at a time.
+    const at_once = 4 << 20;
+
+    /// `picture` and the memory for its pixels are as `pixels` has them.
+    pub fn init(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})!Rows {
+        const width = widthOf(area.width, scale);
+        const height = widthOf(area.height, scale);
+        if (@as(u64, width) * height > most_pixels) return error.TooLarge;
+        return .{
+            .bands = try .init(allocator, &picture.list.list, .{ .width = width, .height = height, .scale = scale, .x = area.x, .y = area.y, .background = picture.under(background) }, @max(1, at_once / 4 / width)),
+            .width = width,
+            .height = height,
+            .is_opaque = background.alpha == 1,
+        };
+    }
+
+    pub fn deinit(self: *Rows) void {
+        self.bands.deinit();
+    }
+
+    pub fn source(self: *Rows) platform.RowSource {
+        return .{ .context = self, .rowsFrom = rowsFrom, .is_opaque = self.is_opaque };
+    }
+
+    fn rowsFrom(context: *anyopaque, y: u32) callconv(.c) platform.Bytes {
+        const self: *Rows = @ptrCast(@alignCast(context));
+        invariant.assert(y == self.bands.made, @src());
+        return .from(self.bands.next() catch return .empty);
+    }
+};
+
+/// How many pixels a picture may have: a gigabyte of them, as large as Chrome's largest (16,384 by 16,384), whatever its sides are.
+pub const most_pixels = 1 << 28;
+
+/// How many pixels so long a side has.
+pub fn widthOf(long: f64, scale: f64) u32 {
+    return @intFromFloat(std.math.clamp(@round(long * scale), 1, most_pixels));
+}

@@ -9,7 +9,9 @@
 //!   and its return are said to every home that its process has asked.
 //! - How the worker's start ends is said once to each SharedWorker that waits for it.
 //! - A page's process that ends takes its Documents out of the owner sets.
-//! - What a client gives a tab for its workers as they run - a time zone, a locale, no network - is said to every home that its process has asked.
+//! - What a client gives a tab for its workers as they run - a time zone, a locale, no network - is said to every home that its process has asked, in the
+//!   order given: each worker has it before anything that its page posts to it after (GitHub #2346). What else it has given the tab, the user agent, the
+//!   languages, the headers, a worker takes as it is asked for (OutsideSettings), in one message, as in one process.
 //!
 //! The browser's process passes this on and reads no more of it than whom it is for.
 //!
@@ -109,7 +111,23 @@ pub const ToProcess = union(enum) {
     owner: struct { client: u64, owner: u64, state: SharedWorkerManager.OwnerState },
     /// `frame_token`: that of the process whose tab it is said to be (OutsideSettings.frame_token). The workers that another
     /// process's page made are not given it.
-    given: struct { frame_token: ?u64, what: Given },
+    given: struct {
+        frame_token: ?u64,
+        what: Given,
+
+        /// Its page asked for a worker before it was given this, and `outside` is still to be said: the worker begins with it, and what the
+        /// page posts to it from here on finds it so (GitHub #2346).
+        fn givesTo(self: *const @This(), outside: *OutsideSettings) void {
+            if (outside.traversable != self.what.tab or outside.frame_token != self.frame_token) return;
+            switch (self.what.what) {
+                .region => |region| {
+                    outside.time_zone = region.time_zone;
+                    outside.locale = region.locale;
+                },
+                .off_line => |off_line| outside.is_off_line = off_line,
+            }
+        }
+    },
     client_gone: u64,
     /// To a page's.
     outcome: struct { number: u64, outcome: Outcome },
@@ -176,18 +194,19 @@ pub const SharedWorkerRelay = struct {
         self.home = home;
         home.relay = self;
         const allocator = self.processes.allocator;
-        for (home.waiting.items) |its| {
-            defer allocator.free(its.bytes);
-            var arena: std.heap.ArenaAllocator = .init(self.allocator);
-            defer arena.deinit();
-            const said = ipc.wire.decode(its.bytes, arena.allocator(), ToProcess) catch {
-                if (its.end) |end| end.discard();
-                self.noMemory();
-                continue;
-            };
-            self.tell(said, its.end);
-        }
-        home.waiting.clearAndFree(allocator);
+        defer home.waiting.clearAndFree(allocator);
+        defer for (home.waiting.items) |its| allocator.free(its.bytes);
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const said = arena.allocator().alloc(ToProcess, home.waiting.items.len) catch return self.cannotSay(home.waiting.items);
+        for (home.waiting.items, said) |its, *one| one.* = ipc.wire.decode(its.bytes, arena.allocator(), ToProcess) catch return self.cannotSay(home.waiting.items);
+        for (said, 0..) |*one, i| if (one.* == .given) for (said[0..i]) |*earlier| if (earlier.* == .connect) one.given.givesTo(&earlier.connect.what.outside);
+        for (home.waiting.items, said) |its, one| self.tell(one, its.end);
+    }
+
+    fn cannotSay(self: *SharedWorkerRelay, waiting: []const Waiting) void {
+        for (waiting) |its| if (its.end) |end| end.discard();
+        self.noMemory();
     }
 
     /// The list's lock held: the SharedWorker `number` of this page's process waits for a worker that will not be.
@@ -498,10 +517,10 @@ pub const SharedWorkerChannel = struct {
             },
             .connect, .owner, .given, .client_gone, .evict => {
                 const sink = self.sink.load(.acquire) orelse return error.Malformed;
-                // Those that run have it now, ahead of what their page posts to them next; and as a task again, behind
-                // those whose `connect` waits there.
-                if (said == .given) self.giveHere(said.given.frame_token, &said.given.what);
-                try AskedTask.post(self, sink, message.bytes, if (said == .connect) try self.ports.unpackPort(said.connect.what.port) else null);
+                // Those that run have it now, ahead of what their page posts to them next, and so has each whose `connect` waits there, from its
+                // beginning on. The task behind those says no more than that they are there.
+                const number = if (said == .given) try self.giveHere(said.given.frame_token, &said.given.what) else 0;
+                try AskedTask.post(self, sink, message.bytes, if (said == .connect) try self.ports.unpackPort(said.connect.what.port) else null, number);
             },
         }
     }
@@ -531,13 +550,15 @@ pub const SharedWorkerChannel = struct {
         /// OWNED, both.
         bytes: []u8,
         end: ?*End,
+        /// Of a `given` (WorkerRegistry.giveAhead).
+        number: u64,
 
-        fn post(away: *SharedWorkerChannel, sink: *runtime.TaskSink, bytes: []const u8, end: ?*End) Allocator.Error!void {
+        fn post(away: *SharedWorkerChannel, sink: *runtime.TaskSink, bytes: []const u8, end: ?*End, number: u64) Allocator.Error!void {
             errdefer if (end) |its| its.discard();
             const copy = try away.allocator.dupe(u8, bytes);
             errdefer away.allocator.free(copy);
             const self = try away.allocator.create(AskedTask);
-            self.* = .{ .away = away, .bytes = copy, .end = end };
+            self.* = .{ .away = away, .bytes = copy, .end = end, .number = number };
             // (A closed inbox drops it: the Browser ends, and the process.)
             _ = sink.post(.{ .run = run, .drop = drop, .data = self, .source = .dom_manipulation });
         }
@@ -560,7 +581,7 @@ pub const SharedWorkerChannel = struct {
                     away.connectHere(arena.allocator(), its.client, its.number, &its.what, end.?);
                 },
                 .owner => |its| away.ownerElsewhere(.{ .client = its.client, .owner = its.owner }, its.state),
-                .given => |*its| away.giveHere(its.frame_token, &its.what),
+                .given => |*its| if (away.scope.?.existing(WorkerRegistry)) |registry| registry.settled(its.what.tab, its.frame_token, self.number),
                 .client_gone => |client| {
                     var i = away.away_owners.count();
                     while (i > 0) {
@@ -611,9 +632,9 @@ pub const SharedWorkerChannel = struct {
         if (!ask.connect(self.manager.?)) saidOf(self, client, number, .start_failed);
     }
 
-    /// Any thread.
-    fn giveHere(self: *SharedWorkerChannel, frame_token: ?u64, given: *const Given) void {
-        if (self.scope.?.existing(WorkerRegistry)) |registry| registry.give(given.tab, frame_token, given.value());
+    /// The channel's thread.
+    fn giveHere(self: *SharedWorkerChannel, frame_token: ?u64, given: *const Given) Allocator.Error!u64 {
+        return (try self.scope.?.of(WorkerRegistry)).giveAhead(given.tab, frame_token, given.value());
     }
 
     /// The page of a Document of this process has a worker elsewhere that is given up with it.

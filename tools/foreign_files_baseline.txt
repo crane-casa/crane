@@ -21,10 +21,9 @@
 4 8 src/browser/rendering.zig
 0 2 src/browser/viewport.zig
 0 1 src/cookiestore/away.zig
-2 2 src/cookiestore/cookie.zig
+0 1 src/cookiestore/cookie.zig
 1 1 src/cookiestore/domain_matching.zig
-3 5 src/cookiestore/http_integration.zig
-2 1 src/cookiestore/storage_integration.zig
+0 1 src/cookiestore/http_integration.zig
 2 7 src/credentials/authenticator.zig
 0 1 src/credentials/automation.zig
 0 1 src/credentials/base64url.zig
@@ -39,9 +38,9 @@
 0 1 src/css/block_text.zig
 1 1 src/css/box_overflow_values.zig
 0 4 src/css/box_transform_values.zig
-10 5 src/css/cascade.zig
+5 5 src/css/cascade.zig
 0 1 src/css/color_values.zig
-1 1 src/css/computed_style.zig
+0 1 src/css/computed_style.zig
 0 1 src/css/container_queries.zig
 1 0 src/css/counter_representation.zig
 1 1 src/css/counter_style_descriptors.zig
@@ -117,15 +116,14 @@
 0 1 src/devtools/style_sheet_ids.zig
 0 7 src/devtools/targets.zig
 0 3 src/devtools/websocket_server.zig
-0 4 src/devtools/worker_fetch_observer.zig
+0 3 src/devtools/worker_fetch_observer.zig
 0 1 src/devtools/worker_session.zig
 0 2 src/dom/abort_algorithms.zig
 1 7 src/dom/accessibility.zig
-1 9 src/dom/accessibility_tree.zig
+1 0 src/dom/accessibility_tree.zig
 1 2 src/dom/animations/css_events.zig
 0 1 src/dom/animations/easing.zig
 3 1 src/dom/animations/registry.zig
-2 0 src/dom/attribute_block_cache.zig
 3 0 src/dom/attribute_names.zig
 8 3 src/dom/attribute_values.zig
 1 4 src/dom/bfcache.zig
@@ -140,7 +138,7 @@
 2 0 src/dom/containing_block.zig
 0 5 src/dom/coop_reporting.zig
 0 1 src/dom/csp_violations.zig
-2 6 src/dom/custom_elements.zig
+0 4 src/dom/custom_elements.zig
 0 2 src/dom/deferred_fetches.zig
 0 1 src/dom/document_activity.zig
 0 1 src/dom/document_modules.zig
@@ -224,11 +222,10 @@
 2 0 src/dom/style/custom_carry.zig
 1 0 src/dom/style/custom_names.zig
 3 0 src/dom/style/designations.zig
-17 7 src/dom/style/engine.zig
+16 7 src/dom/style/engine.zig
 5 0 src/dom/style/font_loading.zig
 14 11 src/dom/style/invalidation.zig
 2 0 src/dom/style/match_sharing.zig
-3 0 src/dom/style/matched_properties_cache.zig
 3 0 src/dom/style/media_texts.zig
 0 1 src/dom/style/member_values.zig
 3 0 src/dom/style/remembered_sizes.zig
@@ -285,7 +282,6 @@
 1 3 src/fetch/internal/blocking_wait.zig
 1 3 src/fetch/internal/body_pipe.zig
 4 2 src/fetch/internal/document_resources.zig
-2 6 src/fetch/internal/load_priority.zig
 0 1 src/fetch/internal/policy_container.zig
 0 6 src/fetch/internal/request.zig
 0 2 src/fetch/internal/response.zig
@@ -295,7 +291,6 @@
 0 3 src/fetch/network/curl_backend.zig
 1 0 src/fetch/network/curl_ffi.zig
 0 2 src/fetch/network/given_headers.zig
-3 0 src/fetch/network/header_map_order.zig
 0 1 src/fetch/network/missing_icons.zig
 4 23 src/fetch/network/network_context.zig
 1 0 src/fetch/network/observer.zig
@@ -329,7 +324,7 @@
 1 2 src/html/execcommand/clipboard.zig
 0 1 src/html/execcommand/clipboard_platform.zig
 1 0 src/html/execcommand/common.zig
-8 2 src/html/execcommand/delete.zig
+7 2 src/html/execcommand/delete.zig
 2 3 src/html/execcommand/inline.zig
 0 2 src/html/execcommand/insert_text.zig
 0 2 src/html/execcommand/lists.zig
@@ -383,7 +378,7 @@
 3 3 src/html/script_parse.zig
 1 0 src/html/script_request.zig
 4 2 src/html/scripted_parser.zig
-0 2 src/html/scrolling.zig
+0 1 src/html/scrolling.zig
 1 2 src/html/secure_context.zig
 1 0 src/html/selection_focus.zig
 1 1 src/html/serialization.zig
@@ -398,7 +393,7 @@
 0 1 src/html/upgrade.zig
 5 0 src/html/user_activation.zig
 0 3 src/html/user_agent_override.zig
-13 0 src/html/user_input.zig
+5 0 src/html/user_input.zig
 0 1 src/html/user_scroll.zig
 0 2 src/html/web_locks/away.zig
 0 3 src/html/web_locks/registry.zig
@@ -421,8 +416,6 @@
 2 1 src/mimesniff/pattern_matching.zig
 1 1 src/permissions/automation.zig
 0 1 src/permissions/override_store.zig
-0 2 src/picture/box/colors.zig
-0 1 src/picture/box/controls.zig
 1 1 src/picture/box/lines.zig
 1 2 src/picture/display_list/root.zig
 0 1 src/picture/glyphs/painted.zig
@@ -458,7 +451,7 @@
 0 6 src/platform/kit/curl/websocket_handshake.zig
 1 2 src/platform/kit/html_layout/block.zig
 2 2 src/platform/kit/html_layout/box_tree.zig
-1 3 src/platform/kit/html_layout/flex.zig
+0 2 src/platform/kit/html_layout/flex.zig
 0 1 src/platform/kit/html_layout/font_advances.zig
 1 3 src/platform/kit/html_layout/grid.zig
 4 0 src/platform/kit/html_layout/inline.zig
@@ -475,7 +468,6 @@
 0 4 src/platform/kit/image_codecs/avif_file.zig
 2 0 src/platform/kit/image_codecs/image_codecs_build.zig
 2 0 src/platform/kit/image_codecs/jpeg_kernels.zig
-2 2 src/platform/kit/image_decoding/gif.zig
 3 3 src/platform/kit/inflate/zlib.zig
 2 7 src/platform/kit/kit_build.zig
 1 1 src/platform/kit/media_decoding/root.zig
@@ -569,7 +561,7 @@
 0 1 src/runtime/engines/v8/worker_realm.zig
 1 1 src/runtime/engines/v8/world_members.zig
 1 1 src/runtime/engines/v8/world_node_wrap.zig
-5 2 src/runtime/engines/v8/world_records.zig
+0 1 src/runtime/engines/v8/world_records.zig
 0 14 src/runtime/engines/v8/wrapper_cache.zig
 0 10 src/runtime/engines/v8/young_generation.zig
 2 1 src/runtime/engines/v8/young_objects.zig
@@ -578,7 +570,7 @@
 3 10 src/runtime/gc_integration.zig
 1 17 src/runtime/heap/root.zig
 1 0 src/runtime/instance.zig
-1 4 src/runtime/native_timer.zig
+0 4 src/runtime/native_timer.zig
 0 1 src/runtime/object_hold.zig
 4 0 src/runtime/own_state.zig
 0 1 src/runtime/serialization_record.zig
@@ -592,11 +584,11 @@
 1 2 src/service_worker/away.zig
 1 2 src/service_worker/away_fetch.zig
 1 2 src/service_worker/away_host.zig
-2 6 src/service_worker/cache/api.zig
+1 4 src/service_worker/cache/api.zig
 2 5 src/service_worker/cache/store.zig
 0 1 src/service_worker/extend_lifetime.zig
 2 8 src/service_worker/manager.zig
-3 5 src/service_worker/registry.zig
+1 2 src/service_worker/registry.zig
 1 4 src/service_worker/run.zig
 1 2 src/storage/away.zig
 1 4 src/storage/cached_area.zig
@@ -638,7 +630,7 @@
 0 1 src/webidl/impls/DOMQuad.zig
 0 1 src/webidl/impls/DataTransferItem.zig
 0 1 src/webidl/impls/DecompressionStream.zig
-21 14 src/webidl/impls/Document.zig
+17 11 src/webidl/impls/Document.zig
 0 1 src/webidl/impls/Element.zig
 1 5 src/webidl/impls/ElementInternals.zig
 7 11 src/webidl/impls/EventTarget.zig
@@ -890,7 +882,6 @@
 0 1 tests/html/parse2_fast_build_cost_test.zig
 0 1 tests/html/perf1_external_memory_test.zig
 1 1 tests/html/perf1_garbage_weight_test.zig
-1 0 tests/html/plaintext_only_emptied_line_test.zig
 2 0 tests/html/prescan2_streamed_charset_test.zig
 0 1 tests/html/rc9_document_tasks_test.zig
 1 0 tests/html/refcount_creator_refs_test.zig

@@ -22,11 +22,12 @@
 //! hold is looked up again (the fetch may have gone meanwhile: dropped, as
 //! one waiting for its transfer is).
 //!
-//! Ids are Chrome's: "interception-job-<job>.<hop>", one job per request (the
-//! same id at its request, response and auth stages), its hop counting the
+//! Ids are Chrome's: "interception-job-<job>.<hop>", one job per request and
+//! session that holds it (the same id at its request, response and auth stages), its hop counting the
 //! redirects it followed (InterceptionJob's id_seq_ and redirect_count_).
 //! Holders chain as Chrome's per-session interceptors do: each session whose
-//! patterns take a request holds it in turn, at the request stage.
+//! patterns take a request holds it in turn, and its answer the other way
+//! (`Asked`).
 //!
 //! A page session's Fetch.enable takes its dedicated workers' requests too
 //! (lane cdp2 batch F3c2b, ruling cdp2-2; Chrome for Testing 157, raw-CDP
@@ -89,6 +90,24 @@ pub const Paused = struct {
     /// fetch_handler.cc, devtools_url_loader_interceptor.cc InterceptionJob;
     /// BSD-3, reproduced, not copied).
     decided: ?*Decided = null,
+    /// How many readers wait for the held body's end (BodyTask).
+    reads: u32 = 0,
+    /// The decision had its turn, and waits for them: the last one's end has it done (`BodyTask.done`).
+    stands: bool = false,
+    /// Its holder went away: the decision waits for no reader.
+    hurries: bool = false,
+
+    /// Whether the decision comes after what the holder asked before it: a body that is to go on is read to its end first. One that
+    /// the holder's own answer takes the place of is not waited for, it may never end. (As Chrome 160 answers, asked by
+    /// wpt-results/lanes/cmds1/t59-files/evidence/bodyorder.py; the client hears the same words of a body that it took away.)
+    fn waitsForReaders(self: Paused) bool {
+        if (self.reads == 0 or self.hurries) return false;
+        return switch (self.decided.?.decision) {
+            .@"continue", .auth => true,
+            .fulfill => |f| f.body == null,
+            .fail => false,
+        };
+    }
 
     pub fn deciding(self: Paused) bool {
         return self.decided != null;
@@ -131,8 +150,8 @@ pub const Decided = struct {
 pub const Table = struct {
     mutex: std.Io.Mutex = .init,
     paused: std.AutoHashMapUnmanaged(u64, Paused) = .empty,
-    /// continueRequest's interceptResponse, by request id: whether the
-    /// deciding session holds that request's response whatever its
+    /// continueRequest's interceptResponse, by job, which is one session's:
+    /// whether it holds the response of that request whatever its
     /// patterns say (written by the devtools thread, read at the response
     /// stage on the fetch's thread).
     response_overrides: std.AutoHashMapUnmanaged(u64, ResponseOverride) = .empty,
@@ -191,17 +210,15 @@ pub const Table = struct {
     pub fn forget(self: *Table, request_id: u64) void {
         self.lock();
         defer self.unlock();
-        if (self.response_overrides.remove(request_id)) self.response_overrides_guard.noteRemoval(&self.response_overrides);
-    }
-
-    /// continueRequest's interceptResponse for `request_id`, taken (the
-    /// fetch's thread, at the response stage).
-    pub fn takeResponseOverride(self: *Table, request_id: u64) ?ResponseOverride {
-        self.lock();
-        defer self.unlock();
-        const removed = self.response_overrides.fetchRemove(request_id) orelse return null;
-        self.response_overrides_guard.noteRemoval(&self.response_overrides);
-        return removed.value;
+        search: while (self.response_overrides.count() > 0) {
+            var it = self.response_overrides.iterator();
+            while (it.next()) |e| if (e.value_ptr.request_id == request_id) {
+                _ = self.response_overrides.remove(e.key_ptr.*);
+                self.response_overrides_guard.noteRemoval(&self.response_overrides);
+                continue :search;
+            };
+            return;
+        }
     }
 
     /// A held request's fetch ended before its holder decided
@@ -271,7 +288,7 @@ pub const Table = struct {
     /// hold of `holder` let go as if never held - a blocking fetch's here,
     /// an event loop fetch's continue carried to its thread through `loop`.
     /// One whose task cannot be made (no memory) stays, for its fetch's end
-    /// to drop.
+    /// to drop. None waits any longer for a body that the holder asked for.
     pub fn letGo(self: *Table, allocator: Allocator, loop: Loop, holder: *const anyopaque) void {
         self.release(holder, .blocking);
         while (true) {
@@ -279,21 +296,43 @@ pub const Table = struct {
             const task = DecisionTask.make(self, allocator, loop) catch return decided.free();
             self.lock();
             var found = false;
+            var carried = false;
             var it = self.paused.iterator();
             while (it.next()) |e| {
-                if (e.value_ptr.holder != holder or e.value_ptr.deciding() or e.value_ptr.interception.any_thread) continue;
-                e.value_ptr.decided = decided;
+                if (e.value_ptr.holder != holder or e.value_ptr.hurries or e.value_ptr.interception.any_thread) continue;
+                e.value_ptr.hurries = true;
+                if (!e.value_ptr.deciding()) {
+                    e.value_ptr.decided = decided;
+                    carried = true;
+                } else if (!e.value_ptr.stands) continue; // its own task is on its way
                 task.job = e.key_ptr.*;
                 found = true;
                 break;
             }
             self.unlock();
-            if (!found) {
-                decided.free();
-                return task.free();
-            }
+            if (!carried) decided.free();
+            if (!found) return task.free();
             loop.post(loop.context, &task.task);
         }
+    }
+
+    /// The fetches' thread: `job`'s hold decided with the decision it carries,
+    /// if it is still there - gone meanwhile (its fetch dropped, or a
+    /// release on this thread decided it first: a side's uninstall,
+    /// Fetch.disable), there is nothing to decide - and waits for no reader.
+    fn applyDecision(self: *Table, job: u64) void {
+        self.lock();
+        const taken: ?Paused = taken: {
+            const held = self.paused.getPtr(job) orelse break :taken null;
+            if (!held.deciding()) break :taken null;
+            held.stands = held.waitsForReaders();
+            break :taken if (held.stands) null else self.takeLocked(job);
+        };
+        self.unlock();
+        const paused = taken orelse return;
+        const decided = paused.decided.?;
+        defer decided.free();
+        paused.interception.decide(decided.decision);
     }
 
     /// The fetches' thread, at their end (a worker's relay ending): every
@@ -336,7 +375,7 @@ pub const Table = struct {
             // continueRequest's interceptResponse, for this request's response.
             if (intercept_response) |intercept| {
                 self.response_overrides_guard.beforeInsert(&self.response_overrides);
-                self.response_overrides.put(allocator, entry.interception.request_id, .{ .holder = holder, .intercept = intercept }) catch break :refusal fail(.internal_error, "Out of memory");
+                self.response_overrides.put(allocator, id.job, .{ .request_id = entry.interception.request_id, .hop = id.hop, .intercept = intercept }) catch break :refusal fail(.internal_error, "Out of memory");
             }
             if (entry.interception.any_thread) {
                 // The fetch's thread waits for this: decided here, its data
@@ -366,7 +405,8 @@ pub const Table = struct {
     /// (InterceptionJob's BodyReader: "encoded_body_ = base::Base64Encode(...);
     /// cb->sendSuccess(encoded_body_, true)"), answered through `reply` - now
     /// for a blocking fetch's (its body is here), on the fetch's thread
-    /// through `loop` once the body has arrived for an event loop fetch's.
+    /// through `loop` once the body has arrived for an event loop fetch's. A
+    /// decision that comes behind it waits for that (`Paused.waitsForReaders`).
     pub fn getResponseBody(self: *Table, allocator: Allocator, loop: Loop, holder: *const anyopaque, id_text: []const u8, reply: dispatch.Reply(F.getResponseBody)) void {
         const id = parseId(id_text) orelse return reply.fail(.invalid_params, invalid_id);
         self.lock();
@@ -403,8 +443,8 @@ pub const Table = struct {
 };
 
 pub const ResponseOverride = struct {
-    /// Compared only.
-    holder: *const anyopaque,
+    request_id: u64,
+    hop: u32,
     intercept: bool,
 };
 
@@ -502,6 +542,11 @@ pub fn idText(id: Id, buffer: *[48]u8) []const u8 {
     return std.fmt.bufPrint(buffer, "interception-job-{d}.{d}", .{ id.job, id.hop }) catch "";
 }
 
+/// The id that a request had before the redirect that led to `id`; null for one that no redirect led to.
+pub fn redirectedText(id: Id, buffer: *[48]u8) ?[]const u8 {
+    return if (id.hop == 0) null else idText(.{ .job = id.job, .hop = id.hop - 1 }, buffer);
+}
+
 pub fn parseId(text: []const u8) ?Id {
     const prefix = "interception-job-";
     if (!std.mem.startsWith(u8, text, prefix)) return null;
@@ -524,6 +569,8 @@ pub const PageInterceptor = struct {
     /// session can be freed (`disablePage` runs at its end, on the Browser's
     /// thread, and at its detach, on the devtools thread).
     session: *PageSession,
+    /// When the session was attached (`BrowserFetch.nextPlace`).
+    place: u64,
     /// The session's tab: the requests of its pages and of their dedicated
     /// workers are the ones it takes.
     tab: u64,
@@ -571,7 +618,7 @@ pub fn pageFetchCopy(side: *BrowserSide, session: *PageSession, allocator: Alloc
 
 /// The Browser's thread: `session`'s Fetch.enable - its patterns (taken,
 /// OWNED by the session's allocator) replace any it had; a new entry goes
-/// last (the chain's order is the order the sessions enabled Fetch). A side
+/// before those of the sessions attached before it (`Asked`). A side
 /// with no door (a test's) holds nothing.
 pub fn enablePage(side: *BrowserSide, session: *PageSession, patterns: []fetch_domain.Pattern, handle_auth: bool) void {
     var old: ?[]fetch_domain.Pattern = null;
@@ -588,7 +635,10 @@ pub fn enablePage(side: *BrowserSide, session: *PageSession, patterns: []fetch_d
         door.page_fetch.items[i].handle_auth = handle_auth;
         return;
     }
-    door.page_fetch.append(door.allocator, .{ .session = session, .tab = session.tab, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
+    const at = for (door.page_fetch.items, 0..) |e, i| {
+        if (e.place < session.place) break i;
+    } else door.page_fetch.items.len;
+    door.page_fetch.insert(door.allocator, at, .{ .session = session, .place = session.place, .tab = session.tab, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
         // No memory: none held for it.
         old = patterns;
         return;
@@ -670,6 +720,9 @@ pub const BrowserFetch = struct {
     /// cdp2-9] Q4), so a browser session that spans browser contexts never
     /// sees two holds with one id.
     next_job: std.atomic.Value(u64) = .init(1),
+    /// The place of the next session attached to a page or a worker
+    /// (`nextPlace`).
+    next_place: std.atomic.Value(u64) = .init(1),
     /// How many entries there are, read without the lock: a worker's fetch
     /// takes no lock while no browser session has Fetch enabled.
     count: std.atomic.Value(u32) = .init(0),
@@ -681,8 +734,8 @@ pub const BrowserFetch = struct {
     /// (under this lock) and then a letGo of its holds miss none. Nothing
     /// takes a door's mutex with this one held, nor this one with a table's.
     mutex: std.Io.Mutex = .init,
-    /// The entries, in the order their sessions enabled Fetch (Chrome's
-    /// browser handlers are asked in its list's order).
+    /// The entries, the session that enabled Fetch last before the others
+    /// (`Asked`).
     entries: std.ArrayListUnmanaged(BrowserInterceptor) = .empty,
     /// The clock: an enable takes the tick it reads and moves it on; a relay
     /// notes it as it opens.
@@ -724,6 +777,11 @@ pub const BrowserFetch = struct {
     /// A token no other the server made has (any thread).
     pub fn freshToken(self: *BrowserFetch) ids.Token {
         return ids.fresh(self.token_high, self.token_counter.fetchAdd(1, .monotonic));
+    }
+
+    /// The place of a session that is attached now among those of its target: later than any before it. Any thread.
+    pub fn nextPlace(self: *BrowserFetch) u64 {
+        return self.next_place.fetchAdd(1, .monotonic);
     }
 
     /// The clock now (locked by the caller): what a relay notes as it opens.
@@ -841,7 +899,7 @@ pub const aborted_capacity = 64;
 /// The devtools thread: `session`'s Fetch.enable on the browser target - its
 /// patterns (taken, OWNED by `allocator`) replace any it had, keeping its
 /// serial (Chrome keeps the interceptor and swaps its patterns); a new entry
-/// takes the clock's tick and goes last. `link` is retained by a new entry.
+/// takes the clock's tick and goes first. `link` is retained by a new entry.
 pub fn enableBrowser(fetch_list: *BrowserFetch, session: *const anyopaque, link: *outbound.SessionLink, allocator: Allocator, patterns: []fetch_domain.Pattern, handle_auth: bool) void {
     var old: ?[]fetch_domain.Pattern = null;
     defer if (old) |o| fetch_domain.freePatterns(allocator, o);
@@ -854,7 +912,7 @@ pub fn enableBrowser(fetch_list: *BrowserFetch, session: *const anyopaque, link:
         e.handle_auth = handle_auth;
         return;
     }
-    fetch_list.entries.append(fetch_list.allocator, .{
+    fetch_list.entries.insert(fetch_list.allocator, 0, .{
         .session = session,
         .link = link.retain(),
         .allocator = allocator,
@@ -884,7 +942,8 @@ pub fn browserFetchCopy(fetch_list: *BrowserFetch, session: *const anyopaque, ar
 pub fn browserSessionAt(fetch_list: *BrowserFetch, n: usize) ?*const anyopaque {
     fetch_list.lock();
     defer fetch_list.unlock();
-    return if (n < fetch_list.entries.items.len) fetch_list.entries.items[n].session else null;
+    const all = fetch_list.entries.items;
+    return if (n < all.len) all[all.len - 1 - n].session else null;
 }
 
 /// Whether `session` has Fetch enabled on the browser target (any thread).
@@ -1012,10 +1071,8 @@ pub fn matchedUrl(request: *const InternalRequest) []const u8 {
     return if (std.mem.indexOfScalar(u8, url, '#')) |at| url[0..at] else url;
 }
 
-/// Who holds a page's request, in the order Chrome asks them (devtools_
-/// instrumentation.cc WillCreateURLLoaderFactoryParams::Run: the target's
-/// own handlers, then every browser-level agent host's - "browser proxies
-/// end up nearest the network"): its tab's page sessions with Fetch enabled,
+/// Who holds a page's request, in the order they are asked (`Asked`):
+/// its tab's page sessions with Fetch enabled,
 /// then the browser sessions whose Fetch was enabled before the request's
 /// factory was made (`BrowserInterceptor.reaches` its RequestInfo.
 /// fetch_clock; GH #87 F3c2d, probe10 F1-F7). Each pointer is valid only
@@ -1031,14 +1088,21 @@ const PageHolder = union(enum) {
         };
     }
 
-    fn takes(self: PageHolder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
+    pub fn rank(self: PageHolder) u64 {
+        return switch (self) {
+            .page => |e| Asked.rankOf(.{ .target = e.place }),
+            .browser => |e| Asked.rankOf(.{ .browser = e.serial }),
+        };
+    }
+
+    pub fn takes(self: PageHolder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
         return switch (self) {
             .page => |e| e.takes(url, resource_type, stage),
             .browser => |e| e.takes(url, resource_type, stage),
         };
     }
 
-    fn handlesAuth(self: PageHolder) bool {
+    pub fn handlesAuth(self: PageHolder) bool {
         return switch (self) {
             .page => |e| e.handle_auth,
             .browser => |e| e.handle_auth,
@@ -1046,27 +1110,90 @@ const PageHolder = union(enum) {
     }
 };
 
-/// The request's job for `holder` (assigned at its first hold, from the
-/// server's one counter: ruling cdp2-2 (C), [ruling cdp2-9] Q4) and hop: a
-/// browser session's own - each interceptor in a chain has its own job, as
-/// Chrome's (probe10 F5: the page's job-9, then the browser's job-10) - else
-/// the one its tab's page sessions share.
-fn jobOf(side: *BrowserSide, door: *WorkerDoor, request: *const InternalRequest, holder: PageHolder) ?Id {
-    const info = fetch_observer.requestInfo(side, request.request_id) orelse return null;
-    const counter = &door.browser_fetch.next_job;
-    switch (holder) {
-        .browser => |b| {
-            if (info.browser_job == 0 or info.browser_holder != b.session) {
-                info.browser_job = counter.fetchAdd(1, .monotonic);
-                info.browser_holder = b.session;
-            }
-            return .{ .job = info.browser_job, .hop = info.hop };
-        },
-        .page => {
-            if (info.job == 0) info.job = counter.fetchAdd(1, .monotonic);
-            return .{ .job = info.job, .hop = info.hop };
-        },
+/// The sessions in a row before the network that hold one request, as Chrome's interceptors stand there (devtools_instrumentation.cc
+/// WillCreateURLLoaderFactoryParams::Run puts each before the last; asked of Chrome 160: wpt-results/lanes/cmds1/t62-asked/evidence/
+/// asked.txt, GH #1497). A target's own sessions come first, the one attached last before the others, then the browser's, the one that
+/// enabled Fetch last before the others (Chrome's have no fixed order: it is another one from run to run). The request goes down the
+/// row, each asked about what the one before made of it; what comes back, from the network or from the one that answered, goes up from
+/// there. A password is asked for of the one nearest to the network.
+/// Each has a job of its own for the request, the same at all its stages and redirects.
+pub const Asked = struct {
+    jobs: std.ArrayListUnmanaged(struct { rank: u64, job: u64 }) = .empty,
+    /// The rank of the one asked last.
+    last: u64 = 0,
+
+    pub fn deinit(self: *Asked, allocator: Allocator) void {
+        self.jobs.deinit(allocator);
     }
+
+    /// Where a target's session stands, by its place among them, and where a browser's, by its serial: the first asked is the lowest.
+    pub fn rankOf(of: union(enum) { target: u64, browser: u64 }) u64 {
+        const half = std.math.maxInt(u64) / 2;
+        return switch (of) {
+            .target => |place| half - place,
+            .browser => |serial| half + (half - serial),
+        };
+    }
+
+    fn jobOf(self: *const Asked, rank: u64) ?u64 {
+        for (self.jobs.items) |one| if (one.rank == rank) return one.job;
+        return null;
+    }
+
+    /// The job of the one at `rank`, made at its first hold from the server's one counter ([ruling cdp2-9] Q4).
+    pub fn take(self: *Asked, allocator: Allocator, counter: *std.atomic.Value(u64), rank: u64) ?u64 {
+        self.last = rank;
+        if (self.jobOf(rank)) |job| return job;
+        self.jobs.ensureUnusedCapacity(allocator, 1) catch return null;
+        const job = counter.fetchAdd(1, .monotonic);
+        self.jobs.appendAssumeCapacity(.{ .rank = rank, .job = job });
+        return job;
+    }
+};
+
+/// Which of the row is asked next at a stage (`Asked`): each of `Holder` is shown (`visit`) from the first on, with the table locked.
+pub fn Pick(comptime Holder: type) type {
+    return struct {
+        const Self = @This();
+
+        url: []const u8,
+        resource_type: N.ResourceType,
+        stage: observer.Stage,
+        asked: *const Asked,
+        table: *Table,
+        hop: u32,
+        /// The last asked stands here; it is the turn of the next, down at the request stage and up at the others.
+        from: u64,
+        found: ?Holder = null,
+
+        pub fn init(table: *Table, asked: *const Asked, hop: u32, stage: observer.Stage, chain: u32, url: []const u8, resource_type: N.ResourceType) Self {
+            const from: u64 = if (chain > 0 and stage != .auth) asked.last else if (stage == .request) 0 else std.math.maxInt(u64);
+            return .{ .url = url, .resource_type = resource_type, .stage = stage, .asked = asked, .table = table, .hop = hop, .from = from };
+        }
+
+        /// Whether the search is over.
+        pub fn visit(self: *Self, candidate: Holder) bool {
+            const rank = candidate.rank();
+            if (self.stage == .request) {
+                if (rank <= self.from or !candidate.takes(self.url, self.resource_type, .request)) return false;
+                self.found = candidate;
+                return true;
+            }
+            if (rank >= self.from) return true;
+            const takes = switch (self.stage) {
+                .auth => candidate.handlesAuth() and (candidate.takes(self.url, self.resource_type, .request) or candidate.takes(self.url, self.resource_type, .response)),
+                else => self.asksFor(rank) orelse candidate.takes(self.url, self.resource_type, .response),
+            };
+            if (takes) self.found = candidate;
+            return false;
+        }
+
+        /// continueRequest's interceptResponse for this request.
+        fn asksFor(self: *const Self, rank: u64) ?bool {
+            const its = self.table.response_overrides.get(self.asked.jobOf(rank) orelse return null) orelse return null;
+            return if (its.hop == self.hop) its.intercept else null;
+        }
+    };
 }
 
 /// The resourceType a page's held request pauses with, its patterns match
@@ -1143,81 +1270,39 @@ pub fn remakeFactories(side: *BrowserSide, tab: u64) void {
 /// after the locks; a browser session's went under them).
 const Held = struct { session: ?*PageSession, id: Id };
 
-/// Hold a page's request for the first holder Chrome would ask that takes
-/// it - at the request stage (`answer` and `challenge` null) the
-/// `interception.chain`-th whose request patterns take it (the ones before
-/// let it go already); at the response stage (`answer`) the one
-/// continueRequest's interceptResponse named, else the first whose response
-/// patterns take it; at the auth stage (`challenge`) the first handling
-/// auth whose patterns take it at either stage (Chrome raises authRequired
-/// for a job its interceptor made). Locks: the door's (its page sessions),
-/// then the browser sessions' list, then the table - the hold is put with
-/// both lists locked, so a removal of its holder followed by a letGo of its
-/// holds finds it, and a browser session's Fetch event goes with them held
-/// (its entry is valid only then).
+/// Hold a page's request for the next of the row that takes it (`Asked`,
+/// `Pick`) - at the request stage (`answer` and `challenge` null), at the
+/// response stage (`answer`) or at the auth stage (`challenge`). Locks: the
+/// door's (its page sessions), then the browser sessions' list, then the
+/// table - the hold is put with both lists locked, so a removal of its holder
+/// followed by a letGo of its holds finds it, and a browser session's Fetch
+/// event goes with them held (its entry is valid only then).
 fn holdPage(side: *BrowserSide, request: *const InternalRequest, network_request: ?*const fetch.network.NetworkRequest, interception: observer.Interception, answer: ?observer.NetworkAnswer, challenge: ?*const observer.AuthChallenge) bool {
     const door = interceptingDoor(side) orelse return false;
     const who = fetch_observer.attributed(side, request) orelse fetch_observer.downloadOf(side, request) orelse return false;
-    const fetch_clock: u64 = if (fetch_observer.requestInfo(side, request.request_id)) |info| info.fetch_clock else 0;
+    const info = fetch_observer.requestInfo(side, request.request_id) orelse return false;
     const resource_type = interceptionTypeOf(request);
     const url = matchedUrl(request);
-    const override = if (answer != null) side.interceptions.takeResponseOverride(request.request_id) else null;
-    const Pick = struct {
-        url: []const u8,
-        resource_type: N.ResourceType,
-        stage: enum { request, response, auth },
-        skip: u32,
-        override: ?ResponseOverride,
-        found: ?PageHolder = null,
-
-        fn visit(self: *@This(), candidate: PageHolder) bool {
-            switch (self.stage) {
-                .auth => {
-                    if (!candidate.handlesAuth()) return false;
-                    if (!candidate.takes(self.url, self.resource_type, .request) and !candidate.takes(self.url, self.resource_type, .response)) return false;
-                },
-                .response => {
-                    if (self.override) |o| if (o.holder == candidate.ptr()) {
-                        if (!o.intercept) return false;
-                        self.found = candidate;
-                        return true;
-                    };
-                    if (!candidate.takes(self.url, self.resource_type, .response)) return false;
-                },
-                .request => {
-                    if (!candidate.takes(self.url, self.resource_type, .request)) return false;
-                    if (self.skip > 0) {
-                        self.skip -= 1;
-                        return false;
-                    }
-                },
-            }
-            self.found = candidate;
-            return true;
-        }
-    };
-    var pick: Pick = .{
-        .url = url,
-        .resource_type = resource_type,
-        .stage = if (challenge != null) .auth else if (answer != null) .response else .request,
-        .skip = interception.chain,
-        .override = override,
-    };
     const held: Held = blk: {
         door.lock();
         defer door.unlock();
         const fetch_list = door.browser_fetch;
         fetch_list.lock();
         defer fetch_list.unlock();
-        for (door.page_fetch.items) |*e| {
-            if (e.tab != who.tab) continue;
-            if (pick.visit(.{ .page = e })) break;
-        } else for (fetch_list.entries.items) |*e| {
-            if (!e.reaches(fetch_clock)) continue;
-            if (pick.visit(.{ .browser = e })) break;
+        var pick: Pick(PageHolder) = .init(&side.interceptions, &info.asked, info.hop, if (challenge != null) .auth else if (answer != null) .response else .request, interception.chain, url, resource_type);
+        {
+            side.interceptions.lock();
+            defer side.interceptions.unlock();
+            for (door.page_fetch.items) |*e| {
+                if (e.tab != who.tab) continue;
+                if (pick.visit(.{ .page = e })) break;
+            } else for (fetch_list.entries.items) |*e| {
+                if (!e.reaches(info.fetch_clock)) continue;
+                if (pick.visit(.{ .browser = e })) break;
+            }
         }
         const holder = pick.found orelse return false;
-        const id = jobOf(side, door, request, holder) orelse return false;
+        const id: Id = .{ .job = info.asked.take(side.allocator, &fetch_list.next_job, holder.rank()) orelse return false, .hop = info.hop };
         if (!side.interceptions.put(side.allocator, id.job, .{
             .interception = interception,
             .holder = holder.ptr(),
@@ -1273,15 +1358,7 @@ fn emitAuthRequired(side: *BrowserSide, to: union(enum) { page: *PageSession, br
         .request = n_request,
         .frameId = &frame_buffer,
         .resourceType = interceptionTypeOf(request),
-        .authChallenge = .{
-            .source = switch (challenge.source) {
-                .server => .Server,
-                .proxy => .Proxy,
-            },
-            .origin = challenge.origin,
-            .scheme = challenge.scheme,
-            .realm = challenge.realm,
-        },
+        .authChallenge = challengeOf(challenge),
     };
     switch (to) {
         .page => |session| session.emit(F.authRequired, params),
@@ -1299,9 +1376,11 @@ fn emitBrowserPaused(side: *BrowserSide, entry: *const BrowserInterceptor, who: 
     defer arena_state.deinit();
     var id_buffer: [48]u8 = undefined;
     var network_buffer: [48]u8 = undefined;
+    var from_buffer: [48]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const params = pausedParams(arena_state.allocator(), request, network_request, answer, .{
         .request_id = idText(id, &id_buffer),
+        .redirected_from = redirectedText(id, &from_buffer),
         .frame_id = &frame_buffer,
         .resource_type = interceptionTypeOf(request),
         .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.own_token, request.request_id, &network_buffer) else null,
@@ -1316,9 +1395,11 @@ fn emitPaused(side: *BrowserSide, holder: *PageSession, who: fetch_observer.Attr
     defer arena_state.deinit();
     var id_buffer: [48]u8 = undefined;
     var network_buffer: [48]u8 = undefined;
+    var from_buffer: [48]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const params = pausedParams(arena_state.allocator(), request, network_request, answer, .{
         .request_id = idText(id, &id_buffer),
+        .redirected_from = redirectedText(id, &from_buffer),
         .frame_id = &frame_buffer,
         .resource_type = interceptionTypeOf(request),
         .network_id = fetch_observer.requestIdText(holder, request.request_id, &network_buffer),
@@ -1331,9 +1412,29 @@ pub fn sayPaused(link: *outbound.SessionLink, params: F.requestPaused.Params, wa
     link.sendPaused(json_rpc.encodeEvent(link.allocator, F.requestPaused, params, link.sessionId()) catch return, waiting);
 }
 
+/// Fetch.authRequired to a session's link.
+pub fn sayAuthRequired(link: *outbound.SessionLink, params: F.authRequired.Params) void {
+    link.send(json_rpc.encodeEvent(link.allocator, F.authRequired, params, link.sessionId()) catch return);
+}
+
+/// `challenge` as Fetch.authRequired names it.
+pub fn challengeOf(challenge: *const observer.AuthChallenge) F.AuthChallenge {
+    return .{
+        .source = switch (challenge.source) {
+            .server => .Server,
+            .proxy => .Proxy,
+        },
+        .origin = challenge.origin,
+        .scheme = challenge.scheme,
+        .realm = challenge.realm,
+    };
+}
+
 /// What names a held request in its Fetch.requestPaused, by holder kind.
 pub const PausedNames = struct {
     request_id: []const u8,
+    /// The id before the redirect that led here (`redirectedText`).
+    redirected_from: ?[]const u8,
     frame_id: []const u8,
     resource_type: N.ResourceType,
     /// Null: none (a browser session's hold of a page's request whose tab
@@ -1352,6 +1453,7 @@ pub fn pausedParams(arena: Allocator, request: *const InternalRequest, network_r
         // No Network event tells of a hyperlink's download, so it names none, as
         // in Chrome 160: Playwright waits for the event of a request that has one.
         .networkId = if (request.initiator == .download) null else names.network_id,
+        .redirectedRequestId = names.redirected_from,
     };
     if (answer) |a| switch (a) {
         .response => |response| {
@@ -1462,20 +1564,10 @@ const DecisionTask = struct {
         return self;
     }
 
-    /// The fetch's thread: the hold decided with the decision it carries,
-    /// if it is still there - gone meanwhile (its fetch dropped, or a
-    /// release on this thread decided it first: a side's uninstall,
-    /// Fetch.disable), there is nothing to decide.
     fn run(task: *Task) void {
         const self: *DecisionTask = @fieldParentPtr("task", task);
         defer self.free();
-        self.table.lock();
-        const paused: ?Paused = if (self.table.paused.get(self.job)) |p| (if (p.deciding()) self.table.takeLocked(self.job) else null) else null;
-        self.table.unlock();
-        const p = paused orelse return;
-        const decided = p.decided.?;
-        defer decided.free();
-        p.interception.decide(decided.decision);
+        self.table.applyDecision(self.job);
     }
 
     /// Its loop is gone: the hold keeps its decision, which goes with the
@@ -1512,6 +1604,12 @@ const BodyTask = struct {
     loop: Loop,
     job: u64,
     reply: dispatch.Reply(F.getResponseBody),
+    /// The hold counts it among its readers (`Paused.reads`): not a blocking fetch's, whose body is here.
+    counted: bool = false,
+
+    const Hold = enum { there, may_go, gone };
+
+    const taken_away = "Another command has cancelled the fetch request";
 
     /// The task, `loop`'s owner kept until it is freed (once the reply
     /// went).
@@ -1526,20 +1624,23 @@ const BodyTask = struct {
         return .{ .context = self, .done = done };
     }
 
-    /// The fetch's thread: the hold read, if it is still there.
+    /// The fetch's thread: the hold read, if it is still there. It may carry a decision by now, which came after the question.
     fn run(task: *Task) void {
         const self: *BodyTask = @fieldParentPtr("task", task);
         self.table.lock();
-        const interception: ?observer.Interception = if (self.table.paused.get(self.job)) |p| (if (!p.deciding() and p.interception.stage == .response) p.interception else null) else null;
+        const interception: ?observer.Interception = held: {
+            const paused = self.table.paused.getPtr(self.job) orelse break :held null;
+            if (paused.interception.stage != .response) break :held null;
+            paused.reads += 1;
+            self.counted = true;
+            break :held paused.interception;
+        };
         self.table.unlock();
         const held = interception orelse {
-            self.reply.fail(.invalid_params, invalid_id);
+            self.reply.fail(.server_error, taken_away);
             return self.free();
         };
-        if (!held.readBody(self.reader())) {
-            self.reply.fail(.server_error, "Can only get response body on requests captured after headers received.");
-            self.free();
-        }
+        if (!held.readBody(self.reader())) done(self, null);
     }
 
     fn drop(task: *Task) void {
@@ -1550,11 +1651,41 @@ const BodyTask = struct {
 
     fn done(context: *anyopaque, body: ?[]const u8) void {
         const self: *BodyTask = @ptrCast(@alignCast(context));
-        defer self.free();
-        const bytes = body orelse return self.reply.fail(.server_error, "Failed to read response body");
+        const hold: Hold = if (self.counted) self.endRead() else .there;
+        self.tell(body, hold);
+        if (hold != .may_go) return self.free();
+        // The decision that waited for this has a turn of its own: the reader's fetch is still at work here, and it may end the fetch.
+        self.task = .{ .run_fn = decideAfter, .drop_fn = dropDecision };
+        self.loop.post(self.loop.context, &self.task);
+    }
+
+    /// The hold has one reader fewer. `gone`: decided meanwhile, which ended the read; `may_go`: it carries a decision that waited
+    /// for this reader, the last.
+    fn endRead(self: *BodyTask) Hold {
+        self.table.lock();
+        defer self.table.unlock();
+        const paused = self.table.paused.getPtr(self.job) orelse return .gone;
+        paused.reads -= 1;
+        return if (paused.reads == 0 and paused.stands) .may_go else .there;
+    }
+
+    fn tell(self: *BodyTask, body: ?[]const u8, hold: Hold) void {
+        const bytes = body orelse return self.reply.fail(.server_error, if (hold == .gone) taken_away else "Failed to read response body");
         const encoded = @import("body_text.zig").base64(self.allocator, bytes) catch return self.reply.fail(.internal_error, "Out of memory");
         defer self.allocator.free(encoded);
         self.reply.ok(.{ .body = encoded, .base64Encoded = true });
+    }
+
+    fn decideAfter(task: *Task) void {
+        const self: *BodyTask = @fieldParentPtr("task", task);
+        defer self.free();
+        self.table.applyDecision(self.job);
+    }
+
+    /// Its loop is gone (`DecisionTask.drop`); the reply went before.
+    fn dropDecision(task: *Task) void {
+        const self: *BodyTask = @fieldParentPtr("task", task);
+        self.free();
     }
 
     fn free(self: *BodyTask) void {
@@ -1659,16 +1790,22 @@ pub fn reasonPhrase(status: u16) []const u8 {
     };
 }
 
-/// CDP's Network.ErrorReason of a network error.
-pub fn errorReasonOf(err: fetch.network.NetworkError) N.ErrorReason {
+/// CDP's Network.ErrorReason of a request that failed.
+pub fn errorReasonOf(err: fetch.internal.response.NetError) N.ErrorReason {
     return switch (err) {
-        error.DnsResolutionFailed => .NameNotResolved,
-        error.ConnectionRefused => .ConnectionRefused,
-        error.ConnectionTimeout, error.RequestTimeout => .TimedOut,
-        error.ConnectionReset => .ConnectionReset,
-        error.NetworkUnreachable => .InternetDisconnected,
-        error.HostUnreachable => .AddressUnreachable,
-        error.Aborted => .Aborted,
+        .aborted => .Aborted,
+        .timed_out, .connection_timed_out => .TimedOut,
+        .access_denied => .AccessDenied,
+        .connection_closed => .ConnectionClosed,
+        .connection_reset => .ConnectionReset,
+        .connection_refused => .ConnectionRefused,
+        .connection_aborted => .ConnectionAborted,
+        .connection_failed => .ConnectionFailed,
+        .name_not_resolved => .NameNotResolved,
+        .internet_disconnected => .InternetDisconnected,
+        .address_unreachable => .AddressUnreachable,
+        .blocked_by_client => .BlockedByClient,
+        .blocked_by_response => .BlockedByResponse,
         else => .Failed,
     };
 }
@@ -1736,6 +1873,16 @@ const TestFetch = struct {
     body_len: usize = 0,
     reached_after_end: bool = false,
     ended: bool = false,
+    /// Its body has not ended: a reader waits for it (`bodyEnds`), or for the decision that takes it away.
+    body_waits: bool = false,
+    reader: ?observer.BodyReader = null,
+
+    fn bodyEnds(self: *TestFetch) void {
+        const reader = self.reader.?;
+        self.reader = null;
+        self.body_waits = false;
+        reader.done(reader.context, "body");
+    }
 
     fn interception(self: *TestFetch, stage: observer.Stage) observer.Interception {
         return .{ .context = self, .resume_fn = resumed, .request_id = @intFromPtr(self), .stage = stage, .read_body_fn = readBody };
@@ -1748,6 +1895,10 @@ const TestFetch = struct {
             return;
         }
         self.decided = decision.*;
+        if (self.reader) |reader| {
+            self.reader = null;
+            reader.done(reader.context, null);
+        }
         switch (decision.*) {
             .fulfill => |f| {
                 const body = f.body orelse "";
@@ -1761,6 +1912,10 @@ const TestFetch = struct {
     fn readBody(context: *anyopaque, reader: observer.BodyReader) void {
         const self: *TestFetch = @ptrCast(@alignCast(context));
         if (self.ended) self.reached_after_end = true;
+        if (self.body_waits) {
+            self.reader = reader;
+            return;
+        }
         reader.done(reader.context, "body");
     }
 };
@@ -1844,4 +1999,75 @@ test "a decision's task whose loop is gone (dropped) leaves its decision with th
 
     for (fetches) |f| try std.testing.expect(f.decided == null);
     try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+}
+
+/// A held response whose body has not ended, asked for by its holder, with `decision` right behind: both tasks have run.
+fn readThenDecided(table: *Table, loop: Loop, fetched: *TestFetch, link: *outbound.SessionLink, holder: *const anyopaque, decision: observer.Decision) !void {
+    const allocator = std.testing.allocator;
+    fetched.* = .{ .body_waits = true };
+    const loop_state: *TestLoop = @ptrCast(@alignCast(loop.context));
+    loop_state.count = 0;
+    try std.testing.expect(table.put(allocator, 1, .{ .interception = fetched.interception(.response), .holder = holder, .hop = 0, .response_stage_requested = true }));
+    table.getResponseBody(allocator, loop, holder, "interception-job-1.0", .{ .link = link.retain(), .id = 1 });
+    try std.testing.expect(table.decide(allocator, loop, holder, "interception-job-1.0", decision, null) == .ok);
+    for (loop_state.tasks[0..loop_state.count]) |task| task.run();
+    loop_state.count = 0;
+}
+
+test "a response let go behind the question for its body goes on when the body has ended, in a turn of its own; one answered or failed goes at once, and so does any whose holder goes away (GH #2304)" {
+    const allocator = std.testing.allocator;
+    const out = try outbound.Outbound.create(allocator);
+    defer out.release();
+    const link = try outbound.SessionLink.create(allocator, out, "");
+    defer link.release();
+    var table: Table = .{};
+    defer table.deinit(allocator);
+    var loop_state: TestLoop = .{};
+    const loop = loop_state.loop();
+    var holder: u8 = 0;
+    var fetched: TestFetch = .{};
+    const its_own: observer.Decision = .{ .fulfill = .{ .status = 203, .headers = &.{}, .body = null } };
+
+    for ([_]observer.Decision{ .{ .@"continue" = .{} }, its_own }) |decision| {
+        // The body's end: the decision's turn is posted, not taken inside the reader's.
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        try std.testing.expect(fetched.decided == null);
+        fetched.bodyEnds();
+        try std.testing.expect(fetched.decided == null);
+        try std.testing.expectEqual(@as(usize, 1), loop_state.count);
+        loop_state.tasks[0].run();
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expectEqual(@as(usize, 0), table.paused.count());
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+
+        // Its holder goes away on another thread (Table.letGo).
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        table.letGo(allocator, loop, &holder);
+        try std.testing.expect(fetched.decided == null);
+        for (loop_state.tasks[0..loop_state.count]) |task| task.run();
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expect(fetched.reader == null);
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+
+        // The fetch's own thread lets go (Table.release), and the loop is gone before the body ends.
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        table.release(&holder, .any);
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        fetched.bodyEnds();
+        loop_state.tasks[0].drop();
+        try std.testing.expect(fetched.decided == null);
+        table.clear();
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+    }
+
+    // Neither needs the network's body.
+    for ([_]observer.Decision{ .{ .fail = .aborted }, .{ .fulfill = .{ .status = 200, .headers = &.{}, .body = "own" } } }) |decision| {
+        try readThenDecided(&table, loop, &fetched, link, &holder, decision);
+        try std.testing.expectEqual(std.meta.activeTag(decision), fetched.decided.?);
+        try std.testing.expect(fetched.reader == null);
+        try std.testing.expectEqual(@as(i32, 0), loop_state.kept);
+    }
+    try std.testing.expect(!fetched.reached_after_end);
 }

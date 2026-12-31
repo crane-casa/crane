@@ -1238,6 +1238,13 @@ pub const NetworkRelay = struct {
         _ = self.channel.tell(.network, FromBrowser, said);
     }
 
+    /// `news`, with `bytes` more of the body: soon as `saySoon` has it, or at once.
+    fn sayNews(self: *NetworkRelay, news: FromBrowser.News, bytes: []const u8, is_soon: bool) void {
+        _ = self.channel.tellSoonWith(.network, FromBrowser, .{ .news = news }, bytes);
+        // (No memory for the flush at the turn's end: at once too.)
+        if (!is_soon or !self.will_flush) self.channel.flush();
+    }
+
     /// The network thread's `say`, once `flushAfterTurn`: what came together is told in one write,
     /// which wakes the page's process once.
     fn saySoon(self: *NetworkRelay, said: FromBrowser) void {
@@ -1293,10 +1300,10 @@ pub const NetworkRelay = struct {
         }
 
         fn go(self: *Saying) void {
-            const said: FromBrowser = .{ .news = self.news };
-            if (self.is_soon) self.relay.saySoon(said) else self.relay.say(said);
-            self.news.head = null;
+            const bytes = self.news.bytes;
             self.news.bytes = "";
+            self.relay.sayNews(self.news, bytes, self.is_soon);
+            self.news.head = null;
         }
     };
 

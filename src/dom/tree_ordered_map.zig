@@ -1705,9 +1705,32 @@ pub inline fn queryIndexIn(caches: *QueryCaches, document: *runtime.Instance, no
     return caches.index.make(maps.allocator, document, counts.referencing_nodes);
 }
 
+/// Whether the document of `caches` has a query index, made here if it had none: by it an idle loop finds what the document's searches keep
+/// (query_index.releaseAll, `forgetAnswers`). Nothing is watched for it.
+pub fn hasIndexPlace(caches: *QueryCaches, document: *runtime.Instance, nodes: usize) bool {
+    if (caches.index.index != null) return true;
+    const maps = documentMaps(document) orelse return false;
+    return caches.index.make(maps.allocator, document, nodes) != null;
+}
+
+/// The index of `slot`, a document's, goes, and with it what the document's searches found last (selector.answer).
+pub fn forgetAnswers(slot: *query_index.Slot) void {
+    const caches: *QueryCaches = @alignCast(@fieldParentPtr("index", slot));
+    caches.selectors.forgetAnswers();
+}
+
+/// The words that the remembered answers of `document`'s searches hold (tests).
+pub fn answerWords(document: *runtime.Instance) usize {
+    const maps = documentMaps(document) orelse return 0;
+    return (maps.query_caches orelse return 0).selectors.answer_words;
+}
+
 /// `document`'s query index if it is right as it is (query_index.Slot.standing).
 pub fn standingQueryIndex(document: *runtime.Instance, caches: *const QueryCaches) ?*query_index.Index {
-    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
+    const refcount = @import("refcount.zig");
+    const counts = refcount.documentCounts(document) orelse return null;
+    // This query may make its first list.
+    if (!counts.version.query_watch and caches.index.hasNoList()) _ = refcount.watchQueries(counts);
     return caches.index.standing(counts.version.query_watch, counts.referencing_nodes);
 }
 

@@ -298,10 +298,9 @@ fn prepareScriptElementFor(
     // - Nonce matching (nonce attribute)
     // - Hash matching (computed from source text)
     if (!hasSrcAttribute(script_element)) {
-        // This is an inline script: "if el does not have a src content
-        // attribute, and the Should element's inline behavior be blocked by
-        // Content Security Policy? algorithm returns "Blocked" when given
-        // el, "script", and source text, then return" (CSP 4.2.3; nonces,
+        // This is an inline script, which has no src: the page's policies are
+        // asked about its text, and it is not run where one blocks it (CSP
+        // 4.2.3; nonces,
         // hashes and 'strict-dynamic' are csp.inline_check's).
         if (node_document != null) {
             // CSP 6.7.3.1 "Is element nonceable?": one with a nonce
@@ -3141,6 +3140,9 @@ fn setUpScriptRequest(request: *fetch.internal.InternalRequest, element: *runtim
     // (crane/useclone1-svg-script-strict-dynamic.html; ruling useclone1-6).
     const parser_inserted = if (state) |s| s.parser_document != null else false;
     request.parser_metadata = if (parser_inserted) .parser_inserted else .not_parser_inserted;
+    if (parser_inserted) if (state.?.start) |start| {
+        request.asked_at = .{ .place = .{ .line = start.line, .column = start.column } };
+    };
     request.render_blocking = if (state) |s| s.fetch_render_blocking else false;
     request.referrer_policy = fetch.internal.policy_container.referrerPolicyFromAttribute(getAttribute(element, "referrerpolicy"));
     // "... and its priority to options's fetch priority": prepare step 31's

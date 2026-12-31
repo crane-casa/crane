@@ -82,6 +82,9 @@ pub const Usage = struct {
     user_ns: u64 = 0,
     system_ns: u64 = 0,
     page_faults: u64 = 0,
+    /// User + system CPU of the children that ended and that it waited for,
+    /// with what those waited for: the system's own count, which misses none.
+    ended_children_ns: u64 = 0,
     /// When the process started (the host's unit: `absoluteNow`).
     start_abs: u64 = 0,
     /// macOS: the kernel's high-water mark of `footprint` since the
@@ -112,6 +115,10 @@ pub fn resetPeak(pid: i32) bool {
 /// so).
 pub const max_processes = 256;
 
+/// The least `Delta.countedShare` of a launch that was counted as a whole. The readings of a mark are microseconds apart. (It can be over 1:
+/// the hardware counters begin a moment before the task clock each time that a thread comes on a CPU, 1 % of a launch of 12 ms.)
+pub const whole_count = 0.98;
+
 /// What a launch's own counters have read since the launch: the
 /// instructions and cycles every process and thread of its engine retired,
 /// each counted from its first instruction, and the first process's main
@@ -139,14 +146,21 @@ pub const LaunchCounts = struct {
     /// runs the page (Crane's Browser thread, found by name), not the
     /// process's first thread (perf_event_linux.zig `page_thread_names`).
     page_thread: bool = false,
+    /// The launch counts, and could not count that thread: it was gone before
+    /// its counters were there, or they found no register free
+    /// (perf_event_linux.zig `Counter.read`). Its figures are then no figures.
+    main_uncounted: bool = false,
     /// The hardware counters' enabled and running times, summed: running
     /// under enabled means the kernel multiplexed one of them.
     hw_enabled_ns: u64 = 0,
     hw_running_ns: u64 = 0,
+    /// Of these, the times that the launch's own instructions and cycles ran:
+    /// twice the time its threads were on a CPU, where both counted all of it.
+    whole_running_ns: u64 = 0,
 
     pub fn add(a: LaunchCounts, b: LaunchCounts) LaunchCounts {
-        var out: LaunchCounts = .{ .has_context_switches = a.has_context_switches or b.has_context_switches, .page_thread = a.page_thread or b.page_thread };
-        inline for (.{ "instructions", "cycles", "main_instructions", "main_cycles", "branch_misses", "l1d_misses", "task_clock_ns", "context_switches", "hw_enabled_ns", "hw_running_ns" }) |f| {
+        var out: LaunchCounts = .{ .has_context_switches = a.has_context_switches or b.has_context_switches, .page_thread = a.page_thread or b.page_thread, .main_uncounted = a.main_uncounted or b.main_uncounted };
+        inline for (.{ "instructions", "cycles", "main_instructions", "main_cycles", "branch_misses", "l1d_misses", "task_clock_ns", "context_switches", "hw_enabled_ns", "hw_running_ns", "whole_running_ns" }) |f| {
             @field(out, f) = @field(a, f) + @field(b, f);
         }
         return out;
@@ -361,11 +375,12 @@ pub const Reading = struct {
         d.main_instructions = r.counted.main_instructions -| before.counted.main_instructions;
         d.counted = r.counted.any();
         if (d.counted) {
-            inline for (.{ "main_cycles", "branch_misses", "l1d_misses", "task_clock_ns", "hw_enabled_ns", "hw_running_ns" }) |f| {
+            inline for (.{ "main_cycles", "branch_misses", "l1d_misses", "task_clock_ns", "hw_enabled_ns", "hw_running_ns", "whole_running_ns" }) |f| {
                 @field(d, f) = @field(r.counted, f) -| @field(before.counted, f);
             }
             d.context_switches_counted = r.counted.has_context_switches;
             d.page_thread = r.counted.page_thread;
+            d.main_uncounted = r.counted.main_uncounted or before.counted.main_uncounted;
             // /proc keeps a count per live thread, and a thread that ended
             // between the readings took its own away: a sum that fell says
             // nothing of the span, so there is no figure (#806).
@@ -404,8 +419,21 @@ pub const Delta = struct {
     /// `main_instructions` and `main_cycles` are the page's thread's
     /// (`LaunchCounts.page_thread`).
     page_thread: bool = false,
+    /// `LaunchCounts.main_uncounted`, of either reading.
+    main_uncounted: bool = false,
     hw_enabled_ns: u64 = 0,
     hw_running_ns: u64 = 0,
+    whole_running_ns: u64 = 0,
+
+    /// How much of the time that the launch's threads were on a CPU its
+    /// instructions and cycles were counted, 1 for all of it. A pinned counter
+    /// that finds no register free counts nothing from then on, and one that a
+    /// thread inherited says so nowhere: the launch's count is then a part of
+    /// what it retired. Null where nothing was counted.
+    pub fn countedShare(d: Delta) ?f64 {
+        if (d.task_clock_ns == 0 or d.whole_running_ns == 0) return null;
+        return @as(f64, @floatFromInt(d.whole_running_ns)) / @as(f64, @floatFromInt(2 * d.task_clock_ns));
+    }
 
     pub fn cpuMs(d: Delta) f64 {
         return @as(f64, @floatFromInt(d.cpu_ns)) / 1e6;

@@ -231,7 +231,7 @@ pub fn installHooks() void {
         .value = &environmentValue,
         .revision = &environmentRevision,
     });
-    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles, .text_metrics = &textMetrics });
+    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles, .line_ends = &@import("layout_reads.zig").lineEnds, .layout_number = &@import("layout_reads.zig").currentLayout, .text_metrics = &textMetrics });
 }
 
 /// Protocol 6.9 textMetrics, for the lengths that are made of a font's figures (dom.style.font_figures; GitHub #1207).

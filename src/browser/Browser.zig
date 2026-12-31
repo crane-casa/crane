@@ -305,6 +305,15 @@ pub const BrowserConfig = struct {
     /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
+    /// Off: a frame of another site has the storage that its site has in a tab
+    /// of its own (localStorage and sessionStorage, IndexedDB, caches,
+    /// BroadcastChannel, shared and service workers), as all browsers had it
+    /// once, and as Chrome has it with
+    /// --disable-features=ThirdPartyStoragePartitioning, which Playwright
+    /// passes to every browser that it starts (GitHub #2373). Cookies that a
+    /// site asked to have apart (`Partitioned`), blob URLs and the network's
+    /// cache stay apart. A Browser of a Profile has the Profile's.
+    third_party_storage_partitioning: bool = true,
     /// The host's folder for what the pages download, and how much it may have
     /// (html.downloads.Store.Own): crane's `--download-path`. What a client
     /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
@@ -422,6 +431,9 @@ pub const Browser = struct {
     /// The tabs closed below a script (`closeTabLater`): gone for the host, and
     /// to go at the loop's next task boundary.
     closing_tabs: std.ArrayListUnmanaged(TabId) = .empty,
+    /// The tabs that were opened for an address and have shown nothing yet, not
+    /// even that there is nothing (`openedFor`).
+    awaiting_first_page: std.ArrayListUnmanaged(TabId) = .empty,
     /// The URL `createTab` is about to navigate the tab it is making to,
     /// for the call that makes it: the host hears its `tab_created` as the
     /// traversable is made, at about:blank, before that navigation starts
@@ -645,6 +657,7 @@ pub const Browser = struct {
         // namespaces are installed (runtime.ContextData.exposesTestUtils).
         scope.test_utils = config.enable_test_utils;
         scope.automation_holds = @intFromBool(config.enable_automation);
+        scope.divides_storage = if (config.profile) |profile| profile.scope.divides_storage else config.third_party_storage_partitioning;
         // The config turns the poison on, never off: a Debug build's scope
         // poisons already (runtime.BrowserScope.poisonsFreedStateByDefault).
         // And with it the heap's bug-finding detection, which no default
@@ -1121,6 +1134,8 @@ pub const Browser = struct {
         self.paused_tabs.deinit(self.allocator);
         self.closing_tabs.deinit(self.allocator);
         self.closing_tabs = .empty;
+        self.awaiting_first_page.deinit(self.allocator);
+        self.awaiting_first_page = .empty;
         // What the pages' end tells the host from here on reaches nobody.
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
@@ -1772,7 +1787,7 @@ pub const Browser = struct {
         }.lessThan);
         for (contexts.items) |bc| {
             const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-            const url = try documentUrl(allocator, document);
+            const url = try urlOf(allocator, bc);
             errdefer allocator.free(url);
             const title = try documentTitle(allocator, document);
             errdefer allocator.free(title);
@@ -1903,11 +1918,10 @@ pub const Browser = struct {
     }
 
     /// Traversable `id`'s active document's URL ("about:blank" while it has
-    /// none). OWNED by `allocator`; error.NoSuchTraversable once it closed.
+    /// none), or of a page that could not be loaded the address that failed.
+    /// OWNED by `allocator`; error.NoSuchTraversable once it closed.
     pub fn traversableUrl(self: *Browser, allocator: std.mem.Allocator, id: u64) ![]u8 {
-        const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
-        const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-        return documentUrl(allocator, document);
+        return urlOf(allocator, self.openTraversable(id) orelse return error.NoSuchTraversable);
     }
 
     /// The response status of the navigation that made traversable `id`'s
@@ -2299,6 +2313,13 @@ pub const Browser = struct {
         return .{ .url = url, .origin = try allocator.dupe(u8, origin) };
     }
 
+    /// Where `bc` is, as an address bar says it. OWNED by `allocator`.
+    fn urlOf(allocator: std.mem.Allocator, bc: *html_mod.BrowsingContext) ![]u8 {
+        if (html_mod.window.unreachableUrl(bc)) |url| return allocator.dupe(u8, url);
+        const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
+        return documentUrl(allocator, document);
+    }
+
     /// `document`'s URL, "about:blank" for none. OWNED by `allocator`.
     fn documentUrl(allocator: std.mem.Allocator, document: ?*runtime.Instance) ![]u8 {
         const d = document orelse return allocator.dupe(u8, "about:blank");
@@ -2359,6 +2380,8 @@ pub const Browser = struct {
         /// CreateNewTarget, NavigateParams(..., PAGE_TRANSITION_AUTO_TOPLEVEL)).
         /// Null: typed, as the address bar's.
         transition: ?PageTransition = null,
+        /// Its window's bounds (viewport.openWindow). Null: the platform's.
+        window: ?@import("viewport.zig").WindowChange = null,
         /// Headers for its first navigation's request alone
         /// (`NavigateNavigableOptions.request_headers`). BORROWED for the
         /// call.
@@ -2419,6 +2442,7 @@ pub const Browser = struct {
         };
         const id = bc.id;
         self.tabs.appendAssumeCapacity(ctx);
+        if (options.window) |window| @import("viewport.zig").openWindow(bc, window);
         // The tab that was active loses the system focus to it (as a
         // browser window's tab strip moves it), its pages hearing so.
         if (foreground and self.narrowsFocus()) if (self.activeTab()) |previous| if (previous != id) {
@@ -2487,6 +2511,48 @@ pub const Browser = struct {
         self.tabGone(tab);
         self.releaseIfNoTabLeft();
     }
+
+    /// A tab that `milestone` is of may have been opened for a download alone (GitHub #1242): the first answer that its address gave
+    /// makes no page, but a file. It is closed as the user would close it, once the download has begun, which goes on. HTML leaves it to the
+    /// user agent (7.4.2.4 "close a top-level traversable"); Chrome 160 closes it too, but for a window that was given a size
+    /// (wpt-results/lanes/cmds1/t62-asked/evidence/blankdownload.txt), and so does Firefox. A tab that was opened with no address, or with
+    /// about:blank, is somebody's, who may go on with it, and stays.
+    fn openedFor(self: *Browser, milestone: *const html_mod.navigation.observer.Milestone) void {
+        const index = std.mem.indexOfScalar(TabId, self.awaiting_first_page.items, milestone.navigable_id) orelse return;
+        const downloads = switch (milestone.event) {
+            .ready_to_commit => |ready| ready.outcome == .download,
+            .stayed, .navigable_destroyed => false,
+            .committed => if (milestone.navigation_id == 0) return else false,
+            else => return,
+        };
+        _ = self.awaiting_first_page.swapRemove(index);
+        if (!downloads) return;
+        const event_loop = self.event_loop orelse return;
+        const closing = self.allocator.create(OpenedForDownload) catch return;
+        closing.* = .{ .allocator = self.allocator, .browser = self, .tab = milestone.navigable_id };
+        _ = event_loop.taskSink().postUrgent(.{ .run = OpenedForDownload.run, .drop = OpenedForDownload.drop, .data = closing, .source = .internal });
+    }
+
+    /// `openedFor`, behind what is said of the download.
+    const OpenedForDownload = struct {
+        allocator: std.mem.Allocator,
+        browser: *Browser,
+        tab: TabId,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *OpenedForDownload = @ptrCast(@alignCast(data.?));
+            const browser = self.browser;
+            const tab = self.tab;
+            self.allocator.destroy(self);
+            // Closed meanwhile, by its opener.
+            browser.closeTab(tab, .{}) catch {};
+        }
+
+        fn drop(data: ?*anyopaque) void {
+            const self: *OpenedForDownload = @ptrCast(@alignCast(data.?));
+            self.allocator.destroy(self);
+        }
+    };
 
     /// Whether a script stands below this call: a session's message runs in the
     /// debugger's pause, and in a window.open() that waits, which are on that
@@ -2851,8 +2917,7 @@ pub const Browser = struct {
     }
 
     fn navigableInfoOf(allocator: std.mem.Allocator, bc: *html_mod.BrowsingContext, depth_left: ?u32) !NavigableInfo {
-        const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-        const url = try documentUrl(allocator, document);
+        const url = try urlOf(allocator, bc);
         errdefer allocator.free(url);
         var children: std.ArrayListUnmanaged(NavigableInfo) = .empty;
         errdefer {
@@ -3180,6 +3245,7 @@ pub const Browser = struct {
         self.network_idleness.onMilestone(milestone);
         self.cache_reloads.onMilestone(milestone);
         const id = milestone.navigable_id;
+        self.openedFor(milestone);
         switch (milestone.event) {
             .navigable_created => |created| if (created.parent_id) |parent| {
                 self.listeners.emit(.{ .frame_created = .{ .navigable = id, .parent = parent } });
@@ -3207,6 +3273,7 @@ pub const Browser = struct {
                     .url = first_url,
                     .held = self.pausedIndex(id) != null,
                 } });
+                if (first_url.len > 0 and !std.mem.startsWith(u8, first_url, "about:")) self.awaiting_first_page.append(self.allocator, id) catch {};
             },
             .navigable_destroyed => {
                 self.forgetWorlds(id);

@@ -324,9 +324,9 @@ pub fn boxSizeOf(element: *runtime.Instance, node: *const dom.NodeBase) ?platfor
         return null;
     } else {
         const browser, const document = laidOutNode(node, .size) orelse return null;
-        const size = platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        const size = platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element)) orelse return null;
         // (Scripts ask for boxes in loops, and nearly no page has a zoom.)
-        if (dom.node_base.ofState(document.state).documentBitsConst().zoom_laid_out) return ownPx(element, node, size orelse return null);
+        if (dom.node_base.ofState(document.state).documentBitsConst().zoom_laid_out) return ownPx(element, node, size);
         return size;
     }
 }
@@ -581,10 +581,20 @@ pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQu
     } else {
         const browser = shownDocument(document, .size) orelse return false;
         if (question == .is_made or currentLayout(document) != 0) return true;
+        // (While a picture is made its boxes are held, and a style that is read for it is by the sizes that they have.)
+        if (platform_state.layoutSourceOf(document.ctx)) |source| if (source.picturing != null) return true;
         if (question == .is_current) return false;
         platform.forceLayout(browser, dom.layout_source.nodeId(document));
         return true;
     }
+}
+
+/// What the lines of `node`, an element or a text, end with (protocol 6.9 lineEnds), for whoever asks for the page's fonts (dom.style.font_loading `selectLineEnds`). Lays the page out
+/// where that is to do.
+pub fn lineEnds(node: *runtime.Instance) platform.LineEnds {
+    if (platform.capabilities.layout == .unsupported) return .{};
+    const browser, const document = laidOut(node, .size) orelse return .{};
+    return platform.lineEnds(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node));
 }
 
 /// CSS Sizing 4 5.2.1, "at the time that ResizeObserver events are determined and
@@ -633,8 +643,10 @@ pub fn invalidate(element: *runtime.Instance) void {
 /// The scroll position of `document`'s viewport, the renderer's (protocol
 /// 6.9 scrollPosition for the document): null with no renderer - the
 /// Window keeps its own then - and the origin for a document no Window
-/// shows. Lays nothing out, unless the user has moved a caret since anybody
-/// asked: its line is in view first (caret_view.zig).
+/// shows. At the origin nothing is laid out for it, unless the user has moved a
+/// caret since anybody asked: its line is in view first (caret_view.zig). A page
+/// that is scrolled follows what it is held by, wherever a change of its contents
+/// put that (CSS Scroll Anchoring 1; GitHub #2249): the renderer lays that out.
 pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
     if (platform.capabilities.layout == .unsupported) {
         return null;
@@ -657,8 +669,7 @@ pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
 pub fn lastViewportScrollPosition(document: *runtime.Instance) ?platform.Point {
     if (platform.capabilities.layout == .unsupported) return null;
     const browser = platform_state.of(document.ctx) orelse return .{};
-    const id = dom.layout_source.nodeId(document);
-    return platform.scrollPosition(browser, id, id);
+    return platform.lastScrollPosition(browser, dom.layout_source.nodeId(document));
 }
 
 /// CSSOM View 1 "perform a scroll" of `document`'s viewport to (`x`, `y`)
@@ -963,10 +974,11 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         var drawings: Drawings = .{ .document = document, .x = x, .y = y, .targets = targets, .allocator = allocator };
         defer drawings.deinit();
         for (nodes, 1..) |id, count| {
+            if (targets == .topmost and out.items.len != 0) break;
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
             while (components.getLastOrNull()) |component| : (_ = components.pop()) {
                 if (isIn(found, component)) break;
-                if (targets != .pointer or !inert.isInert(component)) try out.append(allocator, component);
+                if (targets == .all or !inert.isInert(component)) try out.append(allocator, component);
             }
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
@@ -981,14 +993,26 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
             if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
             if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
-            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
+            const is_root = targets != .topmost and count == nodes.len;
+            if (targets != .all and !is_root and inert.isInert(node)) continue;
             try drawings.goTo(found, &out);
             const is_hit = try drawings.tellRest(node, &out);
-            if (is_hit or count == nodes.len) try out.append(allocator, node);
+            if (is_hit or is_root) try out.append(allocator, node);
             if (is_text) try of_texts.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// The first of those that a pointer finds, and nothing asked of the ones below it: what `elementFromPoint()` answers.
+pub fn topmostAt(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) !?*runtime.Instance {
+    // The first box that the layout finds is nearly always the one. (It is none where it is inert, or a drawing whose shapes are elsewhere.)
+    for ([_]platform.HitTargets{ .topmost, .pointer }) |targets| {
+        const hits = try hitTestOf(document, x, y, targets, .child_of, allocator);
+        defer allocator.free(hits);
+        if (hits.len != 0) return hits[0];
+    }
+    return null;
 }
 
 /// Whether `node` is below `component`, in its shadow tree or in a slot of that.
@@ -1092,7 +1116,7 @@ const Drawings = struct {
         // (What it skips is not seen: CSS Contain 2 4.)
         if (dom.style.content_visibility.contentsSkipped(element, held.style)) return one;
         try inside.drawing.elementsAt(self.allocator, self.x, self.y, switch (self.targets) {
-            .pointer => .pointer,
+            .pointer, .topmost => .pointer,
             .all => .all,
         }, &one.found);
         return one;

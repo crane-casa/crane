@@ -1,11 +1,8 @@
 //! A window timer is a TASK on the timer task source, queued when its timeout
 //! completes, in order with every other task (HTML 8.6 "timer initialization
-//! steps" 10-13: "run steps after a timeout ... queue a global task on the
-//! timer task source given global to run task"; 8.1.7.3: the event loop runs
+//! steps" 10-13; 8.1.7.3: the event loop runs
 //! the oldest runnable task). A zero-delay timer has nothing to wait for: its
-//! task is queued at the setTimeout call, as Chromium (DOMTimer's
-//! kJavascriptTimerImmediate, posted as an immediate task) and Gecko
-//! (TimeoutExecutor's immediate dispatch) queue it - after the tasks queued
+//! task is queued at the setTimeout call - after the tasks queued
 //! before the call, before the ones queued after - and a timer whose task is
 //! queued but has not run is still
 //! cleared by clearTimeout (step 8.2: "If id does not exist in global's map of

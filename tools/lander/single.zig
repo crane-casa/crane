@@ -50,9 +50,7 @@ pub fn step(l: *Lander, arena: Allocator, o: Options) !Step {
     const last_path = "single/last.json";
     const before = try l.read(arena, Last, last_path);
     var open = (try l.read(arena, Open, open_path)) orelse blk: {
-        var buf: [32]u8 = undefined;
-        const now = change_times.common.easternTime(&buf, l.now, true);
-        const day = try arena.dupe(u8, now[(std.mem.findScalarLast(u8, now, ' ') orelse 0) + 1 ..]);
+        const day = try land.dayOf(arena, l.now);
         if (before) |b| if (std.mem.eql(u8, b.day, day)) return .done;
         if (!try l.mayBegin(arena)) return .held;
         const new: Open = .{ .day = day, .drawn = try draw(l, arena, day, o) };
@@ -280,7 +278,12 @@ test "a loss that the shared measurement hid is told; two of them on two Sundays
     for ([_][]const u8{ "a", "b", "c", "d" }, 7..) |name, issue| {
         try d.handIn(name, "main", try std.fmt.allocPrint(arena, "src/{s}.zig", .{name}), "1", @intCast(issue));
         try d.work();
-        if (issue < 9) try ends.append(arena, try Trial.lost(arena, "instructions", try d.at("main")));
+        if (issue < 9) {
+            const over = try Trial.lost(arena, "instructions", try d.at("main"));
+            // And over the bar again when that row is asked for alone.
+            const again = try std.fmt.allocPrint(arena, "again-single-instructions-{x:0>8}@{s}", .{ @as(u32, @truncate(std.hash.Wyhash.hash(0, "url.parse"))), (try d.at("main"))[0..12] });
+            try ends.appendSlice(arena, &.{ over, .{ .name = again, .exit = over.exit, .log = over.log } });
+        }
     }
     d.fake.ends = ends.items;
     try t.work(arena, .{});

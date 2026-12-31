@@ -553,11 +553,8 @@ pub fn call_streamPrependHTMLUnsafe(instance: *runtime.Instance, options: webidl
 pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!?*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
     const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return null;
-    const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTestOf(document, x, y, .pointer, .child_of, allocator);
-    defer allocator.free(hits);
-    if (hits.len == 0) return null;
-    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hits[0], .{ .x = x, .y = y }), instance);
+    const hit = (try @import("html").layout_reads.topmostAt(document, x, y, instance.ctx.allocator)) orelse return null;
+    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hit, .{ .x = x, .y = y }), instance);
 }
 
 /// elementsFromPoint(x, y) on a ShadowRoot (see `call_elementFromPoint`):

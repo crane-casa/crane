@@ -754,6 +754,10 @@ pub const WorkerHost = struct {
     /// container" chose (`setPolicyContainer`). Owned.
     policy_container: fetch_mod.internal.PolicyContainer,
 
+    /// Exceptions that nobody has handled yet and its `Worker` object may, for its DevTools sessions (`keepException`). OWNED, until the realm ends.
+    kept_exceptions: std.ArrayList(struct { number: u32, exception: *engine.InspectorException }) = .empty,
+    next_exception: u32 = 1,
+
     /// The timers the worker's tasks run on: its own thread's loop's
     /// (WorkerEventLoop.timerInterface). Null once the realm has ended: the
     /// loop ends next.
@@ -1522,6 +1526,9 @@ pub const WorkerHost = struct {
         // global scope, and any ShadowRealm's in it), and the notifications
         // queued for them: Globals of this agent, on its host.
         rejected_promises.releaseAgent(self.agent);
+        // And the exceptions whose end the owner has not said.
+        for (self.kept_exceptions.items) |kept| @import("report_exception.zig").settleKept(kept.exception, false);
+        self.kept_exceptions.clearAndFree(self.allocator);
         // The unloading document cleanup steps other specifications define,
         // run for the worker's realm as Blink runs them for every execution
         // context that ends (the File API's: the blob URL entries the worker
@@ -1917,10 +1924,6 @@ pub const WorkerHost = struct {
             not_handled = self.fireErrorAtGlobalScope(&shown);
         }
         if (!not_handled) return;
-        // The worker's own DevTools sessions hear it, whatever its Worker
-        // object does with it (Blink: WorkerGlobalScope::ExceptionThrown ->
-        // WorkerThreadDebugger::ExceptionThrown).
-        if (self.realm) |realm| @import("report_exception.zig").reportToInspector(realm, info, false);
         // HTML 10.2.5 "runtime script errors": a dedicated worker's error
         // goes to its Worker object, and unhandled there the owner's global
         // reports it - to the developer console, at its step 7. "For shared
@@ -1928,11 +1931,38 @@ pub const WorkerHost = struct {
         // the error may be reported to a developer console": the Browser's,
         // when its host shows one (dom.developer_console) - the exception's
         // own message and place, muted or not.
+        const report_exception = @import("report_exception.zig");
         if (self.shared != null or self.service != null) {
+            if (self.realm) |realm| report_exception.reportToInspector(realm, info, false);
             self.reportToDeveloperConsole(info);
             return;
         }
-        self.sendErrorToParent(&shown);
+        // The worker's own DevTools sessions hear of it once its Worker object
+        // has not handled it, which is known on the owner's thread (Blink:
+        // DedicatedWorkerMessagingProxy::ReportException posts
+        // ProcessUnhandledException back, for the exception that
+        // WorkerThread keeps by its number). What a worker of this one threw
+        // is that one's to tell.
+        const kept = if (info.of_a_worker) null else if (self.realm) |realm| report_exception.keepForInspector(realm, info) else null;
+        self.sendErrorToParent(&shown, if (kept) |exception| self.keepException(exception) else 0);
+    }
+
+    /// `exception` (taken) waits for what the owner says of it (`settleException`), by the number that is answered; 0: it is let go of.
+    fn keepException(self: *Self, exception: *engine.InspectorException) u32 {
+        self.kept_exceptions.append(self.allocator, .{ .number = self.next_exception, .exception = exception }) catch {
+            @import("report_exception.zig").settleKept(exception, false);
+            return 0;
+        };
+        defer self.next_exception += 1;
+        return self.next_exception;
+    }
+
+    /// The Worker object has handled the exception `number`, or not: then the worker's sessions are told of it.
+    fn settleException(self: *Self, number: u32, tell: bool) void {
+        for (self.kept_exceptions.items, 0..) |kept, i| if (kept.number == number) {
+            _ = self.kept_exceptions.orderedRemove(i);
+            return @import("report_exception.zig").settleKept(kept.exception, tell);
+        };
     }
 
     /// A shared or service worker's unhandled error, to its Browser's
@@ -1985,11 +2015,11 @@ pub const WorkerHost = struct {
     /// message, filename, line and column, and `error` null - the value stays
     /// in this realm. The task goes to the Worker's own loop (the link's
     /// owner sink); a shared worker has no Worker object to tell.
-    fn sendErrorToParent(self: *Self, shown: *const runtime.ErrorInfo) void {
+    fn sendErrorToParent(self: *Self, shown: *const runtime.ErrorInfo, kept: u32) void {
         // Step 7 is a DedicatedWorkerGlobalScope's: a shared worker's errors
         // stay in it, whatever SharedWorker ran it.
         if (self.shared != null) return;
-        const owner = self.owner_worker orelse return;
+        const owner = self.owner_worker orelse return self.settleException(kept, false);
         const link = self.link;
         const report = ErrorReport.create(self.allocator, owner, .{
             .message = shown.message,
@@ -1999,8 +2029,9 @@ pub const WorkerHost = struct {
             .colno = shown.colno,
         }) catch {
             log.debug("out of memory reporting a worker's error to its owner; dropped", .{});
-            return;
+            return self.settleException(kept, false);
         };
+        if (kept != 0) report.answer = .{ .link = link.retain(), .host = self, .number = kept };
         // A closed sink - the owner's loop has ended - drops it; so does the
         // owner's loop once the Worker's Window is gone (`ErrorReport.run`).
         _ = link.owner_sink.post(.{ .run = ErrorReport.run, .drop = ErrorReport.drop, .data = report, .source = .dom_manipulation, .global = owner.global.global, .global_generation = owner.global.generation });
@@ -4406,6 +4437,41 @@ const ScriptFetchOutcome = struct {
     }
 };
 
+/// The longest the script's fetch waits on its sockets before it looks
+/// at the link again: how long a terminated worker's thread can take to
+/// leave a fetch whose server does not answer, and so how long a join
+/// can wait for it.
+const fetch_slice_ms: u32 = 5;
+
+/// `in_flight`, a worker's script's fetch, until it is over (`outcome`). False: the worker was terminated, and the fetch with it.
+fn driveScriptFetch(thread: *WorkerThread, fetches: *fetch_mod.algorithms.AgentFetches, in_flight: *fetch_mod.algorithms.AsyncFetch, outcome: *ScriptFetchOutcome) bool {
+    while (true) {
+        // Its DevTools inspector channel, which the worker's loop runs
+        // from its first turn on: a decision on its held script reaches it
+        // here (ruling cdp2-2 (F): Chrome pauses a dedicated worker's
+        // script on its page's session, probe7 step 1).
+        _ = thread.loop.runInspectorTasks();
+        const progressed = fetches.pump();
+        if (outcome.over) return true;
+        if (!outcome.delivered and !thread.link.runsTasks()) {
+            // Terminated mid-fetch: the fetch ends here, and the client
+            // hears nothing more.
+            in_flight.terminate();
+            return false;
+        }
+        // A turn that moved the fetch - a transfer that ended, a step
+        // of its job that follows - goes straight to the next one.
+        if (progressed) continue;
+        if (fetches.scheduler.inFlight() > 0) {
+            fetches.scheduler.waitForSockets(fetch_slice_ms);
+        } else {
+            // Nothing on the sockets - a service worker's answer is
+            // awaited, which each pump asks for.
+            @import("platform").sleepThread(std.time.ns_per_ms);
+        }
+    }
+}
+
 /// A dedicated worker's "worker initialization" violation, made on its
 /// thread, generated on its owner's (`ThreadHost.postInheritanceViolation`).
 /// Its strings are owned (the worker's allocator, which is thread-safe).
@@ -4666,7 +4732,7 @@ const RelayedTiming = struct {
 pub const OwnerSteps = struct {
     /// HTML "report an exception" step 7: an error a dedicated worker's
     /// global scope did not handle - fire an ErrorEvent at the Worker.
-    error_reported: *const fn (worker: *runtime.Instance, report: *const ErrorReport.Info) void,
+    error_reported: *const fn (worker: *runtime.Instance, report: *const ErrorReport.Info) bool,
     /// "Run a worker" onComplete step 1.1: the worker could not start (its
     /// script is null or did not parse, its realm could not be made) - fire
     /// `error`; also the shared worker manager's step 4.1.
@@ -4693,6 +4759,44 @@ pub const ErrorReport = struct {
     owner: OwnerWorker,
     kind: enum { exception, start_failed, started },
     info: Info,
+    /// Where the worker waits to hear whether an exception was handled.
+    answer: ?Answer = null,
+
+    const Answer = struct {
+        /// A reference.
+        link: *WorkerLink,
+        /// Read on the worker's thread alone, while its loop runs.
+        host: *WorkerHost,
+        number: u32,
+        tell: bool = false,
+
+        /// On the owner's thread: `tell`, to the worker. One that is ending lets go by itself of what it kept.
+        fn post(self: Answer, tell: bool) void {
+            // (The link's allocator, which is every thread's.)
+            const box = self.link.allocator.create(Answer) catch return self.link.release();
+            box.* = self;
+            box.tell = tell;
+            _ = self.link.worker_sink.post(.{ .run = heard, .drop = forgotten, .data = box, .source = .internal });
+        }
+
+        fn heard(data: ?*anyopaque) void {
+            defer forgotten(data);
+            const self: *Answer = @ptrCast(@alignCast(data.?));
+            if (self.host.runsTasks()) self.host.runTask(steps, self);
+        }
+
+        fn steps(data: ?*anyopaque) void {
+            const self: *Answer = @ptrCast(@alignCast(data.?));
+            self.host.settleException(self.number, self.tell);
+        }
+
+        fn forgotten(data: ?*anyopaque) void {
+            const self: *Answer = @ptrCast(@alignCast(data.?));
+            const link = self.link;
+            link.allocator.destroy(self);
+            link.release();
+        }
+    };
 
     pub const Info = struct {
         message: []const u8,
@@ -4751,7 +4855,11 @@ pub const ErrorReport = struct {
         const worker = self.owner.live() orelse return destroy(self);
         defer destroy(self);
         switch (self.kind) {
-            .exception => self.owner.steps.error_reported(worker, &self.info),
+            .exception => {
+                const not_handled = self.owner.steps.error_reported(worker, &self.info);
+                if (self.answer) |answer| answer.post(not_handled);
+                self.answer = null;
+            },
             .start_failed => self.owner.steps.start_failed(worker),
             .started => if (self.owner.steps.started) |started_steps| started_steps(worker),
         }
@@ -4767,6 +4875,7 @@ pub const ErrorReport = struct {
     }
 
     fn destroy(self: *ErrorReport) void {
+        if (self.answer) |answer| answer.link.release();
         self.allocator.free(self.info.message);
         self.allocator.free(self.info.filename);
         self.allocator.destroy(self);
@@ -5410,12 +5519,6 @@ const ThreadHost = struct {
         return true;
     }
 
-    /// The longest the script's fetch waits on its sockets before it looks
-    /// at the link again: how long a terminated worker's thread can take to
-    /// leave a fetch whose server does not answer, and so how long a join
-    /// can wait for it.
-    const fetch_slice_ms: u32 = 5;
-
     /// "Run a worker" step 12 for a script fetched over the network, on the
     /// worker's own thread: `request` (taken) goes to this agent's own
     /// fetches, which this thread drives until the response has arrived -
@@ -5458,31 +5561,7 @@ const ThreadHost = struct {
             self.reportStartFailure(thread.link);
             return false;
         };
-        while (true) {
-            // Its DevTools inspector channel, which the worker's loop runs
-            // from its first turn on: a decision on its held script reaches it
-            // here (ruling cdp2-2 (F): Chrome pauses a dedicated worker's
-            // script on its page's session, probe7 step 1).
-            _ = thread.loop.runInspectorTasks();
-            const progressed = fetches.pump();
-            if (outcome.over) break;
-            if (!outcome.delivered and !thread.link.runsTasks()) {
-                // Terminated mid-fetch: the fetch ends here, and the client
-                // hears nothing more.
-                in_flight.terminate();
-                return false;
-            }
-            // A turn that moved the fetch - a transfer that ended, a step
-            // of its job that follows - goes straight to the next one.
-            if (progressed) continue;
-            if (fetches.scheduler.inFlight() > 0) {
-                fetches.scheduler.waitForSockets(fetch_slice_ms);
-            } else {
-                // Nothing on the sockets - a service worker's answer is
-                // awaited, which each pump asks for.
-                @import("platform").sleepThread(std.time.ns_per_ms);
-            }
-        }
+        if (!driveScriptFetch(thread, fetches, in_flight, &outcome)) return false;
         var fetched_result = (outcome.result orelse {
             self.reportStartFailure(thread.link);
             return false;
@@ -5734,6 +5813,25 @@ fn serviceHostOf(ctx: runtime.Context) ?*WorkerHost {
 /// 7-9): its script resource, its global scope's settings and its owner -
 /// the Browser's service worker job thread, whose loop hears the worker's
 /// end.
+/// How a service worker's thread comes to its main script, where that is not there yet: Service Workers' Update step 7 (service_worker/run.zig).
+/// All of it on that thread, but for `drop`.
+pub const OwnScript = struct {
+    data: *anyopaque,
+    /// The request, the caller's, for the agent whose network and cookies these are.
+    request: *const fn (data: *anyopaque, network: ?*fetch_mod.network.NetworkContext, cookie_jar: ?*CookieJar) error{OutOfMemory}!*fetch_mod.internal.InternalRequest,
+    /// What came (BORROWED). The script, or null: there is none that a service worker can run, and its owner knows why.
+    heard: *const fn (data: *anyopaque, response: ?*fetch_mod.internal.InternalResponse) ?Script,
+    drop: *const fn (data: *anyopaque) void,
+
+    pub const Script = struct {
+        /// OWNED, all three, made with `allocator`.
+        allocator: Allocator,
+        source: []u8,
+        source_type: []u8,
+        policy_container: ?fetch_mod.internal.PolicyContainer,
+    };
+};
+
 pub const ServiceWorkerStart = struct {
     /// The script resource (the main script's body). BORROWED (copied).
     source: []const u8,
@@ -5742,6 +5840,8 @@ pub const ServiceWorkerStart = struct {
     /// Whether its script was fetched for this start, a new worker's, or it
     /// is an installed worker's that starts again (what DevTools is told).
     script_is_new: bool = true,
+    /// The thread asks for its main script itself, `source` being empty: a new worker that a client of DevTools hears of. Taken on success.
+    own_script: ?OwnScript = null,
     /// The service worker's script url: its global scope's URL and API base
     /// URL. BORROWED (copied).
     script_url: []const u8,
@@ -5801,6 +5901,7 @@ pub fn startServiceWorker(allocator: Allocator, start: *ServiceWorkerStart) !Sta
     errdefer thread_host.destroyUnstarted();
     try WorkerThread.spawn(allocator, link, thread_host.asHost(), start.owner, registry);
     start.policy_container = null;
+    start.own_script = null;
     return .{ .link = link, .handle = thread_host };
 }
 
@@ -5880,6 +5981,7 @@ const ServiceThreadHost = struct {
         source: []u8,
         source_type: []u8,
         script_is_new: bool,
+        own_script: ?OwnScript,
         script_url: []u8,
         worker_type: WorkerType,
         policy_container: ?fetch_mod.internal.PolicyContainer,
@@ -5908,6 +6010,7 @@ const ServiceThreadHost = struct {
                 .source = source,
                 .source_type = source_type,
                 .script_is_new = start.script_is_new,
+                .own_script = start.own_script,
                 .script_url = script_url,
                 .worker_type = start.worker_type,
                 .policy_container = start.policy_container,
@@ -5926,11 +6029,14 @@ const ServiceThreadHost = struct {
     /// policy container stays the caller's.
     fn destroyUnstarted(self: *ServiceThreadHost) void {
         self.start.policy_container = null;
+        self.start.own_script = null;
         self.freeStart();
         self.allocator.destroy(self);
     }
 
     fn freeStart(self: *ServiceThreadHost) void {
+        if (self.start.own_script) |own| own.drop(own.data);
+        self.start.own_script = null;
         self.allocator.free(self.start.source);
         self.allocator.free(self.start.source_type);
         self.allocator.free(self.start.script_url);
@@ -5978,6 +6084,7 @@ const ServiceThreadHost = struct {
             .closes = if (self.start.service.hooks.devtools_closes != null) .{ .context = self, .call = devtoolsCloses } else null,
             .service_worker = self.start.service.worker_id,
         });
+        if (self.start.own_script) |own| if (!try self.fetchScript(worker_host, thread, own)) return false;
         // 8.1-8.7: the realm, its global a new ServiceWorkerGlobalScope, its
         // URL, type and policy container the service worker's.
         try worker_host.setupWorkerGlobalScope();
@@ -6000,6 +6107,58 @@ const ServiceThreadHost = struct {
         self.allocator.free(self.start.source);
         self.start.source = &.{};
         worker_host.scriptEvaluated();
+        return true;
+    }
+
+    /// The main script, asked for here (`OwnScript`): a client of DevTools hears of it on a session of the worker's, which waits before it is
+    /// asked for, and may answer it. False when there is none, or the worker is closing.
+    fn fetchScript(self: *ServiceThreadHost, worker_host: *WorkerHost, thread: *WorkerThread, own: OwnScript) !bool {
+        const allocator = self.allocator;
+        const fetches = &worker_host.agent_host.fetches;
+        const relay = worker_host.inspection;
+        if (relay) |its| if (its.asks(self.start.script_url) and !thread.loop.waitForDebuggerBeforeRequest(its)) return false;
+        const network: ?*fetch_mod.network.NetworkContext = if (self.start.browser_scope) |scope| scope.of(fetch_mod.network.NetworkContext) catch null else null;
+        const request = try own.request(own.data, network, self.start.cookie_jar);
+        var outcome: ScriptFetchOutcome = .{};
+        const in_flight = fetch_mod.algorithms.AsyncFetch.start(allocator, request, .{}, fetches, outcome.client()) catch {
+            _ = own.heard(own.data, null);
+            return false;
+        };
+        if (!driveScriptFetch(thread, fetches, in_flight, &outcome)) return false;
+        var fetched: ?fetch_mod.algorithms.FetchResult = if (outcome.result) |result| result catch null else null;
+        defer if (fetched) |*one| one.deinit();
+        const response = if (fetched) |one| if (one.response.response_type == .@"error") null else one.response else null;
+        const script = own.heard(own.data, response);
+        if (relay) |its| if (response) |came| {
+            const content_type = came.header_list.get(allocator, "Content-Type") catch null;
+            defer if (content_type) |value| allocator.free(value);
+            its.answered(.{ .url = self.start.script_url, .text = if (came.body) |body| body.getBytes() else "", .mime_type = content_type orelse "" });
+        };
+        const its = script orelse return false;
+        defer {
+            its.allocator.free(its.source);
+            its.allocator.free(its.source_type);
+        }
+        var policy = its.policy_container;
+        errdefer if (policy) |*container| container.deinit();
+        const source = try allocator.dupe(u8, its.source);
+        errdefer allocator.free(source);
+        const source_type = try allocator.dupe(u8, its.source_type);
+        allocator.free(self.start.source);
+        allocator.free(self.start.source_type);
+        self.start.source = source;
+        self.start.source_type = source_type;
+        // What the start would have come with, and the realm is made of (initServiceOnThread).
+        self.start.policy_container = policy;
+        policy = null;
+        const isolated = serviceWorkerAgentClusterIsolated(&self.start);
+        worker_host.agent_cluster_cross_origin_isolated = isolated;
+        worker_host.cross_origin_isolated = isolated;
+        worker_host.agent_host.agent_cluster_cross_origin_isolated = isolated;
+        if (self.start.policy_container) |container| {
+            self.start.policy_container = null;
+            worker_host.setPolicyContainer(container);
+        }
         return true;
     }
 
@@ -6074,7 +6233,9 @@ pub const worker_origin_oom_test_cases = if (@import("builtin").is_test) struct 
                 return false;
             }
 
-            fn errorReported(_: *runtime.Instance, _: *const ErrorReport.Info) void {}
+            fn errorReported(_: *runtime.Instance, _: *const ErrorReport.Info) bool {
+                return false;
+            }
             fn ended(_: *runtime.Instance) void {}
 
             fn allocationScenario(allocator: Allocator, realm: runtime.Context, global: *runtime.Instance) !void {

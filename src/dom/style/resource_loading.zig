@@ -6,6 +6,7 @@
 //! teardown cancels every outstanding fetch before freeing its entries.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
@@ -359,6 +360,15 @@ pub const LoadDelay = struct {
     }
 };
 
+/// Whether a picture that the styles of `document` use is on its way.
+pub fn awaitsImage(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    const state = engine.resourceState() orelse return false;
+    var entries = state.cache.entries.valueIterator();
+    while (entries.next()) |entry| if (entry.*.status == .pending) return true;
+    return false;
+}
+
 /// Whether something that the styles of `document` use is on its way, and holds
 /// its load event back: an image, an SVG document or a face of its font set. A
 /// frame may have asked for it, when the load was about to come.
@@ -551,6 +561,11 @@ pub const State = struct {
     /// found: what the next one looks at (`touch`; GitHub #314). An element may
     /// be in it more than once.
     touched: std.ArrayList(Touched) = .empty,
+    /// The elements and texts that would show a letter where a line of theirs ends for which nobody has asked for the font (font_loading.selectLineEnds): asked about at each new layout.
+    /// By their generations.
+    line_ends: std.AutoArrayHashMapUnmanaged(*runtime.Instance, u64) = .empty,
+    /// The layout that was asked last.
+    lines_asked: u32 = 0,
     /// The next selection looks at every element for its images: the first one,
     /// after a change of sheets that may give any element another style, after a
     /// step that did not complete, and where more were touched than a list is
@@ -560,6 +575,8 @@ pub const State = struct {
     /// face that nobody asked for yet, or one of a family could not be had, and
     /// some text names its family.
     every_text: bool = true,
+    /// How many of `touched` a read of a box has looked at the texts of (`fontsForRead`): the next look is at those behind them, and at all of them for their images.
+    texts_looked: usize = 0,
     /// Sheets of the document brought @font-face rules, or took some: its font
     /// set is gone over before anything is looked at.
     face_rules_moved: bool = true,
@@ -592,6 +609,7 @@ pub const State = struct {
 
     pub fn destroy(self: *State) void {
         self.touched.deinit(self.allocator);
+        self.line_ends.deinit(self.allocator);
         self.animated.deinit(self.allocator);
         if (self.fonts) |fonts| {
             fonts.deinit();
@@ -632,6 +650,13 @@ pub const State = struct {
         self.invalidate();
     }
 
+    /// `node`, an element or a text, is one of `line_ends`.
+    pub fn keepLineEnds(self: *State, node: *runtime.Instance) Allocator.Error!void {
+        try self.line_ends.put(self.allocator, node, runtime.SlabAllocator.generationOf(node));
+        // The next change is looked at, whoever waited until now (update_the_rendering.look).
+        @import("../refcount.zig").watchRendering(self.document, true);
+    }
+
     /// Whether what the document's styles use is looked for at all.
     pub fn interested(self: *const State) bool {
         return self.css_interested or self.font_interested;
@@ -648,7 +673,7 @@ pub const State = struct {
         // What is under one of a shadow tree in the flat tree may be elsewhere in the document, for a slot has the children of the host.
         if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen and isInShadowTree(element)) return self.touchAll();
         const items = self.touched.items;
-        if (items.len != 0) {
+        if (items.len > self.texts_looked) {
             // Script restyles one element over and over.
             const last = &items[items.len - 1];
             if (last.element == element and last.generation == runtime.SlabAllocator.generationOf(element)) {
@@ -677,10 +702,14 @@ pub const State = struct {
     /// The style of `element`, or of a pseudo-element of it, was made again: `now` in the place of `was` (null: it had none). It is
     /// touched where it may use another image or font than before, and only there: a class on the body of a page makes every
     /// style in it again, and hardly ever brings a picture. `shown_again`: it, or what it generates, is shown and was not, or the
-    /// other way round. `below`: as in `touch`.
-    pub fn styleMade(self: *State, element: *runtime.Instance, pseudo: bool, was: ?*const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle, shown_again: bool, below: bool) void {
+    /// other way round. `below`: as in `touch`. `generates`: a rule makes a ::before or an ::after of the element.
+    ///
+    /// Its first style touches it where that may name a picture, or its text may need a face: most elements of a list that is made anew have
+    /// neither (GitHub #1975).
+    pub fn styleMade(self: *State, element: *runtime.Instance, pseudo: bool, was: ?*const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle, shown_again: bool, generates: bool, below: bool) void {
         if (!self.interested()) return;
-        if (was) |before| if (!shown_again and !below and !usesOthers(before, now) and (pseudo or !self.mayHavePictured(element, now))) return;
+        const others = if (was) |before| shown_again or usesOthers(before, now) else self.font_interested or generates or mayNamePicture(now);
+        if (!others and !below and (pseudo or !self.mayHavePictured(element, now))) return;
         self.touch(element, below);
     }
 
@@ -735,6 +764,7 @@ pub const State = struct {
     pub fn touchAll(self: *State) void {
         self.every_image = true;
         self.touchTexts();
+        self.texts_looked = 0;
         self.touched.clearAndFree(self.allocator);
     }
 
@@ -761,7 +791,23 @@ pub const State = struct {
 const read_longhands = [_]css.properties.Longhand{
     .background_image, .shape_outside, .border_image_source, .list_style_image, .cursor,      .content,    .fill,       .stroke,  .marker_start,       .marker_mid, .marker_end,
     .clip_path,        .filter,        .mask_image,          .font_family,      .font_weight, .font_style, .font_width, .display, .content_visibility, .contain,
+    // What stands where a line ends (font_loading.selectLineEnds).
+       .text_overflow,
+    .block_ellipsis,   .max_lines,     .hyphenate_character,
 };
+
+/// The first of `read_longhands` that choose no picture: what chooses a face, and what says whether there is a box.
+const first_of_others = std.mem.indexOfScalar(css.properties.Longhand, &read_longhands, .font_family).?;
+
+/// Whether an element, or a pseudo-element, whose style is `style` may use a picture or another document: a value that is a keyword or a color is
+/// none, as every initial value of these is.
+fn mayNamePicture(style: *const css.computed_style.ComputedStyle) bool {
+    inline for (read_longhands[0..first_of_others]) |property| switch (style.get(property)) {
+        .keyword, .color => {},
+        else => return true,
+    };
+    return false;
+}
 
 /// Whether an element whose style is `now` may use another image or another font than with `was`. A url() is another one with another
 /// base URL or another referrer, though it reads the same (css.computed_style.interchangeable).
@@ -1192,8 +1238,19 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
     // touched there as it is made anew, or all are (StyleEngine.sheetsRebuilt).
     if (engine.resourceState()) |state| if (state.css_interested) return state.invalidate();
     if (!record.mayLoad()) return;
+    sheetNamesFirst(engine, document);
+}
+
+/// A sheet of `document` is the first of all that names a resource. No style that was made uses one, then, and those that the sheet gives are still to be
+/// made, where each is touched that may (`State.styleMade`), or all are (StyleEngine.sheetsRebuilt): a component that brings the page's first picture is looked
+/// at, and not the page around it (GitHub #1975).
+fn sheetNamesFirst(engine: *StyleEngine, document: *runtime.Instance) void {
+    const is_new = engine.resourceState() == null;
     const state = engine.ensureResourceState(document) catch return;
-    state.noteInterest();
+    if (is_new) state.every_image = false;
+    state.css_interested = true;
+    state.face_rules_moved = true;
+    state.invalidate();
 }
 
 /// `sheetChanged` for a sheet that came to a shadow tree of `document` as it is: only the styles that it is for are made again, and
@@ -1201,8 +1258,8 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
 pub fn sheetJoinedTree(document: *runtime.Instance, record: *@import("sheet.zig").SheetRecord) void {
     if (!record.mayLoad()) return;
     const engine = hooks.engineOf(document) orelse return;
-    const state = engine.ensureResourceState(document) catch return;
-    state.noteInterest();
+    if (engine.resourceState()) |state| if (state.css_interested) return state.invalidate();
+    sheetNamesFirst(engine, document);
 }
 
 /// DOM children-changed covers insertion/removal/move and text mutations.
@@ -1281,6 +1338,19 @@ pub fn waits(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether the lines of something in `document` may end with a letter for which nobody has asked for the font: who has it so hears of each new layout.
+pub fn waitsForLines(document: *runtime.Instance) bool {
+    const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
+    return state.line_ends.count() != 0 and !state.unshown;
+}
+
+/// And there is one that they were not asked about.
+pub fn linesMayEndElsewhere(document: *runtime.Instance) bool {
+    if (!waitsForLines(document)) return false;
+    const number = hooks.layoutNumber(document);
+    return number == 0 or number != hooks.engineOf(document).?.resourceState().?.lines_asked;
+}
+
 /// Whether what the styles of `document` use is asked for when its frame has a box, and it had none (dom.update_the_rendering `watch`).
 pub fn waitsForBox(document: *runtime.Instance) bool {
     const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
@@ -1291,7 +1361,7 @@ pub fn waitsForBox(document: *runtime.Instance) bool {
 /// values for connected boxes. runStepsOf only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
-    if (!hasPending(document) and !animated_resources.isDue(document) and !(waitsForBox(document) and @import("engine.zig").documentHasBoxes(document))) return;
+    if (!hasPending(document) and !animated_resources.isDue(document) and !(waitsForBox(document) and @import("engine.zig").documentHasBoxes(document)) and !linesMayEndElsewhere(document)) return;
     @import("engine").runStepsOf(document.ctx, renderingSteps, document) catch {};
 }
 
@@ -1325,6 +1395,7 @@ fn renderingSteps(context: ?*anyopaque) void {
     defer selection.deinit();
     defer {
         state.last_selection_reads = selection.style_reads;
+        @import("../work_counts.zig").addSome(.picture_styles, selection.style_reads);
         state.selection_reads += selection.style_reads;
     }
     select(state, &selection) catch {
@@ -1335,6 +1406,81 @@ fn renderingSteps(context: ?*anyopaque) void {
     };
     // Font selection marks faces loading before the environment can settle.
     if (state.fontSet()) |set| set.environmentReady();
+}
+
+/// Whether `fontsForRead` has something to do before a script is told of a box in `document`: asked at each such read.
+pub fn fontsWait(style_engine: *StyleEngine, document: *runtime.Instance) bool {
+    const state = style_engine.resourceState() orelse return false;
+    if (state.unshown) return false;
+    if (state.face_rules_moved or style_engine.sheetsWait()) return true;
+    // (What a layout read has a style, and its texts are among those that were touched.)
+    return state.font_interested and (state.every_text or state.touched.items.len > state.texts_looked or @import("engine.zig").stylesWait(document) and !hooks.layoutOf(document, .is_current));
+}
+
+/// A script asks for a box in `document`, in whose realm this runs: the faces that its sheets say now are its set's, and those that its texts need are asked for, as the next frame would. A page
+/// looks for its images in its frames alone. (Chrome 160, Firefox 162 and Safari 27.3 ask for a font in the layout that a script forces, too: tests/html/sel667_first_read_fonts_test.zig.)
+pub fn fontsForRead(document: *runtime.Instance) void {
+    const engine = @import("engine.zig");
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    // (Who looks at a page now says itself what it uses.)
+    if (state.selecting or !document_activity.fullyActive(document, state.document_generation) or !engine.documentHasBoxes(document)) return;
+    // The sheets first: whether @font-face rules came is known when they are built.
+    if (style_engine.sheetsWait()) _ = style_engine.ensureActive(document) catch return;
+    if (!state.face_rules_moved and !state.font_interested) return;
+    const set = (documentFaces(state) catch return) orelse return;
+    // The layout that the read asks for makes the styles that are to be made, and says so of each (`State.touch`), the lengths of the figures of a face that came just now among them (`Set.figures_wanted`): an update of all of them would go to each element once more. It is made anew only
+    // where a face comes with no wait.
+    if (!hooks.layoutOf(document, .make_current)) engine.updateForSelection(document);
+    state.selecting = true;
+    defer state.selecting = false;
+    if (!state.font_interested) return;
+    const texts: ?[]const State.Touched = if (state.every_text) null else state.touched.items[state.texts_looked..];
+    state.every_text = false;
+    var selection = ResourceSelection.init(state.allocator);
+    defer selection.deinit();
+    defer state.selection_reads += selection.style_reads;
+    font_loading.selectUsedFonts(set, &selection, .{ .touched = texts }) catch return state.touchTexts();
+    state.texts_looked = state.touched.items.len;
+    _ = figuresAsked(style_engine);
+}
+
+/// Whether `figuresForRead` has something to do before a script is told of a length in the document of `style_engine`, some of which are made of a font's figures: `ex`, `ch` and their like.
+pub fn figuresWait(style_engine: *StyleEngine) bool {
+    if (style_engine.fontFiguresKept() == null) return false;
+    const state = style_engine.resourceState() orelse return false;
+    return (state.face_rules_moved or style_engine.rare.?.figures_wanted) and !state.selecting and !state.unshown;
+}
+
+/// A script asks for such a length, in whose realm this runs, and for no box: the faces that the sheets of `document` say now are its set's, and the fonts that lengths were made of the figures of are
+/// asked for. One that is at hand is there for this answer, then, and not only for the one behind the next box, which would be another in the same script (GitHub #2334). Chrome 160 and Safari 27.3
+/// have it so. Firefox 162 has the font later, for boxes too, and it does not change its answer either.
+pub fn figuresForRead(document: *runtime.Instance) void {
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    if (state.selecting or !document_activity.fullyActive(document, state.document_generation)) return;
+    const wanted = figuresAsked(style_engine);
+    const set = (documentFaces(state) catch return) orelse return;
+    if (!wanted) return;
+    state.selecting = true;
+    defer state.selecting = false;
+    font_loading.selectUsedFonts(set, null, .{ .touched = &.{} }) catch return state.touchTexts();
+}
+
+/// Whether a length was made of the figures of a font that nobody had asked for, which is done now.
+fn figuresAsked(style_engine: *StyleEngine) bool {
+    const rare = style_engine.rare orelse return false;
+    defer rare.figures_wanted = false;
+    return rare.figures_wanted;
+}
+
+/// The faces that the sheets of `document` say now are its set's before a canvas measures or draws a text, which asks for those that it needs itself (font_loading.selectForText).
+pub fn facesForRead(document: *runtime.Instance) void {
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    if (state.selecting or !document_activity.fullyActive(document, state.document_generation)) return;
+    if (style_engine.sheetsWait()) _ = style_engine.ensureActive(document) catch return;
+    if (state.face_rules_moved) _ = documentFaces(state) catch {};
 }
 
 /// The images and the fonts of the elements that were touched since the last selection, or of every element, whose styles stand.
@@ -1355,10 +1501,12 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     // And the pseudo-elements that they give a picture: a new one is looked for at every element.
     const pictured = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
     const images: ?[]const State.Touched = if (state.every_image or pictured) null else touched.items;
-    const texts: ?[]const State.Touched = if (state.every_text) null else touched.items;
+    const texts: ?[]const State.Touched = if (state.every_text) null else touched.items[state.texts_looked..];
+    state.texts_looked = 0;
     // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
     state.every_image = false;
     state.every_text = false;
+    if (hooks.engineOf(state.document)) |style_engine| _ = figuresAsked(style_engine);
     const root = instance_bridge.getNodeBase(state.document) orelse return;
     // A look at many is a walk of the tree, whose styles are read on the way down (`TreeStyleReader.open`), and not each from the root on. No script runs in it.
     var reader: @import("engine.zig").TreeStyleReader = .init(state.allocator);
@@ -1373,7 +1521,10 @@ fn select(state: *State, selection: *ResourceSelection) !void {
             };
         } else try selectResourcesIn(state, selection, root);
     }
-    if (faces) |set| try font_loading.selectUsedFonts(set, selection, .{ .touched = texts });
+    if (faces) |set| {
+        try font_loading.selectUsedFonts(set, selection, .{ .touched = texts });
+        if (state.line_ends.count() != 0) try font_loading.selectLineEnds(set, selection, state);
+    } else dropping.all(&state.line_ends);
     if (audits) if (images != null or texts != null) try auditSelection(state);
 }
 

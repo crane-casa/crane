@@ -14,6 +14,7 @@
 //! that has the network (nsHttpChannel, NetworkResourceLoader).
 
 const std = @import("std");
+const json_reader = @import("json_reader.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const events = @import("network_events.zig");
@@ -72,7 +73,7 @@ pub const Told = struct {
     }
 
     fn without(self: *Told, allocator: Allocator, arena: Allocator, raw: []const u8) ![]const u8 {
-        var command = try std.json.parseFromSliceLeaky(Value, arena, raw, .{});
+        var command = try json_reader.parse(arena, raw);
         const params = member(&command, "params") orelse return raw;
         const id = member(params, "requestId") orelse return raw;
         if (id.* != .string) return raw;

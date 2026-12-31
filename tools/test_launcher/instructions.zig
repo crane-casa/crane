@@ -23,9 +23,10 @@ pub const Counter = switch (builtin.os.tag) {
     .linux => struct {
         of: counters.perf_event.Counter,
 
-        /// Of the process `pid`, which has one thread so far: the ones that it starts inherit the counter.
+        /// Of the process `pid`, which has one thread so far: the ones that it starts inherit the counter. Not pinned: a test may count too, and
+        /// the processor has six registers for all of them (GitHub #2212). With them all taken the figure is an estimate.
         pub fn open(pid: std.posix.pid_t) ?Counter {
-            const counter: Counter = .{ .of = counters.perf_event.Counter.open(.instructions, pid, true) catch return null };
+            const counter: Counter = .{ .of = counters.perf_event.Counter.openShared(.instructions, pid, true) catch return null };
             if (counter.read(.start) != null) return counter;
             counter.close();
             return null;

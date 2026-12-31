@@ -36,8 +36,9 @@
 //! result-chrome-5e-held-fixed.txt): interception-job-<n>.<hop>, frameId the
 //! worker's target id, networkId its Network requestId, resourceType the
 //! interceptor's (fetch() "XHR", an import "Script"). A shared worker's are
-//! held on the browser session in Chrome (result-chrome-6.txt; queue 202),
-//! never on its own, and a dedicated worker's on its page's.
+//! held on its own too in Chrome 160, but for its own script
+//! (wpt-results/lanes/cmds1/t54-swauth/evidence; Chrome 157 held them on the
+//! browser session alone), and a dedicated worker's on its page's.
 //!
 //! A dedicated worker's (batch F3c2b, ruling cdp2-2; probe
 //! tmp/probes/cdp2/probe7.mjs, probe8.mjs -> result-probe7-chrome-1.txt,
@@ -56,7 +57,7 @@
 //! The browser sessions (batch F3c2c, [ruling cdp2-9]; probes
 //! tmp/probes/cdp2/probe9*.mjs): after a worker's own targets' sessions, a
 //! browser session whose Fetch was enabled before the worker started holds
-//! its requests - a shared worker's (never on its own session), a dedicated
+//! its requests - a shared worker's after its own session, a dedicated
 //! worker's after its page's, a service worker's after its own - each under
 //! a job of the browser session's own, with the server's one list
 //! (fetch_interception.BrowserFetch) locked: `holdRequest` asks every holder
@@ -68,9 +69,10 @@
 //! blocking fetch's hold is decided there, an event loop fetch's on the
 //! worker's thread (its inspector channel). "Terminate a worker" aborts a
 //! blocking hold (`workerTerminated`, WorkerLink's terminate listener), and
-//! nothing is held once the worker is closing. No auth stage: HTTP-network-
-//! or-cache fetch prompts only for a request with a traversable for user
-//! prompts (Fetch 4.5 step 14), which a worker's has not.
+//! nothing is held once the worker is closing. The auth stage
+//! (`interceptAuth`) is asked of a worker's request though it has no
+//! traversable for user prompts, while a session here gives passwords
+//! (`answersPrompts`; GitHub #1736).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -78,6 +80,7 @@ const fetch = @import("fetch");
 const protocol = @import("protocol/root.zig");
 const json_rpc = @import("json_rpc.zig");
 const events = @import("network_events.zig");
+const initiators = @import("initiators.zig");
 const fetch_observer = @import("fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const refusals = @import("refusals.zig");
@@ -114,22 +117,18 @@ const Info = struct {
     /// responseReceived went; bytes before it are announced with it.
     response_seen: bool = false,
     pending_data: u64 = 0,
-    /// Its interception job (assigned at its first hold, under the holds'
-    /// lock) and the redirects it followed: "interception-job-<job>.<hop>".
-    job: u64 = 0,
+    /// The sessions that hold it, and its interception job for each
+    /// ([ruling cdp2-9] Q3).
+    asked: fetch_interception.Asked = .{},
+    /// The redirects it followed: "interception-job-<job>.<hop>".
     hop: u32 = 0,
-    /// A browser session's own job for it, and that session (compared):
-    /// each interceptor in a chain has its own job, as Chrome's (probe9 step
-    /// 9: the page's job-5.0, then the browser's job-6.0; [ruling cdp2-9] Q3)
-    /// - the same at the browser session's response stage.
-    browser_job: u64 = 0,
-    browser_holder: ?*const anyopaque = null,
     /// A session's blocked URLs refused it (`refusesRequest`).
     refused: bool = false,
 
     fn deinit(self: *Info, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.asked.deinit(allocator);
         self.answered.forget(allocator);
     }
 };
@@ -163,6 +162,9 @@ pub const State = struct {
 const MainScript = struct {
     /// It was asked for with this worker's target id (inspection.Asked).
     asked: bool = false,
+    /// A service worker's, which the worker's thread asks for before it has it (WorkerRelay `relayAsks`): its own sessions, which are there by
+    /// then, hear of the request as it goes.
+    by_worker: bool = false,
     /// Its request's id in `State.requests`, once the worker's thread fetches
     /// it: its first request with a worker's destination. 0 for one whose text
     /// came with the start.
@@ -191,6 +193,9 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
     return .{
         .intercept_request = interceptRequest,
         .intercept_response = interceptResponse,
+        .intercept_auth = interceptAuth,
+        .answers_prompts = answersPrompts,
+        .may_hold = mayHold,
         .interception_dropped = interceptionDropped,
         .context = relay,
         .will_send_request = willSendRequest,
@@ -294,13 +299,17 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.extra_info = false;
     info.response_seen = false;
     info.pending_data = 0;
+    info.answered.begins(relay.allocator);
 
     if (request.preflight_of) |main| {
         preflightStarts(relay, request, id, main) catch {};
         return id;
     }
-    // Its owner's sessions heard of it (`scriptAsked`).
-    if (mainScriptStarts(relay, request, id)) return id;
+    // Its owner's sessions heard of it (`scriptAsked`), or its own hear now.
+    if (mainScriptStarts(relay, request, id)) {
+        if (relay.net.script.by_worker) tellRequest(relay, request);
+        return id;
+    }
 
     var sessions = sessionsOn(relay);
     if (sessions.isEmpty()) return id;
@@ -310,6 +319,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     const post_bytes = events.postBytesOf(request);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, id, &id_buffer);
+    const initiator = initiators.ofWorker(relay, arena, request, redirect != null);
     while (sessions.next()) |s| {
         // The session keeps the request's record for getRequestPostData
         // and its body to come.
@@ -324,7 +334,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .request = n_request,
             .timestamp = events.monotonicSeconds(),
             .wallTime = events.wallSeconds(),
-            .initiator = .{ .type = .script },
+            .initiator = initiator,
             .redirectHasExtraInfo = redirect_extra_info,
             .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = networkTypeOf(relay, request),
@@ -364,13 +374,43 @@ fn mainScriptStarts(relay: *WorkerRelay, request: *const InternalRequest, id: u6
     const script = &relay.net.script;
     // Its next hop, after a redirect.
     if (script.id != 0) return script.id == id;
-    if (relay.kind == .service or script.over or script.ready != null) return false;
+    if (relay.kind == .service and !script.by_worker or script.over or script.ready != null) return false;
     switch (request.destination) {
         .worker, .sharedworker => {},
+        .serviceworker => if (!script.by_worker) return false,
         else => return false,
     }
     script.id = id;
     return true;
+}
+
+/// The worker's sessions with Network enabled hear that its main script is asked for.
+fn tellRequest(relay: *WorkerRelay, request: *const InternalRequest) void {
+    const target = relay.target_id orelse return;
+    var sessions = sessionsOn(relay);
+    if (sessions.isEmpty()) return;
+    var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
+    defer arena_state.deinit();
+    const asked = events.requestOf(arena_state.allocator(), request, 0) catch return;
+    while (sessions.next()) |s| {
+        s.network.heard_script = true;
+        emitRequest(s, &target, asked);
+    }
+}
+
+fn emitRequest(s: *WorkerSession, target: *const ids.Token, request: N.Request) void {
+    s.emit(N.requestWillBeSent, .{
+        .requestId = &target.text,
+        .loaderId = "",
+        .documentURL = request.url,
+        .request = request,
+        .timestamp = events.monotonicSeconds(),
+        .wallTime = events.wallSeconds(),
+        .initiator = .{ .type = .other },
+        .redirectHasExtraInfo = false,
+        .type = .Script,
+        .hasUserGesture = false,
+    });
 }
 
 fn isMainScript(relay: *const WorkerRelay, request: *const InternalRequest) bool {
@@ -514,18 +554,9 @@ pub fn tellScript(relay: *WorkerRelay) void {
     // A nested worker's ExtraInfo reaches no page (PageExtraInfo).
     const has_extra_info = state.extra_info and relay.parent == 0;
     while (sessions.next()) |s| {
-        if (relay.kind == .service) s.emit(N.requestWillBeSent, .{
-            .requestId = &target.text,
-            .loaderId = "",
-            .documentURL = script.url,
-            .request = getOf(script.url),
-            .timestamp = events.monotonicSeconds(),
-            .wallTime = events.wallSeconds(),
-            .initiator = .{ .type = .other },
-            .redirectHasExtraInfo = false,
-            .type = .Script,
-            .hasUserGesture = false,
-        });
+        // One that enabled Network once the script was on its way hears of the request here: a client makes nothing of an answer to none.
+        const late = relay.kind == .service and !s.network.heard_script;
+        if (late) emitRequest(s, &target, getOf(script.url));
         if (s.network.resources) |*res| {
             // A worker's script is UTF-8 whatever its response says.
             res.requestWillBeSent(state.id, 0, null, utf_8) catch {};
@@ -537,7 +568,7 @@ pub fn tellScript(relay: *WorkerRelay) void {
             .timestamp = events.monotonicSeconds(),
             .type = .Script,
             .response = head.toResponse(),
-            .hasExtraInfo = has_extra_info,
+            .hasExtraInfo = has_extra_info and !(late and state.by_worker),
         });
         if (script.failed) {
             s.emit(N.loadingFailed, .{
@@ -644,7 +675,7 @@ fn redirectReceived(context: *anyopaque, request: *const InternalRequest, respon
     const relay = relayOf(context);
     const info = relay.net.requests.getPtr(request.request_id) orelse return;
     var head = events.Head.of(relay.allocator, response) catch return;
-    head.connection = info.answered.take();
+    info.answered.giveTo(&head);
     if (info.redirect) |*old| old.deinit(relay.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -674,7 +705,7 @@ fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.
     const main = isMainScript(relay, request);
     // A shared worker's page is told of its script alone, by the browser, which knows it by the worker.
     if (relay.kind == .shared) return if (main and relay.elsewhere != null) .{ .request = 0, .tab = 0, .worker = relay.id } else null;
-    const its_own = relay.kind == .service and !main;
+    const its_own = relay.kind == .service;
     // A nested worker's reach no page.
     if (!its_own and relay.parent != 0) return null;
     return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
@@ -745,7 +776,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
 /// shared worker's MAIN SCRIPT's, its page's (`main`: the network service
 /// reports the browser's script fetch to its ancestor frame).
 fn extraInfo(relay: *WorkerRelay, request: *const InternalRequest, main: bool, comptime E: type, params: E.Params) void {
-    if (main) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
+    if (main and relay.kind != .service) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
     switch (relay.kind) {
         .shared => {},
         .service => {
@@ -764,11 +795,9 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         // For the sessions that will wait for the worker, if there are any.
         const script = &relay.net.script;
         if (info) |i| script.extra_info = i.extra_info;
-        if (relay.willBeHeld() and script.head == null) {
+        if ((script.by_worker or relay.willBeHeld()) and script.head == null) {
             script.head = events.Head.of(relay.allocator, response) catch null;
-            if (info) |i| if (script.head) |*head| {
-                head.connection = i.answered.take();
-            };
+            if (info) |i| if (script.head) |*head| i.answered.giveTo(head);
         }
         return;
     }
@@ -777,7 +806,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (sessions.isEmpty() and !preflight) return;
     var head = events.Head.answering(relay.allocator, request, response) catch return;
     defer head.deinit(relay.allocator);
-    if (info) |i| head.connection = i.answered.take();
+    if (info) |i| i.answered.giveTo(&head);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, request.request_id, &id_buffer);
     // A shared worker's request has no ExtraInfo (result-chrome-4.txt).
@@ -839,11 +868,11 @@ fn eventSourceMessage(context: *anyopaque, _: *const InternalRequest, message: *
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const relay = relayOf(context);
-    const head_size: u64 = if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.head_size else 0;
+    const came = if (relay.net.requests.getPtr(request.request_id)) |info| info.answered.total(encoded_length) else encoded_length;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
     if (isMainScript(relay, request)) {
-        relay.net.script.encoded_length = head_size + encoded_length;
+        relay.net.script.encoded_length = came;
         return;
     }
     var id_buffer: [48]u8 = undefined;
@@ -852,7 +881,7 @@ fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded
         .timestamp = events.monotonicSeconds(),
         .encodedDataLength = 0,
     });
-    const reported_length: u64 = if (events.isStaticData(request)) 0 else head_size + encoded_length;
+    const reported_length: u64 = if (events.isStaticData(request)) 0 else came;
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.finished(request.request_id);
@@ -869,7 +898,17 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     const refused = if (relay.net.requests.getPtr(request.request_id)) |info| info.refused else false;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
-    if (isMainScript(relay, request)) return tellOwnerItFailed(relay, if (canceled) "net::ERR_ABORTED" else error_text, canceled);
+    if (isMainScript(relay, request)) {
+        const text = if (canceled) "net::ERR_ABORTED" else error_text;
+        if (!relay.net.script.by_worker) return tellOwnerItFailed(relay, text, canceled);
+        const target = relay.target_id orelse return;
+        var sessions = sessionsOn(relay);
+        while (sessions.next()) |s| {
+            if (!s.network.heard_script) emitRequest(s, &target, getOf(relay.script_url));
+            s.emit(N.loadingFailed, .{ .requestId = &target.text, .timestamp = events.monotonicSeconds(), .type = .Script, .errorText = text, .canceled = canceled });
+        }
+        return;
+    }
     var id_buffer: [48]u8 = undefined;
     if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFailed, .{
         .requestId = requestIdText(relay, request.request_id, &id_buffer),
@@ -880,8 +919,9 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     });
     var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
     defer arena_state.deinit();
-    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, "") catch null;
+    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, relay.script_url) catch null;
     const failure: Failure = .of(request, error_text, canceled, refused, refusal);
+    if (refusal) |told| if (told.said) |said| @import("domains/worker_log.zig").refused(relay, arena_state.allocator(), said);
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         s.emit(N.loadingFailed, .{
@@ -1008,8 +1048,8 @@ const PageExtraInfo = struct {
 pub const Holds = struct {
     /// Its held requests, and the lock.
     table: fetch_interception.Table = .{},
-    /// The sessions with Fetch enabled, in the order they enabled it, each
-    /// with its patterns. The list is the relay's allocator's.
+    /// The sessions with Fetch enabled, the one attached last before the
+    /// others (fetch_interception.Asked), each with its patterns. The list is the relay's allocator's.
     sessions: std.ArrayListUnmanaged(Enabled) = .empty,
     /// Nothing more is held: the worker was terminated or is ending.
     closed: bool = false,
@@ -1067,7 +1107,10 @@ pub fn enable(session: *WorkerSession, patterns: []fetch_domain.Pattern, handle_
         old = patterns;
         return;
     }
-    holds.sessions.append(relay.allocator, .{ .session = session, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
+    const at = for (holds.sessions.items, 0..) |e, i| {
+        if (e.session.place < session.place) break i;
+    } else holds.sessions.items.len;
+    holds.sessions.insert(relay.allocator, at, .{ .session = session, .allocator = session.allocator, .patterns = patterns, .handle_auth = handle_auth }) catch {
         old = patterns;
     };
 }
@@ -1233,9 +1276,8 @@ fn holding(relay: *WorkerRelay) bool {
     return link.runsTasks();
 }
 
-/// Who holds a worker's request, in the order Chrome asks them (devtools_
-/// instrumentation.cc WillCreateURLLoaderFactoryParams::Run: the target's
-/// FetchHandlers, then the browser sessions'): a service worker's own
+/// Who holds a worker's request, in the order they are asked
+/// (fetch_interception.Asked): a service worker's own
 /// sessions (F3c2a) or a dedicated worker's page sessions (F3c2b), then the
 /// browser sessions (F3c2c). Each borrows what its list holds: read under
 /// that list's lock.
@@ -1243,6 +1285,14 @@ const Holder = union(enum) {
     own: Enabled,
     page: fetch_interception.PageInterceptor,
     browser: *fetch_interception.BrowserInterceptor,
+
+    fn link(self: Holder) *@import("outbound.zig").SessionLink {
+        return switch (self) {
+            .own => |e| e.session.link,
+            .page => |e| e.session.link,
+            .browser => |e| e.link,
+        };
+    }
 
     /// What its holds name it by (compared only).
     fn ptr(self: Holder) *const anyopaque {
@@ -1253,7 +1303,23 @@ const Holder = union(enum) {
         };
     }
 
-    fn takes(self: Holder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
+    pub fn rank(self: Holder) u64 {
+        return fetch_interception.Asked.rankOf(switch (self) {
+            .own => |e| .{ .target = e.session.place },
+            .page => |e| .{ .target = e.place },
+            .browser => |e| .{ .browser = e.serial },
+        });
+    }
+
+    pub fn handlesAuth(self: Holder) bool {
+        return switch (self) {
+            .own => |e| e.handle_auth,
+            .page => |e| e.handle_auth,
+            .browser => |e| e.handle_auth,
+        };
+    }
+
+    pub fn takes(self: Holder, url: []const u8, resource_type: N.ResourceType, stage: fetch_domain.PatternStage) bool {
         return switch (self) {
             .own => |e| e.takes(url, resource_type, stage),
             .page => |e| e.takes(url, resource_type, stage),
@@ -1262,10 +1328,10 @@ const Holder = union(enum) {
     }
 };
 
-/// Every holder of `relay`'s requests in Chrome's order, `visit`ed until it
+/// Every holder of `relay`'s requests in the order of their row, `visit`ed until it
 /// answers true (each list locked by the caller).
-fn eachHolder(relay: *WorkerRelay, with_pages: bool, with_browser: bool, context: anytype, comptime visit: fn (@TypeOf(context), Holder) bool) void {
-    if (relay.kind == .service) {
+fn eachHolder(relay: *WorkerRelay, with_own: bool, with_pages: bool, with_browser: bool, context: anytype, comptime visit: fn (@TypeOf(context), Holder) bool) void {
+    if (with_own) {
         for (relay.holds.sessions.items) |e| if (visit(context, .{ .own = e })) return;
     }
     if (with_pages) {
@@ -1279,28 +1345,6 @@ fn eachHolder(relay: *WorkerRelay, with_pages: bool, with_browser: bool, context
             if (!e.reaches(relay.fetch_clock)) continue;
             if (visit(context, .{ .browser = e })) return;
         }
-    }
-}
-
-/// The request's job for `holder` (assigned at its first hold) and hop:
-/// a browser session's own, else the one the targets' sessions share. The
-/// worker's thread.
-fn jobOf(relay: *WorkerRelay, request: *const InternalRequest, holder: Holder) ?fetch_interception.Id {
-    const info = relay.net.requests.getPtr(request.request_id) orelse return null;
-    // The server's one counter ([ruling cdp2-9] Q4).
-    const counter = &relay.door.browser_fetch.next_job;
-    switch (holder) {
-        .browser => |b| {
-            if (info.browser_job == 0 or info.browser_holder != b.session) {
-                info.browser_job = counter.fetchAdd(1, .monotonic);
-                info.browser_holder = b.session;
-            }
-            return .{ .job = info.browser_job, .hop = info.hop };
-        },
-        .own, .page => {
-            if (info.job == 0) info.job = counter.fetchAdd(1, .monotonic);
-            return .{ .job = info.job, .hop = info.hop };
-        },
     }
 }
 
@@ -1324,37 +1368,71 @@ fn frameIdOf(relay: *const WorkerRelay, request: *const InternalRequest, buffer:
     return buffer;
 }
 
+/// Where a request is held: before it goes, with its answer, or with the
+/// challenge of one that asks for a password.
+const At = union(enum) {
+    request: *const fetch.network.NetworkRequest,
+    response: struct { sent: *const fetch.network.NetworkRequest, answer: observer.NetworkAnswer },
+    auth: *const observer.AuthChallenge,
+};
+
 /// Hold `request` for `holder` and tell it (Fetch.requestPaused), with the
 /// holders' lists and the table locked - the event goes before a disable's
 /// answer that lets it go.
-fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, interception: observer.Interception, answer: ?observer.NetworkAnswer, url: []const u8, resource_type: N.ResourceType) bool {
-    const id = jobOf(relay, request, holder) orelse return false;
+fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, interception: observer.Interception, at: At, url: []const u8, resource_type: N.ResourceType) bool {
+    const info = relay.net.requests.getPtr(request.request_id) orelse return false;
+    const id: fetch_interception.Id = .{ .job = info.asked.take(relay.allocator, &relay.door.browser_fetch.next_job, holder.rank()) orelse return false, .hop = info.hop };
     if (!relay.holds.table.putLocked(relay.allocator, id.job, .{
         .interception = interception,
         .holder = holder.ptr(),
         .hop = id.hop,
-        .response_stage_requested = answer != null or holder.takes(url, resource_type, .response),
+        .response_stage_requested = switch (at) {
+            .request => holder.takes(url, resource_type, .response),
+            .response => true,
+            .auth => false,
+        },
     })) return false;
     var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
     defer arena_state.deinit();
     var id_buffer: [48]u8 = undefined;
+    var from_buffer: [48]u8 = undefined;
     var network_buffer: [48]u8 = undefined;
     var frame_buffer: [32]u8 = undefined;
+    const network_request, const answer: ?observer.NetworkAnswer = switch (at) {
+        .request => |sent| .{ sent, null },
+        .response => |came| .{ came.sent, came.answer },
+        .auth => |challenge| {
+            fetch_interception.sayAuthRequired(holder.link(), .{
+                .requestId = fetch_interception.idText(id, &id_buffer),
+                .request = events.requestOf(arena_state.allocator(), request, 0) catch return true,
+                .frameId = frameIdOf(relay, request, &frame_buffer),
+                .resourceType = resource_type,
+                .authChallenge = fetch_interception.challengeOf(challenge),
+            });
+            return true;
+        },
+    };
     const params = fetch_interception.pausedParams(arena_state.allocator(), request, network_request, answer, .{
         .request_id = fetch_interception.idText(id, &id_buffer),
+        .redirected_from = fetch_interception.redirectedText(id, &from_buffer),
         .frame_id = frameIdOf(relay, request, &frame_buffer),
         .resource_type = resource_type,
         .network_id = networkIdOf(relay, request, isMainScript(relay, request), &network_buffer),
     }) catch return true;
-    switch (holder) {
-        .own => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
-        .page => |e| fetch_interception.sayPaused(e.session.link, params, network_request),
-        .browser => |e| fetch_interception.sayPaused(e.link, params, network_request),
-    }
+    fetch_interception.sayPaused(holder.link(), params, network_request);
     return true;
 }
 
-/// Whose sessions may hold the relay's requests now, but for a service worker's own: a page or
+/// Whether the worker's own sessions hold `request`: a service worker's, and a shared worker's but for its own script.
+fn isHeldByItsOwn(relay: *const WorkerRelay, request: *const InternalRequest) bool {
+    return switch (relay.kind) {
+        .service => true,
+        .shared => request.destination != .sharedworker,
+        .dedicated => false,
+    };
+}
+
+/// Whose sessions may hold the relay's requests now, but for the worker's own: a page or
 /// browser session reaches a relay that its door registered. No lock.
 fn heldBy(relay: *WorkerRelay) struct { pages: bool, browser: bool } {
     return .{
@@ -1363,19 +1441,17 @@ fn heldBy(relay: *WorkerRelay) struct { pages: bool, browser: bool } {
     };
 }
 
-/// A worker's request at its request stage (`answer` null) or its response
-/// stage, held for the first holder in Chrome's order whose patterns take it
-/// (a request stage's `interception.chain`-th: the ones before let it go
-/// already; a response stage's, continueRequest's interceptResponse first).
+/// A worker's request at its request, response or auth stage, held for the
+/// next of the row that takes it (fetch_interception.Asked, Pick).
+/// `interception` null: whether there is one, and nothing is held.
 /// Lock order: the door's (its page sessions), the browser sessions' list,
 /// the relay's table - each taken only when its list may hold for this
 /// relay, so a worker no session watches takes none.
-fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, interception: observer.Interception, answer: ?observer.NetworkAnswer) bool {
+fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, stage: observer.Stage, at: ?At, interception: ?observer.Interception) bool {
     const door = relay.door;
     const reach = heldBy(relay);
-    const with_pages = reach.pages;
-    const with_browser = reach.browser;
-    if (relay.kind != .service and !with_pages and !with_browser) return false;
+    const with_own = isHeldByItsOwn(relay, request);
+    if (!with_own and !reach.pages and !reach.browser) return false;
     // A nested worker's own script graph is not held (probe7 step 7).
     if (relay.kind == .dedicated and relay.parent != 0) switch (request.destination) {
         .worker, .sharedworker => return false,
@@ -1383,55 +1459,41 @@ fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, network_req
     };
     const resource_type = interceptionTypeOf(request);
     const url = fetch_interception.matchedUrl(request);
-    // continueRequest's interceptResponse, for the response stage.
-    const override = if (answer != null) relay.holds.table.takeResponseOverride(request.request_id) else null;
-    if (with_pages) door.lock();
-    defer if (with_pages) door.unlock();
-    if (with_browser) door.browser_fetch.lock();
-    defer if (with_browser) door.browser_fetch.unlock();
+    const info = relay.net.requests.getPtr(request.request_id) orelse return false;
+    if (reach.pages) door.lock();
+    defer if (reach.pages) door.unlock();
+    if (reach.browser) door.browser_fetch.lock();
+    defer if (reach.browser) door.browser_fetch.unlock();
     relay.holds.table.lock();
     defer relay.holds.table.unlock();
     if (!holding(relay)) return false;
-    const Pick = struct {
-        url: []const u8,
-        resource_type: N.ResourceType,
-        request_stage: bool,
-        skip: u32,
-        override: ?fetch_interception.ResponseOverride,
-        found: ?Holder = null,
-
-        fn visit(self: *@This(), candidate: Holder) bool {
-            if (!self.request_stage) {
-                if (self.override) |o| if (o.holder == candidate.ptr()) {
-                    if (!o.intercept) return false;
-                    self.found = candidate;
-                    return true;
-                };
-                if (!candidate.takes(self.url, self.resource_type, .response)) return false;
-                self.found = candidate;
-                return true;
-            }
-            if (!candidate.takes(self.url, self.resource_type, .request)) return false;
-            if (self.skip > 0) {
-                self.skip -= 1;
-                return false;
-            }
-            self.found = candidate;
-            return true;
-        }
-    };
-    var pick: Pick = .{ .url = url, .resource_type = resource_type, .request_stage = answer == null, .skip = interception.chain, .override = override };
-    eachHolder(relay, with_pages, with_browser, &pick, Pick.visit);
+    var pick: fetch_interception.Pick(Holder) = .init(&relay.holds.table, &info.asked, info.hop, stage, if (interception) |its| its.chain else 0, url, resource_type);
+    eachHolder(relay, with_own, reach.pages, reach.browser, &pick, fetch_interception.Pick(Holder).visit);
     const holder = pick.found orelse return false;
-    return hold(relay, holder, request, network_request, interception, answer, url, resource_type);
+    return hold(relay, holder, request, interception orelse return true, at.?, url, resource_type);
 }
 
 fn interceptRequest(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, interception: observer.Interception) bool {
-    return holdRequest(relayOf(context), request, network_request, interception, null);
+    return holdRequest(relayOf(context), request, .request, .{ .request = network_request }, interception);
 }
 
 fn interceptResponse(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, answer: observer.NetworkAnswer, interception: observer.Interception) bool {
-    return holdRequest(relayOf(context), request, network_request, interception, answer);
+    return holdRequest(relayOf(context), request, .response, .{ .response = .{ .sent = network_request, .answer = answer } }, interception);
+}
+
+fn interceptAuth(context: *anyopaque, request: *const InternalRequest, challenge: *const observer.AuthChallenge, interception: observer.Interception) bool {
+    return holdRequest(relayOf(context), request, .auth, .{ .auth = challenge }, interception);
+}
+
+/// Whether a session that hears of `request` gives passwords for it (Fetch.enable's handleAuthRequests).
+fn mayHold(context: *anyopaque, request: *const InternalRequest) bool {
+    const relay = relayOf(context);
+    const reach = heldBy(relay);
+    return reach.pages or reach.browser or isHeldByItsOwn(relay, request);
+}
+
+fn answersPrompts(context: *anyopaque, request: *const InternalRequest) bool {
+    return holdRequest(relayOf(context), request, .auth, null, null);
 }
 
 fn interceptionDropped(context: *anyopaque, request_id: u64) void {

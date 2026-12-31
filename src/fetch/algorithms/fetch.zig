@@ -146,68 +146,78 @@ fn settleBlocking(blocking: ?*BlockingWait, answer: service_worker_fetch.Call.An
 /// thread waits, and the holder answers from its own thread.
 fn sendObserved(allocator: Allocator, job: *FetchJob) NetworkError!NetworkResponse {
     var chain: u32 = 0;
-    while (true) {
+    // A holder's own answer, in the network's place.
+    const own: ?(NetworkError!NetworkResponse) = own: while (true) {
         const request = job.pendingNetworkRequest() orelse return NetworkError.Unknown;
-        if (job.isRetry()) break;
+        if (job.isRetry()) break null;
         var hold: BlockingHold = .{ .allocator = allocator };
         defer hold.deinit();
-        if (!hold.ask(.request, job, request, .none, chain)) break;
+        if (!hold.ask(.request, job, request, .none, chain)) break null;
+        chain += 1;
         switch (hold.decision.?) {
             .@"continue" => |overrides| job.overrideNetworkRequest(overrides) catch return NetworkError.OutOfMemory,
             .auth => {},
-            .fulfill => |f| return network.observer.fulfilledResponse(allocator, job.request.currentUrl(), f) catch NetworkError.OutOfMemory,
-            .fail => |reason| return job.failedByClient(reason),
+            .fulfill => |f| break :own network.observer.fulfilledResponse(allocator, job.request.currentUrl(), f),
+            .fail => |reason| break :own job.failedByClient(reason),
         }
-        chain += 1;
-    }
+    };
     const request = job.pendingNetworkRequest() orelse return NetworkError.Unknown;
-    job.observeRequestSent();
-    var answer = sendBlocking(allocator, job, request);
-    if (answer) |*response| job.observeResponseHead(response) else |_| {}
-    // A challenge HTTP-network-or-cache fetch will prompt for: whoever
-    // answers prompts is asked first (Chrome: OnAuthRequired before the
-    // response reaches the interceptor's response stage), and Fetch's
-    // prompt takes the answer. With credentials the challenge's response
-    // goes straight to Fetch, which sends the request again.
-    if (answer) |*response| {
-        if (job.promptFor(response) catch null) |owned| {
-            defer owned.deinit(allocator);
-            const challenge = owned.challenge();
-            var auth_hold: BlockingHold = .{ .allocator = allocator };
-            defer auth_hold.deinit();
-            if (auth_hold.ask(.auth, job, null, .{ .challenge = &challenge }, 0)) {
-                const given: network.observer.AuthAnswer = switch (auth_hold.decision.?) {
-                    .auth => |a| a,
-                    else => .default,
-                };
-                job.answerPromptEarly(given) catch {};
-                if (given == .provide) return answer;
+    var answer: NetworkError!NetworkResponse = own orelse network: {
+        chain = 0;
+        if (job.takeCachedAnswer()) |answer| break :network answer;
+        if (job.isOffLine(request)) break :network NetworkError.NetworkUnreachable;
+        job.observeRequestSent();
+        var answer = sendBlocking(allocator, job, request);
+        if (answer) |*response| job.observeResponseHead(response) else |_| {}
+        // A challenge HTTP-network-or-cache fetch will prompt for: whoever
+        // answers prompts is asked first (Chrome: OnAuthRequired before the
+        // response reaches the interceptor's response stage), and Fetch's
+        // prompt takes the answer. With credentials the challenge's response
+        // goes straight to Fetch, which sends the request again.
+        if (answer) |*response| {
+            if (job.promptFor(response) catch null) |owned| {
+                defer owned.deinit(allocator);
+                const challenge = owned.challenge();
+                var auth_hold: BlockingHold = .{ .allocator = allocator };
+                defer auth_hold.deinit();
+                if (auth_hold.ask(.auth, job, null, .{ .challenge = &challenge }, 0)) {
+                    const given: network.observer.AuthAnswer = switch (auth_hold.decision.?) {
+                        .auth => |a| a,
+                        else => .default,
+                    };
+                    job.answerPromptEarly(given) catch {};
+                    if (given == .provide) return answer;
+                }
             }
+        } else |_| {}
+        break :network answer;
+    };
+    // Back past every holder that let the request go, each with what the one behind it made of the answer.
+    while (true) : (chain += 1) {
+        var hold: BlockingHold = .{ .allocator = allocator };
+        defer hold.deinit();
+        const net_answer: network.observer.NetworkAnswer = if (answer) |*response| .{ .response = response } else |err| .{ .failed = job.failureOf(err) };
+        if (answer) |*response| hold.response = response else |_| {}
+        if (!hold.ask(.response, job, request, .{ .answer = net_answer }, chain)) return answer;
+        switch (hold.decision.?) {
+            .@"continue", .auth => {},
+            .fulfill => |f| {
+                // A new head, the body as it came (continueResponse).
+                if (f.body == null) if (answer) |*response| {
+                    network.observer.replaceHead(response, f) catch {
+                        response.deinit();
+                        return NetworkError.OutOfMemory;
+                    };
+                    continue;
+                } else |_| {};
+                if (answer) |*response| response.deinit() else |_| {}
+                answer = network.observer.fulfilledResponse(allocator, job.request.currentUrl(), f);
+            },
+            .fail => |reason| {
+                if (answer) |*response| response.deinit() else |_| {}
+                answer = job.failedByClient(reason);
+            },
         }
-    } else |_| {}
-    var hold: BlockingHold = .{ .allocator = allocator };
-    defer hold.deinit();
-    const net_answer: network.observer.NetworkAnswer = if (answer) |*response| .{ .response = response } else |err| .{ .failed = err };
-    if (answer) |*response| hold.response = response else |_| {}
-    if (!hold.ask(.response, job, request, .{ .answer = net_answer }, 0)) return answer;
-    switch (hold.decision.?) {
-        .@"continue", .auth => return answer,
-        .fulfill => |f| {
-            // A new head, the body as it came (continueResponse).
-            if (f.body == null) if (answer) |*response| {
-                network.observer.replaceHead(response, f) catch {
-                    response.deinit();
-                    return NetworkError.OutOfMemory;
-                };
-                return response.*;
-            } else |_| {};
-            if (answer) |*response| response.deinit() else |_| {}
-            return network.observer.fulfilledResponse(allocator, job.request.currentUrl(), f) catch NetworkError.OutOfMemory;
-        },
-        .fail => |reason| {
-            if (answer) |*response| response.deinit() else |_| {}
-            return job.failedByClient(reason);
-        },
     }
 }
 
@@ -288,6 +298,7 @@ fn futexIo() std.Io {
 
 /// Perform HTTP-network fetch's request now, blocking until it is answered.
 fn sendBlocking(allocator: Allocator, job: *FetchJob, request: *const network.NetworkRequest) NetworkError!NetworkResponse {
+    if (job.request.is_held_file) return job.fileAnswer();
     // The network of a page's process is the browser's.
     if (job.network_route.network) |context| if (context.channel) |channel| {
         var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };

@@ -216,14 +216,8 @@ pub fn installHooks() void {
 /// (dom.local_event_steps): one whose target is another node - a form nested
 /// in this one, by script, since the parser nests none - stops here outside
 /// the capture phase, before this form's listeners run, so an outer form
-/// never handles its inner form's submission or reset. No spec text says so;
-/// all three browsers do it - Blink's and WebKit's
-/// HTMLFormElement::HandleLocalEvents (handleLocalEvents) stop propagation and
-/// return before the form's listeners when "event.eventPhase() !=
-/// kCapturingPhase && target_node != this" for submit and reset, and Gecko's
-/// HTMLFormElement::WillHandleEvent stops it in the bubbling phase when the
-/// original target is not the form ("there is a nested form below us which
-/// received a submit event"). Golden rule 2: Chrome 157, Firefox 160 and
+/// never handles its inner form's submission or reset. No spec text says so.
+/// All three browsers do it, as a page sees it: Chrome 157, Firefox 160 and
 /// Safari 27.2 pass all of
 /// dom/events/Event-dispatch-single-activation-behavior.html.
 fn stopNestedFormEvent(node: *runtime.Instance, target: *runtime.Instance, phase: u8) dom.local_event_steps.Verdict {

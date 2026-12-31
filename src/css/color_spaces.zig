@@ -84,7 +84,11 @@ pub const Components = struct {
     }
     pub fn eql(a: Components, b: Components) bool {
         if (a.space != b.space or a.missing != b.missing) return false;
-        for (0..4) |index| if (a.channel(index) != b.channel(index)) return false;
+        for (0..4) |index| {
+            const mine, const other = .{ a.channel(index), b.channel(index) };
+            // (One that endless colours were mixed to may have no number there: it is the same as itself.)
+            if (mine != other and !(std.math.isNan(mine) and std.math.isNan(other))) return false;
+        }
         return true;
     }
 

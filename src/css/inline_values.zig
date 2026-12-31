@@ -95,7 +95,7 @@ pub fn parse(options: properties.ParseOptions, property: properties.Longhand, st
     }
 }
 
-const alignment = [_]Keyword{ .baseline, .text_bottom, .alphabetic, .ideographic, .middle, .central, .mathematical, .hanging, .text_top };
+const alignment = [_]Keyword{ .baseline, .text_bottom, .alphabetic, .ideographic, .middle, .central, .mathematical, .hanging, .text_top, ._webkit_baseline_middle };
 
 pub fn parseVerticalAlign(options: properties.ParseOptions, stream: *Stream, out: *std.ArrayList(properties.Assignment)) Allocator.Error!bool {
     // Inline3 §4.2; Firefox's shipped shorthand (Q11/Q12). The CSSOM

@@ -148,41 +148,116 @@ const random_page =
     \\const style = (at, inside) => { const s = doc.createElement('style'); s.textContent = one(inside ? inner : texts); at.append(s); }; for (let k = 0; k < 8; k++) style(next(4) ? doc.head : doc.body, false); for (let k = 0; k < 4; k++) style(root, true);
     \\const all = (of) => { const found = []; const walk = (e) => { if (e.localName !== 'style') found.push(e); if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c); for (const c of e.children) walk(c); }; walk(of.documentElement); return found; };
     \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e), b = view.getComputedStyle(e, '::before'); return [e.localName + '.' + e.className, ...['color', 'paddingTop', 'marginLeft', 'fontSize', 'backgroundColor', 'opacity', 'containerName', 'left'].map((p) => s[p]), s.getPropertyValue('--v'), b.color, b.marginLeft, b.content].join(); });
-    \\const look = () => { switch (next(4)) { case 0: own.getComputedStyle(one(all(doc))).color; break; case 1: doc.body.offsetHeight; break; case 2: read(own); break; } };
-    \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(4); k > 0; k--) { const inside = !next(3), tree = inside ? root : doc, styles = [...tree.querySelectorAll('style')], s = one(styles), to = one(styles), home = !next(3) ? one([...tree.querySelectorAll('div, b'), inside ? root : doc.body]) : inside ? root : next(3) ? doc.head : doc.body, what = next(10);
+    \\const look = () => { const how = next(4), of = how === 0 ? one(all(doc)) : null; if (quiet) return; switch (how) { case 0: own.getComputedStyle(of).color; break; case 1: doc.body.offsetHeight; break; case 2: read(own); break; } };
+    \\globalThis.quiet = false; globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(4); k > 0; k--) { const inside = !next(3), tree = inside ? root : doc, styles = [...tree.querySelectorAll('style')], s = one(styles), to = one(styles), home = !next(3) ? one([...tree.querySelectorAll('div, b'), inside ? root : doc.body]) : inside ? root : next(3) ? doc.head : doc.body, what = next(10);
     \\  switch (what) { case 0: home.append(s); break; case 1: if (s !== to) to.before(s); break; case 2: to.parentNode.moveBefore(s, to); break; case 3: to.before(s.cloneNode(true)); if (styles.length > 9) to.remove(); break;
     \\    case 4: { const at = s.nextSibling, from = s.parentNode; s.remove(); from.insertBefore(s, at); break; } case 5: s.replaceWith(s.cloneNode(true)); break; case 6: s.textContent = textOf(s); break; case 7: for (const each of styles) home.append(each); break;
     \\    case 8: if (next(3)) { const at = s.nextSibling, from = s.parentNode; s.remove(); s.textContent = textOf(to); from.insertBefore(s, at); } else if (styles.length > 3) s.remove(); break;
     \\    case 9: if (s.sheet.cssRules.length && next(2)) s.sheet.deleteRule(0), s.textContent = [...s.sheet.cssRules].map((r) => r.cssText).join('\n'); else if (s.hasAttribute('media')) s.removeAttribute('media'); else s.media = 'print'; break; }
     \\  last.push(what + (inside ? ' inside' : '')); look(); } };
+    \\globalThis.readAll = () => { read(own); };
     \\globalThis.holds = () => { const kept = read(own), copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); const anew = read(other);
     \\  if (kept.length !== anew.length) return `${kept.length} elements, and ${anew.length} in the copy`; const at = kept.findIndex((k, i) => k !== anew[i]); return at < 0 ? 'ok' : `${at}: ${kept[at]} FOR ${anew[at]} after ${last.join(' and ')} IN ${doc.documentElement.outerHTML.slice(0, 4000)} WITH ${root.innerHTML.slice(0, 2000)}`; };
     \\read(own); }
 ;
 
-fn asInACopy() !void {
+/// What is read of the page by the changes before the first one after which it is compared.
+const Before = enum {
+    /// A style or a size now and then, from ten changes before it on. Those before them are the same ones, and nothing is read.
+    ten,
+    /// Every style, after each, as where it is compared.
+    all,
+};
+
+/// A page's changes up to the one `to`, and from `from` on every style compared with the copy's after each.
+fn asInACopy(seed: u31, from: usize, to: usize, before: Before) !void {
     const a = std.testing.allocator;
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x20320);
-    // Four pages a run, each another one: with eight a busy machine did not get through in 300 s (GitHub #2202).
-    for (0..4) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..60) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("step();");
-            const said = try page.evaluate("holds()");
-            defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
+    errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+    const page = try helpers.Page.open();
+    defer page.close();
+    var number: [16]u8 = undefined;
+    const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer a.free(script);
+    try page.run(script);
+    for (0..to) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        try page.run(if (before == .ten and round + 10 < from) "quiet = true; step(); quiet = false;" else "step();");
+        if (round < from) {
+            if (before == .all) try page.run("readAll();");
+            continue;
         }
+        const said = try page.evaluate("holds()");
+        defer a.free(said);
+        try std.testing.expectEqualStrings("ok", said);
     }
 }
 
-test "on random pages whose style elements are moved, copied and written to every style is the one that a copy of the page has" {
-    try helpers.onFreshThread(asInACopy);
+/// Four pages a run, each another one, of sixty changes. Together they took most of the 300 s that a test has on a busy machine (GitHub #2202), so a third of the
+/// comparisons of one page is a test. (A run gives each of its tests the same seed.)
+fn part(comptime which: usize, comptime third: usize) fn () anyerror!void {
+    return struct {
+        fn run() !void {
+            var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x20320);
+            for (0..which) |_| _ = prng.random().int(u31);
+            try asInACopy(prng.random().int(u31) | 1, third * 20, (third + 1) * 20, .ten);
+        }
+    }.run;
+}
+
+/// One where a `.d` in an `@scope (.a)` got the rules of a `.d` out of it, after 48 changes: nothing else in the page named the class `a` then (GitHub #2266; as a
+/// small page in sites2_scoped_rules_test.zig).
+fn scopeOfOne() !void {
+    try asInACopy(633594299, 44, 50, .all);
+}
+
+test "on the first random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its first twenty changes" {
+    try helpers.onFreshThread(part(0, 0));
+}
+
+test "on the first random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its second twenty changes" {
+    try helpers.onFreshThread(part(0, 1));
+}
+
+test "on the first random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its last twenty changes" {
+    try helpers.onFreshThread(part(0, 2));
+}
+
+test "on the second random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its first twenty changes" {
+    try helpers.onFreshThread(part(1, 0));
+}
+
+test "on the second random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its second twenty changes" {
+    try helpers.onFreshThread(part(1, 1));
+}
+
+test "on the second random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its last twenty changes" {
+    try helpers.onFreshThread(part(1, 2));
+}
+
+test "on the third random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its first twenty changes" {
+    try helpers.onFreshThread(part(2, 0));
+}
+
+test "on the third random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its second twenty changes" {
+    try helpers.onFreshThread(part(2, 1));
+}
+
+test "on the third random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its last twenty changes" {
+    try helpers.onFreshThread(part(2, 2));
+}
+
+test "on the fourth random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its first twenty changes" {
+    try helpers.onFreshThread(part(3, 0));
+}
+
+test "on the fourth random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its second twenty changes" {
+    try helpers.onFreshThread(part(3, 1));
+}
+
+test "on the fourth random page whose style elements are moved, copied and written to every style is the one that a copy of the page has, after each of its last twenty changes" {
+    try helpers.onFreshThread(part(3, 2));
+}
+
+test "the page on which an element in a scope had the rules of one that is out of it" {
+    try helpers.onFreshThread(scopeOfOne);
 }

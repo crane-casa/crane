@@ -660,9 +660,8 @@ fn resolvedBehindChanges(instance: *runtime.Instance, realm: runtime.Context) en
 
 /// A DOMHighResTimeStamp as whole milliseconds, saturating.
 fn timestampMillis(ms: f64) i64 {
-    if (std.math.isNan(ms)) return 0;
-    const limit: f64 = @floatFromInt(std.math.maxInt(i64));
-    return @intFromFloat(std.math.clamp(ms, -limit, limit));
+    // (NaN is 0.)
+    return std.math.lossyCast(i64, ms);
 }
 
 // ============================================================================

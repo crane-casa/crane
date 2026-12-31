@@ -37,12 +37,13 @@ fn linear(asked: *const Asked, gradient: *const Gradient, box: dl.Rect) Error!?d
     var way: [2]f64 = .{ 0, 1 };
     if (gradient.numbers[0]) |number| {
         const angle = degreesOf(asked, number) catch |err| return err;
-        way = turned(angle);
+        way = turned(if (gradient.function.prefixed) 90 - angle else angle);
     } else if (gradient.corner) |corner| {
         const x: f64 = if (corner.horizontal) |side| (if (side == .right) 1 else -1) else 0;
         const y: f64 = if (corner.vertical) |side| (if (side == .bottom) 1 else -1) else 0;
         // Into a corner: "the 50% point ... intersects the two neighboring corners", so its colours are across the other diagonal.
-        way = if (x != 0 and y != 0) unit(.{ x * h, y * w }) else .{ x, y };
+        // (Of one with a prefix they are across this one.)
+        way = if (x == 0 or y == 0) .{ x, y } else if (gradient.function.prefixed) unit(.{ x * w, y * h }) else unit(.{ x * h, y * w });
     }
     // 3.1: from where a line across it meets the corner that is farthest back to where one meets the one farthest ahead.
     const length = @abs(way[0]) * w + @abs(way[1]) * h;
@@ -199,15 +200,79 @@ fn placed(asked: *const Asked, gradient: *const Gradient, length: ?f64) Error![]
         if (long <= 0) continue;
         const middle: f64 = if (is_hinted) (items[i + 1].at.? - from) / long else 0.5;
         if (space == .srgb and middle == 0.5) continue;
-        const steps: usize = if (space == .srgb) 16 else if (space.hue() != null and hue != .shorter) 48 else 24;
-        for (1..steps) |k| {
-            const t = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(steps));
-            // 3.5.2: "Let C be the color weighting: P^(log(.5)/log(H))"; a hint at an end is a hard edge there.
-            const weight = if (middle <= 0) 1 else if (middle >= 1) 0 else std.math.pow(f64, t, @log(0.5) / @log(middle));
-            try out.append(asked.scratch, .{ .at = from + long * t, .color = spaces.interpolate(color, other, space, hue, weight).convert(.srgb) });
+        // A hint at an end is a hard edge there.
+        if (middle <= 0 or middle >= 1) {
+            try out.append(asked.scratch, if (middle <= 0) .{ .at = from, .color = other } else .{ .at = from + long, .color = color });
+            continue;
+        }
+        const way: Way = .{ .color = color, .other = other, .space = space, .hue = hue, .middle = middle, .from = from, .long = long };
+        // A hue that goes the long way round comes back to where it was: so none is asked for the middle alone.
+        const parts: usize = if (space.hue() != null) 8 else 2;
+        var before = way.at(0);
+        for (1..parts + 1) |k| {
+            const t = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(parts));
+            const behind = way.at(t);
+            try way.fill(asked.scratch, &out, before, t - 1 / @as(f64, @floatFromInt(parts)), behind, t, 0);
+            if (k != parts) try out.append(asked.scratch, behind);
+            before = behind;
         }
     }
     return out.items;
+}
+
+/// The colours from one stop to the next one.
+const Way = struct {
+    color: spaces.Components,
+    other: spaces.Components,
+    space: spaces.Space,
+    hue: spaces.HueMethod,
+    /// Where the colour in the middle is, between the two ends.
+    middle: f64,
+    from: f64,
+    long: f64,
+
+    fn at(self: *const Way, t: f64) Stop {
+        // 3.5.2: "Let C be the color weighting: P^(log(.5)/log(H))".
+        const weight = std.math.pow(f64, t, @log(0.5) / @log(self.middle));
+        return .{ .at = self.from + self.long * t, .color = spaces.interpolate(self.color, self.other, self.space, self.hue, weight).convert(.srgb) };
+    }
+
+    /// Puts stops between `a` and `b` where the colour is not the one that sRGB has there, by half a step of 255 or more: one that is mixed in light goes up steeply from black.
+    fn fill(self: *const Way, scratch: Allocator, out: *std.ArrayList(Stop), a: Stop, from: f64, b: Stop, until: f64, depth: u8) Error!void {
+        if (depth == 7) return;
+        const t = (from + until) / 2;
+        const half = self.at(t);
+        var off: f64 = 0;
+        for (0..4) |i| off = @max(off, @abs(half.color.channel(i) - (a.color.channel(i) + b.color.channel(i)) / 2));
+        if (off * 510 < 1) return;
+        try self.fill(scratch, out, a, from, half, t, depth + 1);
+        try out.append(scratch, half);
+        try self.fill(scratch, out, half, t, b, until, depth + 1);
+    }
+};
+
+/// `stops`, whose colours go over into one another by their light (`color-interpolation: linearRGB`, SVG 2 13.9), with as many between them as show that; how much is seen of each goes on evenly.
+pub fn byLight(scratch: Allocator, stops: []const dl.Stop) Error![]const dl.Stop {
+    var out: std.ArrayList(dl.Stop) = .empty;
+    for (stops, 0..) |stop, i| {
+        const before = if (i == 0) stop else stops[i - 1];
+        const long = stop.offset - before.offset;
+        if (long > 0) {
+            const way: Way = .{ .color = opaqueOf(before.color), .other = opaqueOf(stop.color), .space = .srgb_linear, .hue = .shorter, .middle = 0.5, .from = before.offset, .long = long };
+            var between_: std.ArrayList(Stop) = .empty;
+            try way.fill(scratch, &between_, way.at(0), 0, way.at(1), 1, 0);
+            for (between_.items) |one| {
+                const at: f32 = @floatCast(one.at);
+                try out.append(scratch, .{ .offset = at, .color = listed(one.color).withAlpha(before.color.alpha + (stop.color.alpha - before.color.alpha) * (at - before.offset) / long) });
+            }
+        }
+        try out.append(scratch, stop);
+    }
+    return out.items;
+}
+
+fn opaqueOf(color: dl.Color) spaces.Components {
+    return .{ .space = .srgb, .channels = .{ color.red, color.green, color.blue } };
 }
 
 const Line = struct {
@@ -324,7 +389,7 @@ fn lengthOf(asked: *const Asked, number: anytype, whole: f64) Error!f64 {
 
 fn degreesOf(asked: *const Asked, number: anytype) Error!f64 {
     return switch (number) {
-        .angle => |angle| angle.degrees(),
+        .angle => |angle| finite(angle.degrees()),
         .value => |value| if (value == .calculation) degrees: {
             const computed = try value.calculation.compute(asked.scratch, .{});
             defer computed.unref();
@@ -337,7 +402,7 @@ fn degreesOf(asked: *const Asked, number: anytype) Error!f64 {
 fn turnOf(asked: *const Asked, number: anytype) Error!f64 {
     if (number == .value and number.value == .length) return number.value.length.value / 100;
     if (number == .value and number.value == .calculation) {
-        const computed = try number.value.calculation.compute(asked.scratch, .{ .percentage_basis = 360 });
+        const computed = try number.value.calculation.compute(asked.scratch, .{ .percentage_basis = 360, .percentage_unit = .deg });
         defer computed.unref();
         return if (computed.computedNumber()) |own| finite(own.value) / @as(f64, if (own.unit == .percent) 100 else 360) else 0;
     }

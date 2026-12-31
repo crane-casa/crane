@@ -3,8 +3,11 @@
 //! with no opener that a script could reach: such a tab named nobody, and the
 //! event never came. Chrome 160.0.8195.19 (its answers, for each way below):
 //! - `openerId` is the target of the page whose document opened the tab, a
-//!   frame's page for a script in a frame, on the tab's page target and on its
-//!   tab target; `openerFrameId` is the frame itself;
+//!   frame's page for a script in a frame, on the tab's page target; and on its
+//!   tab target once the two are there, for who lists them or comes later. As the
+//!   tab target is made it names nobody (GitHub #1552): Puppeteer's
+//!   `waitForTarget(t => t.opener() === page.target())` takes the first that does,
+//!   and wants the page. `openerFrameId` is the frame itself;
 //! - `canAccessOpener` says whether the tab has an opener, as `window.opener`
 //!   does: not for a link or a form with target=_blank, nor with noopener;
 //! - the page stays named while it lives, and is named no more once it is
@@ -52,7 +55,7 @@ fn run(fx: *Fixture, source: []const u8) !void {
     fx.allocator.free(try fx.evaluate(source));
 }
 
-test "a tab names the page that opened it, however it was opened, on its page target and its tab target, and says whether it can reach it" {
+test "a tab names the page that opened it, however it was opened, on its page target, and says whether it can reach it; its tab target names nobody as it is made" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{});
@@ -63,10 +66,47 @@ test "a tab names the page that opened it, however it was opened, on its page ta
         try run(&fx, try std.fmt.bufPrint(&source_buffer, "{{ {s} }}", .{way.source}));
         const tab = try fx.awaitEvent("Target.targetCreated", "", "tab");
         defer tab.deinit();
-        try expectOpener(&fx, cdp.at(tab.value, "params.targetInfo").?, way);
+        try expectNobody(cdp.at(tab.value, "params.targetInfo").?);
         const page = try fx.awaitEvent("Target.targetCreated", "", "page");
         defer page.deinit();
         try expectOpener(&fx, cdp.at(page.value, "params.targetInfo").?, way);
+        // As its page comes to its first address, nothing has changed for who hears of the tab: it has begun.
+        while (true) {
+            const changed = try fx.awaitEvent("Target.targetInfoChanged", "", "page");
+            defer changed.deinit();
+            if (std.mem.endsWith(u8, cdp.stringAt(changed.value, "params.targetInfo.url").?, way.query)) break;
+        }
+        const listed = try fx.call("Target.getTargets", "{\"filter\":[{\"type\":\"tab\"}]}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (std.mem.endsWith(u8, cdp.stringAt(info, "url").?, way.query)) break try expectOpener(&fx, info, way);
+        } else return error.NoTab;
+        while (fx.client.?.queued.pop()) |text| {
+            defer fx.allocator.free(text);
+            const told = try std.json.parseFromSlice(std.json.Value, fx.allocator, text, .{});
+            defer told.deinit();
+            if (!std.mem.eql(u8, cdp.stringAt(told.value, "method") orelse continue, "Target.targetInfoChanged")) continue;
+            try testing.expect(!std.mem.eql(u8, "tab", cdp.stringAt(told.value, "params.targetInfo.type").?));
+        }
+    }
+}
+
+fn expectNobody(info: std.json.Value) !void {
+    errdefer std.debug.print("{f}\n", .{std.json.fmt(info, .{})});
+    for ([_][]const u8{ "openerId", "openerFrameId" }) |name| try testing.expectEqual(null, cdp.at(info, name));
+    try testing.expect(!cdp.at(info, "canAccessOpener").?.bool);
+}
+
+test "a tab that a client makes has its page's address from the first" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{});
+    defer fx.close();
+    try fx.ok("Target.createTarget", "{\"url\":\"about:blank\"}", "");
+    for ([_][]const u8{ "tab", "page" }) |kind| {
+        const made = try fx.awaitEvent("Target.targetCreated", "", kind);
+        defer made.deinit();
+        try testing.expectEqualStrings("about:blank", cdp.stringAt(made.value, "params.targetInfo.url").?);
     }
 }
 

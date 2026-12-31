@@ -109,6 +109,10 @@ pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     }
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{ .has_network = false, .system_fonts = hooks.system_fonts, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
+    // What a page makes when it first asks for a style is made once for all of them, while this thread waits for the browser's first word: the first
+    // page waits for none of it. (It is most of what the C library's heap has in a process that is copied, 0.8 MB: nothing that the start alone
+    // needed, and no copy has it twice.)
+    if (copier != null) @import("dom").style.ua_sheet.build();
     try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }
@@ -254,8 +258,6 @@ const RendererProcess = struct {
     const copying_threads = 2;
 
     fn serveCopies(self: *RendererProcess) noreturn {
-        // What a page makes when it first asks for a style is made once for all of them.
-        @import("dom").style.ua_sheet.build();
         while (platform.waitForPageCopy(self.copier.?)) |stream| {
             var asked: Copy = .{ .process = self, .stream = stream };
             self.host.?.call(&asked, Copy.run) catch break;
@@ -280,6 +282,10 @@ const RendererProcess = struct {
             process.is_new_copy = true;
             browser.memory_release.holdThreads(false);
             if (!@import("engine").agentCopied(b.agent.?)) invariant.fail(@src(), "the process that is copied has drawn at random, and every copy would draw the same");
+            // Nor does whoever finds a fault in one page's memory know the order of the next page's heap by its own.
+            var seed: u64 = undefined;
+            platform.fillRandom(std.mem.asBytes(&seed));
+            if (b.scope.existingHeapEngine()) |heap| heap.drawAnew(seed);
             _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
         }
 
@@ -322,7 +328,7 @@ const RendererProcess = struct {
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         switch (try ipc.wire.decode(message.bytes, arena_state.allocator(), messages.ToPage)) {
-            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.restores),
+            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.window, t.restores),
             .close_tab => |t| switch (t.at) {
                 .in_order => browser_target.CloseTabTask.post(side, t.tab),
                 .task_boundary => browser_target.CloseTabTask.postAt(side, t.tab, .task_boundary, t.prompt_unload),
@@ -412,13 +418,12 @@ const RendererProcess = struct {
             .worker_waiters => |waiters| self.door.?.setWaiters(waiters),
 
             .marker => |m| try Marker.post(self, host, m.tab, m.number),
-            .abort_script => |its| host_bridge.abortTabScript(host, its.tab, its.document),
+            .abort_script => |its| browser_side.Departure.abortScript(side, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
             .abort_end => |its| host_bridge.abortTabEnd(host, its.tab, its.page_has_ms, its.since_ns),
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
-            .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
             .clear_sessions => |k| try @import("domains/site_storage.zig").clearSessions(side, .initBorrowed(k.origin, k.top_level_site, k.has_cross_site_ancestor)),
             // Not waited for here: all that a Browser does as it leaves asks over this channel. Behind it the
@@ -602,6 +607,11 @@ const RendererProcess = struct {
         _ = self.channel.tell(.devtools, messages.ToBrowser, message);
     }
 
+    /// `tell`, which the browser hears with the next word or as the turn ends.
+    fn tellInTurn(self: *RendererProcess, message: messages.ToBrowser) void {
+        _ = self.channel.tellInTurn(.devtools, messages.ToBrowser, message);
+    }
+
     /// SessionLink.away's. What the browser holds of the tabs is as new as each answer.
     fn say(context: *anyopaque, line: Line, message: []const u8) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
@@ -621,7 +631,16 @@ const RendererProcess = struct {
 
     fn tellAfterTurns(context: ?*anyopaque, _: *host_bridge.Browser) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context.?));
-        self.host.?.turn_hook = .{ .context = self, .run = tellTabs };
+        self.channel.hasTurns(true);
+        self.host.?.turn_hook = .{ .context = self, .run = endTurn };
+    }
+
+    /// The Browser's thread, between two turns of its loop: what has changed of its tabs, and with it whatever was said in the turn that nobody
+    /// waits for. (Behind the last turn there is no such end.)
+    fn endTurn(context: *anyopaque, b: *browser.Browser) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        tellTabs(self, b);
+        if (self.host.?.stop_requested) self.channel.hasTurns(false) else self.channel.flush();
     }
 
     fn nothingToDrop(_: ?*anyopaque) void {}
@@ -629,21 +648,20 @@ const RendererProcess = struct {
     /// The Browser's thread, between two turns of its loop, and where a navigation commits: the
     /// browser is told what has changed of its tabs since it was told last. Nothing, as a rule: two
     /// numbers are read then.
-    fn tellTabs(context: *anyopaque, b: *browser.Browser) void {
-        const self: *RendererProcess = @ptrCast(@alignCast(context));
+    fn tellTabs(self: *RendererProcess, b: *browser.Browser) void {
         for (self.tellers.keys(), self.tellers.values()) |tab, *teller| {
             const history = b.sessionHistory(tab) orelse continue;
             const bounds = browser.viewport.windowBounds(b.scope, tab);
             if (!std.meta.eql(teller.window, bounds)) if (bounds) |now| {
                 teller.window = now;
-                self.tell(.{ .window = .{ .tab = tab, .bounds = now } });
+                self.tellInTurn(.{ .window = .{ .tab = tab, .bounds = now } });
             };
             if (teller.version == history.entries.version) continue;
             var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
             defer arena_state.deinit();
             // (No memory: it is told with the next change.)
             const change = teller.changeOf(self.allocator, arena_state.allocator(), history) catch continue;
-            if (change) |it| self.tell(.{ .history = .{ .tab = tab, .change = it } });
+            if (change) |it| self.tellInTurn(.{ .history = .{ .tab = tab, .change = it } });
         }
     }
 
@@ -743,11 +761,12 @@ const MakeTab = struct {
     url: []u8,
     background: bool,
     hold: bool,
+    window: ?browser.viewport.WindowChange,
     /// The history that it takes over (CreateTabTask.history), OWNED.
     history: ?joint_history.Saved,
     current: joint_history.RestoreCurrent,
 
-    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, restores: ?messages.Restored) ipc.wire.Error!void {
+    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange, restores: ?messages.Restored) ipc.wire.Error!void {
         const allocator = process.allocator;
         const task = try allocator.create(MakeTab);
         errdefer allocator.destroy(task);
@@ -755,14 +774,14 @@ const MakeTab = struct {
         errdefer allocator.free(copy);
         // What the browser holds was read there before it was sent.
         const history: ?joint_history.Saved = if (restores) |r| joint_history.Saved.of(allocator, &r.history) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed else null;
-        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .history = history, .current = if (restores) |r| r.current else .kept };
+        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .window = window, .history = history, .current = if (restores) |r| r.current else .kept };
         _ = process.host.?.post(task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *MakeTab = @ptrCast(@alignCast(context.?));
         defer drop(context);
-        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .transition = .auto_toplevel });
+        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .transition = .auto_toplevel });
         task.process.tell(.{ .tab_made = .{ .tab = task.tab, .made = made catch null } });
     }
 
@@ -800,30 +819,6 @@ const Marker = struct {
     fn drop(context: ?*anyopaque) void {
         const task: *Marker = @ptrCast(@alignCast(context.?));
         task.process.allocator.destroy(task);
-    }
-};
-
-/// `resize`: the tab's window, behind its making.
-const Resize = struct {
-    allocator: Allocator,
-    tab: host_bridge.TabId,
-    change: browser.viewport.WindowChange,
-
-    fn post(process: *RendererProcess, host: *host_bridge.BrowserHost, tab: host_bridge.TabId, change: browser.viewport.WindowChange) Allocator.Error!void {
-        const task = try process.allocator.create(Resize);
-        task.* = .{ .allocator = process.allocator, .tab = tab, .change = change };
-        _ = host.post(task, run, drop);
-    }
-
-    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
-        const task: *Resize = @ptrCast(@alignCast(context.?));
-        browser.viewport.setWindowBounds(b.scope, task.tab, task.change) catch {};
-        drop(context);
-    }
-
-    fn drop(context: ?*anyopaque) void {
-        const task: *Resize = @ptrCast(@alignCast(context.?));
-        task.allocator.destroy(task);
     }
 };
 

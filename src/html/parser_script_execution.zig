@@ -781,8 +781,8 @@ pub fn domAdapterOnModeSet(mode: html_core.parser.QuirksMode, context: ?*anyopaq
 }
 
 /// Static callback wrapper for an element the "text" insertion mode popped:
-/// a style element's style block updates now ("The element is popped off
-/// the stack of open elements of an HTML parser"). Passed to
+/// a style element is whole then, and its style block updates (HTML 4.2.6).
+/// Passed to
 /// tree_builder.setDomAdapterPoppedCallback().
 pub fn domAdapterOnElementPopped(tree_node: *TreeNode, context: ?*anyopaque) void {
     const adapter: *DomTreeAdapter = @ptrCast(@alignCast(context orelse return));
@@ -970,8 +970,7 @@ pub const DomTreeAdapter = struct {
     patch_holds: std.ArrayListUnmanaged(PatchHold) = .empty,
     /// This parse's share in its document's attribute-block cache
     /// (dom.attribute_block_cache.Run): ended when the parse finishes
-    /// (`finishedParsing`: the cache's 10 s start there, as Blink's
-    /// Document::FinishedParsing starts its timer) and in `deinit`, which
+    /// (`finishedParsing`) and in `deinit`, which
     /// every other path the parser ends by reaches (its last reference:
     /// aborted by document.open, stopped, its document destroyed).
     attribute_run: dom.element_attributes.ParserRun,
@@ -1045,7 +1044,7 @@ pub const DomTreeAdapter = struct {
             .allocator = allocator,
             .ctx = ctx,
             .document = document,
-            .attribute_run = .begin(document, .document),
+            .attribute_run = .begin(document),
             .document_generation = runtime.SlabAllocator.generationOf(document),
             .had_engine = ctx.hasEngine(),
         };

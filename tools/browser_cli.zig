@@ -95,7 +95,8 @@ pub const Options = struct {
     max_download_bytes: u64 = 1 << 30,
     /// chrome-devtools-mcp's `--isolated`: a profile-less in-memory Browser.
     isolated: bool = false,
-    /// chrome-devtools-mcp's `--viewport=<WxH>`: the first window's size.
+    /// chrome-devtools-mcp's `--viewport=<WxH>`: the browser's window's size, which each tab has that a
+    /// client makes, and each page of a dump (GitHub #1539).
     viewport: ?Viewport = null,
     /// Chrome's `--no-startup-window` (switches::kNoStartupWindow): no first
     /// tab; a client makes the tabs it wants (Playwright passes it for a
@@ -146,8 +147,12 @@ pub const Options = struct {
     /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
     /// a page of the public web may ask the network around this machine, and
     /// the machine itself, without a permission (BrowserConfig.local_network).
-    /// No other feature of Chrome's list is one of Crane's.
     local_network_allowed: bool = false,
+    /// Chrome's `--disable-features=ThirdPartyStoragePartitioning` (GitHub
+    /// #2373), which Playwright passes: a frame of another site has its site's
+    /// own storage (BrowserConfig.third_party_storage_partitioning). No other
+    /// feature of Chrome's list is one of Crane's.
+    storage_undivided: bool = false,
     /// Chrome's `--ip-address-space-overrides=<ip:port=space,...>`
     /// (network_switches.cc kIpAddressSpaceOverrides): addresses that are not
     /// what the table of Local Network Access says
@@ -284,6 +289,9 @@ pub const Options = struct {
     /// headless `--dump-dom` (html), in the order given.
     html_dump: [max_dump_formats]DumpFormat = undefined,
     html_dump_count: usize = 0,
+    /// `--screenshot=<file>`: a picture of what the window shows, as a PNG file, or as a JPEG or a
+    /// WebP where the file's name says so (GitHub #717). `screenshot.png` where no file is named.
+    screenshot: ?[]const u8 = null,
     /// `--html-dump-selector=<css>`: dump only the first element it matches.
     html_dump_selector: ?[]const u8 = null,
     /// `--html-dump-max-bytes=<n>`: a soft cap on each dump.
@@ -327,9 +335,15 @@ pub const Options = struct {
 
     pub const Viewport = struct { width: i32, height: i32 };
 
+    /// `viewport` as a new tab takes it (Browser.CreateTabOptions.window).
+    fn window(self: *const Options) ?browser_mod.viewport.WindowChange {
+        const size = self.viewport orelse return null;
+        return .{ .width = size.width, .height = size.height };
+    }
+
     /// Whether a dump is asked for: the run is `runDump`'s.
     pub fn dumping(self: *const Options) bool {
-        return self.html_dump_count > 0;
+        return self.html_dump_count > 0 or self.screenshot != null;
     }
 
     /// The formats asked for, in order.
@@ -1043,6 +1057,16 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.viewport = try parseViewport(value);
             continue;
         }
+        // Chrome's and Firefox's spelling: `<width>,<height>`.
+        if (try takeFlagValue(args, &index, "--window-size")) |value| {
+            bad.* = value;
+            const comma = std.mem.indexOfScalar(u8, value, ',') orelse return error.InvalidViewport;
+            const width = std.fmt.parseUnsigned(u31, std.mem.trim(u8, value[0..comma], " "), 10) catch return error.InvalidViewport;
+            const height = std.fmt.parseUnsigned(u31, std.mem.trim(u8, value[comma + 1 ..], " "), 10) catch return error.InvalidViewport;
+            if (width == 0 or height == 0) return error.InvalidViewport;
+            options.viewport = .{ .width = width, .height = height };
+            continue;
+        }
         if (try takeFlagValue(args, &index, "--userDataDir") orelse try takeFlagValue(args, &index, "--user-data-dir")) |value| {
             options.user_data_dir = value;
             continue;
@@ -1096,10 +1120,10 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             continue;
         }
         if (valueOf(arg, "--disable-features")) |features| {
-            if (namesFeature(features, "LocalNetworkAccessChecks")) {
-                options.local_network_allowed = true;
-                continue;
-            }
+            const reaches_all, const undivided = .{ namesFeature(features, "LocalNetworkAccessChecks"), namesFeature(features, "ThirdPartyStoragePartitioning") };
+            if (reaches_all) options.local_network_allowed = true;
+            if (undivided) options.storage_undivided = true;
+            if (reaches_all or undivided) continue;
         }
         // A dump's wait (#465: "give up and dump what is there").
         if (valueOf(arg, "--timeout")) |value| {
@@ -1234,6 +1258,11 @@ fn takeDumpFlag(args: []const []const u8, index: *usize, options: *Options, bad:
             const format = std.meta.stringToEnum(DumpFormat, std.mem.trim(u8, name, " ")) orelse return error.InvalidHtmlDump;
             try addDumpFormat(options, format);
         }
+        return true;
+    }
+    // As in Chrome: `=` and a file, or nothing, never the next argument.
+    if (std.mem.eql(u8, arg, "--screenshot") or std.mem.startsWith(u8, arg, "--screenshot=")) {
+        options.screenshot = if (arg.len > "--screenshot=".len) arg["--screenshot=".len..] else "screenshot.png";
         return true;
     }
     if (try takeFlagValue(args, index, "--html-dump-selector")) |value| {
@@ -1761,6 +1790,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .third_party_storage_partitioning = !options.storage_undivided,
         .global_privacy_control = options.global_privacy_control,
         .first_page = !options.no_startup_window,
         .local_network = if (options.local_network_allowed) .allow else .permission,
@@ -1785,7 +1815,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
 pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser_mod.Profile {
     if (!options.process_per_tab and browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
     const profile_dir = if (options.isolated) null else options.user_data_dir;
-    return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils });
+    return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils, .third_party_storage_partitioning = !options.storage_undivided });
 }
 
 /// Says why the browser could not start, and answers the exit status. A client that
@@ -2148,7 +2178,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             }
             continue;
         }
-        const tab = browser.createTab(.{ .url = page.requested, .request_headers = request_headers }) catch |err| {
+        const tab = browser.createTab(.{ .url = page.requested, .window = options.window(), .request_headers = request_headers }) catch |err| {
             page.failure = if (err == error.InvalidUrl) "net::ERR_INVALID_URL" else @errorName(err);
             continue;
         };
@@ -2205,6 +2235,13 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             code = 1;
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, status });
         }
+        if (options.screenshot) |path| if (page == &pages[0]) {
+            if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
+            browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{ .mime_type = pictureType(path) }) catch |err| {
+                try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
+                code = 1;
+            };
+        };
         if (options.json) {
             if (!try writeJsonPage(allocator, browser, out, err_out, program, &options, page, status)) code = 1;
             continue;
@@ -2231,6 +2268,21 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     return code;
 }
 
+/// The type of a picture that goes to `path`, by its name.
+fn pictureType(path: []const u8) []const u8 {
+    const extension = std.fs.path.extension(path);
+    for ([_][2][]const u8{ .{ ".jpg", "image/jpeg" }, .{ ".jpeg", "image/jpeg" }, .{ ".webp", "image/webp" } }) |known| {
+        if (std.ascii.eqlIgnoreCase(extension, known[0])) return known[1];
+    }
+    return "image/png";
+}
+
+/// How the pages' processes of this run are started, with the first of them if that is there. A process is kept ready for the next tab
+/// but in a run that prints pages and ends.
+pub fn pageProgram(options: *const Options) devtools.remote_renderer.Program {
+    return .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = !options.dumping(), .started = options.page_process };
+}
+
 /// The first window that the devtools server opens where every page has a process of its own.
 pub fn firstWindow(options: *const Options) devtools.ServerOptions.Window {
     return .{ .url = options.url, .size = if (options.viewport) |v| .{ .width = v.width, .height = v.height } else null };
@@ -2245,7 +2297,7 @@ fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const server = devtools.Server.start(allocator, .{
-        .page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .started = options.page_process },
+        .page_processes = pageProgram(&options),
         .context_config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile),
         .default_profile = default_profile,
         .renderer_limit = options.renderer_process_limit,
@@ -2294,7 +2346,7 @@ fn loadMarkdownAlternates(allocator: std.mem.Allocator, browser: *Browser, progr
         url.* = browser_mod.page_dump.markdownAlternate(browser, tab, allocator) catch null;
         const link = url.* orelse continue;
         alternate.* = .{ .requested = link };
-        alternate.tab = browser.createTab(.{ .url = link }) catch {
+        alternate.tab = browser.createTab(.{ .url = link, .window = options.window() }) catch {
             alternate.failure = "net::ERR_INVALID_URL";
             continue;
         };
@@ -2597,7 +2649,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
         .default_host = own_host,
-        .page_processes = if (comptime !page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
+        .page_processes = if (comptime !page_processes_built_in) null else if (processes) pageProgram(&options) else null,
         .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,

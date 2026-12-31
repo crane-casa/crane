@@ -482,8 +482,7 @@ fn nextFrom(nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
 
 /// "Traverse children" (DOM 6.3), given a walker and a type.
 fn childFrom(comptime child_type: ChildType, nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
-    // 1. "Let node be walker's current." 2. "Set node to node's first child if type is first, and node's last child if type
-    // is last."
+    // 1, 2. From the walker's current node to its first child, or to its last.
     var node = childOf(child_type, nodes.current) orelse return null;
     // 3. "While node is non-null:"
     while (true) {
@@ -491,8 +490,7 @@ fn childFrom(comptime child_type: ChildType, nodes: Nodes, filter: anytype) @Typ
         const result = try filter.of(node);
         // 2. "If result is FILTER_ACCEPT, then set walker's current to node and return node."
         if (result == NodeFilter.FILTER_ACCEPT) return node;
-        // 3. "If result is FILTER_SKIP: let child be node's first child if type is first, and node's last child if type is
-        // last. If child is non-null, then set node to child and continue."
+        // 3. A node that is skipped is gone through: on to its own first child, or its last.
         if (result == NodeFilter.FILTER_SKIP) if (childOf(child_type, node)) |child| {
             node = child;
             continue;
@@ -537,7 +535,7 @@ fn siblingFrom(comptime sibling_type: SiblingType, nodes: Nodes, filter: anytype
     if (node == nodes.root) return null;
     // 3. "While true:"
     while (true) {
-        // 1. "Let sibling be node's next sibling if type is next, and node's previous sibling if type is previous."
+        // 1. The sibling on that side.
         var sibling = siblingOf(sibling_type, node);
         // 2. "While sibling is non-null:"
         while (sibling) |at| {
@@ -546,13 +544,12 @@ fn siblingFrom(comptime sibling_type: SiblingType, nodes: Nodes, filter: anytype
             const result = try filter.of(node);
             // 3. "If result is FILTER_ACCEPT, then set walker's current to node and return node."
             if (result == NodeFilter.FILTER_ACCEPT) return node;
-            // 4. "Set sibling to node's first child if type is next, and node's last child if type is previous."
+            // 4. Not this one: into it, from its near end.
             sibling = switch (sibling_type) {
                 .next => node.firstChild(),
                 .previous => node.lastChild(),
             };
-            // 5. "If result is FILTER_REJECT or sibling is null, then set sibling to node's next sibling if type is next,
-            // and node's previous sibling if type is previous."
+            // 5. Past it, where it is rejected with all in it, or has nothing in it.
             if (result == NodeFilter.FILTER_REJECT or sibling == null) sibling = siblingOf(sibling_type, node);
         }
         // 3. "Set node to node's parent." 4. "If node is null or walker's root, then return null."
@@ -576,8 +573,7 @@ fn filterNode(instance: *runtime.Instance, node: *runtime.Instance) ImplError!u1
     // Step 2: Let n be node's nodeType attribute value − 1
     const n: u8 = @intCast((interfaces.Node.get_nodeType(node) catch 1) - 1);
 
-    // Step 3: If the nth bit (where 0 is the least significant bit) of
-    // whatToShow is not set, return FILTER_SKIP
+    // Step 3: a type of node whose bit whatToShow has not is skipped (bit 0, the lowest, is of type 1).
     if ((internal.what_to_show & (@as(u32, 1) << @intCast(n))) == 0) {
         return NodeFilter.FILTER_SKIP;
     }

@@ -44,7 +44,8 @@ pub fn isJoining(character: u21) callconv(hot) bool {
     return character -% 0x600 < 0x300;
 }
 
-fn typeOf(character: u21) u8 {
+/// `character`'s type, by the letters above.
+pub fn typeOf(character: u21) u8 {
     if (character == joiner) return 'C';
     for (rows) |row| if (character >= row.first and character - row.first < row.types.len) return row.types[character - row.first];
     return if (character >= 0x300 and character < 0x370) 'T' else 'U';

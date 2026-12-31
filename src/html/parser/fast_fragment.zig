@@ -70,6 +70,7 @@
 //! start and what it leaves for the next token).
 
 const std = @import("std");
+const dropping = @import("dropping");
 const Allocator = std.mem.Allocator;
 const tag_name_intern = @import("tag_name_intern.zig");
 const entities = @import("html_entities");
@@ -447,9 +448,9 @@ pub const Parser = struct {
             self.bytes.capacity = small_input;
             return;
         }
-        self.nodes.clearRetainingCapacity();
-        self.attributes.clearRetainingCapacity();
-        self.bytes.clearRetainingCapacity();
+        dropping.all(&self.nodes);
+        dropping.all(&self.attributes);
+        dropping.all(&self.bytes);
         // The lists sized once for a small input, in the caller's scratch (scratch_bytes); a large
         // input grows them as it goes.
         try self.makeRoom(Node, &self.nodes, @min(input_len / 8 + 4, 512));
@@ -460,7 +461,25 @@ pub const Parser = struct {
     /// `.whole`: all of the input, or null. `.run`: as many of its tokens as the rules take.
     const Extent = enum { whole, run };
 
-    const Open = struct { word: u64, node: u32, tag: TagId, spec: Spec };
+    const Open = struct {
+        word: u64,
+        node: u32,
+        tag: TagId,
+        spec: Spec,
+
+        /// Where the end tag at `at` ends, of this element: its name in lower case, a short one, and ">" right behind it, as nearly every end tag is
+        /// written. Null for any other, which is read as a name (`TagName.read`).
+        fn plainEnd(self: *const Open, input: []const u8, at: usize) ?usize {
+            const name = at + "</".len;
+            if (self.word == 0 or name + 8 > input.len) return null;
+            // The bytes behind a word of at most seven are zero: this says how many those are, and the first is where ">" has to be.
+            const bits: u6 = @intCast(64 - (@clz(self.word) & ~@as(u7, 7)));
+            const got = std.mem.readInt(u64, input[name..][0..8], .little);
+            const mask = (@as(u64, 1) << bits) - 1;
+            if (got & mask != self.word or @as(u8, @truncate(got >> bits)) != '>') return null;
+            return name + bits / 8 + 1;
+        }
+    };
 
     fn scan(self: *Parser, comptime extent: Extent, input: []const u8, start: usize, base: Base) Allocator.Error!?Run {
         // The stack without ReleaseSafe's fill (the user's approval of 2026-11-06 for hot-path
@@ -505,22 +524,27 @@ pub const Parser = struct {
             if (at + 1 >= input.len) break :tokens false;
             if (input[at + 1] == '/') {
                 // An end tag: it must name the current node, and hold nothing else.
-                const name = TagName.read(input, at + 2) orelse break :tokens false;
-                var end = name.end;
-                while (end < input.len and isWhitespace(input[end])) end += 1;
-                if (end >= input.len or input[end] != '>') break :tokens false;
-                // "In table body", a "table" end tag: the open section (an implied tbody
-                // included) is popped first.
-                if (depth > 1 and model == .section and name.word == table_word) depth -= 1;
-                if (depth == 0) break :tokens false;
+                const plain = if (depth != 0) stack[depth - 1].plainEnd(input, at) else null;
+                const end = plain orelse read: {
+                    const name = TagName.read(input, at + 2) orelse break :tokens false;
+                    var end = name.end;
+                    while (end < input.len and isWhitespace(input[end])) end += 1;
+                    if (end >= input.len or input[end] != '>') break :tokens false;
+                    // "In table body", a "table" end tag: the open section (an implied tbody
+                    // included) is popped first.
+                    if (depth > 1 and model == .section and name.word == table_word) depth -= 1;
+                    if (depth == 0) break :tokens false;
+                    const open = &stack[depth - 1];
+                    if (name.word != open.word) break :tokens false;
+                    if (name.word == 0 and !std.ascii.eqlIgnoreCase(input[at + 2 .. name.end], tag_name_intern.tree_tag_names[open.tag])) break :tokens false;
+                    break :read end + 1;
+                };
                 const open = &stack[depth - 1];
-                if (name.word != open.word) break :tokens false;
-                if (name.word == 0 and !std.ascii.eqlIgnoreCase(input[at + 2 .. name.end], tag_name_intern.tree_tag_names[open.tag])) break :tokens false;
                 if (open.tag == a_tag) open_a -= 1;
                 if (open.tag == button_tag) open_button -= 1;
                 if (open.spec.formatting) open_formatting -= 1;
                 depth -= 1;
-                at = end + 1;
+                at = end;
                 continue;
             }
             // A start tag.
@@ -617,8 +641,8 @@ pub const Parser = struct {
         } else true;
         if (extent == .whole) return if (complete) .{ .end = at } else null;
         if (complete) return .{ .end = at, .open = if (depth == 0) Node.top_level else stack[depth - 1].node, .frameset_ok = frameset_ok };
-        self.nodes.shrinkRetainingCapacity(taken_nodes);
-        self.attributes.shrinkRetainingCapacity(taken_attributes);
+        dropping.from(&self.nodes, taken_nodes);
+        dropping.from(&self.attributes, taken_attributes);
         return taken;
     }
 

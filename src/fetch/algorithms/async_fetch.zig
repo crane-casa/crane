@@ -166,8 +166,8 @@ pub const AsyncFetch = struct {
     /// `held_pipe`, or `held_error`) or the AUTH stage (the job's `.auth`
     /// prompt). The fetch waits for the decision (`resumeIntercepted`).
     held: ?network.observer.Stage = null,
-    /// How many holders let it go at this stage already (each continue asks
-    /// the next: chained sessions).
+    /// How many holders have been asked since the request was ready, or since
+    /// the network answered (`Interception.chain`).
     hold_chain: u32 = 0,
     /// The response stage's answer until the decision: its head and the pipe
     /// its body arrives through (the transfer goes on into it), or no
@@ -175,6 +175,8 @@ pub const AsyncFetch = struct {
     held_head: ?NetworkResponse = null,
     held_pipe: ?*body_pipe.BodyPipe = null,
     held_error: ?NetworkError = null,
+    /// Or a holder's own answer, whole, that another is asked about. OWNED.
+    held_answer: ?NetworkResponse = null,
     /// The auth stage was asked as the challenge arrived (`held_head` is its
     /// response, nothing having read it), with this challenge - Chrome's
     /// order: authRequired before the response stage. OWNED.
@@ -584,6 +586,8 @@ pub const AsyncFetch = struct {
         self.held_pipe = null;
         if (self.held_head) |*head| head.deinit();
         self.held_head = null;
+        if (self.held_answer) |*answer| answer.deinit();
+        self.held_answer = null;
         if (self.head_challenge) |c| c.deinit(self.allocator);
         self.head_challenge = null;
         self.letRelayGo();
@@ -646,10 +650,17 @@ pub const AsyncFetch = struct {
     /// blocked", the response's tainting - ran in `start`.
     pub fn takeStaticOutcome(self: *AsyncFetch) ?(FetchError!FetchResult) {
         if (!std.ascii.startsWithIgnoreCase(self.job.request.currentUrl(), "data:")) return null;
+        return self.takeOutcomeAtHand();
+    }
+
+    /// The same of any fetch that settled inside `start`: what a preload has brought and what the HTTP cache has and may give unasked are answers with no network too.
+    /// For a client that is to have what is there now rather than in a later task: the font of a text that is measured (dom.style.font_loading).
+    pub fn takeOutcomeAtHand(self: *AsyncFetch) ?(FetchError!FetchResult) {
         if (!self.collect or !self.deliverable() or self.transfer != null or self.job.hasNextManualRedirect()) return null;
         var outcome = self.outcome.?;
         self.outcome = null;
         outcome = AsyncFetch.settleCollected(outcome);
+        self.job.keepForDocument(&outcome);
         self.delivered = true;
         self.destroy();
         return outcome;
@@ -814,6 +825,21 @@ pub const AsyncFetch = struct {
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
     fn startTransfer(self: *AsyncFetch, request: *const network.NetworkRequest) NetworkError!void {
+        if (self.job.takeCachedAnswer()) |answer| {
+            self.held_answer = try answer;
+            self.hold_chain = 0;
+            if (self.holdResponse(.{ .response = &self.held_answer.? })) return;
+            const whole = self.held_answer.?;
+            self.held_answer = null;
+            return self.advance(self.job.resumeNetwork(whole));
+        }
+        if (self.job.isOffLine(request)) {
+            self.hold_chain = 0;
+            if (!self.holdResponse(.{ .failed = self.job.failureOf(NetworkError.NetworkUnreachable) })) return NetworkError.NetworkUnreachable;
+            self.held_error = NetworkError.NetworkUnreachable;
+            return;
+        }
+        if (self.job.request.is_held_file) return self.answerFromFile();
         if (self.password_given) self.job.requestSentAgain() else self.job.observeRequestSent();
         self.password_given = false;
         self.awaiting_head = true;
@@ -831,6 +857,20 @@ pub const AsyncFetch = struct {
         };
         // (In a page's process, whose browser's let go of its copy as this came: `NetworkRequest.instead_of`.)
         if (self.job.isPreflight()) put_off.keepBehindPreflight(self.job, self.transfer.?.exchange.id) else self.job.request.put_off = null;
+    }
+
+    /// The file is the network's answer (FetchJob `fileAnswer`), whole at once.
+    fn answerFromFile(self: *AsyncFetch) void {
+        self.awaiting_head = true;
+        self.job.network_end_ms = null;
+        var response = self.job.fileAnswer() catch |err| return networkEnd(self, err);
+        const body = response.body orelse "";
+        response.body = null;
+        defer self.allocator.free(body);
+        networkHead(self, response);
+        networkData(self, body);
+        networkEncoded(self, body.len);
+        networkEnd(self, {});
     }
 
     /// The handle the observer answers a hold of this fetch through.
@@ -899,6 +939,7 @@ pub const AsyncFetch = struct {
         self.password_given = answer == .provide;
         if (answer != .provide) {
             self.job.observeResponseHead(&self.held_head.?);
+            self.hold_chain = 0;
             if (self.holdResponse(.{ .response = &self.held_head.? })) return;
         } else self.job.tellAnswer(&self.held_head.?, false);
         const head = self.held_head.?;
@@ -957,40 +998,63 @@ pub const AsyncFetch = struct {
                 self.startTransfer(request) catch |err| return self.advance(self.job.resumeNetwork(err));
             },
             .fulfill => |fulfillment| {
-                const response = network.observer.fulfilledResponse(self.allocator, self.job.request.currentUrl(), fulfillment) catch {
-                    return self.advance(self.job.resumeNetwork(NetworkError.OutOfMemory));
-                };
-                self.advance(self.job.resumeNetwork(response));
+                self.answered(network.observer.fulfilledResponse(self.allocator, self.job.request.currentUrl(), fulfillment));
             },
-            .fail => |reason| self.advance(self.job.resumeNetwork(self.job.failedByClient(reason))),
+            .fail => |reason| self.answered(self.job.failedByClient(reason)),
         }
+    }
+
+    /// `answer` is what the request has now, a holder's own or what the network
+    /// had none of: the holder before it is asked about it as about one of the
+    /// network's, and without one it is Fetch's.
+    fn answered(self: *AsyncFetch, answer: NetworkError!NetworkResponse) void {
+        self.hold_chain += 1;
+        if (answer) |response| {
+            self.held_answer = response;
+            if (self.holdResponse(.{ .response = &self.held_answer.? })) return;
+            self.held_answer = null;
+        } else |err| if (self.holdResponse(.{ .failed = self.job.failureOf(err) })) {
+            self.held_error = err;
+            return;
+        }
+        self.advance(self.job.resumeNetwork(answer));
     }
 
     /// Response stage (Chrome's InterceptionJob at kResponseReceived): hand
     /// the answer on as it came; give it a head of the holder's and keep
     /// its body (fulfill without a body: continueResponse's new head);
-    /// replace it whole (fulfill with a body); or fail it.
+    /// replace it whole (fulfill with a body); or fail it. To the holder that
+    /// was asked for the request before this one, if there is one (`holdResponse`).
     fn resumeResponseStage(self: *AsyncFetch, decision: network.observer.Decision) void {
         const head = self.held_head;
         const pipe = self.held_pipe;
         const failed = self.held_error;
+        const whole = self.held_answer;
         self.held_head = null;
         self.held_pipe = null;
         self.held_error = null;
+        self.held_answer = null;
         self.endBodyRead();
         const keeps_body = switch (decision) {
             .@"continue", .auth => true,
-            .fulfill => |f| f.body == null and head != null,
+            .fulfill => |f| f.body == null and failed == null,
             .fail => false,
         };
         if (keeps_body) {
-            if (failed) |err| return self.advance(self.job.resumeNetwork(err));
-            var h = head.?;
+            if (failed) |err| return self.answered(err);
+            var h = whole orelse head.?;
             if (decision == .fulfill) network.observer.replaceHead(&h, decision.fulfill) catch {
                 h.deinit();
-                pipe.?.release();
+                if (pipe) |p| p.release();
                 return self.advance(self.job.resumeNetwork(NetworkError.OutOfMemory));
             };
+            if (whole != null) return self.answered(h);
+            self.hold_chain += 1;
+            self.held_head = h;
+            self.held_pipe = pipe;
+            if (self.holdResponse(.{ .response = &self.held_head.? })) return;
+            self.held_head = null;
+            self.held_pipe = null;
             // What arrived while it was held, for the observer; the rest as
             // it comes (`networkData`).
             self.job.observeData(pipe.?.buffered.items);
@@ -1004,18 +1068,13 @@ pub const AsyncFetch = struct {
         }
         // The answer goes: its pipe lets the transfer stop.
         if (pipe) |p| p.release();
-        if (head) |h| {
+        if (whole orelse head) |h| {
             var dropped = h;
             dropped.deinit();
         }
         switch (decision) {
-            .fulfill => |fulfillment| {
-                const response = network.observer.fulfilledResponse(self.allocator, self.job.request.currentUrl(), fulfillment) catch {
-                    return self.advance(self.job.resumeNetwork(NetworkError.OutOfMemory));
-                };
-                self.advance(self.job.resumeNetwork(response));
-            },
-            .fail => |reason| self.advance(self.job.resumeNetwork(self.job.failedByClient(reason))),
+            .fulfill => |fulfillment| self.answered(network.observer.fulfilledResponse(self.allocator, self.job.request.currentUrl(), fulfillment)),
+            .fail => |reason| self.answered(self.job.failedByClient(reason)),
             .@"continue", .auth => unreachable, // kept the body above
         }
     }
@@ -1025,6 +1084,7 @@ pub const AsyncFetch = struct {
     /// the held pipe keeping every byte for the fetch.
     fn readHeldBody(context: *anyopaque, reader: network.observer.BodyReader) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context));
+        if (self.held == .response) if (self.held_answer) |answer| return reader.done(reader.context, answer.body orelse "");
         if (self.held != .response or self.held_pipe == null) return reader.done(reader.context, null);
         if (self.body_read_done) return reader.done(reader.context, if (self.body_read_failed) null else self.body_read.items);
         self.body_readers.append(self.allocator, reader) catch return reader.done(reader.context, null);
@@ -1133,6 +1193,7 @@ pub const AsyncFetch = struct {
         // The head as it came, for the observer
         // (Network.responseReceivedExtraInfo) - before anything else holds it.
         self.job.observeResponseHead(&head);
+        self.hold_chain = 0;
         // The response stage: the observer may hold it; the body goes on
         // arriving into the held pipe meanwhile.
         if (self.holdResponse(.{ .response = &head })) {
@@ -1192,7 +1253,8 @@ pub const AsyncFetch = struct {
             // requestPaused's responseErrorReason).
             self.awaiting_head = false;
             const err = if (result) |_| NetworkError.ProtocolError else |e| e;
-            if (self.holdResponse(.{ .failed = err })) {
+            self.hold_chain = 0;
+            if (self.holdResponse(.{ .failed = self.job.failureOf(err) })) {
                 self.held_error = err;
                 return;
             }

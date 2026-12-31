@@ -31,6 +31,7 @@ const inline_layout = @import("inline.zig");
 const letters_mod = @import("letters.zig");
 const segment_breaks = @import("segment_breaks.zig");
 const line_breaks = @import("line_breaks.zig");
+const unspaced = @import("unspaced.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const Font = @import("text_metrics.zig").Font;
@@ -89,6 +90,56 @@ pub const Asked = struct {
         const between = box_tree.textOf(self.tree, self.reader, index)[lines[own - 1].last..at.offset];
         for (between) |byte| if (isLineBreak(byte) and keepsLineBreaks(self.tree.get(index).style)) return own;
         return own - 1;
+    }
+
+    /// What the lines of box `index`, an element's or a text's, end with (protocol 6.9 lineEnds), as the painter has it (paint.zig `cutLines`).
+    pub fn lineEnds(self: Asked, index: Index) Allocator.Error!platform.LineEnds {
+        const tree = self.tree;
+        var out: platform.LineEnds = .{};
+        if (tree.get(index).node_kind == .text) {
+            var at = index;
+            while (at != box_tree.none) : (at = if (tree.text_cuts.get(at)) |cut| cut.next else box_tree.none) {
+                for (try self.linesOf(at)) |*line| out.hyphen = out.hyphen or line.hyphen != 0;
+            }
+            return out;
+        }
+        const cuts_off = tree.get(index).style.overflow_x != .visible;
+        if (!cuts_off and tree.suppressed.count() == 0) return out;
+        // The lines are the box's own, or of a block in it that is there for them alone.
+        const own = tree.insideOf(index);
+        try self.endsIn(own, cuts_off, &out);
+        var it = tree.children(own);
+        while (it.next()) |child| if (tree.get(child).kind == .anonymous_block) try self.endsIn(child, cuts_off, &out);
+        return out;
+    }
+
+    fn endsIn(self: Asked, block: Index, cuts_off: bool, out: *platform.LineEnds) Allocator.Error!void {
+        const from, const to = self.roomOf(block);
+        // (Of any words, which are told apart by where they are.)
+        const cut: []const u8, const last: []const u8 = .{ "\u{2026}", " \u{2026}" };
+        var cuts: Cuts = .{ .asked = self };
+        try cuts.read(block, from, to, if (cuts_off) cut else "", last, true);
+        for (cuts.ends.items) |*end| if (end.text.ptr == cut.ptr) {
+            out.cut = true;
+        } else {
+            out.last = true;
+        };
+    }
+
+    /// From where to where the lines of `block` have room, as they see it (paint.zig `cutLines`).
+    fn roomOf(self: Asked, block: Index) struct { f64, f64 } {
+        const tree = self.tree;
+        const size = tree.sizeOf(block);
+        var at = tree.cornerOf(block).scrolled(self.frame.scrolledBy(tree, block));
+        if (tree.get(block).html_role == .turned) at = at.into(tree.turnOf(block), tree.turnOf(block).size(size));
+        const place = at.rect(.{ .width = size.width, .height = size.height });
+        const space = tree.spaceOf(tree.insideOf(block));
+        const seen = if (space.isNone()) place else space.back().rect(place);
+        const framed = tree.framedIn(block);
+        const around = if (framed == box_tree.none) tree.spaceOf(block).sidesOut(f64, tree.get(block).padding) else space.sidesOut(f64, tree.get(framed).padding);
+        const padding = space.sidesIn(f64, around);
+        const border = space.sidesIn(f64, tree.spaceOf(block).sidesOut(f64, tree.borderOf(block)));
+        return .{ seen.x + border[style_mod.left] + padding[style_mod.left], seen.x + seen.width - border[style_mod.right] - padding[style_mod.right] };
     }
 
     /// Where the letters from `first` to `last` of the text of box `index` are: a rectangle for each
@@ -1219,7 +1270,7 @@ pub const Drawn = struct {
     style: *const LayoutStyle,
     lines: []const Line,
     /// `Letters.beside`.
-    beside: [2]u21 = .{ 0, 0 },
+    beside: [3]u21 = .{ 0, 0, 0 },
     /// Where it is: the line, the letters that are left on it, and what is left of the last one's, which may show as several.
     line: usize = 0,
     letters: ?Letters = null,
@@ -1575,6 +1626,7 @@ pub const Cuts = struct {
     fn wrapped(self: *const Cuts, rows: []const Row, from: f64, to: f64, room: f64, is_turned_block: bool) Allocator.Error!f64 {
         const tree = self.asked.tree;
         var before: line_breaks.Before = .{};
+        var words: unspaced.Words = .{};
         // Where the last letter ends that is no space, and where it did at the last place where a line may end.
         var end: f64 = 0;
         var last: f64 = 0;
@@ -1594,6 +1646,8 @@ pub const Cuts = struct {
             parts = parts or wraps and style.overflow_wrap != .normal;
             const rules = inline_layout.rulesOf(style);
             const text = box_tree.shownOf(tree, self.asked.reader, row.box);
+            words.begin();
+            defer words.finish(text.shown.len);
             const is_turned = isTurned(line);
             var letters = lettersOf(line, style, text);
             while (letters.next()) |letter| {
@@ -1603,7 +1657,12 @@ pub const Cuts = struct {
                 while (at < shown.len) {
                     const is_first = at == 0;
                     const cp = text_metrics.decoded(shown, &at);
-                    if (before.takes(rules, cp, shown[at..]) and is_first and wraps) last = end;
+                    const behind = before.cp;
+                    var may_end = before.takes(rules, cp, shown[at..]);
+                    if (!may_end and is_first and unspaced.mayBe(cp)) if (unspaced.scriptOf(cp)) |script| {
+                        may_end = try words.beginsAt(self.asked.reader, rules, script, text.shown, @intFromPtr(shown.ptr) - @intFromPtr(text.shown.ptr), behind);
+                    };
+                    if (may_end and is_first and wraps) last = end;
                 }
                 if (isSpace(text.own[letter.from])) continue;
                 const left = if (is_turned) turned(line, letter.right) else letter.left;
@@ -1841,6 +1900,7 @@ fn edgeOn(line: *const Line, style: *const LayoutStyle, text: Text, offset: usiz
 fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     var letters: Letters = if (line.under) |under| .of(under.style, under.text, line.first, line.last, line.left) else .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
+    letters.line = line.first;
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;
     letters.spreads_last = line.spreads_last;

@@ -101,20 +101,22 @@ test "a status that is not ok is a network error; a MIME type that is not JavaSc
     const p = plan("https://e.com/sw.js", "https://e.com/", null);
     var a = missing.update(&p);
     defer freeOutcome(&a);
-    try testing.expectEqual(registry.FetchOutcome.Failure.network, a.failure.?);
+    try testing.expectEqual(registry.FetchOutcome.Failure.status, a.failure.?);
+    try testing.expectEqual(404, a.detail.status);
 
     var plain: Table = .{ .entries = &.{.{ .url = "https://e.com/sw.js", .content_type = "text/plain", .body = "x" }} };
     defer plain.deinit();
     var b = plain.update(&p);
     defer freeOutcome(&b);
-    try testing.expectEqual(registry.FetchOutcome.Failure.security, b.failure.?);
+    try testing.expectEqual(registry.FetchOutcome.Failure.type, b.failure.?);
+    try testing.expectEqualStrings("text/plain", b.detail.mimeType());
 
     var deep: Table = .{ .entries = &.{.{ .url = "https://e.com/js/sw.js", .body = "x" }} };
     defer deep.deinit();
     const above = plan("https://e.com/js/sw.js", "https://e.com/", null);
     var c = deep.update(&above);
     defer freeOutcome(&c);
-    try testing.expectEqual(registry.FetchOutcome.Failure.security, c.failure.?);
+    try testing.expectEqual(registry.FetchOutcome.Failure.scope, c.failure.?);
 
     // Service-Worker-Allowed widens it; one that does not parse is a
     // network error.

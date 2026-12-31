@@ -31,6 +31,7 @@ const std = @import("std");
 const hot = @import("invariant").hot;
 const builtin = @import("builtin");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
@@ -106,6 +107,8 @@ pub const Context = struct {
     /// The box whose layout asks how wide contents are: a height that is of what is
     /// around it is looked for no further up than there (`definiteHeight`).
     known: Known = .{},
+    /// Something is laid out whose lines are made before anybody asks how wide it is, as something around it will (incremental.zig `layOutRoots`): what is read for the lines is kept for that.
+    widths_follow: bool = false,
     /// Set for the text of a control alone (control_text.zig).
     lines_of_text: ?inline_layout.LinesOfText = null,
 };
@@ -142,6 +145,11 @@ pub const Placing = struct {
 /// those between it and its containing block (`isDue`).
 pub const Fresh = struct {
     boxes: std.DynamicBitSetUnmanaged,
+    /// Those whose positioned boxes are found: the absolutely positioned ones, and all others.
+    followed: [2]std.DynamicBitSetUnmanaged,
+    /// The positioned boxes that are asked whether they have to be placed: what is on the way to their containing block is among `boxes`, or they are marked themselves.
+    found: std.ArrayList(Index) = .empty,
+    scratch: Allocator,
     /// Since `layoutPositioned` looked at the positioned boxes last, one of
     /// these is new, or one of them is marked to be laid out
     /// (incremental.zig `climb`).
@@ -149,7 +157,40 @@ pub const Fresh = struct {
 
     /// Of a tree whose boxes are all made: a pass makes none while it lays out.
     pub fn init(scratch: Allocator, tree: *const Tree) Allocator.Error!Fresh {
-        return .{ .boxes = try .initEmpty(scratch, tree.boxes.items.len) };
+        const count = tree.boxes.items.len;
+        return .{ .boxes = try .initEmpty(scratch, count), .followed = .{ try .initEmpty(scratch, count), try .initEmpty(scratch, count) }, .scratch = scratch };
+    }
+
+    /// Positioned box `index` is to be laid out, whatever it is in.
+    pub fn marks(self: *Fresh, index: Index) Allocator.Error!void {
+        self.news = true;
+        try self.found.append(self.scratch, index);
+    }
+
+    /// Finds the positioned boxes whose way to their containing block goes by one of `boxes` (box_tree.Ways): from there down, where the way is.
+    fn follow(self: *Fresh, tree: *const Tree) Allocator.Error!void {
+        const At = struct { box: Index, ways: [2]bool };
+        var open: std.ArrayList(At) = .empty;
+        var it = self.boxes.iterator(.{});
+        while (it.next()) |from| {
+            const index: Index = @intCast(from);
+            if (!tree.ways.passes(index)) continue;
+            try open.append(self.scratch, .{ .box = index, .ways = .{ tree.ways.absolute.isSet(index), tree.ways.fixed.isSet(index) } });
+            while (open.pop()) |at| {
+                const absolute = at.ways[0] and !self.followed[0].isSet(at.box);
+                const fixed = at.ways[1] and !self.followed[1].isSet(at.box);
+                if (!absolute and !fixed) continue;
+                if (absolute) self.followed[0].set(at.box);
+                if (fixed) self.followed[1].set(at.box);
+                var children = tree.children(at.box);
+                while (children.next()) |child| {
+                    const box = tree.get(child);
+                    if (box.out_of_flow.isPositioned() and (if (box.out_of_flow == .absolute) absolute else fixed)) try self.found.append(self.scratch, child);
+                    const ways: [2]bool = .{ absolute and tree.ways.absolute.isSet(child) and !box.endsWay(), fixed and tree.ways.fixed.isSet(child) };
+                    if (ways[0] or ways[1]) try open.append(self.scratch, .{ .box = child, .ways = ways });
+                }
+            }
+        }
     }
 
     pub fn note(self: *Fresh, index: Index) void {
@@ -174,6 +215,11 @@ pub const Scratch = struct {
     allocator: Allocator,
     levels: std.ArrayList(*scratch_arena.Arena) = .empty,
     depth: usize = 0,
+    /// What was read of texts for how wide they are, for their lines.
+    readings: inline_layout.Readings = .{},
+    /// How many texts were read, and of how many blocks the pieces were kept, for a test.
+    texts: u64 = 0,
+    kept: u64 = 0,
 
     /// What an arena keeps for its depth's next context when one is done.
     pub const retained = 64 * 1024;
@@ -188,7 +234,13 @@ pub const Scratch = struct {
             self.allocator.destroy(arena);
         }
         self.levels.deinit(self.allocator);
+        self.readings.deinit(self.allocator);
         self.* = .init(self.allocator);
+    }
+
+    /// A pass begins, with other texts perhaps, and other boxes at the same numbers.
+    pub fn begin(self: *Scratch) void {
+        self.readings.forget(self.allocator, inline_layout.Readings.most);
     }
 
     /// Between passes (DocumentLayout keeps its Scratch): each depth's
@@ -196,6 +248,7 @@ pub const Scratch = struct {
     /// contexts, little for a document that waits.
     pub fn trim(self: *Scratch, limit: usize) void {
         for (self.levels.items) |arena| _ = arena.reset(.{ .retain_with_limit = limit });
+        self.readings.forget(self.allocator, limit);
     }
 
     /// The arena of the next depth, for one formatting context or
@@ -524,7 +577,7 @@ pub const FloatContext = struct {
         }
 
         fn copyFrom(self: *Edge, allocator: Allocator, other: *const Edge) Allocator.Error!void {
-            self.stretches.clearRetainingCapacity();
+            dropping.all(&self.stretches);
             try self.stretches.appendSlice(allocator, other.stretches.items);
             self.bottom = other.bottom;
         }
@@ -575,7 +628,7 @@ pub const FloatContext = struct {
             const none = shapes.before_waiting.count == 0;
             try shapes.left.copyFrom(allocator, if (none) &self.left else &shapes.before_waiting.left);
             try shapes.right.copyFrom(allocator, if (none) &self.right else &shapes.before_waiting.right);
-            shapes.list.shrinkRetainingCapacity(shapes.before_waiting.count);
+            dropping.from(&shapes.list, shapes.before_waiting.count);
         }
         self.waiting_at = top_edge;
         for (self.waiting.items) |float| {
@@ -588,7 +641,7 @@ pub const FloatContext = struct {
 
     /// No margin moves the top any more: what comes next in the flow is there.
     pub fn settle(self: *FloatContext) void {
-        self.waiting.clearRetainingCapacity();
+        dropping.all(&self.waiting);
     }
 
     /// The room between the floats beside [y0, y1), within [left, right), but for
@@ -789,10 +842,8 @@ pub fn ratioWidth(style: *const LayoutStyle, height: f64, extra_h: f64, extra_v:
     return @max(0, style_mod.bounded((height + extra_v) * style.aspect_ratio) - extra_h);
 }
 
-/// Whether that is no less than the contents need (CSS Sizing 4 5.1.1: "the
-/// automatic minimum size in the ratio-dependent axis of a box with a preferred
-/// aspect ratio that is neither a replaced element nor a scroll container is its
-/// min-content size").
+/// Whether that is no less than the contents need (CSS Sizing 4 5.1.1): so it is
+/// with `min-width: auto`, unless the box scrolls.
 pub fn hasRatioMinimum(style: *const LayoutStyle) bool {
     return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
 }
@@ -870,7 +921,7 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     return tree.has_turned and isTurnedAgainst(tree, box);
 }
 
-/// "If a box has a different writing-mode value than its parent box ... if the box is a block container, then it establishes a new block formatting context" (CSS Writing Modes 4 3.2): also where the lines
+/// A block whose writing mode is not its parent's has a formatting context of its own (CSS Writing Modes 4 3.2): also where the lines
 /// of the two run the same way, `sideways-rl` in `vertical-rl`, which is all that is asked here: one whose lines run another way has a space of its own (box_tree.zig `Builder.turnsInside`), and a box
 /// says of its mode only how it lies in the space around it.
 noinline fn isTurnedAgainst(tree: *const Tree, box: *const Box) bool {
@@ -1207,6 +1258,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     if (held and (box.baseline <= 0 or box.baseline >= box.height)) return false;
     item.offered.height = item.given.height;
     item.offered.definite = item.given.definite;
+    item.offered.held = item.given.held;
     item.offered.by_contents = item.given.by_contents;
     const as_before = cacheHit(ctx, index, available.*, mode);
     item.offered = offered;
@@ -1369,6 +1421,8 @@ pub const Midway = struct {
     margin_below: f64,
     specified_height: ?f64,
     ratio_height: ?f64,
+    /// How long the lines of its turned box are, held by what its height says of its contents: turned.zig.
+    turned_line: ?f64,
     /// Its style, with a length for each size that is `stretch`: `end` frees it then.
     style: *const LayoutStyle,
     floats_before: usize,
@@ -1481,12 +1535,15 @@ pub const Midway = struct {
         } else if (given_width) |w| {
             content_width = @max(0, w - frame_h, if (sizes) |of| of.min else 0);
         } else if (style_mod.contentSize(style, style.width, cb_width, extra_h)) |w| {
-            content_width = within(style, w, cb_width, extra_h, sizes, fill);
+            // (Across its lines its contents make a box with a ratio as wide as that makes it of them, and that is what it says: CSS Sizing 4 5.1.)
+            const is_by_ratio = sizes != null and style.aspect_ratio > 0 and known_height == null and !holds_table and crossesLines(style);
+            content_width = within(style, w, cb_width, extra_h, if (is_by_ratio) evenly(w) else sizes, fill);
         } else if (style.aspect_ratio > 0 and known_height != null and stretched == null and style.width.kind != .stretch) {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
             // (A table in it whose lines go down has them as long as they need to be, however low it is to be.)
-            const line = if (holds_table and crossesLines(style)) try turned.tableLine(ctx, index, known_height.?) else known_height.?;
+            // (And any other's are as long as its least and its largest height say of what is in it.)
+            const line = if ((holds_table or isHeldHigh(style)) and crossesLines(style)) try turned.lineOf(ctx, index, known_height.?, around) else known_height.?;
             content_width = ratioWidth(style, line, extra_h, extra_v);
             // (Not of one that a grid makes as high as its area, Chrome, but where that is how long its lines are.)
             if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer() or crossesLines(style))) {
@@ -1508,7 +1565,7 @@ pub const Midway = struct {
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
-            content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), style_mod.roomToFit(style, style.width, cb_width, extra_h, fill, fill), if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
             if (style.width.kind != .stretch and !crossesLines(style)) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
@@ -1603,7 +1660,8 @@ pub const Midway = struct {
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
         const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no;
         // The floats that waited are at this box's top (`offerOf`), and no margin of what is below its own border or padding moves that (CSS 2 8.3.1).
-        if (top_separated and shares) available.floats.?.settle();
+        // (But a picture's may be below them yet, once it is known how high it is: `offeredLess`. It has nothing in it that is beside them.)
+        if (top_separated and shares and box.replaced == .no) available.floats.?.settle();
         // CSS 2 8.3.1: a box collapses through - its own top and bottom margins
         // adjoin - when it establishes no formatting context, has zero
         // min-height, a zero or auto height, no border or padding and no in-flow
@@ -1622,6 +1680,7 @@ pub const Midway = struct {
         level.extra_v = extra_v;
         level.specified_height = specified_height;
         level.ratio_height = ratio_height;
+        level.turned_line = null;
         level.floats_before = floats_before;
         level.bfc = bfc;
         level.shares = shares;
@@ -1889,9 +1948,13 @@ pub const Midway = struct {
     pub fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
-        // Its container has said it.
-        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
+        // Its container has said it.
+        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) {
+            const said = level.specified_height.?;
+            // (By its own style: as a limit `stretch` is the line or the area here, which is what it is given, and no more the container that there was before these.)
+            return if (item.offered.held) withinHeight(box.style, said, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents)) else said;
+        };
         if (box.part() == .cell) return contents;
         const style = level.style;
         var height = level.specified_height orelse contained(ctx.tree, index, contents);
@@ -1920,6 +1983,7 @@ pub const Midway = struct {
         const box = tree.get(index);
         // (A replaced one's height is held by its own: replaced.zig.)
         if (!isHeldHigh(style) or box.replaced != .no) return null;
+        if (level.turned_line) |line| if (style.aspect_ratio > 0) return line;
         const extra_h = style_mod.sizingExtra(style, box.padding, box.border(), true);
         // (Its contents may be laid out in a column of it, and no wider than that.)
         const width = if (box_tree.StyleStore.Shared.around(box.style).rare.columns) box.width - box.padding[left] - box.padding[right] - box.border()[left] - box.border()[right] else level.child_available.width;
@@ -2455,7 +2519,7 @@ const Children = struct {
             const no_floats = if (available.floats) |floats| floats.count == 0 else true;
             if (self.unchanged) |offered| if (no_floats and !self.stack.at_top and !self.stack.trimming_start and !self.stack.across) {
                 const at = passUnchanged(tree, self.it.at, offered, &self.stack);
-                if (at != self.it.at) self.trailing_through.clearRetainingCapacity();
+                if (at != self.it.at) dropping.all(&self.trailing_through);
                 self.it.at = at;
             };
             self.child = self.it.next() orelse return .none;
@@ -2518,7 +2582,7 @@ const Children = struct {
         // Whether it is cut off is asked again whenever its parent is laid out.
         if (available.clamp != null) ctx.tree.get(self.child).flags.beside_floats = true;
         if (!self.stack.last_collapsed) {
-            if (self.trailing_through.items.len != 0) self.trailing_through.clearRetainingCapacity();
+            if (self.trailing_through.items.len != 0) dropping.all(&self.trailing_through);
         } else if (ctx.tree.get(index).style.margin_trim_block_end) try self.trailing_through.append(ctx.allocator, self.child);
     }
 
@@ -2835,7 +2899,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
     const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
-    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
+    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else if (style.width.says_room) ofContents(of, style_mod.roomToFit(style, style.width, available.width, extra_h, 0, 0), .fit_content) else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
         // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
         // (WPT css/CSS2/floats/floats-wrap-bfc-with-margin-001.html; Chrome, Firefox and Safari).
         const sides = style_mod.margins(style, available.width);
@@ -3091,15 +3155,27 @@ pub fn isNamed(length: platform.LayoutLength) bool {
 /// for one that `isHeldByContents`; `room` is what `fit-content` may take.
 pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, sizes: ?Intrinsic, room: f64) f64 {
     const own = sizes orelse return style_mod.clamp(style, width, style.min_width, style.max_width, basis, extra);
-    const most = if (isNamed(style.max_width)) ofContents(own, room, style.max_width.kind) else style_mod.clamp(style, width, .{}, style.max_width, basis, extra);
+    const most = if (isNamed(style.max_width)) ofContents(own, style_mod.roomToFit(style, style.max_width, basis, extra, room, std.math.inf(f64)), style.max_width.kind) else style_mod.clamp(style, width, .{}, style.max_width, basis, extra);
     const held = @min(width, most);
-    const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
+    const least = if (isNamed(style.min_width)) ofContents(own, style_mod.roomToFit(style, style.min_width, basis, extra, room, 0), style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
     return @max(held, least, if (isTable(style)) own.min else 0);
 }
 
 /// Whether the least or the largest height of a box of `style` is of what is in it.
 pub fn isHeldHigh(style: *const LayoutStyle) bool {
     return isNamed(style.min_height) or isNamed(style.max_height);
+}
+
+/// Whether item `index`, which is to be as high as its line or its area, is laid out in that before its contents hold it, as a box that says its height itself is. They may be another height in that than they are of
+/// themselves: a percentage is of it, a grid stretches its rows to it, a flex container its items, columns are filled as far, and a table is as high. (Chrome 160; in a grid container Firefox 162 and Safari 27.3 have as much for all three. No text says
+/// of which height they are while the limit is looked for: GitHub #1601.) What is in a block and has nothing of its height is as high in the one as in the other, and says it once (`takesHeight`). (And a box whose lines run
+/// another way than those around it has its contents in one of their own, which is as high as it is given: turned.zig.)
+pub fn isHeldInside(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    const style = box.style;
+    if (!isHeldHigh(style) or box.replaced != .no or style.min_height.kind == .stretch or tree.turnedIn(index) != box_tree.none) return false;
+    // (One with a ratio is as high of itself as that says, not as its contents are, and an empty container of columns has nothing yet that is told so.)
+    return style.aspect_ratio > 0 or tree.itemOf(index).?.reads_height or (style.display.inner != .flow and style.display.inner != .flow_root) or box_tree.StyleStore.Shared.around(style).rare.columns;
 }
 
 /// `height`, of the content box of a box of `style`, held to its largest and then to its
@@ -3339,7 +3415,7 @@ fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Allocator.Er
     const tree = ctx.tree;
     if (tree.itemOf(index)) |item| if (tree.get(index).replaced == .no) {
         if (!item.widths_hold) if (tree.keptAnswers(index)) |kept| {
-            kept.widths.clearRetainingCapacity();
+            dropping.all(&kept.widths);
         };
         if (item.widths_by_height) {
             const heights = heightsOf(ctx, index);
@@ -3457,6 +3533,13 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
             switch (style.width.kind) {
                 .min_content => inner.max = inner.min,
                 .max_content => inner.min = inner.max,
+                // (As wide as that in whatever it is, but by a percentage: css/css-sizing/fit-content-length-percentage-011.html and -012.html.)
+                .fit_content => if (style.width.says_room) {
+                    inner = .{
+                        .min = ofContents(inner, style_mod.roomToFit(style, style.width, null, extra, 0, 0), .fit_content),
+                        .max = ofContents(inner, style_mod.roomToFit(style, style.width, null, extra, 0, std.math.inf(f64)), .fit_content),
+                    };
+                },
                 else => {},
             }
             if (!crossesLines(style)) inner = bothByRatio(style, inner, basis, extra, extra_v);
@@ -3481,6 +3564,8 @@ pub fn recordStatic(ctx: *Context, box: Index, static: box_tree.Static) Allocato
     // (What it was placed with last is its last layout's.)
     record.value_ptr.room = before.room;
     record.value_ptr.filled = before.filled;
+    // (One that is met for the first time has no place yet, wherever it was met.)
+    if (!record.found_existing) if (ctx.fresh) |fresh| try fresh.marks(box);
 }
 
 /// CSS 2 10.3.7 and 10.6.4: each absolutely positioned box, after the flow is
@@ -3517,10 +3602,17 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             }
             fresh.news = false;
         }
-        order.clearRetainingCapacity();
+        dropping.all(&order);
         waiting = false;
-        for (tree.positioned.keys()) |box| {
-            if (!isDue(ctx, box) or placed.contains(box)) continue;
+        if (ctx.fresh) |fresh| try fresh.follow(tree);
+        const all = if (ctx.fresh) |fresh| fresh.found.items else tree.positioned.keys();
+        if (builtin.mode == .debug) if (ctx.fresh) |fresh| for (tree.positioned.keys()) |box| {
+            const asked = tree.asked;
+            defer tree.asked = asked;
+            if (isDue(ctx, box) and !placed.contains(box) and std.mem.indexOfScalar(Index, fresh.found.items, box) == null) std.debug.panic("html_layout: a positioned box is to be placed, and nothing that was laid out led to it", .{});
+        };
+        for (all) |box| {
+            if (placed.contains(box) or !isDue(ctx, box) or !tree.positioned.contains(box)) continue;
             var depth: u32 = 0;
             var ready = true;
             var at = tree.get(box).parent;
@@ -3536,8 +3628,8 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
         }
         // A box under a positioned one no layout met (none: every positioned
         // box is recorded when its parent lays out) is placed as it is.
-        if (order.items.len == 0 and waiting) for (tree.positioned.keys()) |box| {
-            if (!isDue(ctx, box) or placed.contains(box)) continue;
+        if (order.items.len == 0 and waiting) for (all) |box| {
+            if (placed.contains(box) or !isDue(ctx, box) or !tree.positioned.contains(box)) continue;
             var depth: u32 = 0;
             var at = tree.get(box).parent;
             while (at != box_tree.none) : (at = tree.get(at).parent) depth += 1;
@@ -3551,7 +3643,8 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             }
         }.lessThan);
         for (order.items) |entry| {
-            try placed.put(ctx.allocator, entry.box, {});
+            // (One may be found twice: by what it is in, and by itself.)
+            if ((try placed.getOrPut(ctx.allocator, entry.box)).found_existing) continue;
             ctx.placed += 1;
             try placePositioned(ctx, entry.box);
         }
@@ -3572,11 +3665,13 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
 /// the containing block's algorithm, Gecko's AbsoluteContainingBlock::Reflow
 /// (which leaves the clean ones that FrameDependsOnContainer finds to depend on
 /// nothing that changed), WebKit's RenderBlock::layoutOutOfFlowBoxes behind
-/// `outOfFlowChildNeedsLayout`. Here the boxes ask, as they are kept in one
-/// list (GitHub #1227: each pass placed all of them).
+/// `outOfFlowChildNeedsLayout`. Here those are asked that what the pass laid out
+/// leads to (`Fresh.follow`; GitHub #1227: each pass placed all of them, GitHub
+/// #2285: and asked all of them after that).
 fn isDue(ctx: *const Context, index: Index) bool {
     const fresh = ctx.fresh orelse return true;
     const tree = ctx.tree;
+    tree.asked += 1;
     const box = tree.get(index);
     if (box.flags.needs_layout or !box.flags.laid_out) return true;
     const to_viewport = box.out_of_flow == .fixed or box.out_of_flow == .page;

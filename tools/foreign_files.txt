@@ -590,6 +590,7 @@ body.cc chromium:open
 body_stream_buffer.cc chromium:open
 bootstrapper.cc node:open v8:open
 box_border_painter.cc chromium:open
+box_decoration_data.cc chromium:open
 broadcast_channel_service.cc chromium:open
 brotli_source_stream.cc chromium:open
 browser_context.h chromium:open
@@ -743,6 +744,7 @@ cxa_noexception.cpp llvm:open
 cxa_thread_atexit.cpp llvm:open
 d.cc none:open
 d8.cc node:open v8:open
+data.rs chardetng:open
 data_transfer_item.cc chromium:open
 date.cc node:open v8:open
 debug-evaluate.cc node:open v8:open
@@ -921,6 +923,7 @@ hash-table.h node:open v8:open
 hash_table.h chromium:closed
 hb-ot-shape-fallback.cc gecko:open
 hb-ot-shape-normalize.cc harfbuzz:open
+hb-ot-shape.cc harfbuzz:open
 hb-ot-shaper-arabic.cc harfbuzz:open
 hb-ot-shaper-indic.cc harfbuzz:open
 hb-ot-shaper-khmer.cc harfbuzz:open
@@ -1112,6 +1115,7 @@ lazy_load_media_observer.cc chromium:open
 legacy_cache_storage.cc chromium:open
 legacy_dom_snapshot_agent.cc chromium:open
 leveldb_transaction.cc gone:closed
+lib.rs chardetng:open
 line_clamp_data.h chromium:open
 line_flexer.cc chromium:open
 line_truncator.cc chromium:open
@@ -1703,6 +1707,7 @@ time.h node:open v8:open
 timer.h chromium:open gecko:open webkit:open
 timezone.cpp gecko:closed node:closed
 timezone_controller.cc chromium:open
+tld.rs chardetng:open
 to_blink_string.cc chromium:open
 trace_wrapper_v8_reference.h chromium:open
 traced-handles-inl.h node:open v8:open

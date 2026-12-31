@@ -150,17 +150,25 @@ pub const Update = struct {
         const allocator = self.allocator;
         const plan = self.plan;
         // Not an ok status: a network error (see the file's deviations).
-        if (response.status < 200 or response.status > 299) return self.fail(.network);
+        if (response.status < 200 or response.status > 299) {
+            self.fail(if (@import("fetch").internal.isRedirectStatus(response.status)) .moved else .status);
+            self.outcome.detail.status = response.status;
+            return;
+        }
         // 7. Not a JavaScript MIME type: Reject Job Promise with a
         // "SecurityError", and a network error.
-        if (!html.module_script.isJavaScriptMimeType(response.content_type)) return self.fail(.security);
+        if (!html.module_script.isJavaScriptMimeType(response.content_type)) {
+            self.fail(.type);
+            self.outcome.detail = .ofType(std.mem.trim(u8, response.content_type[0 .. std.mem.indexOfScalar(u8, response.content_type, ';') orelse response.content_type.len], " \t"));
+            return;
+        }
         // 8-16. The maximum scope: a header that does not parse is a network
         // error; a scope outside it a "SecurityError".
         const allowed = scope_mod.scopeIsAllowed(allocator, plan.script_url, plan.scope_url, response.service_worker_allowed) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.NetworkError => return self.fail(.network),
         };
-        if (!allowed) return self.fail(.security);
+        if (!allowed) return self.fail(.scope);
         // 10. policyContainer, from the response - handed over at the end.
         self.policy = response.takePolicyContainer();
         // 17-18. updatedResourceMap[url] = response.

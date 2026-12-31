@@ -65,6 +65,7 @@ const N = protocol.Network;
 
 // The event builders pages and workers share (network_events.zig).
 const events = @import("network_events.zig");
+const initiators = @import("initiators.zig");
 const Head = events.Head;
 const protocolOf = events.protocolOf;
 const isStaticData = events.isStaticData;
@@ -97,13 +98,8 @@ pub const KeptAttribution = struct { tab: u64 = 0, frame: u64 = 0, loader: u64 =
 
 /// What the observer keeps of one request while it is in flight.
 pub const RequestInfo = struct {
-    /// Its interception job (fetch_interception.zig), 0 until first held.
-    job: u64 = 0,
-    /// A browser session's own job for it, and that session (compared): each
-    /// interceptor in a chain has its own job, as Chrome's (probe10 F5) - the
-    /// same at that session's response and auth stages.
-    browser_job: u64 = 0,
-    browser_holder: ?*const anyopaque = null,
+    /// The sessions that hold it, and its interception job for each.
+    asked: fetch_interception.Asked = .{},
     /// The browser sessions' clock its factory noted (fetch_interception.
     /// BrowserFetch): a navigation's as it started, a subresource's its
     /// document's (`State.clocks`). The browser sessions enabled before it
@@ -136,6 +132,7 @@ pub const RequestInfo = struct {
     fn deinit(self: *RequestInfo, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
         self.redirect = null;
+        self.asked.deinit(allocator);
         self.answered.forget(allocator);
     }
 };
@@ -212,6 +209,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .intercept_request = fetch_interception.interceptRequest,
+        .may_hold = mayHold,
         .intercept_response = fetch_interception.interceptResponse,
         .intercept_auth = fetch_interception.interceptAuth,
         .interception_dropped = fetch_interception.interceptionDropped,
@@ -510,6 +508,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.extra_info = false;
     info.response_seen = false;
     info.pending_data = 0;
+    info.answered.begins(side.allocator);
     if (request.initiator == .download) return id;
 
     var sessions = sessionsWith(side, who.tab, "Network");
@@ -529,6 +528,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const document_url = documentUrlOf(arena, who, request);
     const page_encoding = pageEncodingOf(request);
+    const initiator = initiators.ofPage(side, arena, who, request, document_url, redirect != null);
     while (sessions.next()) |s| {
         // The session keeps the request's record (its post data) for
         // getRequestPostData and its body to come.
@@ -541,7 +541,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
             .request = n_request,
             .timestamp = monotonicSeconds(),
             .wallTime = wallSeconds(),
-            .initiator = .{ .type = if (request.mode == .navigate or request.is_favicon) .other else if (request.parser_metadata == .parser_inserted) .parser else .script },
+            .initiator = initiator,
             .redirectHasExtraInfo = redirect_extra_info,
             .redirectResponse = if (redirect) |*r| r.toResponse() else null,
             .type = resourceTypeOf(request),
@@ -556,7 +556,7 @@ fn redirectReceived(context: *anyopaque, request: *const InternalRequest, respon
     const side = sideOf(context) orelse return;
     const info = requestInfo(side, request.request_id) orelse return;
     var head = Head.of(side.allocator, response) catch return;
-    head.connection = info.answered.take();
+    info.answered.giveTo(&head);
     if (info.redirect) |*old| old.deinit(side.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -584,6 +584,10 @@ fn hearsDetails(context: *anyopaque, request: *const InternalRequest) bool {
 
 /// In a page's process the browser's says the two ExtraInfo events, which has the cookies
 /// (remote_renderer.zig `NetworkTold`): for whom, and of which request.
+fn mayHold(context: *anyopaque, _: *const InternalRequest) bool {
+    return fetch_interception.mayHold(sideOf(context) orelse return false);
+}
+
 fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
     const side = sideOf(context) orelse return null;
     const who = attributed(side, request) orelse return null;
@@ -708,7 +712,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (sessions.isEmpty()) return;
     var head = Head.answering(side.allocator, request, response) catch return;
     defer head.deinit(side.allocator);
-    if (info) |i| head.connection = i.answered.take();
+    if (info) |i| i.answered.giveTo(&head);
     var id_buffer: [48]u8 = undefined;
     var loader_buffer: [32]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
@@ -772,11 +776,11 @@ fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, mess
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return endRequest(side, request.request_id);
-    const head_size: u64 = if (requestInfo(side, request.request_id)) |info| info.answered.head_size else 0;
+    const came = if (requestInfo(side, request.request_id)) |info| info.answered.total(encoded_length) else encoded_length;
     endRequest(side, request.request_id);
     var id_buffer: [48]u8 = undefined;
     // Served from Blink's memory cache: nothing came over any wire.
-    const reported_length: u64 = if (isStaticData(request)) 0 else head_size + encoded_length;
+    const reported_length: u64 = if (isStaticData(request)) 0 else came;
     var sessions = sessionsWith(side, who.tab, "Network");
     while (sessions.next()) |s| {
         if (s.states.Network.resources) |*res| res.finished(request.request_id);
@@ -821,7 +825,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
 
 /// The URL of the document that navigable `frame` shows, in `arena`; "" for
 /// none.
-fn pageUrlOf(arena: Allocator, side: *BrowserSide, frame: u64) []const u8 {
+pub fn pageUrlOf(arena: Allocator, side: *BrowserSide, frame: u64) []const u8 {
     const navigables = dom.browser_state.existingNavigablesIn(side.browser.?.scope) orelse return "";
     const document = frames.documentOf(navigables.byId(frame) orelse return "") orelse return "";
     return frames.documentUrl(arena, document) catch "";

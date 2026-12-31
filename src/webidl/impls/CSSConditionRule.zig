@@ -30,7 +30,7 @@ fn ruleOf(instance: *runtime.Instance) ?*dom.style.Rule {
 pub fn get_conditionText(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
     const rule = ruleOf(instance) orelse return runtime.DOMString.initEmpty();
     return switch (rule.data) {
-        .media => |*m| runtime.DOMString.initOwned(try dom.style.rules.serializeMedia(instance.ctx.allocator, &m.list)),
+        .media => |*m| runtime.DOMString.initOwned(try dom.style.rules.serializeMedia(instance.ctx.allocator, &m.shared.list)),
         else => runtime.DOMString.initDupe(instance.ctx.allocator, rule.prelude),
     };
 }

@@ -7,15 +7,13 @@
 //!   attribute value" alike): no value is stored, every read parses the
 //!   attribute (dom.svg_reflection.length) and every change writes it back;
 //! - reflecting an element of a list's base value: the value is the list's
-//!   at the item's index (dom.svg_lists, Gecko's DOMSVGLength model).
+//!   at the item's index (dom.svg_lists).
 //!
 //! The value resolves to user units without layout (dom.svg_lengths, ruling
 //! svgtyped1-4). The value setter keeps the unit: SVG 2's step 3 makes the
 //! value a unitless number, but the browsers express the new user units in
-//! the length's unit, as SVG 1.1 defined value - Gecko's
-//! DOMSVGLength::SetValue ("does not turn this length into a user unit
-//! length": GetPixelsPerUnit, then SetValueAndUnit with its own unit; MPL,
-//! read not copied), and svg/types/scripted/SVGLength-px.html expects it
+//! the length's unit, as SVG 1.1 defined value, and
+//! svg/types/scripted/SVGLength-px.html expects it
 //! (after convertToSpecifiedUnits(MM), value = the px of 12Q reads
 //! valueInSpecifiedUnits 3), as SVGAngle's does
 //! (SVGAnimatedEnumeration-SVGMarkerElement.html). Golden rule 2, no newer

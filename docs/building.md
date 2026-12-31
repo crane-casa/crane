@@ -90,7 +90,7 @@ What a build as a whole held at one moment, and the work it took, says
 zig build build-cost -j2 -- --build=crane --against=docs/research/compile-figures.jsonl -- zig build crane -j2
 ```
 
-It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build holds a tenth more than in the last record of the same build, system and `-j` in the file. `--history=<file> --commit=<sha>` adds its own record. [`docs/research/compile-figures.jsonl`](research/compile-figures.jsonl) has the builds of commit `2b527ac0d`, from before the work on [#1453](https://github.com/crane-casa/crane/issues/1453), and those since.
+It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build holds a tenth more than in the last record of the same build, system and `-j` in the file. It looks ten times a second and says how much of the build's CPU time it saw. Under 90 percent the build may have held more than it says: that is no failure (GitHub #2325), it is said, and the record has it as `seen`. `--history=<file> --commit=<sha>` adds its own record. [`docs/research/compile-figures.jsonl`](research/compile-figures.jsonl) has the builds of commit `2b527ac0d`, from before the work on [#1453](https://github.com/crane-casa/crane/issues/1453), and those since.
 
 Tests that run while a build goes on are no part of that figure, and the limit is not for them (GitHub #2160). How much they hold depends on how many run beside each other, one for each core, and on which of the large ones meet. The tool says it in lines of its own: what the tests held at the build's worst moment, and at their own.
 

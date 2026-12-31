@@ -55,13 +55,13 @@ test "an indent is of the first line of a block, not of the text after a block i
 
 fn widths() !void {
     try check(&.{
-        // (What an indent of less than nothing hides takes no width, words, pictures and letters alike: Firefox 162 and Safari 27.3. In Chrome 160 a picture
-        // takes its own 10. GitHub #2127.)
-        .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)', 'max(10%, 7px)'].map(v => size('width:max-content;text-indent:' + v, t + t + t)).join(' ')", "30x20 60x20 10x20 0x20 30x40 37x40 37x20" },
-        .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)'].map(v => size('width:min-content;text-indent:' + v, t + t + t)).join(' ')", "10x60 40x40 10x20 0x20 10x60 17x60" },
-        .{ "['max-content', 'min-content'].map(w => ['x y', 'x' + t + ' y'].map(m => size('width:' + w + ';text-indent:-999px', m))).join(' ')", "0x20,0x20 0x20,0x20" },
+        // (A picture behind an indent of less than nothing takes its own 10: Chrome 159, and CSS Sizing 3 2.1. In Firefox 162 and Safari 27.3 it takes none where it is hidden. A word that is hidden takes none in
+        // the three. GitHub #2127, #2362.)
+        .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)', 'max(10%, 7px)'].map(v => size('width:max-content;text-indent:' + v, t + t + t)).join(' ')", "30x20 60x20 10x20 10x20 30x40 37x40 37x20" },
+        .{ "['0', '30px', '-20px', '-99px', '10%', 'calc(10% + 7px)'].map(v => size('width:min-content;text-indent:' + v, t + t + t)).join(' ')", "10x60 40x40 10x20 10x20 10x60 17x60" },
+        .{ "['max-content', 'min-content'].map(w => ['x y', 'x' + t + ' y'].map(m => size('width:' + w + ';text-indent:-999px', m))).join(' ')", "0x20,10x20 0x20,10x20" },
         // One that hides a part leaves what is still to be seen, and one of more than nothing adds to it.
-        .{ "['-10px', '-25px', '10px'].map(v => ['max-content', 'min-content'].map(w => size('width:' + w + ';text-indent:' + v, t + t + t))).join(' ')", "20x20,10x40 5x20,5x20 40x20,20x40" },
+        .{ "['-10px', '-25px', '10px'].map(v => ['max-content', 'min-content'].map(w => size('width:' + w + ';text-indent:' + v, t + t + t))).join(' ')", "20x20,10x40 10x20,10x20 40x20,20x40" },
         .{ "['word-break:break-all', 'overflow-wrap:anywhere'].map(s => ['max-content', 'min-content'].map(w => size(s + ';width:' + w + ';text-indent:-9999px', 'two words'))).join(' ')", "0x20,0x20 0x20,0x20" },
         // The first line's alone.
         .{ "[t + '<br>' + t + t + t + t + t, t + t + '<br>' + t].map((m, k) => size('width:max-content;text-indent:' + [30, -5][k] + 'px', m)).join(' ')", "50x40 15x40" },

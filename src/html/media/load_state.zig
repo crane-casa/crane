@@ -425,14 +425,10 @@ pub const LoadState = struct {
     ///   HAVE_CURRENT_DATA - nothing says the next frame is here;
     /// - data at the position and every byte arrived: HAVE_ENOUGH_DATA, by its
     ///   second condition ("the user agent has entered a state where waiting
-    ///   longer will not result in further data being obtained") - Gecko's
-    ///   UpdateReadyStateInternal does the same once the download is done
-    ///   ("this state transition includes the case where we finished
-    ///   downloaded the whole data stream");
+    ///   longer will not result in further data being obtained");
     /// - except at the end in the direction of playback: HAVE_CURRENT_DATA
     ///   ("there is no more data to obtain in the direction of playback ...
     ///   when playback has ended"; HAVE_FUTURE_DATA "cannot be" reached then).
-    ///   Gecko keeps HAVE_CURRENT_DATA in its ended state too.
     pub fn readyNow(self: *const LoadState, loop: bool) Ready {
         const data = self.data orelse return self.ready;
         if (data == .metadata) return .metadata;

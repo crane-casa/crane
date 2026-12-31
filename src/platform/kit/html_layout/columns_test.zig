@@ -9198,6 +9198,27 @@ test "how large a box in columns says that it is, and how far it can be scrolled
             .wanted = "m=300,40,300,40,0,0,300,40 | a=100,0,100,0,0,0,100,0 | h=300,40,300,40,0,0,300,40",
         },
         .{
+            .what = "an inline box around a block, whose lines are the container's own: that is no higher for how high they were in one column (all three)",
+            .page =
+            \\<div t=m style="columns:2;column-fill:auto;height:60px;width:200px;column-gap:0"><span>A<div t=b style="height:60px"></div>A</span></div>
+            ,
+            .wanted = "m=200,60,200,60,0,0,200,60 | b=100,60,100,60,0,20,200,60",
+        },
+        .{
+            .what = "... and it scrolls",
+            .page =
+            \\<div t=m style="columns:2;column-fill:auto;height:60px;width:200px;column-gap:0;overflow:auto"><span>A<div t=b style="height:60px"></div>A</span></div>
+            ,
+            .wanted = "m=200,60,200,60,0,0,200,60",
+        },
+        .{
+            .what = "... with a margin at the end",
+            .page =
+            \\<div t=m style="columns:2;column-fill:auto;height:60px;width:200px;column-gap:0;overflow:auto"><span>A<div t=b style="height:40px"></div>A</span><div style="height:10px;margin-bottom:90px"></div></div>
+            ,
+            .wanted = "m=200,60,200,60,0,0,200,60",
+        },
+        .{
             .what = "the last column is short of a line: the container is scrolled over all of it (all three)",
             .page =
             \\<div t=m style="columns:2;column-fill:auto;height:20px;width:220px;column-gap:20px;orphans:1;widows:1">A<br>A<br>A</div>
@@ -9594,4 +9615,31 @@ test "the margin above an item of a lane is gone where a column ends before it, 
             .browser = "a=40,10,20,20 | b=40,30,20,20",
         },
     });
+}
+
+test "the header or the footer of a table is said again in each column that the table is in, and in no other, whatever is behind the table" {
+    const across = "<div style=\"column-span: all; height: 7px\"></div>";
+    const header = "<div t=g style=\"display:table-header-group;break-inside:avoid\"><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:10px;width:30px\"></div></div></div></div><div style=\"display:table-row-group;\"><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div></div>";
+    const footer = "<div style=\"display:table-row-group;\"><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:30px;width:30px\"></div></div></div></div><div t=g style=\"display:table-footer-group;break-inside:avoid\"><div style=\"display:table-row;\"><div style=\"display:table-cell;\"><div style=\"height:10px;width:30px\"></div></div></div></div>";
+    const Case = struct { style: []const u8 = "", table: []const u8, pieces: []const u8, again: []const platform.Point };
+    // (`again`: from where it stands itself.)
+    for ([_]Case{
+        .{ .table = footer, .pieces = "g=120,60,30,10", .again = &.{.{ .x = -120 }} },
+        .{ .table = header, .pieces = "g=0,0,30,10", .again = &.{.{ .x = 120 }} },
+        .{ .style = "height: 60px; column-fill: auto", .table = footer, .pieces = "g=240,20,30,10", .again = &.{ .{ .x = -240, .y = 30 }, .{ .x = -120, .y = 30 } } },
+        .{ .style = "height: 60px; column-fill: auto", .table = header, .pieces = "g=0,0,30,10", .again = &.{ .{ .x = 120 }, .{ .x = 240 } } },
+    }) |case| for ([_][]const u8{ "", across, across ++ across, across ++ "<div style=\"height: 20px\"></div>" }) |behind| {
+        const html = try std.mem.concat(testing.allocator, u8, &.{ "<div style=\"column-count: 2; column-gap: 20px; width: 220px; ", case.style, "\"><div style=\"display: table; border-spacing: 0\">", case.table, "</div>", behind, "</div>" });
+        defer testing.allocator.free(html);
+        errdefer std.debug.print("{s}\n", .{html});
+        var page = try test_page.Page.init(html, "");
+        defer page.deinit();
+        var said: std.ArrayList(u8) = .empty;
+        defer said.deinit(testing.allocator);
+        errdefer std.debug.print("{s}\n", .{said.items});
+        try testing.expect(!try page.differs(case.pieces, .pieces, &said));
+        const tree = &page.layout.documents.get(TestTree.document.id).?.tree;
+        try testing.expectEqual(1, tree.repeats.count());
+        try testing.expectEqualSlices(platform.Point, case.again, tree.repeats.values()[0]);
+    };
 }

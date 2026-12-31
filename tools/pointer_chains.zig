@@ -5,8 +5,8 @@
 //! linker leaves dyld a list of them (LC_DYLD_INFO_ONLY), and dyld goes through it before the program's first
 //! instruction: in the release crane 149,000 pointers, nearly all in constants, which made 2.8 MB that nobody else writes
 //! each process's own. With chained fixups (LC_DYLD_CHAINED_FIXUPS) each pointer says where the next one is, and the list
-//! is one number for a page. From macOS 13 on dyld hands that to the kernel, which writes a page's pointers as it is first
-//! read (XNU osfmk/vm/vm_dyld_pager.c; dyld common/... Loader::setUpPageInLinking). Such a page is clean: the system may
+//! is one number for a page. From macOS 13 on the kernel writes a page's pointers as it is first
+//! read. Such a page is clean: the system may
 //! drop it and make it again, it is not counted as the process's, and one that nobody reads is never made. Older systems'
 //! dyld goes through the chains itself.
 //!

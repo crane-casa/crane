@@ -350,13 +350,16 @@ fn mediaMatches(element: *runtime.Instance) bool {
 /// frame in a shadow tree whose parser waited on this document's sheet was
 /// never woken when the walk took only the document-tree child navigables
 /// (lane unload1; tests/html/unload1_shadow_frames_test.zig).
-pub fn blockingMayHaveEnded(document: *runtime.Instance) void {
+///
+/// `wake`: how the document itself hears of it (`dom.document_lifecycle`). Its children are told first where its script runs at once: what that script queues for one of them comes behind the child's own.
+fn blockingMayHaveEnded(document: *runtime.Instance, comptime wake: enum { queued, now }) void {
+    const tell = if (wake == .now) dom.document_lifecycle.sheetTaskEnds else dom.document_lifecycle.loadDelayMayHaveEnded;
     const realm = document.ctx;
     const allocator = realm.allocator;
     var children = dom.navigables.childNavigablesInAllTreesOf(document, allocator);
     defer children.deinit(allocator);
     // With no frame in it the document is the only one to wake, and nothing is read after.
-    if (children.items.len == 0) return dom.document_lifecycle.loadDelayMayHaveEnded(document);
+    if (children.items.len == 0) return tell(document);
     const generation = runtime.SlabAllocator.generationOf(document);
     const had_engine = realm.hasEngine();
     const parent_hold: dom.node_holds.StepsHold = .take(document);
@@ -388,7 +391,8 @@ pub fn blockingMayHaveEnded(document: *runtime.Instance) void {
             break;
         };
     }
-    dom.document_lifecycle.loadDelayMayHaveEnded(document);
+    defer if (wake == .now and !(had_engine and !realm.hasEngine()) and runtime.SlabAllocator.generationOf(document) == generation) tell(document);
+    if (wake == .queued) tell(document);
     for (snapshot.items) |child| {
         if (had_engine and !realm.hasEngine()) return;
         if (runtime.SlabAllocator.generationOf(document) != generation) return;
@@ -408,7 +412,7 @@ pub fn blockingMayHaveEnded(document: *runtime.Instance) void {
 /// rather than nested inside an attribute setter or removal operation.
 pub fn queueBlockingMayHaveEnded(document: *runtime.Instance) void {
     const realm = document.ctx;
-    const loop = realm.getOptionalEventLoop() orelse return blockingMayHaveEnded(document);
+    const loop = realm.getOptionalEventLoop() orelse return blockingMayHaveEnded(document, .queued);
     if (!realm.hasEngine()) return;
     const allocator = realm.allocator;
     const task = allocator.create(BlockingWake) catch return;
@@ -433,7 +437,7 @@ const BlockingWake = struct {
         const self: *@This() = @ptrCast(@alignCast(context orelse return));
         defer self.destroy();
         if (!self.realm.hasEngine() or runtime.SlabAllocator.generationOf(self.document) != self.generation) return;
-        blockingMayHaveEnded(self.document);
+        blockingMayHaveEnded(self.document, .queued);
     }
 
     fn drop(context: ?*anyopaque) void {
@@ -1023,8 +1027,10 @@ const DetachedFetch = struct {
 
 /// How a load ends, which says whether its document is told.
 const Ending = enum {
-    /// The event fired, or the element ended the load: the document, which
-    /// may be waiting for it at "the end" step 8, is told.
+    /// The task that fired the event ends: the document is told, and what the sheet held up in it goes on in this task.
+    fired,
+    /// There is no event, or no task for it: the document, which
+    /// may be waiting for the load at "the end" step 8, is told.
     settled,
     /// A mutation ended the load; resume only after its caller returns.
     mutation,
@@ -1057,7 +1063,8 @@ fn release(load: *Load, ending: Ending) void {
     // next rendering turn; preserve the stylesheet event/blocking order.
     if (document_live and ending != .teardown) dom.style.engine.resource_loading.fontEnvironmentChanged(document);
     if (held) switch (ending) {
-        .settled => blockingMayHaveEnded(document),
+        .fired => blockingMayHaveEnded(document, .now),
+        .settled => blockingMayHaveEnded(document, .queued),
         .mutation => queueBlockingMayHaveEnded(document),
         // (Nothing is held then.)
         .teardown => {},
@@ -1097,7 +1104,7 @@ fn complete(load: *Load) void {
 /// The element task: fire `load` or `error` at the element.
 fn runEventTask(data: ?*anyopaque) void {
     const load: *Load = @ptrCast(@alignCast(data orelse return));
-    defer finishEventTask(load, .settled);
+    defer finishEventTask(load, .fired);
     if (load.superseded or !load.elementIsLive()) return;
     // A realm retired by a navigation runs none of its tasks.
     if (!load.element.ctx.hasEngine()) return;

@@ -59,7 +59,22 @@ pub fn box(asked: *const Asked, own: *const shapes.Shapes) Error!void {
             any = any or side.isSeen();
         }
     }
-    if (any) try paint(asked.to, own.border, &sides);
+    if (any) try paint(asked, own.border, &sides);
+}
+
+/// On which sides nothing can be seen through the outermost px of the box: those with a border of 2px or more, all of one colour. (Blink asks for all four, and a box that is parted by the end of a column has
+/// thin lines there that the same box has not in one piece.)
+pub fn hiddenEdges(asked: *const Asked) [4]bool {
+    var out: [4]bool = @splat(false);
+    if (asked.style.get(.border_image_source) != .keyword) return out;
+    inline for (&out, styles, border_colors, asked.box.borders) |*hidden, style, color, width| {
+        const is_whole = switch (asked.style.keyword(style)) {
+            .solid, .inset, .outset, .groove, .ridge => true,
+            else => false,
+        };
+        hidden.* = is_whole and width * asked.zoom >= 2 and colors.used(asked.style, color).alpha == 1;
+    }
+    return out;
 }
 
 /// Where its borders are, in black, whatever colour they have (`background-clip: border-area`).
@@ -68,10 +83,10 @@ pub fn stencil(asked: *const Asked, own: *const shapes.Shapes) Error!void {
     inline for (&sides, styles, asked.box.borders) |*side, style, width| {
         if (width > 0) side.* = .{ .width = width, .style = asked.style.keyword(style), .color = .black };
     }
-    return paint(asked.to, own.border, &sides);
+    return paint(asked, own.border, &sides);
 }
 
-/// Side `which` of the borders in the strip `asked.box`, as long as that is: one that two cells of a table share (Backgrounds 3 4.2: there `inset` is as `ridge`, and `outset` as
+/// Side `which` of the borders in the strip `asked.box`, as long as that is: one that two cells of a table share (Backgrounds 3 3.2: there `inset` is as `ridge`, and `outset` as
 /// `groove`).
 pub fn strip(asked: *const Asked, which: u8) Error!void {
     var side: Side = .{};
@@ -79,15 +94,17 @@ pub fn strip(asked: *const Asked, which: u8) Error!void {
         side.style = asked.style.keyword(style);
         side.color = colors.used(asked.style, color);
     };
-    return drawAlong(asked, &side, which % 2 == 0);
+    return drawAlong(asked, &side, if (which % 2 == 0) top else left);
 }
 
-/// A line of `style` and `color` in the strip `asked.box`: as long as that is, and as thick.
+/// A line of `style` and `color` in the strip `asked.box`: as long as that is, and as thick. (Where a level one has two halves of an odd number of pixels the upper one has more, as at the bottom of a box:
+/// Chrome 160, the only one that has such lines.)
 pub fn drawLine(asked: *const Asked, style: Keyword, color: dl.Color, is_level: bool) Error!void {
-    return drawAlong(asked, &.{ .style = style, .color = color }, is_level);
+    return drawAlong(asked, &.{ .style = style, .color = color }, if (is_level) bottom else left);
 }
 
-fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void {
+fn drawAlong(asked: *const Asked, given: *const Side, which: usize) Error!void {
+    const is_level = which % 2 == 0;
     const at = asked.box.border;
     var side = given.*;
     side.width = if (is_level) at.height else at.width;
@@ -103,29 +120,45 @@ fn drawAlong(asked: *const Asked, given: *const Side, is_level: bool) Error!void
         const half = side.width / 2;
         return if (is_level) lines.straight(asked.to, .{ x, y + half }, .{ x + at.width, y + half }, side.width, gaps, side.color) else lines.straight(asked.to, .{ x + half, y }, .{ x + half, y + at.height }, side.width, gaps, side.color);
     }
-    for (stripesOf(&side, if (is_level) top else left)) |stripe| {
+    for (stripesOf(&side, which)) |stripe| {
         const own = stripe orelse continue;
-        const far: f32 = @floatCast(own.from);
+        const far: f32 = @floatCast(if (which == bottom) side.width - own.to else own.from);
         const thick: f32 = @floatCast(own.to - own.from);
         try asked.to.add(.fill_rect, .{ .rect = if (is_level) .of(at.x, at.y + far, at.width, thick) else .of(at.x + far, at.y, thick, at.height), .paint = .of(own.color) });
     }
 }
 
 /// `outline`, around the border box and `outline-offset` away from it; its corners are round where the box's are (UI 4 3: "should be follow the border-radius").
-pub fn outline(asked: *const Asked) Error!void {
+pub fn outline(of_piece: *const Asked) Error!void {
+    // Each piece of a box on several lines has all of its sides: "outlines should be fully connected rather than open on some sides (as opposed to borders)" (UI 4 3; Chrome 160, Firefox 162, Safari 27.3).
+    var whole = of_piece.*;
+    whole.box.whole = whole.box.border;
+    whole.box.is_cut = @splat(false);
+    const asked = &whole;
     const style = asked.style.keyword(.outline_style);
     if (style == .none) return;
     const width = try lengths.of(asked.scratch, asked.style.get(.outline_width), 0) orelse 0;
     const offset = try lengths.of(asked.scratch, asked.style.get(.outline_offset), 0) orelse 0;
-    const side: Side = .{ .width = width, .style = if (style == .auto) .solid else style, .color = colors.used(asked.style, .outline_color) };
-    if (!side.isSeen()) return;
+    const color = colors.used(asked.style, .outline_color);
     const own = try shapes.Shapes.of(asked);
-    // "Negative values must cause the outline to shrink into the border box", as far as there is one.
-    const least = -@as(f64, @min(own.border.rect.width, own.border.rect.height)) / 2;
-    if (style == .auto) return ring(asked, shapes.around(own.border, @max(offset, least)), asked.style.get(.outline_color));
-    const is_cut = try asked.box.cut(asked.to);
-    try paint(asked.to, shapes.around(shapes.around(own.border, @max(offset, least)), width), &@splat(side));
-    if (is_cut) try asked.to.pop();
+    // (Whatever width the page says, none too: Chrome 160 and Firefox 162.)
+    if (style == .auto) return if (color.alpha == 0) {} else ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    const side: Side = .{ .width = width, .style = style, .color = color };
+    if (!side.isSeen()) return;
+    try paint(asked, outlineOf(own.border, offset, width), &@splat(side));
+}
+
+/// The outer edge of an outline `width` wide that is `offset` away from `border`. "Negative values must cause the outline to shrink into the border box. Both the height and width of the outside of the shape
+/// drawn by the outline should not become smaller than twice the computed value of the outline-width [...]. User agents should apply this constraint independently in each dimension" (UI 4 3.4).
+fn outlineOf(border: shapes.Edge, offset: f64, width: f64) shapes.Edge {
+    const across = @max(offset + width, width - @as(f64, border.rect.width) / 2);
+    const down = @max(offset + width, width - @as(f64, border.rect.height) / 2);
+    const by = @max(across, down);
+    var out = shapes.around(border, by);
+    if (across == down) return out;
+    const less = [2]f32{ @floatCast(by - across), @floatCast(by - down) };
+    out.rect = .of(out.rect.x + less[0], out.rect.y + less[1], @max(0, out.rect.width - 2 * less[0]), @max(0, out.rect.height - 2 * less[1]));
+    return out;
 }
 
 /// `outline-style: auto`, which is the browser's to draw (UI 4 3.3): two lines that are seen on any ground, a dark one of 2 px on the edge `edge`, half of it outside, and a light one of
@@ -141,8 +174,8 @@ fn ring(asked: *const Asked, edge: shapes.Edge, given: css.style_values.Value) E
     const least: f32 = @min(3, @min(edge.rect.width, edge.rect.height) / 2);
     for (&shape.radii) |*radius| radius.* = .{ .x = @max(radius.x, least), .y = @max(radius.y, least) };
     const is_cut = try asked.box.cut(asked.to);
-    try paint(asked.to, shapes.around(shape, 2), &@splat(.{ .width = 1, .style = .solid, .color = outer }));
-    try paint(asked.to, shapes.around(shape, 1), &@splat(.{ .width = 2, .style = .solid, .color = inner }));
+    try paint(asked, shapes.around(shape, 2), &@splat(.{ .width = 1, .style = .solid, .color = outer }));
+    try paint(asked, shapes.around(shape, 1), &@splat(.{ .width = 2, .style = .solid, .color = inner }));
     if (is_cut) try asked.to.pop();
 }
 
@@ -161,11 +194,11 @@ fn stripesOf(side: *const Side, which: usize) [2]?Stripe {
             break :double .{ .{ .from = 0, .to = line, .color = side.color, .width = w }, .{ .from = w - line, .to = w, .color = side.color, .width = w } };
         },
         .inset, .outset => shade: {
-            const shades = colors.shaded(side.color);
+            const shades = colors.reliefOf(side.color);
             break :shade .{ .{ .from = 0, .to = w, .color = if (near == (side.style == .inset)) shades.dark else shades.light, .width = w }, null };
         },
         .groove, .ridge => shade: {
-            const shades = colors.shaded(side.color);
+            const shades = colors.reliefOf(side.color);
             const is_dark = near == (side.style == .groove);
             const half = if (w < 2) w / 2 else @floor(w / 2);
             break :shade .{
@@ -178,8 +211,9 @@ fn stripesOf(side: *const Side, which: usize) [2]?Stripe {
 }
 
 /// The sides of a box whose outer edge is `outer`.
-fn paint(to: *dl.Builder, outer: shapes.Edge, sides: *const [4]Side) Error!void {
+fn paint(asked: *const Asked, outer: shapes.Edge, sides: *const [4]Side) Error!void {
     if (outer.rect.width <= 0 or outer.rect.height <= 0) return;
+    const to = asked.to;
     var widths: Sides = undefined;
     for (&widths, sides) |*width, *side| width.* = side.width;
     for (0..2) |k| {
@@ -220,11 +254,11 @@ fn paint(to: *dl.Builder, outer: shapes.Edge, sides: *const [4]Side) Error!void 
             if (!is_all) try to.pop();
         }
     }
-    try gapped(to, outer, sides, &widths);
+    try gapped(to, asked.zoom, outer, sides, &widths);
 }
 
 /// Dotted and dashed sides.
-fn gapped(to: *dl.Builder, given: shapes.Edge, sides: *const [4]Side, widths: *const Sides) Error!void {
+fn gapped(to: *dl.Builder, zoom: f32, given: shapes.Edge, sides: *const [4]Side, widths: *const Sides) Error!void {
     var any = false;
     var same = true;
     for (sides) |*side| {
@@ -234,7 +268,7 @@ fn gapped(to: *dl.Builder, given: shapes.Edge, sides: *const [4]Side, widths: *c
     if (!any) return;
     // A stroke is where it is, and the edges of a box are on whole pixels.
     var outer = given;
-    outer.rect = .of(@round(given.rect.x), @round(given.rect.y), @round(given.rect.x + given.rect.width) - @round(given.rect.x), @round(given.rect.y + given.rect.height) - @round(given.rect.y));
+    outer.rect = shapes.onPixels(given.rect, zoom);
     if (outer.isRound()) {
         var half: Sides = undefined;
         for (&half, widths) |*to_, width| to_.* = width / 2;

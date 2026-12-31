@@ -333,6 +333,8 @@ pub const Keyword = enum(u16) {
     _webkit_center,
     _webkit_left,
     _webkit_right,
+    // vertical-align's value for `align="middle"` on a picture (HTML 15.4.3), as Chrome and Safari spell it; Firefox has -moz-middle-with-baseline.
+    _webkit_baseline_middle,
     // The UA sheet's th rule (HTML 15.3.8): center while the parent's
     // text-align is the initial value, else the parent's. Only a UA sheet
     // may declare it; text_values.computeAlignment resolves it.

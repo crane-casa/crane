@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const hot = invariant.hot;
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
@@ -392,7 +393,7 @@ pub const DeclarationBlock = struct {
     pub fn clear(self: *DeclarationBlock) void {
         self.contentChanged();
         for (self.entries.items) |*e| self.freeEntry(e);
-        self.entries.clearRetainingCapacity();
+        dropping.all(&self.entries);
         self.kind.animated = false;
         self.kind.logical = false;
         invariant.assert(self.custom_count == 0, @src());
@@ -782,7 +783,7 @@ pub const DeclarationBlock = struct {
         /// For another block, which has nothing yet.
         pub fn clear(self: *Seen) void {
             self.longhands = .empty;
-            self.names.clearRetainingCapacity();
+            dropping.all(&self.names);
         }
 
         /// For `block` as it stands.
@@ -1062,7 +1063,7 @@ pub const DeclarationBlock = struct {
             if (all_system) return;
         }
         const start = out.items.len;
-        if (!try properties.serializeShorthand(s, vs[0..s.longhands().len], .specified, out, self.allocator)) out.shrinkRetainingCapacity(start);
+        if (!try properties.serializeShorthand(s, vs[0..s.longhands().len], .specified, out, self.allocator)) dropping.from(&out, start);
     }
 
     fn indexOfNameInsensitive(self: *const DeclarationBlock, name: []const u8) ?usize {
@@ -1365,7 +1366,7 @@ pub const DeclarationBlock = struct {
         // returns "var(--x)", CSSOM's step 3. No newer spec: golden rule 2,
         // the majority. The value read above and the longhands removed
         // below are as CSSOM says.
-        if (property == .shorthand and self.holdsPendingShorthand(property.shorthand)) out.shrinkRetainingCapacity(start);
+        if (property == .shorthand and self.holdsPendingShorthand(property.shorthand)) dropping.from(&out, start);
         return self.removeSupportedProperty(property);
     }
 
@@ -1513,7 +1514,7 @@ pub const DeclarationBlock = struct {
         const was_first = first.*;
         const value = try beginDeclaration(.raw, out, self.allocator, first, s.name());
         if (!try properties.serializeShorthand(s, vs[0..ls.len], .specified, out, self.allocator) or out.items.len == value) {
-            out.shrinkRetainingCapacity(start);
+            dropping.from(&out, start);
             first.* = was_first;
             return false;
         }
@@ -1734,7 +1735,7 @@ fn beginDeclaration(comptime name_encoding: enum { raw, identifier }, out: *std.
 
 fn endDeclaration(out: *std.ArrayList(u8), allocator: Allocator, value: usize, important: bool) Allocator.Error!void {
     // CSSOM "serialize a CSS declaration", step 4: omit whitespace-only values.
-    if (std.mem.trim(u8, out.items[value..], " \t\n\r\x0c").len == 0) out.shrinkRetainingCapacity(value);
+    if (std.mem.trim(u8, out.items[value..], " \t\n\r\x0c").len == 0) dropping.from(&out, value);
     if (important) try out.appendSlice(allocator, " !important");
     try out.append(allocator, ';');
 }

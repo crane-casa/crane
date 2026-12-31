@@ -1857,9 +1857,8 @@ const Clone = struct {
         if (builtin.mode == .debug) clone.checkCopy(contents.source, contents.copy, true);
     }
 
-    /// Step 6: "If node is a shadow host whose shadow root's clonable is true": attach a shadow root
-    /// to `copy` as `host`'s is. Its children are the walk's, which is one shadow root deeper; null
-    /// when it has none.
+    /// Step 6: `copy` gets a shadow root as `host`'s is, if that one may be cloned. Its children are
+    /// the walk's, which is one shadow root deeper; null when it has none.
     fn shadowOf(self: *Clone, host: *NodeBase, copy: *NodeBase) !?Entered {
         if (!host.is_shadow_host) return null;
         if (self.scope.destination) |*destination| destination.settle();

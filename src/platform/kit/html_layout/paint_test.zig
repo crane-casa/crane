@@ -502,3 +502,71 @@ test "the letters of a text are its own, where all the texts of its line are ask
     try testing.expectEqual(wanted.len, list.list.tables.glyphs.len);
     for (wanted, list.list.tables.glyphs) |want, *run| try testing.expectEqualStrings(want, list.list.textOf(run.text));
 }
+
+/// `count` blocks of 10 px in a box that is moved and stands in columns of 10 px, 50 px from one to the next: how often one of them is painted, and how often a matrix is set.
+fn paintedInColumns(count: usize) !struct { marks: usize, matrices: usize } {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var columns = sized(test_tree.block(), 100, 10);
+    columns.column_count = 2;
+    columns.column_gap = .fixed(0);
+    columns.column_fill_auto = true;
+    var moves = test_tree.block();
+    moves.transformed = true;
+    moves.holds = .transformable;
+    const moved = try tree.element(try tree.element(body, "div", columns), "div", moves);
+    tree.at(moved).moves.own[13] = 3;
+    var last: u64 = 0;
+    for (0..count) |_| last = try tree.element(moved, "div", sized(test_tree.block(), 50, 10));
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    // (Every one of them, the last one too.)
+    var buffer: [16]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{@as(u8, @truncate(last))})) != null);
+    return .{ .marks = std.mem.count(u8, said, "fill_rect"), .matrices = std.mem.count(u8, said, "transform ") };
+}
+
+test "a box that is moved in many columns has in each what stands near that, and in very many is moved as one" {
+    // Within 200 px of a column are four others on either side and a fifth begins: eleven blocks, and as many pieces of the box that is moved.
+    const some = try paintedInColumns(100);
+    try testing.expectEqual(100, some.matrices);
+    try testing.expect(some.marks <= 100 * 22 + 2);
+    const many = try paintedInColumns(1000);
+    try testing.expectEqual(1, many.matrices);
+    try testing.expect(many.marks <= 1000 * 3);
+}
+
+test "a box that is moved in each of its columns by itself is drawn once in each, and so is what is in it (GitHub #2311)" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    _, const body = try test_tree.page(&p.tree);
+    // Forty columns of 800 px, each with a row of 10 px in it.
+    const rows = 40;
+    var style = test_tree.block();
+    style.width = LayoutLength.fixed(800);
+    style.height = LayoutLength.fixed(10);
+    style.column_count = 1;
+    const columns = try p.tree.element(body, "div", style);
+    style = test_tree.block();
+    style.holds = .transformable;
+    style.stacks = true;
+    style.transformed = true;
+    const box = try p.tree.element(columns, "div", style);
+    p.tree.at(box).moves = .{ .own = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 3, 0, 1 } };
+    style = test_tree.block();
+    style.height = LayoutLength.fixed(10);
+    const first = try p.tree.element(box, "div", style);
+    for (1..rows) |_| _ = try p.tree.element(box, "div", style);
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var drawn: usize = 0;
+    for (box..first + rows) |node| {
+        var buffer: [16]u8 = undefined;
+        drawn += std.mem.count(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{node}));
+    }
+    errdefer std.debug.print("{d} rectangles for {d} pieces\n", .{ drawn, 2 * rows });
+    // (And in the columns beside it, for what may stand out of its own.)
+    try testing.expect(drawn >= 2 * rows and drawn <= 3 * 2 * rows);
+}

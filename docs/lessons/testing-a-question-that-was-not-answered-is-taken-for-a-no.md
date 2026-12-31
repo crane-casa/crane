@@ -21,7 +21,7 @@ The code wanted three passes, so that a run in which no test had the name would 
 1. An answer is one of `passes`, `fails` and `nothing`. A test passes when the launcher's own lines show three runs and its name is among no failures. It fails when its name is there. Everything else is `nothing`.
 2. Whoever asks says what `nothing` means there, and it never lets a change through.
 3. The three runs differ in an argument that does not matter (the limit), so the build runs each of them. A fixed seed has to stay: a random test that fails for its seed has to fail again.
-4. What fails at the round's commit and at main's is no reason to go on. Main is red, and the program stops.
+4. What fails at the round's commit and at main's is no reason to go on by itself. The program runs the tests of that file with another seed: when the launcher says that they ran and passed, it is a bug that main has had, with a paper for its issue, and the round goes on. Whatever else comes, or a second test of that kind, stops it (`withAnotherSeed`).
 5. The same question was put to every place that reads "no line" as an answer: `git merge-base --is-ancestor` that ends with 128, `git show` of a file that git could not read, an issue's labels when nobody answered, an empty list of files.
 
 **Takeaway**: **Before a program acts on "it failed there too", ask what the log looks like when the job did not run at all. If the code reads that the same way, the code has two answers for a question that has three. And make up the log of a unit test from a real one.**

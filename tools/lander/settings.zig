@@ -56,7 +56,8 @@ pub const Settings = struct {
     /// What is done after a landing. `{commit}` and `{issues}` (the numbers of those that it
     /// fixed, a word each) are filled in.
     after_landing: []const []const u8 = &.{},
-    /// What is done when a change is taken out again, with the same words.
+    /// What is done when the revert that takes a change out again is on main: `{commit}` is the landing that it takes out,
+    /// and `{issues}` those that this one had closed.
     reopen: []const []const u8 = &.{},
     /// The program that says an issue's labels, a line for each. `{issue}` is filled in.
     labels: []const []const u8 = &.{},

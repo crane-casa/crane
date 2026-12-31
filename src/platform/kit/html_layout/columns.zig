@@ -280,7 +280,7 @@ pub const Moves = struct {
     repeats: []const Repeated = &.{},
     /// `Tree.content_ends` of the boxes in pieces, and `Tree.line_areas`.
     ends: []const End = &.{},
-    areas: []const Moved = &.{},
+    areas: []const Sized = &.{},
     /// `Tree.content_shifts` of the boxes in pieces. What is in one stands at its top, whatever `align-content` says, or `vertical-align` of a cell: how
     /// much room there is beside it is known of none of its columns before all are filled. (Firefox 162 and Safari 27.3 the same with a block, Chrome 160 with a
     /// cell. In a block Chrome has what is in the first column in the middle of that, or at its end; in a cell Safari has it where the one column has it, and
@@ -359,6 +359,7 @@ pub const Moves = struct {
             // (What a transform makes of it is of its size.)
             if (tree.moves) |moves| moves.forget(one.box);
         }
+        if (tree.moves) |moves| moves.forgetPlaced(tree);
         var fragments = self.fragments;
         for (self.runs) |*run| {
             const box = tree.get(run.box);
@@ -371,9 +372,7 @@ pub const Moves = struct {
             fragments = fragments[run.count..];
         }
         for (self.areas) |*one| if (tree.line_areas.getPtr(one.box)) |area| {
-            const at = if (shared) one.by.to else one.by.from;
-            area.x = at.x;
-            area.y = at.y;
+            area.* = if (shared) one.to else one.from;
         };
     }
 };
@@ -666,7 +665,11 @@ pub const Filling = struct {
         const per = self.shape.count;
         const count = self.list.flows.items[0].breaks.items.len;
         const measured = try self.fillRow(row, first, last, inf, from, count);
-        if (runner.used <= per) return self.rowOf(row, first, last, from, .{ .y = at.y, .above = at.above }, ends, contents);
+        if (runner.used <= per) {
+            // (The breaks of what was measured, in columns without an end, are none of the row's.)
+            self.list.flows.items[0].breaks.shrinkRetainingCapacity(count);
+            return self.rowOf(row, first, last, from, .{ .y = at.y, .above = at.above }, ends, contents);
+        }
         try runner.fill(measured.end.down(@max(0, ends - measured.y)));
         self.tallest = @max(self.tallest, runner.tallest);
         const heights = try scratch.alloc(f64, @min(most_folds, (runner.used + per - 1) / per));
@@ -961,6 +964,24 @@ pub const Filling = struct {
     fn counts(self: *Filling, work: *u64) void {
         self.runner.work = work;
         for (self.inner) |*inner| inner.counts(work);
+    }
+
+    /// How high the columns are for who asks the runner.
+    const Seen = struct { height: f64, folds: []const f64, per_fold: u32, row: u32 };
+
+    fn seen(self: *const Filling) Seen {
+        return .{ .height = self.runner.height, .folds = self.runner.folds, .per_fold = self.runner.per_fold, .row = self.runner.row };
+    }
+
+    fn see(self: *Filling, those: Seen) void {
+        self.runner.height, self.runner.folds, self.runner.per_fold, self.runner.row = .{ those.height, those.folds, those.per_fold, those.row };
+    }
+
+    /// Once all rows are filled the runner has the columns of the last one: those of row `row` from here on.
+    fn seeRow(self: *Filling, row: u32) void {
+        if (row >= self.rows.items.len) return;
+        const own = &self.rows.items[row];
+        self.see(.{ .height = own.height, .folds = own.folds, .per_fold = self.shape.count, .row = row });
     }
 
     fn setHeights(self: *Filling, row: u32, heights: []const f64) void {
@@ -1634,6 +1655,9 @@ const Moving = struct {
         var here = runner.places[i];
         // (Those around it that have their borders in each column have them around its piece there.)
         const framesIn = breaks.Runner.framesIn;
+        const before = self.filling.seen();
+        defer self.filling.see(before);
+        if (self.filling.list.repeats.count() != 0) self.filling.seeRow(here.row);
         // One that says how high it is, and has a box in it that stands across, is no higher for the columns above and below that.
         const rest = &units[unit.link - 1];
         var remains = if (rest.kind == .rest and rest.fills) box.height else inf;
@@ -1667,9 +1691,14 @@ const Moving = struct {
         const list = &self.filling.list;
         const units = list.units.items;
         for (list.repeats.keys(), list.repeats.values()) |table, *own| {
+            const before = self.filling.seen();
+            defer self.filling.see(before);
+            self.filling.seeRow(runner.places[table].row);
             var seen: std.AutoArrayHashMapUnmanaged([2]u32, void) = .empty;
             // A break in one of its rows, or between two of them: the column behind it has the header, and that before it the footer.
             for (list.flows.items) |*own_flow| for (own_flow.breaks.items) |*one| {
+                // (Behind the last thing of a flow there is a break too, and the unit there is of another flow, or none.)
+                if (one.unit >= own_flow.last) continue;
                 var child = one.unit;
                 var at = units[child].parent;
                 while (at != column_units.no_unit and at != table) : (at = units[at].parent) child = at;
@@ -2191,7 +2220,7 @@ const Moving = struct {
         }
         const runs = try general.alloc(Moves.Run, self.runs.items.len);
         const fragments = try general.alloc(Moves.Shift, self.fragments.items.len);
-        var areas: std.ArrayList(Moves.Moved) = .empty;
+        var areas: std.ArrayList(Moves.Sized) = .empty;
         var at: usize = 0;
         for (runs, self.runs.items) |*out, *run| {
             const from = self.ofBlock(run.block);
@@ -2220,7 +2249,13 @@ const Moving = struct {
             // (Without the lines that the blocks in it have to themselves, which are as wide as the
             // column.)
             if (box.flags.block_line and own.len != 0) if (tree.line_areas.get(run.box)) |area| {
-                try areas.append(scratch, .{ .box = run.box, .by = .{ .from = .{ .x = area.x, .y = area.y }, .to = .{ .x = area.x + x, .y = area.y + y } } });
+                // (The first may be in another column than the last.)
+                var to: ?Rect = null;
+                for (own, fragments[at - own.len ..][0..own.len], tree.block_rows.get(run.box).?) |*one, *shift, is_block| if (!is_block) {
+                    const moved: Rect = .{ .x = shift.to.x, .y = shift.to.y, .width = one.width, .height = one.height };
+                    to = if (to) |found| boundsOf(&.{ found, moved }) else moved;
+                };
+                try areas.append(scratch, .{ .box = run.box, .from = area, .to = to orelse area });
             };
         }
         var again: std.ArrayList(Moves.Repeated) = .empty;
@@ -2242,7 +2277,7 @@ const Moving = struct {
             .lines = lines_out,
             .repeats = try general.dupe(Moves.Repeated, again.items),
             .ends = try general.dupe(Moves.End, ends.items),
-            .areas = try general.dupe(Moves.Moved, areas.items),
+            .areas = try general.dupe(Moves.Sized, areas.items),
             .shifts = try general.dupe(Moves.Dropped, shifts.items),
             .positioned = try general.dupe(Moves.Stood, self.placed.items),
             .taken = try general.dupe(Index, self.taken.keys()),
@@ -2422,7 +2457,7 @@ pub noinline fn measure(tree: *Tree) void {
     // and in Firefox 162, which has the first piece alone.)
     tree.leaves_across = true;
     for (tree.across.keys()) |index| tree.invalidateOverflow(tree.get(index).parent);
-    for (pieces.keys(), pieces.values()) |index, *own| if (tree.get(index).isFrame() and !tree.columns.contains(index)) {
+    for (pieces.keys(), pieces.values()) |index, *own| if (isMeasured(tree, index)) {
         const width, const height = fragments_mod.overflow(tree, index);
         own.reach = .{ .width = width, .height = height };
     };
@@ -2431,7 +2466,8 @@ pub noinline fn measure(tree: *Tree) void {
         const box = tree.get(index);
         tree.invalidateOverflow(box.parent);
         var at = if (holder == box_tree.none) holder else box.parent;
-        while (at != holder) : (at = tree.get(at).parent) if (pieces.getPtr(at)) |own| {
+        // (Of those alone that were measured just now: any other would have it taken off once more each time.)
+        while (at != holder) : (at = tree.get(at).parent) if (isMeasured(tree, at)) if (pieces.getPtr(at)) |own| {
             own.reach.height -= box.margin[top] + box.height + box.margin[bottom];
         };
     }
@@ -2441,6 +2477,11 @@ pub noinline fn measure(tree: *Tree) void {
     }
     tree.pieces = pieces;
     tree.reaches_known = true;
+}
+
+/// Whether how far box `index` can be scrolled is found by `measure`, where it is in pieces: an inline box is not scrolled, and a container of columns has what is in it in those.
+fn isMeasured(tree: *const Tree, index: Index) bool {
+    return tree.get(index).isFrame() and !tree.columns.contains(index);
 }
 
 /// Everything is where the one column has it.

@@ -1,10 +1,9 @@
 //! [CEReactions] brackets name the object whose relevant agent they push onto,
 //! and only while it is certainly alive.
 //!
-//! HTML 4.13.6 [CEReactions]: "1. Push a new element queue onto this object's
-//! relevant agent's custom element reactions stack. ... 3. Let queue be the
-//! result of popping from this object's relevant agent's custom element
-//! reactions stack." So the generated bracket passes the member's `instance`
+//! HTML 4.13.6 [CEReactions]: a member puts a new queue on the stack of the
+//! agent that its object belongs to, and takes it off that one at its end.
+//! So the generated bracket passes the member's `instance`
 //! to `begin`, and a static member, which has no "this object", passes null
 //! (the reactions side then resolves the agent through the current realm).
 //! `end` is handed what `begin` captured - `const ce_scope =

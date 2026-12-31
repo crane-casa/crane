@@ -4,6 +4,8 @@
 //!
 //! It is done to the outline of one letter where its mask is made, and to nothing that a layout counts with.
 //!
+//! The slope under 1 of 14 that counts as level, and the rounding up from 24 of 64, are FreeType's: src/autofit/afhints.c, aflatin.c.
+//!
 //! Translated from pkg/paint/grid_fit.blood of https://github.com/context-dot-dev/blood-browser at commit 7de0bf2, with changes (THIRD_PARTY_NOTICES.md):
 //!
 //!   Copyright (c) 2026 Context.dev and Blood Browser contributors

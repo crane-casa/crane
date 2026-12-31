@@ -397,10 +397,10 @@ pub const Lanes = struct {
         if (self.side == 0) {
             const height: ?f64 = if (self.has_size) grid.sides[1].size else null;
             record.offered = .{
-                .width = if (grid.fills(item, 0, height != null)) grid.stretched(item, 0, height, true) else nan,
-                .height = if (grows) grid.stretched(item, 1, room, true) else nan,
+                .width = if (grid.fills(item, 0, height != null)) grid.stretched(item, 0, height, .yes) else nan,
                 .definite = height != null or grows,
             };
+            if (grows) grid.offerHeight(item, record, room);
             grid.offer = .{ .width = grid.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = grid.baselineAsked(item) };
             return;
         }
@@ -412,10 +412,11 @@ pub const Lanes = struct {
             const before = track.*;
             track.at = 0;
             track.base = room;
-            width = grid.stretched(item, 0, height, true);
+            width = grid.stretched(item, 0, height, .yes);
             track.* = before;
         }
-        record.offered = .{ .width = width, .height = if (grid.fills(item, 1, true)) grid.stretched(item, 1, height, true) else nan, .definite = true };
+        record.offered = .{ .width = width, .definite = true };
+        if (grid.fills(item, 1, true)) grid.offerHeight(item, record, height);
         grid.offer = .{ .width = grid.sides[0].size orelse 0, .height = height, .quirk_height = height, .baseline = grid.baselineAsked(item) };
     }
 

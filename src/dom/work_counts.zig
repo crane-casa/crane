@@ -59,6 +59,8 @@ pub const Counts = struct {
     font_tells: u64 = 0,
     /// Cascades of an element for the computed values of one keyframe (animations/effect_stack.zig).
     keyframe_cascades: u64 = 0,
+    /// Styles made of an element's own and the values that its animations give it now (style/engine.zig `resolveAnimated`).
+    animated_styles: u64 = 0,
     /// Effects that were put in the index of who animates what, for the first time or again (animations/effect_stack.zig `current`).
     effects_indexed: u64 = 0,
     /// Animations that a frame looked at, once for each time (animations/registry.zig `awakeTimedBy`), and that it went through for what
@@ -68,6 +70,8 @@ pub const Counts = struct {
     style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
+    /// Elements that were asked for the next one beside them to count an element's place among its siblings (selector_matching.zig).
+    siblings_counted: u64 = 0,
     /// Elements and pseudo-elements whose starting style was looked for, which matches all rules again (style/engine.zig `startingStyle`).
     starting_styles: u64 = 0,
     /// Sheets whose rules were gone through for the names that a change of an element is held against (style/engine.zig `invalidationFeatures`,
@@ -75,6 +79,17 @@ pub const Counts = struct {
     sheets_named: u64 = 0,
     /// Names in the sheets' selectors that were given their numbers, or found again by them (style/invalidation.zig `Numbers`).
     names_numbered: u64 = 0,
+    /// Elements that were held against the <scope-start> of an @scope rule (selector_matching.zig `StyleMatcher.scopeActivations`, `isScopeStart`).
+    scope_starts: u64 = 0,
+    /// Insertions whose nodes were gone over again for those with post-connection steps (mutation.zig).
+    post_connection_walks: u64 = 0,
+    /// Changes of a document, and elements of what came or went, that its query lists looked at (query_index.zig `mayLook`).
+    query_looks: u64 = 0,
+    /// querySelector() and querySelectorAll() calls that looked at the tree or at a list of the query index for their answer
+    /// (selector_matching.zig `findFirst`, `findEvery`).
+    searches: u64 = 0,
+    /// Styles that the looks for pictures and fonts read (style/resource_loading.zig `State.last_selection_reads`).
+    picture_styles: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };
@@ -108,6 +123,12 @@ pub const Aside = struct {
 
 /// One more of `what`, where a test counts.
 pub inline fn add(comptime what: @TypeOf(.enum_literal)) void {
+    addSome(what, 1);
+}
+
+/// `number` more of `what`.
+// inline: `what` is known when Crane is compiled, and no build but a test's has anything of it.
+pub inline fn addSome(comptime what: @TypeOf(.enum_literal), number: u64) void {
     if (comptime !builtin.is_test) return;
-    if (test_build.owned.get()) |counts| @field(counts, @tagName(what)) += 1;
+    if (test_build.owned.get()) |counts| @field(counts, @tagName(what)) += number;
 }

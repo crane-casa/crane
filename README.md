@@ -29,7 +29,7 @@ Crane implements the web platform in Zig - DOM, the HTML parser, the CSS cascade
 
 **Status:** [Crane 0.2.0](https://github.com/crane-casa/crane/releases/tag/v0.2.0) is the newest release (2026-12-28). This README describes `main`, which runs ahead of it. What 0.2.0 does is in [the README as released](https://github.com/crane-casa/crane/blob/v0.2.0/README.md), what is new in it in the [changelog](CHANGELOG.md).
 
-**Crane draws no pixels, by design.** Everything non-visual follows the same specifications and algorithms as Chrome, Firefox and Safari. Where things are on the page - for a click, a scroll, a drag, `getBoundingClientRect()` - it answers from an approximate layout of its own ([`src/platform/kit/html_layout/`](src/platform/kit/html_layout/)). A renderer can take its place behind the platform protocol's layout capability ([`docs/platform-protocol.md`](docs/platform-protocol.md), 6.9).
+**Crane opens no window.** Everything else follows the same specifications and algorithms as Chrome, Firefox and Safari. Where things are on the page - for a click, a scroll, a drag, `getBoundingClientRect()` - it answers from an approximate layout of its own ([`src/platform/kit/html_layout/`](src/platform/kit/html_layout/)). A picture of a page is painted from that layout when somebody asks for one, and only then: `crane --screenshot`, `Page.captureScreenshot`, WebDriver's screenshots and `take_screenshot` for agents. A renderer can take its place behind the platform protocol's layout capability ([`docs/platform-protocol.md`](docs/platform-protocol.md), 6.9).
 
 ---
 
@@ -107,7 +107,7 @@ Measured continuously and published at [crane-casa.github.io/crane](https://cran
 2. **`crane-lib`:** the Zig module (`crane`) and the C ABI as a static library (`libcrane.a` + [`include/crane.h`](include/crane.h); the `crane-c` module for Zig callers).
 3. **The WebDriver remote end** (`crane-webdriver`, built from source).
 
-**Not in 0.2** ([`docs/roadmap.toml`](docs/roadmap.toml)): pixels - a canvas fills rectangles and copies pictures, but draws no shapes, lines or text, and there are no screenshots; an exact layout (Arabic and Hindi letters are measured one by one, CSS anchors and `shape-outside` place nothing, justified text is not spread, and vertical writing is laid out in horizontal lines); media decoders, which are the host's to supply (a file that needs one is exempt as `needs-decoder`). Planned for 0.5: WebMCP and its two MCP tools, HTTP/3 and WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API.
+**Not in 0.2** ([`docs/roadmap.toml`](docs/roadmap.toml)): pixels - in 0.2.0 a canvas fills rectangles and copies pictures, but draws no shapes, lines or text, and there are no screenshots; `main` has all of these; an exact layout (Arabic and Hindi letters are measured one by one, CSS anchors and `shape-outside` place nothing, justified text is not spread, and vertical writing is laid out in horizontal lines); media decoders, which are the host's to supply (a file that needs one is exempt as `needs-decoder`). Planned for 0.5: WebMCP and its two MCP tools, HTTP/3 and WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API.
 
 ---
 

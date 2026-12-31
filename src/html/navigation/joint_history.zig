@@ -2973,6 +2973,8 @@ pub const JointHistory = struct {
 
     pub const Lines = struct {
         items: []const Line,
+        /// A step is of a frame that no line is of: a client may have its record's id, and has nothing else of it.
+        names_others: bool,
         /// All but its entries.
         description: Description,
     };
@@ -2986,13 +2988,17 @@ pub const JointHistory = struct {
         var lines: std.ArrayListUnmanaged(Line) = try .initCapacity(arena, self.entries.len());
         var current_step: ?u32 = null;
         var listed_step: ?u32 = null;
+        var names_others = false;
         // Most entries are of the same navigable as the one before.
         var asked: struct { navigable: u64, outlives: bool } = .{ .navigable = top, .outlives = true };
         var all = self.entries.all();
         while (all.next()) |entry| {
             if (entry.pending) continue;
             if (entry.navigable != asked.navigable) asked = .{ .navigable = entry.navigable, .outlives = self.outlivesDocument(entry.navigable) };
-            if (!asked.outlives) continue;
+            if (!asked.outlives) {
+                if (entry.navigation_entry != null) names_others = true;
+                continue;
+            }
             lines.appendAssumeCapacity(.{ .entry = entry, .step = entry.step, .until = entry.until });
             if (entry.step <= shown) current_step = @max(current_step orelse 0, entry.step);
             if (entry.step <= goes_to) listed_step = @max(listed_step orelse 0, entry.step);
@@ -3037,7 +3043,10 @@ pub const JointHistory = struct {
                 record.id = entry.id;
                 if (entry.navigable == top) record.transition = entry.pending_transition orelse .link;
                 if (own) |its| record.title = its.title;
-                if (!goes_on) continue;
+                if (!goes_on) {
+                    names_others = true;
+                    continue;
+                }
                 lines.appendAssumeCapacity(.{ .entry = entry, .step = at, .until = null, .record = record, .altered = true });
                 current_step = at;
             } else if (goes_on) for (lines.items) |*line| if (line.entry.id == entry.pending_replaces) {
@@ -3054,7 +3063,7 @@ pub const JointHistory = struct {
             } else continue;
             try nested.append(arena, .{ .navigable = of.navigable, .document_state = of.document_state, .name = of.name, .place = of.place });
         };
-        return .{ .items = lines.items, .description = .{ .entries = &.{}, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) listed_step orelse goes_to else current_step orelse at, .next_id = self.next_id } };
+        return .{ .items = lines.items, .names_others = names_others, .description = .{ .entries = &.{}, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) listed_step orelse goes_to else current_step orelse at, .next_id = self.next_id } };
     }
 
     /// Whether the entries of `navigable` stay once its document has gone, and those of the

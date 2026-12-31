@@ -71,6 +71,7 @@ const objects = @import("objects.zig");
 const text_sheets = @import("text_sheets.zig");
 const selector_matching = @import("../selector_matching.zig");
 const Generated = @import("element_style.zig").Generated;
+const ancestor_filter = @import("ancestor_filter.zig");
 
 /// The style engine that has a set of rules among its document's active sheets', and in
 /// how many of the document's trees: a sheet of a component library is in each
@@ -866,10 +867,13 @@ pub const RuleData = struct {
     /// every rule outside @scope, which matching checks first and nothing
     /// else.
     scope: ?u32 = null,
+    /// Where the root of that scope is, by the rule's own selector; `.above` only where the subject compound names no :scope of its own, so that it is asked
+    /// before any scope is looked for (engine.zig mayBeInScope).
+    scope_root: selector.nesting.RootPlace = .unknown,
     /// The ids, classes and type names its ancestor compounds require
     /// (ancestor_filter.Hashes): what the update walk's ancestor filter
     /// rejects it on before it is matched ([ruling load119-34]).
-    ancestor_hashes: @import("ancestor_filter.zig").Hashes = .{},
+    ancestor_hashes: ancestor_filter.Hashes = .{},
     /// What its bucket proves of its subject compound (`Cover`): 0 when
     /// the compound is matched in full.
     cover: u8 = 0,
@@ -986,8 +990,8 @@ pub const ScopeData = struct {
 /// One conditional group rule around a rule: an @media rule's list, or an
 /// @container rule's conditions (CSS Conditional 5 5.4), in the rule tree.
 pub const Condition = struct {
-    /// The @media rule's list; null for an @container rule.
-    media: ?*const MediaQueryList = null,
+    /// The @media rule's list, with a count; null for an @container rule.
+    media: ?*rules_mod.SharedMedia = null,
     /// The @container rule's conditions, compiled for evaluation when the
     /// sheet is (OWNED: Contents.destroy frees it); null for an @media rule.
     container: ?*css.container_queries.Compiled = null,
@@ -1061,8 +1065,6 @@ pub const Contents = struct {
     /// CSS Font Loading 3 §4.2: font faces in stylesheet order. Empty
     /// until a font rule is compiled; ordinary sheets allocate nothing.
     font_rules: std.ArrayList(FontRuleData) = .empty,
-    /// Its @page rules (page_rules.zig).
-    page_rules: std.ArrayList(FontRuleData) = .empty,
     /// Its @font-feature-values rules (font_features.zig).
     feature_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Properties and Values §2.1: registration order ignores layer rank.
@@ -1294,6 +1296,12 @@ pub const Contents = struct {
         const self = try allocator.create(Contents);
         self.* = .{ .allocator = allocator, .buckets = .{}, .folds = mode.quirks };
         errdefer self.destroy();
+        // A list that grows as they come copies itself a dozen times, and what it leaves is new memory each time (GitHub #2263).
+        var room: Compiler.Room = .{};
+        room.add(items);
+        try self.style_rules.ensureTotalCapacityPrecise(allocator, room.style_rules);
+        try self.rules.ensureTotalCapacityPrecise(allocator, room.selectors);
+        try self.conditions.ensureTotalCapacityPrecise(allocator, room.conditions);
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
         return self;
@@ -1321,7 +1329,7 @@ pub const Contents = struct {
         self.folds = quirks;
         for (self.conditions.items) |*condition| {
             const around = if (condition.parent) |parent| self.conditions.items[parent].held else true;
-            const held = around and if (condition.media) |media| media.matches(values) else true;
+            const held = around and if (condition.media) |media| media.list.matches(values) else true;
             if (held != condition.held) moved = true;
             condition.held = held;
         }
@@ -1356,7 +1364,7 @@ pub const Contents = struct {
     /// as the index lives. The user agent's sheets, which every thread reads, are asked as they are made (ua_sheet.buildWith).
     pub fn readNames(self: *Contents) Allocator.Error!void {
         if (self.names_read) return;
-        self.names = try .of(self.allocator, self.rules.items);
+        self.names = try .of(self.allocator, self.rules.items, self.scopes.items);
         self.names_read = true;
     }
 
@@ -1380,7 +1388,6 @@ pub const Contents = struct {
         const a = self.allocator;
         self.style_rules.deinit(a);
         self.font_rules.deinit(a);
-        self.page_rules.deinit(a);
         self.feature_rules.deinit(a);
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
@@ -1389,10 +1396,13 @@ pub const Contents = struct {
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
         self.names.deinit(a);
-        for (self.conditions.items) |c| if (c.container) |compiled| {
-            compiled.deinit();
-            a.destroy(compiled);
-        };
+        for (self.conditions.items) |c| {
+            if (c.media) |media| media.release();
+            if (c.container) |compiled| {
+                compiled.deinit();
+                a.destroy(compiled);
+            }
+        }
         self.conditions.deinit(a);
         for (self.layers.items) |name| a.free(name);
         self.layers.deinit(a);
@@ -1422,7 +1432,7 @@ pub const Contents = struct {
         var current = condition;
         while (current) |index| {
             const c = &self.conditions.items[index];
-            if (c.media) |media| if (!media.matches(values)) return false;
+            if (c.media) |media| if (!media.list.matches(values)) return false;
             current = c.parent;
         }
         return true;
@@ -1430,7 +1440,7 @@ pub const Contents = struct {
 
     /// Whether another size of the viewport may choose other rules of the sheet, or of one that it imports.
     fn readsViewport(self: *const Contents) bool {
-        for (self.conditions.items) |*c| if (c.media) |media| if (media.readsViewport()) return true;
+        for (self.conditions.items) |*c| if (c.media) |media| if (media.list.readsViewport()) return true;
         for (self.imports.items) |*import| if (import.media.readsViewport()) return true;
         return false;
     }
@@ -1600,7 +1610,7 @@ pub const Contents = struct {
         var current = condition;
         while (current) |index| {
             const c = &self.conditions.items[index];
-            if (c.media) |media| if (!media.matches(values)) return false;
+            if (c.media) |media| if (!media.list.matches(values)) return false;
             if (c.container) |conditions| {
                 const q = queries orelse return false;
                 if (!q.holds(q.context, conditions)) return false;
@@ -1943,6 +1953,27 @@ const Compiler = struct {
     /// The innermost @scope rule being indexed (`Contents.scopes`).
     scope: ?u32 = null,
 
+    /// How many of each the rules of a sheet are.
+    const Room = struct {
+        style_rules: usize = 0,
+        selectors: usize = 0,
+        conditions: usize = 0,
+
+        fn add(self: *Room, items: []const *Rule) void {
+            for (items) |rule| {
+                if (rule.matchingSelectors()) |selectors| {
+                    self.style_rules += 1;
+                    self.selectors += selectors.selectors.len;
+                }
+                switch (rule.data) {
+                    .media, .container => self.conditions += 1,
+                    else => {},
+                }
+                if (rule.children()) |children| self.add(children.items);
+            }
+        }
+    };
+
     /// Index a list of rules of the tree (CSS's ordering constraints were
     /// applied when the tree was built: an @import or @namespace here
     /// stands where one may).
@@ -2003,7 +2034,8 @@ const Compiler = struct {
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
                 const within = if (condition) |around| self.contents.conditions.items[around].asks_container else false;
-                try self.contents.conditions.append(self.contents.allocator, .{ .media = &m.list, .parent = condition, .asks_container = within });
+                try self.contents.conditions.ensureUnusedCapacity(self.contents.allocator, 1);
+                self.contents.conditions.appendAssumeCapacity(.{ .media = m.shared.hold(), .parent = condition, .asks_container = within });
                 try self.ruleList(m.children.items, index, layer);
             },
             // CSS Conditional 3 6.1: decided once, when parsed.
@@ -2026,12 +2058,7 @@ const Compiler = struct {
             .font_face => try self.contents.font_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
-            .margin => self.contents.other_global_rules = true,
-            // What it says is asked when the page is printed alone.
-            .page => {
-                self.contents.other_global_rules = true;
-                try self.contents.page_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition });
-            },
+            .page, .margin => self.contents.other_global_rules = true,
             // Fonts4 §9.2: palette descriptors contribute no selector. (Both are asked for by who shows a text: hooks.zig `visitFeatureValues`.)
             .font_feature_values, .font_palette_values => {
                 self.contents.other_global_rules = true;
@@ -2085,7 +2112,8 @@ const Compiler = struct {
             .function_declarations => |*block| try self.contents.function_bodies.append(a, .{ .block = block, .condition = condition }),
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
-                try self.contents.conditions.append(a, .{ .media = &m.list, .parent = condition });
+                try self.contents.conditions.ensureUnusedCapacity(a, 1);
+                self.contents.conditions.appendAssumeCapacity(.{ .media = m.shared.hold(), .parent = condition });
                 try self.functionBody(m.children.items, index);
             },
             .supports => |*s| if (s.holds) try self.functionBody(s.children.items, condition),
@@ -2151,6 +2179,15 @@ const Compiler = struct {
         self.position += 1;
         for (selectors.selectors) |*complex| {
             const spec = complex.calculateSpecificity();
+            var hashes: ancestor_filter.Hashes = .ofComplex(complex);
+            var root: selector.nesting.RootPlace = .unknown;
+            if (self.scope) |scope| {
+                root = selector.nesting.rootPlace(complex);
+                if (root == .above) {
+                    self.addRootNames(&hashes, complex, scope);
+                    if (selector.nesting.compoundContainsScope(&complex.compound)) root = .unknown;
+                }
+            }
             try self.contents.rules.append(a, .{
                 .complex = complex,
                 .specificity = .{ .a = spec.id, .b = spec.class, .c = spec.element },
@@ -2161,12 +2198,28 @@ const Compiler = struct {
                 .pseudo = styledPseudoElementOf(&complex.compound),
                 .starting = self.starting,
                 .scope = self.scope,
-                .ancestor_hashes = .ofComplex(complex),
+                .scope_root = root,
+                .ancestor_hashes = hashes,
                 .own_states = .of(&complex.compound),
             });
             if (self.starting) self.contents.starting_rules = true;
             if (!self.contents.names_style and namesStyleAttribute(complex)) self.contents.names_style = true;
         }
+    }
+
+    /// What the roots of the scope `index`, and of those around it, are named, which the elements of `complex` are below (`Hashes.addRootOf`).
+    fn addRootNames(self: *const Compiler, hashes: *ancestor_filter.Hashes, complex: *const selector.ComplexSelector, index: u32) void {
+        var marks = ancestor_filter.leavesMarks(complex);
+        var next: ?u32 = index;
+        while (next) |at| {
+            const scope = self.contents.scopes.items[at];
+            if (scope.start) |start| hashes.addRootOf(start);
+            for ([_]?*const selector.SelectorList{ scope.start, scope.end }) |list| if (list) |l| for (l.selectors) |*each| {
+                marks = marks or ancestor_filter.leavesMarks(each);
+            };
+            next = scope.parent;
+        }
+        hashes.leaves_marks = hashes.len != 0 and marks;
     }
 };
 
@@ -2251,7 +2304,7 @@ const Filing = struct {
             };
             const slot = try found.map.getOrPut(a, found.value);
             if (!slot.found_existing) slot.value_ptr.* = .empty;
-            return slot.value_ptr.append(a, index);
+            return addTo(slot.value_ptr, a, index);
         }
         var id: ?[]const u8 = null;
         var class: RarestClass = .{};
@@ -2310,7 +2363,13 @@ const Filing = struct {
             .attribute, .tag => t.key,
         });
         if (!slot.found_existing) slot.value_ptr.* = .empty;
-        try slot.value_ptr.append(a, index);
+        try addTo(slot.value_ptr, a, index);
+    }
+
+    /// One more rule in the list of a name. Most names have one rule or two, and a list that grows by itself begins with room for sixteen.
+    fn addTo(list: *std.ArrayList(u32), a: Allocator, index: u32) Allocator.Error!void {
+        if (list.items.len == list.capacity) try list.ensureTotalCapacityPrecise(a, @max(1, 2 * list.capacity));
+        list.appendAssumeCapacity(index);
     }
 
     /// File rule `index` under `key`, a key its subject compound's :is() or
@@ -2339,7 +2398,7 @@ const Filing = struct {
         if (builtin.mode == .debug) try b.argument_keyed.append(a, .{ .index = index, .key = .{ .kind = key.kind, .value = value }, .generated = generated });
         const slot = try map.getOrPut(a, value);
         if (!slot.found_existing) slot.value_ptr.* = .empty;
-        try slot.value_ptr.append(a, index);
+        try addTo(slot.value_ptr, a, index);
     }
 };
 
@@ -2513,7 +2572,8 @@ fn compoundKeys(compound: *const selector.CompoundSelector, depth: u8, out: *Key
 }
 
 /// What the selectors of a sheet's rules name, anywhere in them: all that they can tell of an element's attributes. A style walk leaves the
-/// rest out of the paths by which its elements share their matches (match_sharing.Mentions).
+/// rest out of the paths by which its elements share their matches (match_sharing.Mentions). And the IDs and classes that an @scope begins at: a rule in it is
+/// ruled out by the names above an element (`RuleData.ancestor_hashes`), and then it does not keep the element from sharing.
 pub const Names = struct {
     /// The attributes, by their local names in lower case - the selectors' own strings - each with the number of selectors that ask for its
     /// value; none ask but for whether an element has it where that is 0.
@@ -2523,7 +2583,7 @@ pub const Names = struct {
     /// Whether one asks for a language, which the `lang` attributes of an element and of those above it say.
     language: bool = false,
 
-    fn of(allocator: Allocator, rules: []const RuleData) Allocator.Error!Names {
+    fn of(allocator: Allocator, rules: []const RuleData, scopes: []const ScopeData) Allocator.Error!Names {
         var names: Names = .{};
         errdefer names.deinit(allocator);
         var counted: struct {
@@ -2540,6 +2600,7 @@ pub const Names = struct {
             }
         } = .{};
         for (rules) |*rule| _ = try eachNamed(rule.complex, &counted, @TypeOf(counted).take);
+        try eachNamedByRoots(scopes, &counted, @TypeOf(counted).take);
         names.ids = try .init(allocator, counted.ids);
         names.classes = try .init(allocator, counted.classes);
         const Reader = struct {
@@ -2562,7 +2623,25 @@ pub const Names = struct {
         };
         const reader: Reader = .{ .names = &names, .allocator = allocator };
         for (rules) |*rule| _ = try eachNamed(rule.complex, &reader, Reader.take);
+        try eachNamedByRoots(scopes, &reader, Reader.take);
         return names;
+    }
+
+    fn eachNamedByRoots(scopes: []const ScopeData, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!void {
+        const Roots = struct {
+            to: @TypeOf(context),
+
+            fn takeName(self: *const @This(), named: Named) Allocator.Error!bool {
+                return switch (named) {
+                    .id, .class => take(self.to, named),
+                    .attribute, .language => true,
+                };
+            }
+        };
+        const roots: Roots = .{ .to = context };
+        for (scopes) |*scope| if (scope.start) |start| for (start.selectors) |*complex| {
+            _ = try eachNamed(complex, &roots, Roots.takeName);
+        };
     }
 
     fn deinit(self: *Names, allocator: Allocator) void {

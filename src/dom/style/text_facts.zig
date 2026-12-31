@@ -1,10 +1,10 @@
 //! What HTML's rendered text collection (HTML 3.2.7, innerText; the text of a
 //! selection) asks of an element's computed style, in one word (GitHub #598).
 //!
-//! The collection reads seven values of every element it visits: `display`,
+//! The collection reads eight values of every element it visits: `display`,
 //! `visibility`, `white-space-collapse`, `text-transform`, `position`,
-//! `float` and `content-visibility` (a selection's two more). Read one by one
-//! from the style's groups they were 44 instructions an element, and what is
+//! `float`, `content-visibility` and `content` (a selection's two more). Read one by one
+//! from the style's groups seven of them were 44 instructions an element, and what is
 //! decided from them as many again. Here they are bits of one word, with the
 //! questions the walk asks of nearly every element answered in it
 //! (`ordinary`, `block`, `atomic`, `flex_or_grid`, `table_container`).
@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const generated_pictures = @import("generated_pictures.zig");
 const values = css.style_values;
 const Keyword = values.Keyword;
 const Display = values.Display;
@@ -70,7 +71,10 @@ pub const TextFacts = packed struct(u32) {
     /// makes no box (CSS Tables 3's anonymous boxes).
     table_container: bool = false,
 
-    _: u3 = 0,
+    /// Its `content` is one picture, which most elements show in the place of what is in them (generated_pictures.isTakenBy).
+    pictured: bool = false,
+
+    _: u2 = 0,
 
     pub const Whitespace = enum(u3) { collapse, discard, preserve, preserve_breaks, preserve_spaces, break_spaces };
     const Case = enum(u2) { none, capitalize, uppercase, lowercase };
@@ -107,10 +111,11 @@ pub const TextFacts = packed struct(u32) {
             position == .absolute or position == .fixed,
             style.keywordAt(.float) != .none,
             transform_,
+            style.at(.content).* == .content and generated_pictures.alone(style) != null,
         );
     }
 
-    fn make(display_: Display, visible: bool, contents: Keyword, whitespace: Whitespace, out_of_flow: bool, floating: bool, transform_: TextTransform) TextFacts {
+    fn make(display_: Display, visible: bool, contents: Keyword, whitespace: Whitespace, out_of_flow: bool, floating: bool, transform_: TextTransform, pictured: bool) TextFacts {
         const normal = display_.box == .normal;
         return .{
             .known = true,
@@ -127,7 +132,8 @@ pub const TextFacts = packed struct(u32) {
             .outer = same(Outer, display_.outer).?,
             .inner = same(Inner, display_.inner).?,
             .internal = same(Internal, display_.internal).?,
-            .ordinary = normal and display_.inner != .table and contents == .visible,
+            .pictured = pictured,
+            .ordinary = normal and display_.inner != .table and contents == .visible and !pictured,
             .block = display_.isBlockLevel(),
             .atomic = normal and display_.outer == .inline_ and display_.inner != .flow and display_.inner != .ruby,
             .flex_or_grid = normal and (display_.inner == .flex or display_.inner == .grid),
@@ -142,7 +148,7 @@ pub const TextFacts = packed struct(u32) {
     /// rendered_legend.zig).
     pub fn blockified(self: TextFacts) TextFacts {
         const contents: Keyword = if (self.contents_hidden) .hidden else if (self.contents_auto) .auto else .visible;
-        return make(self.display().blockified(), self.visible, contents, self.whitespace, self.out_of_flow, self.floating, self.transform());
+        return make(self.display().blockified(), self.visible, contents, self.whitespace, self.out_of_flow, self.floating, self.transform(), self.pictured);
     }
 
     /// `display`, but for the parts no text asks (`list-item`, the legacy
@@ -249,11 +255,11 @@ pub const Code = packed struct(u8) {
                 .preserve_breaks => .preserve_breaks,
                 .unseen => {
                     const display_ = unseen_displays[code.display] orelse continue;
-                    word.* = .make(display_, false, .visible, .collapse, code.out_of_flow, code.floating, .{});
+                    word.* = .make(display_, false, .visible, .collapse, code.out_of_flow, code.floating, .{}, false);
                     continue;
                 },
             };
-            word.* = .make(displays[code.display], true, .visible, whitespace, code.out_of_flow, code.floating, .{});
+            word.* = .make(displays[code.display], true, .visible, whitespace, code.out_of_flow, code.floating, .{}, false);
         }
         break :words made;
     };

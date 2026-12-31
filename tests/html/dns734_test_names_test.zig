@@ -5,7 +5,7 @@
 //! /favicon.ico after its load, and that looks the name up. A Browser's
 //! virtual clock stands still while a fetch is in flight (EventLoop.
 //! fastForwardToNextWakeUp), so on a machine whose DNS was slow a page timer
-//! never came due, and nd2's tests of the documents' 10 s caches timed out.
+//! never came due, and nd2's tests of the documents' caches timed out.
 //! The testing platform answers names under .test itself, at once: there is
 //! no such host (src/platform/adapters/testing/host_lookup.c).
 //!

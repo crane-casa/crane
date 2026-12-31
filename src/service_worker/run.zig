@@ -261,11 +261,135 @@ const JobFetch = struct {
 
 /// (`Host.fetch`.)
 fn fetchForUpdate(manager: *Manager, plan: *const registry_mod.FetchPlan) ?registry_mod.FetchOutcome {
+    // A new worker that a client of DevTools hears of: its own thread asks for its script, where the client hears of that and may answer it.
+    // (What a worker that there is already is compared with is no new worker's yet, and nobody is told of it; Chrome 160 has no target for it
+    // either.)
+    if (plan.newest == null) ask: {
+        const origin = scope_mod.originOf(manager.allocator, plan.script_url) catch break :ask;
+        defer manager.allocator.free(origin);
+        if (!html.worker_inspection.Slot.attends(manager.scope, origin)) break :ask;
+        const client: ?*const FetchClient = if (plan.fetch_client) |its| @ptrCast(@alignCast(its)) else null;
+        return .{ .ask = .{
+            .referrer = if (plan.referrer) |its| manager.allocator.dupe(u8, its) catch break :ask else null,
+            .bypass_http_cache = plan.bypass_http_cache,
+            .referrer_policy = @backingInt(if (client) |c| if (c.policy_container) |*p| p.referrer_policy else .empty else .empty),
+            .reach = @bitCast(if (client) |c| c.reach else fetch.network.address_space.Reach.all),
+        } };
+    }
     const self = JobFetch.create(manager, plan) catch return .{ .failure = .network };
     self.step();
     self.destroyIfDone();
     return null;
 }
+
+/// The main script of a new worker, which its own thread asks for (html's `OwnScript`): Update step 7 there, its outcome a report.
+const OwnScript = struct {
+    manager: *Manager,
+    worker_id: u64,
+    /// The job's plan, as far as the fetch and its checks read it. OWNED.
+    plan: registry_mod.FetchPlan,
+    ask: registry_mod.ScriptAsk,
+    own_origin: []u8,
+    partition: ?[]u8,
+
+    fn create(manager: *Manager, values: *const manager_mod.WorkerStart) Allocator.Error!*OwnScript {
+        const allocator = manager.allocator;
+        const self = try allocator.create(OwnScript);
+        errdefer allocator.destroy(self);
+        const script_url = try allocator.dupe(u8, values.script_url);
+        errdefer allocator.free(script_url);
+        const scope_url = try allocator.dupe(u8, values.scope_url);
+        errdefer allocator.free(scope_url);
+        const storage_key = try allocator.dupe(u8, values.storage_key);
+        errdefer allocator.free(storage_key);
+        var ask = try values.ask.?.clone(allocator);
+        errdefer ask.deinit(allocator);
+        const own_origin = scope_mod.originOf(allocator, values.script_url) catch return error.OutOfMemory;
+        errdefer allocator.free(own_origin);
+        self.* = .{
+            .manager = manager,
+            .worker_id = values.worker_id,
+            .plan = .{ .job = 0, .script_url = script_url, .scope_url = scope_url, .storage_key = storage_key, .worker_type = values.worker_type, .bypass_http_cache = ask.bypass_http_cache, .bypass_http_cache_for_imports = false, .fetch_client = null, .newest = null },
+            .ask = ask,
+            .own_origin = own_origin,
+            .partition = try partitionKeyOf(allocator, values.storage_key, own_origin),
+        };
+        return self;
+    }
+
+    fn of(self: *OwnScript) worker_host.OwnScript {
+        return .{ .data = self, .request = request, .heard = heard, .drop = drop };
+    }
+
+    fn drop(data: *anyopaque) void {
+        const self: *OwnScript = @ptrCast(@alignCast(data));
+        const allocator = self.manager.allocator;
+        if (self.partition) |key| allocator.free(key);
+        allocator.free(self.own_origin);
+        self.ask.deinit(allocator);
+        self.plan.deinit(allocator);
+        allocator.destroy(self);
+    }
+
+    /// (JobFetch `begin`'s.)
+    fn request(data: *anyopaque, network: ?*fetch.network.NetworkContext, cookie_jar: ?*fetch.internal.CookieJar) error{OutOfMemory}!*fetch.internal.InternalRequest {
+        const self: *OwnScript = @ptrCast(@alignCast(data));
+        const allocator = self.manager.allocator;
+        var container: fetch.internal.PolicyContainer = .init(allocator);
+        defer container.deinit();
+        container.referrer_policy = std.enums.fromInt(fetch.internal.ReferrerPolicy, self.ask.referrer_policy) orelse .empty;
+        return script_fetch.serviceWorkerScriptRequest(allocator, self.plan.script_url, .{
+            .kind = .main_script,
+            .bypass_http_cache = self.ask.bypass_http_cache,
+            .origin = self.own_origin,
+            .policy_container = &container,
+            .cookie_jar = cookie_jar,
+            .client_has_cross_site_ancestor = if (html_core.web_storage.StorageKey.parse(self.plan.storage_key)) |key| key.has_cross_site_ancestor else false,
+            .client_reach = @bitCast(self.ask.reach),
+            .network = network,
+            .network_partition_key = self.partition,
+            .referrer = self.ask.referrer,
+        });
+    }
+
+    fn heard(data: *anyopaque, response: ?*fetch.internal.InternalResponse) ?worker_host.OwnScript.Script {
+        const self: *OwnScript = @ptrCast(@alignCast(data));
+        const allocator = self.manager.allocator;
+        var update: update_fetch.Update = .{ .allocator = allocator, .plan = &self.plan };
+        update.heard(if (response) |its| script_fetch.serviceWorkerResourceOf(allocator, self.plan.script_url, .main_script, its) else error.NetworkError);
+        var result = update.finish(JobFetch.boxed);
+        const script = if (result.failure == null) scriptOf(allocator, &result) catch null else null;
+        if (script == null and result.failure == null) result.failure = .network;
+        const outcome = allocator.create(registry_mod.FetchOutcome) catch {
+            // (The worker ends, and its job hears that.)
+            for (result.resources.items) |*r| r.deinit(allocator);
+            result.resources.deinit(allocator);
+            if (result.policy) |policy| destroyPolicy(policy);
+            if (script) |*its| freeScript(its);
+            return null;
+        };
+        outcome.* = result;
+        self.manager.report(.{ .script_fetched = .{ .allocator = allocator, .worker = self.worker_id, .outcome = outcome } });
+        return script;
+    }
+
+    fn scriptOf(allocator: Allocator, outcome: *const registry_mod.FetchOutcome) Allocator.Error!worker_host.OwnScript.Script {
+        const main = &outcome.resources.items[0];
+        const source = try allocator.dupe(u8, main.body);
+        errdefer allocator.free(source);
+        const source_type = try allocator.dupe(u8, main.content_type);
+        errdefer allocator.free(source_type);
+        const box: ?*PolicyBox = if (outcome.policy) |policy| @ptrCast(@alignCast(policy)) else null;
+        return .{ .allocator = allocator, .source = source, .source_type = source_type, .policy_container = if (box) |its| try its.container.clone(allocator) else null };
+    }
+
+    fn freeScript(script: *const worker_host.OwnScript.Script) void {
+        script.allocator.free(script.source);
+        script.allocator.free(script.source_type);
+        var policy = script.policy_container;
+        if (policy) |*container| container.deinit();
+    }
+};
 
 /// Fetch "determine the network partition key" for a service worker's
 /// script requests: the top-level site of the service worker's environment
@@ -304,10 +428,13 @@ fn start(manager: *Manager, values: *const manager_mod.WorkerStart) anyerror!man
     }
     defer if (policy) |*container| container.deinit();
     const partition = html_core.web_storage.StorageKey.parse(values.storage_key);
+    const own_script: ?*OwnScript = if (values.ask != null) try .create(manager, values) else null;
+    errdefer if (own_script) |its| OwnScript.drop(its);
     var thread_start: worker_host.ServiceWorkerStart = .{
         .source = values.source,
         .source_type = values.source_type,
         .script_is_new = values.script_is_new,
+        .own_script = if (own_script) |its| its.of() else null,
         .script_url = values.script_url,
         .worker_type = switch (values.worker_type) {
             .classic => .classic,

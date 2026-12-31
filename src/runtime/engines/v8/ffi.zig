@@ -2787,6 +2787,9 @@ pub const V8ErrorInfo = extern struct {
 
 /// Free a V8ErrorInfo structure, its strings and its `exception` Global
 pub extern fn v8_FreeErrorInfo(info: ?*V8ErrorInfo) void;
+/// What v8_Inspector_ExceptionThrown reads of `info`, for a report that is made later: the
+/// script that threw and the stack there, and nothing else. Free it with v8_FreeErrorInfo.
+pub extern fn v8_ErrorInfo_KeepSite(isolate: *Isolate, info: *const V8ErrorInfo) *V8ErrorInfo;
 
 /// "Extract error information" for a thrown value that did not come through a
 /// TryCatch (a rejected module evaluation promise, a stored parse error).
@@ -5592,6 +5595,14 @@ pub extern fn v8_Isolate_SetDefaultLocale(isolate: *Isolate, locale: ?*const Loc
 pub extern fn v8_Isolate_SetRegionOfRealm(isolate: *Isolate, of_realm: ?*const fn (realm_entry: *anyopaque, region: *Region) callconv(.c) bool) void;
 /// How often V8 or the adapter asked a realm of the isolate for what its tab has; for tests.
 pub extern fn v8_Debug_RegionAsks(isolate: *Isolate) u64;
+
+/// [words_of_languages] An iterator of ICU's over the places where a line may end, which knows the words of Thai, Lao, Khmer and Burmese. No isolate is in it. OWNED: v8_LanguageWords_Close; null without
+/// memory, or data.
+pub const LanguageWords = opaque {};
+pub extern fn v8_LanguageWords_Open() ?*LanguageWords;
+pub extern fn v8_LanguageWords_Close(words: *LanguageWords) void;
+/// The places in the `length` bytes of UTF-8 at `text`, but its beginning and its end: the count, of which the first `capacity` are written to `out`. -1: ICU has no words of its script, or no memory.
+pub extern fn v8_LanguageWords_In(words: *LanguageWords, text: [*]const u8, length: i32, out: [*]u32, capacity: i32) i32;
 
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;

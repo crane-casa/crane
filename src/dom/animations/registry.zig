@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -333,7 +334,7 @@ pub const Registry = struct {
             self.awake.items[write] = link;
             write += 1;
         }
-        self.awake.shrinkRetainingCapacity(write);
+        dropping.from(&self.awake, write);
         if (!in_order) sorting.stable(Link, self.awake.items, {}, listedBefore);
         var list: std.ArrayListUnmanaged(Link) = .empty;
         errdefer list.deinit(self.allocator);
@@ -402,7 +403,7 @@ pub const Registry = struct {
             self.animations.items[write] = link;
             write += 1;
         }
-        self.animations.shrinkRetainingCapacity(write);
+        dropping.from(&self.animations, write);
         self.retire_at = @max(64, write * 2);
     }
 };
@@ -622,7 +623,7 @@ fn sampleTimelines(registry: *Registry, document: *runtime.Instance, which: Look
         registry.progress.items[write] = link;
         write += 1;
     }
-    registry.progress.shrinkRetainingCapacity(write);
+    dropping.from(&registry.progress, write);
     var any = false;
     // (The first that is looked at lays the document out, and a style of that may make more of them. All are where they were until all were looked at.)
     var i: usize = 0;
@@ -1000,7 +1001,8 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
                 if (registry.entryFor(document)) |entry| entry.some_wait = true;
             } else @import("css_events.zig").updateAt(animation, at);
         }
-        animation.settle();
+        // A document's time alone is given here, and most are where they were, at their beginning: their styles stand (GitHub #2253).
+        if (on_progress) animation.settle() else animation.timeMoved();
     }
 }
 

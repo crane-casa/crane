@@ -338,6 +338,18 @@ pub const State = struct {
     }
 };
 
+/// The line and column of the character at `offset` of `document`'s input, which its parser may not have come to yet; null when no
+/// parser is parsing it.
+pub fn positionAt(document: *runtime.Instance, offset: usize) ?engine.SourcePosition {
+    const stream = @import("dom").document_internals.getInputStreamManager(document) orelse return null;
+    const input = &(stream.tokenizer orelse return null).input;
+    // What is kept is for places before the parser's own, which no document.write() changes any more.
+    const kept = input.located;
+    defer input.located = kept;
+    const at = input.locationAt(@min(offset, input.data.len));
+    return .{ .line = at.line, .column = at.column };
+}
+
 /// The HTML parser's position in `document`'s input: the 1-based line and
 /// column of the next character it reads - right after the start tag it is
 /// creating an element for, when asked from the tree builder's node-created

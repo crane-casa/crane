@@ -10,6 +10,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
+const table = @import("table.zig");
 const list_box = @import("list_box.zig");
 const flex = @import("flex.zig");
 const Turn = @import("turn.zig").Turn;
@@ -69,6 +70,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             break :ratio held;
         } else known) orelse level.heightWithLegend(ctx, index, available, try lineWithin(ctx, index, own, around));
         const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), around);
+        level.turned_line = line;
         tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents, .tracks = tree.subgridNumber(own) };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else high, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
@@ -157,17 +159,17 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         const beside: [2]f64 = .{ style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false) };
         break :held style_mod.clamp(style, block.heldByRatio(style, wide, false, around[0], beside[0], beside[1]), style.min_height, style.max_height, around[1], beside[1]);
     }, around);
-    // (A percentage says nothing here, whoever asks: its widths are kept.)
-    const of_table = saidOfTable(tree, index, style, null, 0);
+    // (A percentage says nothing here, whoever asks: its widths are kept. And no row of an empty table fills the width that this says: Chrome 159, Firefox 162 and Safari 27.3, GitHub #2359.)
+    const of_table = if (block.holdsTable(tree, index) and table.hasRow(tree, own)) saidOfTable(tree, index, style, null, 0) else null;
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. What is in it goes by that width then, and makes it no wider but for what needs more.)
     const extra: [2]f64 = if (style.aspect_ratio > 0) .{ style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, true), style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, false) } else undefined;
     const by_ratio: ?f64 = if (style.aspect_ratio > 0 and !block.holdsTable(tree, index)) block.ratioWidth(style, line, extra[0], extra[1]) else null;
     var question: box_tree.Item.Across = .{ .available_width = by_ratio orelse 0, .available_height = block.optional(of_table), .height = line, .definite = by_ratio != null, .asked = tree.itemOf(own).?.across.asked, .tracks = tree.subgridNumber(own) };
     if (asked) |one| {
-        // (One that is as wide as its contents has said where its line is with how wide it is.)
+        // (One that is as wide as its contents has said where its line is with how wide it is. One that says its width was asked for that as if it said none, and what is in it may be a part of it.)
         const last = &tree.itemOf(own).?.across;
         question.asked = one.baseline;
-        if (of_table == null and (last.available_width != 0 or !(@abs(last.width - one.width) < 0.01))) question.available_width = one.width;
+        if (of_table == null and (last.available_width != 0 or !(@abs(last.width - one.width) < 0.01) or style_mod.resolve(style, style.width, null) != null)) question.available_width = one.width;
     }
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         // (As `layout` offers it to one of that width.)
@@ -193,7 +195,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     }
     if (is_current and question.tracks != 0) {
         // (Where the tracks are that it shares with the grid around is not known while that asks: it is laid out once it is.)
-        @import("flex.zig").layOutAfter(ctx, own);
+        try @import("flex.zig").layOutAfter(ctx, own);
     } else if (is_current) {
         // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
         ctx.measuring = false;
@@ -310,15 +312,15 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
     return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try wanted(ctx, own)).min) else said;
 }
 
-/// `longEnough` of the table in box `index`, whose lines go down where those of `index` go across.
-pub noinline fn tableLine(ctx: *block.Context, index: Index, said: f64) Allocator.Error!f64 {
+/// `longEnough` and `heldByLines` of what is in box `index`, if its lines go down where those of `index` go across.
+pub noinline fn lineOf(ctx: *block.Context, index: Index, said: f64, around: [2]?f64) Allocator.Error!f64 {
     const own = ctx.tree.turnedIn(index);
     if (own == box_tree.none) return said;
     // (Asked as one of no known width, whoever asked it last.)
     const offered = (try ctx.tree.keepItem(ctx.allocator, own)).offered;
     ctx.tree.itemOf(own).?.offered = .{ .by_contents = true };
     defer ctx.tree.itemOf(own).?.offered = offered;
-    return longEnough(ctx, own, said);
+    return heldByLines(ctx, index, own, try longEnough(ctx, own, said), around);
 }
 
 /// `line`, how long those of turned box `own` are to be, held by what the least and the largest height of `index` around it say by its contents: along the lines each of `min-content`,
@@ -333,7 +335,7 @@ fn heldByLines(ctx: *block.Context, index: Index, own: Index, line: f64, around:
         const said = switch (length.kind) {
             .min_content => wants.min,
             .max_content => wants.max,
-            .fit_content => @max(wants.min, @min(wants.max, roomFor(ctx, index, own, around).inside)),
+            .fit_content => @max(wants.min, @min(wants.max, roomSaid(ctx, index, own, around, length, if (is_most) std.math.inf(f64) else 0))),
             else => continue,
         };
         out = if (is_most) @min(out, said) else @max(out, said);
@@ -377,7 +379,7 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
     const is_current = !tree.get(own).flags.needs_layout;
     var out = try wantedAround(ctx, index, own);
     // (Its items are as they were measured for that, if it has some: so what is around it is laid out again too.)
-    if (is_current and tree.get(own).flags.needs_layout) flex.layOutAfter(ctx, index);
+    if (is_current and tree.get(own).flags.needs_layout) try flex.layOutAfter(ctx, index);
     for ([_]*f64{ &out.min, &out.max }) |line| line.* = block.heldByRatio(box.style, line.*, false, measured.available_width, style_mod.sizingExtra(box.style, pad, box.style.border, true), style_mod.sizingExtra(box.style, pad, box.style.border, false));
     return out;
 }
@@ -406,6 +408,14 @@ fn roomFor(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64)
     return .{ .all = room, .inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom], .is_known = known != null };
 }
 
+/// `roomFor`, or what `length`, one of the heights of box `index` that is `fit-content()`, says of it: `cyclic` for a percentage of what nobody knows.
+fn roomSaid(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64, length: platform.LayoutLength, cyclic: f64) f64 {
+    const room = roomFor(ctx, index, own, around);
+    const style = ctx.tree.get(index).style;
+    const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around[0] orelse 0), style.border, false);
+    return style_mod.roomToFit(style, length, around[1] orelse room.all, extra, room.inside, cyclic);
+}
+
 /// The room that there is along the lines of box `index`, whose lines cross those around it and of whose height nobody knows a whole.
 pub fn roomAlong(ctx: *const block.Context, index: Index) ?f64 {
     const own = ctx.tree.turnedIn(index);
@@ -424,6 +434,7 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     switch (style.height.kind) {
         .min_content => return wants.min,
         .max_content => return wants.max,
+        .fit_content => if (style.height.says_room) return @max(wants.min, @min(wants.max, roomSaid(ctx, index, own, around, style.height, std.math.inf(f64)))),
         else => {},
     }
     const room = roomFor(ctx, index, own, around);

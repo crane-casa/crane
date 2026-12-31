@@ -61,6 +61,7 @@ const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
+const size_corner = @import("size_corner.zig");
 const number_arrows = @import("forms/number_arrows.zig");
 const select_keys = @import("forms/select_keys.zig");
 const select_picker = @import("forms/select_picker.zig");
@@ -759,6 +760,8 @@ pub const Pointer = struct {
     slider: ?range_control.Hold = null,
     /// ... or the arrow of a number field (forms/number_arrows.zig): the pointer's events go where they go.
     arrow: ?number_arrows.Hold = null,
+    /// ... or the corner by which a box is made larger or smaller (size_corner.zig): so do they here.
+    corner: ?size_corner.Hold = null,
     /// What the primary button went down on, while it is down: the text of a field or of the page, or a
     /// row of a list box. The selection follows the pointer, whose events go where they go.
     selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold, rows: list_press.Hold } = null,
@@ -778,8 +781,7 @@ pub const Pointer = struct {
     /// Where the device was before: what its next move goes on from.
     previous_point: ?pointer_point.Point = null,
     /// How far the move whose events are fired now was: 0 for every other
-    /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
-    /// except mousemove and pointermove").
+    /// event, as Pointer Lock 2 has it.
     movement: [2]f64 = .{ 0, 0 },
     /// It is where its embedder put it until it is `pointerGone`, which the
     /// embedder says: a page that moves under it hears of what comes there
@@ -789,6 +791,9 @@ pub const Pointer = struct {
     standing: ?*still_pointer.Standing = null,
     /// Which layouts and scroll positions `hit` was found in.
     found_in: u64 = 0,
+    /// What lay over the element that a driver put it on (`hitTest`: "whatever lies over it"): while
+    /// that is what is at the point, the pointer is over its element still (still_pointer.zig).
+    lies_over: ?Weak = null,
     /// Pointer Events 4, 3.1.3 "needsOverEvent": the element that it was over
     /// has left the page, and `hit` is what was around that.
     needs_over: bool = false,
@@ -1411,29 +1416,69 @@ pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
     pointerMoveSteps(pointer, hit, modifiers, .found);
 }
 
-/// `hit` is under `pointer`, which did not move: the page did
-/// (still_pointer.zig).
-pub fn pointerIsOver(pointer: *Pointer, hit: *Instance) void {
-    if (pointer.currentTarget() == hit and !pointer.needs_over) return still_pointer.placed(pointer, hit);
-    pointerMoveSteps(pointer, hit, .{}, .found);
+/// `pointer`, no button of which is down, has left the tab's page: each page that it was in
+/// hears of it, from the inside out, and it is over nothing until its next move there.
+pub fn pointerLeft(pointer: *Pointer, modifiers: Modifiers) void {
+    var buffer: [frame_depth]*Instance = undefined;
+    const old = pointer.elementsOver(&buffer);
+    if (old.len == 0) return;
+    const task = beginInputTask(old[old.len - 1]);
+    defer dom.script_timing.endDocumentTask(task);
+    still_pointer.gone(pointer);
+    for (old) |element| if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, null);
+    const resumes = pointer.stream_ended;
+    const lost = pointer.needs_over;
+    pointer.needs_over = false;
+    pointer.hit = null;
+    pointer.hit_document = null;
+    pointer.around_count = 0;
+    var i = old.len;
+    while (i > 0) {
+        i -= 1;
+        const is_innermost = i + 1 == old.len;
+        fireBoundaries(pointer, old[i], null, modifiers, resumes and is_innermost, lost and is_innermost);
+    }
 }
 
-fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
+/// `hit` is under `pointer`, which did not move: the page did
+/// (still_pointer.zig).
+pub fn pointerIsOver(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
+    if (pointer.currentTarget() == hit and !pointer.needs_over) return still_pointer.placed(pointer, hit);
+    pointerMoveSteps(pointer, hit, modifiers, .found);
+}
+
+/// `pointer`, which was moved onto `hit`, was over something that has left its page: what is there now hears of it first, for the pointer was over that before
+/// it went on (Chrome 160, whether a frame came in between or not). What it is over at its new place then.
+fn leavesWhatCame(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) ?*Instance {
+    const at = Weak.of(hit);
+    const document = nodeDocument(hit) orelse return hit;
+    const top = Weak.of(focus.topLevelDocumentOf(document));
+    const now = pointer.point;
+    pointer.point = pointer.previous_point orelse return hit;
+    still_pointer.lookBefore(pointer, modifiers);
+    pointer.point = now;
+    if (at.get()) |still| if (isConnected(still)) return still;
+    return pointer_point.elementAt(top.get() orelse return null, now orelse return null);
+}
+
+fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
     // A pointer cannot be moved onto an element of a document that is not
     // fully active: nothing of it is shown, so no hit test finds it
     // (`Pointer.currentTarget` says what the engines do). WebDriver refuses
     // such an origin before any action ("get a known element": a stale
     // element reference when its node document is not the active document);
     // an embedder that passes one all the same moves nothing.
-    if (nodeDocument(hit)) |document| if (!isFullyActive(document)) return;
+    if (nodeDocument(onto)) |document| if (!isFullyActive(document)) return;
     // HTML 6.11.5: a drag in progress takes the move; the pointer's own events
     // are suppressed.
-    if (drag_and_drop.moved(pointer, hit, modifiers)) return;
+    if (drag_and_drop.moved(pointer, onto, modifiers)) return;
     if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
+    const hit = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
     const there = Weak.of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
+    pointer.lies_over = if (target == hit) still_pointer.coverOf(pointer, hit) else null;
     moveOver(pointer, target, modifiers);
     if (how == .found) return;
     const current = pointer.currentTarget() orelse return;
@@ -1444,6 +1489,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
     if (pointer.arrow) |held| return held.move(pointer.point);
+    if (pointer.corner) |held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
         .rows => |*own| own.move(there.get(), pointer.point),
@@ -1516,9 +1562,19 @@ pub fn pointerDown(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     pointerDownSteps(pointer, button, modifiers);
 }
 
+/// Before a press or a release of `button` is told, what the pointer is over by now (still_pointer.zig). The events of that say which buttons are down as
+/// the event does that they come before (Chrome 160).
+fn findWhatIsDue(pointer: *Pointer, button: u3, is_down: bool, modifiers: Modifiers) void {
+    const before = pointer.buttons;
+    defer pointer.buttons = before;
+    pointer.buttons = if (is_down) before | buttonBit(button) else before & ~buttonBit(button);
+    if (pointer.buttons != before) still_pointer.lookBefore(pointer, modifiers);
+}
+
 fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // HTML 6.11.5: during a drag "device input events ... must be suppressed".
     if (pointer.drag != null) return;
+    findWhatIsDue(pointer, button, true, modifiers);
     const hit = pointer.eventsGoTo() orelse return;
     noteDiscreteInput(hit);
     const bit = buttonBit(button);
@@ -1580,7 +1636,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (!goes_on) return;
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
-    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null and pointer.arrow == null) drag_and_drop.pressed(pointer, drag_candidate);
+    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null and pointer.arrow == null and pointer.corner == null) drag_and_drop.pressed(pointer, drag_candidate);
 }
 
 /// Whether a press of `button` asks for a context menu: of the second button, and on a Mac
@@ -1687,6 +1743,13 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // focus trigger set to click"; pressing anything else moves the focus to
     // the viewport, as in every browser.
     const focus_target = mouseTargetNow(pointer, target) orelse return;
+    // The corner that a box is resized by is the browser's own, and no place in the
+    // page: nothing gets the focus and nothing is selected. (A tap is over when it
+    // comes here.)
+    if (button == 0) if (size_corner.pressed(focus_target, device.point)) |held| {
+        if (pointer) |p| p.corner = held;
+        return;
+    };
     // HTML 6.6.5: "the user agent could set" the sequential focus navigation
     // starting point "to the position of the user's click". Tab goes on from
     // there, and a key scrolls what is around it, in each browser (Blink's
@@ -1864,6 +1927,7 @@ pub fn pointerUp(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const bit = buttonBit(button);
     if (pointer.buttons & bit == 0) return;
+    findWhatIsDue(pointer, button, false, modifiers);
     // Whatever becomes of the release, the control is not held after it.
     defer if (button == 0) letGoOfControl(pointer);
     const selecting = if (button == 0) pointer.selecting else null;
@@ -1971,7 +2035,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
 }
 
-/// Of the slider or the arrow that the primary button was down on.
+/// Of the slider, the arrow or the corner that the primary button was down on.
 fn letGoOfControl(pointer: *Pointer) void {
     if (pointer.slider) |held| {
         pointer.slider = null;
@@ -1981,6 +2045,7 @@ fn letGoOfControl(pointer: *Pointer) void {
         pointer.arrow = null;
         held.end();
     }
+    pointer.corner = null;
 }
 
 // ============================================================================
@@ -2185,6 +2250,7 @@ pub fn pointerGone(pointer: *Pointer) void {
     pointer.slider = null;
     if (pointer.arrow) |held| held.drop();
     pointer.arrow = null;
+    pointer.corner = null;
     pointer.selecting = null;
     pointer.opening = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
@@ -3067,19 +3133,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // with no form too (GitHub #516). HTML 4.10.5.5 leaves which
         // actions commit to the user agent ("any time the user commits the
         // change"), and says to queue an element task on the user
-        // interaction task source that fires change; all three engines fire
-        // it synchronously here instead, ahead of the submission, so a page
-        // that takes the value from change has it when submit comes:
-        // - Blink HTMLInputElement::DefaultEventHandler: ShouldSubmitImplicitly
-        //   -> DispatchFormControlChangeEvent, then SubmitImplicitly
-        //   ("Form submission finishes editing, just as loss of focus does")
-        //   (chromium 143fb619b5, html_input_element.cc);
-        // - Gecko HTMLInputElement::PostHandleEvent, eKeyPress NS_VK_RETURN
-        //   in a single-line text control: FireChangeEventIfNeeded, then
-        //   MaybeSubmitForm (firefox 2df59a304f, HTMLInputElement.cpp);
-        // - WebKit HTMLInputElement::defaultEventHandler: shouldSubmitImplicitly
-        //   -> dispatchFormControlChangeEvent, then submitImplicitly
-        //   (WebKit 6644b0afb7, HTMLInputElement.cpp).
+        // interaction task source that fires change; Chrome 160, Firefox 162
+        // and Safari 27.3 fire it here instead, between keypress and submit
+        // (asked December 29, 2026), so a page
+        // that takes the value from change has it when submit comes.
         // A queued task would fire change after submit, with the form's
         // navigation already planned (TodoMVC AngularDart's ng-model read
         // nothing; javascript-es5/-es6 added no todo). docs/deviations.md,
@@ -3093,23 +3150,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             // input"; its default action, updating the DOM, inserts nothing
             // in a single-line field, so no input event follows). A canceled
             // one ends Enter here - no change, no implicit submission, the
-            // edit left pending for the blur to commit:
-            // - Blink EditorCommand::Execute: the key binding's InsertNewline
-            //   ("insertLineBreak" in plain text, InputTypeFromCommandType)
-            //   dispatches beforeinput first and, canceled, returns handled,
-            //   so its textInput "\n" never reaches HTMLInputElement::
-            //   DefaultEventHandler's change and SubmitImplicitly (chromium
-            //   56cbfe1ed4, editor_command.cc, html_input_element.cc);
-            // - Gecko TextEditor::HandleKeyPressEvent NS_VK_RETURN ->
-            //   InsertLineBreakAsAction dispatches it too ("even if we're a
-            //   single line text editor"), but leaves the keypress
-            //   un-prevented, so HTMLInputElement::PostHandleEvent fires
-            //   change and submits whatever the page did (firefox
-            //   cd555a874a, TextEditor.cpp, HTMLInputElement.cpp);
-            // - WebKit dispatches none: executeInsertNewline's textInput "\n"
-            //   goes straight to HTMLInputElement::defaultEventHandler's
-            //   change and submitImplicitly (WebKit acb7e965fd,
-            //   EditorCommand.cpp, HTMLInputElement.cpp).
+            // edit left pending for the blur to commit.
             // Measured (2026-12-17): Chrome 159 and Firefox 161 fire it
             // before change in every text field, and only Chrome stops on a
             // canceled one; Safari 27.3 fires none. Crane
@@ -3130,9 +3171,8 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         }
         // HTML 4.10.22.2 implicit submission, from the controls that
         // `submitsByEnter` names. The form owner is read after the change: a listener may
-        // have taken the field out of its form (Blink and WebKit: "Form may
-        // never have been present, or may have been destroyed by code
-        // responding to the change event").
+        // have taken the field out of its form, and then nothing is submitted,
+        // in the three browsers too.
         if (implicitSubmission(target, modifiers)) return;
     }
     // Undo and redo, wherever the focus is: the platform's bindings - Meta+Z and
@@ -3690,9 +3730,9 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
 }
 
 /// PageDown (`down`) and PageUp in the text area `target`: its caret goes on by as many lines as a page
-/// of it has, in its column - the start of the first line, and the end of the last - from the end of
-/// the selection that the key goes to, or, with Shift, from the one that moves. Chrome 160's
-/// (wpt-results/lanes/str652/fields-evidence/pagekeys.txt; Blink's ModifySelectionWithPageGranularity).
+/// of it has, and keeps its column; past the first line it goes to that line's start, and past the last
+/// to its end. It goes on from the selection's end on the key's side, and with Shift from the end that
+/// moves. As Chrome 160 does it (wpt-results/lanes/str652/fields-evidence/pagekeys.txt).
 /// False when it is there already.
 fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, extend: bool) bool {
     const selection = dom.form_controls.editorSelection(target) orelse return false;

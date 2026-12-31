@@ -98,7 +98,9 @@ pub fn formatIso(a: Allocator, epoch: i64) ![]u8 {
 /// 0x1f and records ended by 0x1e.
 pub const log_format = "--format=%H%x1f%s%x1f%b%x1e";
 
-/// Parse `git log --first-parent --reverse` output in `log_format`.
+/// Parse `git log --first-parent --reverse` output in `log_format`. What was
+/// taken out of main again within the window is not in it: nobody gets it. A
+/// change that landed once more has its later merge.
 pub fn parseLog(a: Allocator, raw: []const u8) ![]Commit {
     var commits: std.ArrayList(Commit) = .empty;
     var records = std.mem.splitScalar(u8, raw, 0x1e);
@@ -109,9 +111,33 @@ pub fn parseLog(a: Allocator, raw: []const u8) ![]Commit {
         const sha = fields.next() orelse continue;
         const subject = fields.next() orelse "";
         const body = fields.next() orelse "";
-        try commits.append(a, .{ .sha = sha, .subject = subject, .body = body });
+        const commit: Commit = .{ .sha = sha, .subject = subject, .body = body };
+        // Only what stands before it can have been taken out by it.
+        var i = commits.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (takesOut(commit, commits.items[i].sha)) _ = commits.orderedRemove(i);
+        }
+        try commits.append(a, commit);
     }
     return commits.toOwnedSlice(a);
+}
+
+/// Whether `commit` is the revert of the landing `sha` (tools/lander/behind.zig): a line
+/// "Takes-out: <commit>" says so, or its name, "Merge take-out-<change>-<commit>", as the
+/// first ones have it.
+fn takesOut(commit: Commit, sha: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, commit.body, '\n');
+    while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "Takes-out: ")) |named| {
+        if (isShaOf(std.mem.trim(u8, named, " \r"), sha)) return true;
+    };
+    const rest = std.mem.cutPrefix(u8, commit.subject, "Merge take-out-") orelse return false;
+    const name = rest[0 .. std.mem.findScalar(u8, rest, ' ') orelse rest.len];
+    return isShaOf(name[(std.mem.findScalarLast(u8, name, '-') orelse return false) + 1 ..], sha);
+}
+
+fn isShaOf(short_sha: []const u8, sha: []const u8) bool {
+    return short_sha.len >= 7 and std.mem.startsWith(u8, sha, short_sha);
 }
 
 /// `gh issue list --state all --json number,closedAt` (pull requests are not
@@ -977,6 +1003,44 @@ fn browsersLeftOut(text: []const u8) ?[]const u8 {
     };
 }
 
+/// What nobody may read in a message on main: a place that is still to be filled in, `@@COST@@`, `@JOBS@`, TODO or XXX where the
+/// words should be, and the path of a file that the repository does not have. `@TIP@` in the first line is filled in by who joins the change.
+fn leftOver(message: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, message, '\n');
+    var first = true;
+    while (lines.next()) |line| : (first = false) {
+        var from: usize = 0;
+        while (std.mem.findScalarPos(u8, line, from, '@')) |at| {
+            const start = std.mem.findNonePos(u8, line, at, "@") orelse break;
+            var end = start;
+            while (end < line.len and (std.ascii.isUpper(line[end]) or std.ascii.isDigit(line[end]) or line[end] == '_' or line[end] == '-')) end += 1;
+            from = @max(end, at + 1);
+            if (end == start or end == line.len or line[end] != '@') continue;
+            end = std.mem.findNonePos(u8, line, end, "@") orelse line.len;
+            from = end;
+            if (!first or !std.mem.eql(u8, line[at..end], "@TIP@")) return line[at..end];
+        }
+        for ([_][]const u8{ "TODO", "XXX" }) |word| {
+            var after: usize = 0;
+            while (std.mem.findPos(u8, line, after, word)) |at| : (after = at + word.len) {
+                if (at > 0 and std.ascii.isAlphanumeric(line[at - 1])) continue;
+                const rest = line[at + word.len ..];
+                // In place of words, and not one of them.
+                if (rest.len == 0 or rest[0] == ':' or std.mem.eql(u8, rest, ".") or (at == 0 and rest[0] == ' ')) return word;
+            }
+        }
+        for ([_][]const u8{ "wpt-results/", "tmp/" }) |directory| {
+            var after: usize = 0;
+            while (std.mem.findPos(u8, line, after, directory)) |at| : (after = at + directory.len) {
+                if (at > 0 and (std.ascii.isAlphanumeric(line[at - 1]) or std.mem.findScalar(u8, "/-_.~", line[at - 1]) != null)) continue;
+                const end = std.mem.findAnyPos(u8, line, at, " ,;)`\"'") orelse line.len;
+                return std.mem.trimEnd(u8, line[at..end], ".:");
+            }
+        }
+    }
+    return null;
+}
+
 /// What is wrong with a merge message's release note, null when it is fine:
 /// trailers present and valid, every note public text that compares Crane with
 /// all three browsers or with none. The merge check
@@ -994,6 +1058,10 @@ pub fn checkMessage(a: Allocator, message: []const u8) !?Bad {
                     .add = "say what each of Chrome, Firefox and Safari does (or that one was not asked), or say what Crane does and name none",
                 };
             }
+            if (leftOver(message)) |left| return .{
+                .reason = try std.fmt.allocPrint(a, "the message still has \"{s}\"", .{left}),
+                .add = "fill it in; and a path below wpt-results/ or tmp/ is on nobody's machine but ours: say what was asked and how, or name a file of the repository",
+            };
             return null;
         },
     }

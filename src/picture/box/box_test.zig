@@ -167,14 +167,14 @@ test "borders: double, inset, groove, dashed and dotted" {
     defer inset.deinit();
     try inset.expect(40, 12, 0x2C2C2C);
     try inset.expect(12, 30, 0x2C2C2C);
-    try inset.expect(40, 47, 0x808080);
-    try inset.expect(67, 30, 0x808080);
+    try inset.expect(40, 47, 0xD4D4D4);
+    try inset.expect(67, 30, 0xD4D4D4);
     var groove = try shown("border: 10px groove #808080", boxAt(10, 10, 60, 40, 10, 0), .decorations);
     defer groove.deinit();
     try groove.expect(40, 12, 0x2C2C2C);
-    try groove.expect(40, 17, 0x808080);
+    try groove.expect(40, 17, 0xD4D4D4);
     try groove.expect(40, 42, 0x2C2C2C);
-    try groove.expect(40, 47, 0x808080);
+    try groove.expect(40, 47, 0xD4D4D4);
 
     var dashed = try shown("border: 4px dashed black", boxAt(10, 10, 60, 40, 4, 0), .decorations);
     defer dashed.deinit();
@@ -188,6 +188,58 @@ test "borders: double, inset, groove, dashed and dotted" {
     try dotted.expect(65, 45, 0);
     try dotted.expect(10, 10, white);
     try dotted.expect(15, 22, white);
+}
+
+/// The two sides of an `inset` border: its colour, then dark and light in Chrome 160, then dark and light in Safari 27.3. (Firefox 162 has another rule: `reliefOf`.)
+const reliefs = [_][5]u24{
+    .{ 0x000000, 0x545454, 0xA8A8A8, 0x545454, 0xA8A8A8 }, .{ 0x010101, 0x555555, 0xA9A9A9, 0x555555, 0xA9A9A9 }, .{ 0x101010, 0x646464, 0xB8B8B8, 0x646464, 0xB8B8B8 },
+    .{ 0x202020, 0x747474, 0xC8C8C8, 0x747474, 0xC8C8C8 }, .{ 0x282828, 0x000000, 0x7C7C7C, 0x000000, 0x7C7C7C }, .{ 0x333333, 0x000000, 0x878787, 0x000000, 0x878787 },
+    .{ 0x404040, 0x000000, 0x949494, 0x000000, 0x949494 }, .{ 0x545454, 0x000000, 0xA8A8A8, 0x000000, 0xA8A8A8 }, .{ 0x555555, 0x000000, 0xA9A9A9, 0x010101, 0xA9A9A9 },
+    .{ 0x606060, 0x0B0B0B, 0xB4B4B4, 0x0C0C0C, 0xB4B4B4 }, .{ 0x777777, 0x222222, 0xCBCBCB, 0x232323, 0xCBCBCB }, .{ 0x808080, 0x2C2C2C, 0xD4D4D4, 0x2C2C2C, 0xD4D4D4 },
+    .{ 0x999999, 0x454545, 0xEEEEEE, 0x454545, 0xEDEDED }, .{ 0xAAAAAA, 0x565656, 0xFFFFFF, 0x565656, 0xFEFEFE }, .{ 0xC0C0C0, 0x6C6C6C, 0xFFFFFF, 0x6C6C6C, 0xFFFFFF },
+    .{ 0xCCCCCC, 0x787878, 0xFFFFFF, 0x787878, 0xFFFFFF }, .{ 0xE0E0E0, 0x8C8C8C, 0xFFFFFF, 0x8C8C8C, 0xFFFFFF }, .{ 0xE8E8E8, 0x949494, 0xFFFFFF, 0x949494, 0xFFFFFF },
+    .{ 0xEEEEEE, 0x9A9A9A, 0xEEEEEE, 0x9A9A9A, 0xEEEEEE }, .{ 0xF0F0F0, 0x9C9C9C, 0xF0F0F0, 0x9C9C9C, 0xF0F0F0 }, .{ 0xFFFFFF, 0xABABAB, 0xFFFFFF, 0xABABAB, 0xFFFFFF },
+    .{ 0x400000, 0x940000, 0xE90000, 0x940000, 0xE80000 }, .{ 0x004000, 0x000000, 0x009400, 0x000000, 0x009400 }, .{ 0x000040, 0x000094, 0x0000E9, 0x000094, 0x0000E8 },
+    .{ 0x404000, 0x000000, 0x949400, 0x000000, 0x949400 }, .{ 0x004040, 0x000000, 0x009494, 0x000000, 0x009494 }, .{ 0x400040, 0x000000, 0x940094, 0x000000, 0x940094 },
+    .{ 0x800000, 0x2C0000, 0xD40000, 0x2C0000, 0xD40000 }, .{ 0x008000, 0x002C00, 0x00D400, 0x002C00, 0x00D400 }, .{ 0x000080, 0x00002C, 0x0000D4, 0x00002C, 0x0000D4 },
+    .{ 0x808000, 0x2C2C00, 0xD4D400, 0x2C2C00, 0xD4D400 }, .{ 0xC00000, 0x6C0000, 0xFF0000, 0x6C0000, 0xFF0000 }, .{ 0x00C000, 0x006C00, 0x00FF00, 0x006C00, 0x00FF00 },
+    .{ 0x0000C0, 0x00006C, 0x0000FF, 0x00006C, 0x0000FF }, .{ 0xFF0000, 0xAB0000, 0xFF0000, 0xAB0000, 0xFF0000 }, .{ 0x00FF00, 0x00AB00, 0x00FF00, 0x00AB00, 0x00FF00 },
+    .{ 0x0000FF, 0x0000AB, 0x0000FF, 0x0000AB, 0x0000FF }, .{ 0xFFFF00, 0xABAB00, 0xFFFF00, 0xABAB00, 0xFFFF00 }, .{ 0x3388CC, 0x1E5078, 0x3FAAFF, 0x1E5078, 0x40AAFF },
+    .{ 0x1E90FF, 0x1460AB, 0x1E90FF, 0x1460AB, 0x1E90FF }, .{ 0xC0FFEE, 0x81ABA0, 0xC0FFEE, 0x81AB9F, 0xC0FFEE }, .{ 0xFF8080, 0xAB5656, 0xFF8080, 0xAB5656, 0xFF8080 },
+    .{ 0x663399, 0x2E1745, 0x9E4FEE, 0x2E1745, 0x9E4FED }, .{ 0xFFA500, 0xAB6E00, 0xFFA500, 0xAB6F00, 0xFFA500 }, .{ 0x198754, 0x09331F, 0x28DC88, 0x093320, 0x29DB88 },
+    .{ 0xDC3545, 0x88202A, 0xFF3D50, 0x88212B, 0xFF3D50 }, .{ 0x6C757D, 0x232629, 0xB5C4D1, 0x232629, 0xB5C4D1 }, .{ 0x212529, 0x000000, 0x65717D, 0x000000, 0x65717D },
+    .{ 0x111827, 0x354C7B, 0x5980CF, 0x364C7B, 0x5B80CF }, .{ 0xF9FAFB, 0xA6A6A7, 0xF9FAFB, 0xA6A6A7, 0xF9FAFB }, .{ 0xDEE2E6, 0x8D8F92, 0xF7FBFF, 0x8D8F92, 0xF6FBFF },
+    .{ 0x0000EE, 0x00009A, 0x0000FF, 0x00009A, 0x0000FF }, .{ 0xF0F8FF, 0xA1A6AB, 0xF0F8FF, 0xA1A6AB, 0xF0F8FF }, .{ 0x100820, 0x3A1D74, 0x6432C8, 0x3A1D74, 0x6432C8 },
+    .{ 0x4A2C2A, 0x000000, 0x9E5E5A, 0x000000, 0x9E5E5A },
+};
+
+test "borders: the dark side and the light one of a colour are what Chrome and Safari show" {
+    for (reliefs) |row| {
+        const found = @import("colors.zig").reliefOf(.hex(row[0]));
+        // The two round by themselves and are up to one step from one another.
+        for ([_]dl.Color{ found.dark, found.light, found.dark, found.light }, row[1..]) |mine, theirs| {
+            const wanted: dl.Color = .hex(theirs);
+            inline for (.{ "red", "green", "blue" }) |part| try testing.expectApproxEqAbs(@field(wanted, part), @field(mine, part), 1.51 / 255.0);
+        }
+    }
+    // What is seen through a border is seen through both of its sides (Chrome, Firefox and Safari).
+    const half = @import("colors.zig").reliefOf(dl.Color.black.withAlpha(0.5));
+    try testing.expectEqual(0.5, half.dark.alpha);
+    try testing.expectEqual(0.5, half.light.alpha);
+}
+
+test "borders: the dark side of every colour can be told from the light one" {
+    // Every colour of 16 steps a part.
+    for (0..4096) |n| {
+        const found = @import("colors.zig").reliefOf(.hex(@intCast((n >> 8) * 0x110000 + (n >> 4 & 15) * 0x1100 + (n & 15) * 0x11)));
+        var apart: f32 = 0;
+        inline for (.{ "red", "green", "blue" }) |part| {
+            const by = @field(found.light, part) - @field(found.dark, part);
+            try testing.expect(by >= 0);
+            apart = @max(apart, by);
+        }
+        try testing.expect(apart >= 0.2);
+    }
 }
 
 test "round corners: of the box, of its padding, and of a ring" {
@@ -276,6 +328,33 @@ test "gradients: along the sides, into a corner, and in the middle" {
     for ([_]struct { u32, u32, u24 }{ .{ 15, 5, 0xFF0000 }, .{ 5, 5, 0x0000FF }, .{ 5, 15, 0xFF0000 }, .{ 55, 5, 0xFF0000 }, .{ 45, 45, 0x0000FF } }) |p| try checks.expect(p[0], p[1], p[2]);
 }
 
+test "gradients: an angle that is larger than any number" {
+    // (Which way it goes nobody can say. It has the colours of the gradient, and one that turns has all of them.)
+    for ([_][]const u8{ "linear-gradient(1e308turn, red, red)", "linear-gradient(-1e308turn, red, red)", "-webkit-linear-gradient(1e308turn, red, red)", "conic-gradient(from 1e308turn, red, red)", "conic-gradient(red 0 1e308turn, blue 0)", "linear-gradient(calc(infinity * 1turn), red, red)" }) |image| {
+        var line: [128]u8 = undefined;
+        var one = try shown(try std.fmt.bufPrint(&line, "background: {s}", .{image}), boxAt(0, 0, 100, 60, 0, 0), .decorations);
+        defer one.deinit();
+        try one.expect(50, 10, 0xFF0000);
+    }
+}
+
+test "gradients with a prefix: from a side, from a corner to the other one, and an angle against the clock (Compatibility 3.1; Chrome 160 and Firefox 162)" {
+    var down = try shown("background: -webkit-linear-gradient(top, red 50%, blue 50%)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer down.deinit();
+    try down.expect(50, 29, 0xFF0000);
+    try down.expect(50, 30, 0x0000FF);
+    var corner = try shown("background: -webkit-linear-gradient(top left, red 50%, blue 50%)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer corner.deinit();
+    for ([_]struct { u32, u32, u24 }{ .{ 65, 0, 0xFF0000 }, .{ 70, 0, 0x0000FF }, .{ 30, 59, 0xFF0000 }, .{ 35, 59, 0x0000FF } }) |p| try corner.expect(p[0], p[1], p[2]);
+    // (Up and to the right.)
+    var angle = try shown("background: -webkit-linear-gradient(30deg, red 50%, blue 50%)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer angle.deinit();
+    for ([_]struct { u32, u32, u24 }{ .{ 30, 0, 0xFF0000 }, .{ 36, 0, 0x0000FF }, .{ 63, 59, 0xFF0000 }, .{ 70, 59, 0x0000FF } }) |p| try angle.expect(p[0], p[1], p[2]);
+    var ring = try shown("background: -webkit-radial-gradient(30px 30px, circle cover, red 20px, blue 20px)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer ring.deinit();
+    for ([_]struct { u32, u24 }{ .{ 8, 0x0000FF }, .{ 12, 0xFF0000 }, .{ 48, 0xFF0000 }, .{ 52, 0x0000FF } }) |p| try ring.expect(p[0], 30, p[1]);
+}
+
 test "a gradient's places: a hint, and colours in another space" {
     var hint = try shown("background: linear-gradient(90deg, black, 25%, white)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
     defer hint.deinit();
@@ -309,6 +388,16 @@ test "where a background's image is, how large and how often" {
     defer two.deinit();
     try two.expect(49, 30, 0xFF0000);
     try two.expect(50, 30, 0x0000FF);
+}
+
+test "an image in the middle of two boxes that have one middle is in one place, whatever parts of a pixel they begin at" {
+    const css_text = "background: linear-gradient(red, red) center / 18.5px 20px no-repeat";
+    var one = try shown(css_text, boxAt(23.75, 10, 47.5, 40, 0, 0), .decorations);
+    defer one.deinit();
+    var other = try shown(css_text, boxAt(7.5, 10, 80, 40, 0, 0), .decorations);
+    defer other.deinit();
+    try one.expect(45, 30, 0xFF0000);
+    for (0..60) |y| for (30..65) |x| try testing.expectEqual(one.at(@intCast(x), @intCast(y)), other.at(@intCast(x), @intCast(y)));
 }
 
 test "the page's background is on all of the canvas, and placed by the root" {
@@ -391,7 +480,7 @@ test "the look of controls that the page leaves to the browser" {
     try root.controls.checkbox(&at(style, &to, scratch, 0, 0, 13, 13), .{});
     try root.controls.checkbox(&at(style, &to, scratch, 20, 0, 13, 13), .{ .is_checked = true });
     try root.controls.radio(&at(style, &to, scratch, 40, 0, 13, 13), .{ .is_checked = true });
-    try root.controls.slider(&at(style, &to, scratch, 0, 20, 100, 16), 0.5, .{});
+    try root.controls.slider(&at(style, &to, scratch, 0, 20, 100, 16), 0.5, &.{0.25}, .{});
     try root.controls.progress(&at(style, &to, scratch, 0, 40, 100, 16), 0.25);
     try root.controls.bullet(&at(style, &to, scratch, 90, 0, 0, 18), .disc, false, false);
     var list = try to.finish(.{ .x = 100, .y = 60 });
@@ -401,6 +490,8 @@ test "the look of controls that the page leaves to the browser" {
     try seen.expect(6, 6, white);
     try seen.expect(6, 0, 0x767676);
     try seen.expect(22, 11, 0x0075FF);
+    try seen.expect(29, 33, 0x767676);
+    try seen.expect(31, 33, white);
     try seen.expectNear(25, 8, white, 90);
     try seen.expect(46, 6, 0x0075FF);
     try seen.expect(42, 6, white);

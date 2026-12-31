@@ -130,9 +130,8 @@ pub fn writeLabels(select: *const NodeBase, comptime mark: fn (Of) u8, allocator
     }
 }
 
-/// HTML 4.10.10: "the label of an option element is the value of the label
-/// content attribute, if there is one and its value is not the empty string, or,
-/// otherwise, the value of the element's text IDL attribute". The attribute's is as
+/// An option's label (HTML 4.10.10) is its label attribute, if that says
+/// anything, and else its text. The attribute's is as
 /// it is written, all its spaces too, but on one line.
 fn appendLabel(allocator: std.mem.Allocator, out: *std.ArrayList(u8), option: *const NodeBase) std.mem.Allocator.Error!void {
     const start = out.items.len;

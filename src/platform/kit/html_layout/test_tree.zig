@@ -55,6 +55,8 @@ pub const Node = struct {
     moves: platform.BoxTransforms = .{},
     /// ... or half a turn about its middle, however large it is.
     half_turn: bool = false,
+    /// ... and that from the middle of the box that contains it, as `offset-path: circle()` has it.
+    on_path: bool = false,
     /// How many values of it changed that a layout reads and that are the same to it here (`list-style` of what is no list item): `styleChanged` says that
     /// something did.
     other_values: u32 = 0,
@@ -108,6 +110,9 @@ pub const TestTree = struct {
     keeps_marks: bool = false,
     /// How often a layout moved a scroll position (LayoutSource.scrolled).
     scrolled_by_layout: u64 = 0,
+    /// What it says of a scroll container (LayoutSource.anchorHints), and how often it was asked.
+    hints: platform.AnchorHints = .{},
+    hints_asked: u64 = 0,
     /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
     top_layer: std.ArrayList(u64) = .empty,
     /// Those that something is animated on that makes a stacking context (LayoutSource.animatedLayers).
@@ -142,6 +147,8 @@ pub const TestTree = struct {
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
+    /// Every other element is on a path in its container, whatever its own node says (`Node.on_path`).
+    paths: bool = false,
     /// And how large the box was that it was asked for last.
     transform_size: platform.Size = .{},
     corners_asked: u64 = 0,
@@ -299,6 +306,8 @@ pub const TestTree = struct {
             .styleChanged = styleChangedOf,
             .styleNumber = if (self.numbers) styleNumberOf else null,
             .scrolled = scrolledOf,
+            .anchorHints = hintsOf,
+            .anchorGone = goneOf,
             .heldBack = heldBackOf,
             .topLayer = topLayerOf,
             .animatedLayers = animatedOf,
@@ -534,6 +543,11 @@ pub const TestTree = struct {
         self.transform_size = .{ .width = box.width, .height = box.height };
         const n = self.nodeOf(node) orelse return false;
         out.* = if (n.half_turn) .{ .own = .{ -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, box.width, box.height, 0, 1 } } else n.moves;
+        if (n.on_path or self.paths and node.id % 2 == 0) {
+            out.own[12] += box.holder_content.x + box.holder_content.width / 2;
+            out.own[13] += box.holder_content.y + box.holder_content.height / 2;
+            out.of_holder = true;
+        }
         return true;
     }
 
@@ -611,7 +625,25 @@ pub const TestTree = struct {
         return false;
     }
 
-    fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
+    fn hintsOf(context: ?*anyopaque, _: LayoutNode, _: platform.Size, out: *platform.AnchorHints) callconv(.c) void {
+        out.* = of(context).hints;
+        of(context).hints_asked += 1;
+    }
+
+    fn goneOf(context: ?*anyopaque, container: LayoutNode, anchor: LayoutNode) callconv(.c) LayoutNode {
+        const self = of(context);
+        var gone: LayoutNode = .none;
+        var node = anchor;
+        while (node.id != container.id) {
+            const n = self.nodeOf(node) orelse return node;
+            if (n.kind == .element and self.valueOf(n).display.box == .none) gone = node;
+            if (n.parent == 0) return node;
+            node = .{ .id = n.parent };
+        }
+        return gone;
+    }
+
+    fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode, _: platform.Point) callconv(.c) void {
         of(context).scrolled_by_layout += 1;
     }
 

@@ -2,6 +2,7 @@
 //!
 //! - Guarded: whoever asks for the context has it made, once, and the Window that was there before is its global object.
 //! - Guarded: what an object kept for a script before the context is there after it, through collections, and what it let go of is the collector's.
+//! - Guarded: each thing that an object keeps by a name written for the call alone is kept, and let go of by that name.
 //! - Guarded: what is on its way to an object before the context keeps it after it, as often as it was kept.
 //! - Guarded: an object that the host gave to its wrapper is the realm's until there is one, and the collector's then.
 //! - Guarded: a realm that keeps more than a few things gets its context, and all of them are there.
@@ -135,6 +136,34 @@ test "what was kept for a script before the context is there after it" {
     try testing.expect(page.realm.engine_ctx != null);
     try testing.expect(kept.isThere() and keeps.isThere());
     try testing.expect(!replaced.isThere() and !let_go.isThere());
+}
+
+test "a name that was written for the call alone is the edge's own" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, testing.allocator);
+    defer page.close();
+    // As a font set names each of its faces, in memory that is the next name's after the call.
+    var buffer: [16]u8 = undefined;
+    var kept: [5]Watched = undefined;
+    for (&kept, 0..) |*one, n| {
+        one.* = try .make(page);
+        try engine.traceChildChecked(page.window, one.instance, .{ .name = try std.fmt.bufPrint(&buffer, "kept:{d}", .{n}) });
+    }
+    // Another in the place of one, and one that is let go of.
+    const instead: Watched = try .make(page);
+    try engine.traceChildChecked(page.window, instead.instance, .{ .name = try std.fmt.bufPrint(&buffer, "kept:{d}", .{1}) });
+    engine.forgetTracedChild(page.window, .{ .name = try std.fmt.bufPrint(&buffer, "kept:{d}", .{3}) });
+    @memset(&buffer, 'x');
+    try testing.expect(page.realm.engine_ctx == null);
+
+    try page.collect();
+    try testing.expect(page.realm.engine_ctx != null);
+    for (kept, [_]bool{ true, false, true, false, true }) |one, stays| try testing.expectEqual(stays, one.isThere());
+    try testing.expect(instead.isThere());
+    engine.forgetTracedChild(page.window, .{ .name = try std.fmt.bufPrint(&buffer, "kept:{d}", .{0}) });
+    try page.collect();
+    try testing.expect(!kept[0].isThere() and kept[2].isThere());
 }
 
 test "what is on its way to an object before the context keeps it after it" {

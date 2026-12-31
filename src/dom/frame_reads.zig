@@ -31,6 +31,9 @@ pub const Skipped = enum {
     boxed,
 };
 
+/// The color scheme that a frame's element is shown in (Media Queries 5 12.5), which is what the frame's document is told that the user prefers.
+pub const Scheme = enum { light, dark };
+
 /// The reads of the windows of one Browser, which are on its thread.
 pub const Reads = struct {
     pub const scope_slot: runtime.BrowserScope.Slot = .frame_reads;
@@ -48,6 +51,7 @@ pub const Reads = struct {
         window: *const runtime.Instance,
         viewport: ?Viewport = null,
         rendered: std.enums.EnumArray(Skipped, ?bool) = .initFill(null),
+        scheme: ?Scheme = null,
     };
 
     pub fn init(allocator: Allocator) Reads {
@@ -101,6 +105,17 @@ pub const Read = struct {
         if (answer == .unknown) return;
         const frame = (self.reads orelse return).frameOf(self.window) orelse return;
         frame.viewport = answer;
+    }
+
+    /// `viewport` for the color scheme.
+    pub fn scheme(self: Read) ?Scheme {
+        const frame = (self.reads orelse return null).find(self.window) orelse return null;
+        return frame.scheme;
+    }
+
+    pub fn keepScheme(self: Read, answer: Scheme) void {
+        const frame = (self.reads orelse return).frameOf(self.window) orelse return;
+        frame.scheme = answer;
     }
 
     /// `viewport` for whether the frame, and what it is in, is rendered.

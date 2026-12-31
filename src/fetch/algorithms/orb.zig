@@ -57,10 +57,7 @@ pub const first_bytes_limit: usize = 8096;
 /// Step 15 reads the whole body - "Partially parsing JavaScript is
 /// unfortunately infeasible" - and Crane reads at most this much of it. A
 /// body past the cap is blocked unparsed. STATED DEVIATION ([ruling orb1-2];
-/// docs/deviations.md): the PR reads any length. Gecko fails such a body
-/// closed when it cannot hold it (JSValidatorChild::RecvOnDataAvailable: "To
-/// prevent an attacker from flood the validation process, we don't validate
-/// here" -> ValidatorResult::Failure, blocked); Chromium never parses. A
+/// docs/deviations.md): the PR reads any length. A
 /// script served with a type that is not JavaScript's and bigger than this is
 /// the only response the cap changes.
 pub const whole_body_cap: usize = 16 * 1024 * 1024;

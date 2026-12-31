@@ -1544,3 +1544,64 @@ test "the real hand-written notes of 12-17 and 12-16 pass the public-text guard"
         "**About 60 tests** now wait for events and counts instead of elapsed time, so a loaded machine no longer fails them.",
     }) |text| try testing.expectEqual(@as(?[]const u8, null), changes.leakedToken(text));
 }
+
+test "what was taken out again is not told, and what landed again is told once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The two merges of December 30, 2026, cut to what is read, and one that has nothing to do with them.
+    const animation = "\x1fMerge lane/sel667-accumulate 91ce3bd4338205b053739cc00600ee998befd6d6: dom: a late iteration of an accumulating animation costs no more than an early one (Fixes #2324)\x1fSources read: none.\n\nRelease-note-category: Performance\nRelease-note: **Animations that add up** (#2324): an endless animation costs the same however long it runs.\n\x1e\n";
+    const landing = "d3b482f73d1b4a0e60cf2897c11a324c09d057e9" ++ animation;
+    const other = "909abd4cb7d4c270b1b4e68a71add33f3fa13e2e\x1fMerge lane/flex512-2323 262a0081e (Fixes #2323): x\x1fRelease-note-category: Fixes\nRelease-note: **A font from the cache** (#2323): it is asked for as the page's policy says.\n\x1e\n";
+    // Its name says what it takes out; the later ones have a line for it.
+    const by_name = "3031fde6e94c753caf7de0d3b3e10d507fc92fc8\x1fMerge take-out-sel667-accumulate-d3b482f 897fba355b9a57528a6a9f00cba29cdaf17a606b (Refs #2324): sel667-accumulate is taken out again, web fails with it\x1fweb\n\nRefs #2324\nRelease-note-category: Internal\n\x1e\n";
+    const by_line = "3031fde6e94c753caf7de0d3b3e10d507fc92fc8\x1fMerge lane/x 897fba355 (Refs #2324): it is taken out again\x1fTakes-out: d3b482f73d1b4a0e60cf2897c11a324c09d057e9\n\nRefs #2324\nRelease-note-category: Internal\n\x1e\n";
+    for ([_][]const u8{ by_name, by_line }) |out| {
+        for ([_]usize{ 0, 1 }) |times| {
+            const again = if (times == 1) "1111111111111111111111111111111111111111" ++ animation else "";
+            var facts = facts1217();
+            facts.commits = try changes.parseLog(a, try std.mem.concat(a, u8, &.{ landing, other, out, again }));
+            const rendered = try changes.render(a, "crane-casa/crane", facts);
+            try testing.expectEqual(times, std.mem.count(u8, rendered.text, "**Animations that add up**"));
+            try testing.expect(std.mem.find(u8, rendered.text, "**A font from the cache**") != null);
+            try testing.expectEqual(0, rendered.warnings.len);
+            // The issue counts as closed by whoever has it closed still.
+            try testing.expectEqual(1 + times, (try changes.issuesClosed(a, facts.commits, &.{ .{ .number = 2323, .closed_at = 10 }, .{ .number = 2324, .closed_at = 10 } }, 20, 30)).len);
+        }
+    }
+    // Nothing else goes by a name that looks like it.
+    try testing.expectEqual(2, (try changes.parseLog(a, landing ++ "2222222222222222222222222222222222222222\x1fMerge lane/take-out-menu 1234567 (Fixes #1): x\x1f\x1e\n")).len);
+}
+
+test "a message with something left to fill in, or with a path of ours, is no message for main" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const note = "\n\nFixes #2329\nRelease-note-category: Performance\nRelease-note: **Large DevTools messages** (#2329) take much less memory.\n";
+    // As it landed on December 30, 2026.
+    const landed = "Merge lane/cmds1-2329 @TIP@ (Fixes #2329): a large DevTools message takes no more memory than its command needs\n\nThe same messages on one x86-64 Linux host, release builds{s}. Firefox and Safari have no such protocol.\n\n**What it costs:** {s}\n\nChecked: `lander prove` on x86-64 Linux, {s}. No web test reaches it." ++ note;
+    const whole = [_][]const u8{ "", "nothing for a small one", "8 jobs" };
+    inline for (.{
+        .{ 0, ", by wpt-results/lanes/cmds1/t65-client/evidence/arr.py", "wpt-results/lanes/cmds1/t65-client/evidence/arr.py" },
+        .{ 0, " (tmp/probes/a.txt)", "tmp/probes/a.txt" },
+        .{ 1, "@@COST@@", "@@COST@@" },
+        .{ 2, "@@JOBS@@", "@@JOBS@@" },
+        .{ 2, "@JOBS@", "@JOBS@" },
+        .{ 1, "TODO", "TODO" },
+        .{ 1, "XXX: the pair", "XXX" },
+    }) |c| {
+        var parts = whole;
+        parts[c[0]] = c[1];
+        const bad = (try changes.checkMessage(a, try std.fmt.allocPrint(a, landed, .{ parts[0], parts[1], parts[2] }))) orelse {
+            std.debug.print("passed with {s}\n", .{c[1]});
+            return error.Passed;
+        };
+        try testing.expect(std.mem.find(u8, bad.reason, "\"" ++ c[2] ++ "\"") != null);
+    }
+    // The place of the change's own commit in the first line is filled in by who joins it, and nowhere else.
+    try testing.expectEqual(null, try changes.checkMessage(a, try std.fmt.allocPrint(a, landed, .{ whole[0], whole[1], whole[2] })));
+    try testing.expect(try changes.checkMessage(a, "Merge lane/x @TIP@ (Fixes #1): y\n\nat @TIP@ it is right" ++ note) != null);
+    // Words of real messages that look like it.
+    for ([_][]const u8{ "macOS can answer with CFStringTokenizer (a TODO at the adapter)", "<div>XX XXX XX XX</div>", "TodoMVC", "`@media` and `@font-face`, a@b.c", "/tmp/x of a page, src/tmp/y.zig", "an `@A` rule and an `@B` rule" }) |words|
+        try testing.expectEqual(null, try changes.checkMessage(a, try std.mem.concat(a, u8, &.{ "Merge lane/x @TIP@ (Fixes #1): y\n\n", words, note })));
+}

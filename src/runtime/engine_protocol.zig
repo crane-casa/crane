@@ -1705,6 +1705,11 @@ pub const Capabilities = struct {
     /// and a client that asks for another is refused (JavaScriptCore's is one for the
     /// process, and private: WTF overrideUserPreferredLanguages; QuickJS has no Intl).
     default_locale: Support,
+    /// Where the words of a text end in Thai, Lao, Khmer and Burmese, which have no spaces between
+    /// them (`wordsIn`; GitHub #2239). Unsupported: a line of such a text ends between any two
+    /// letters (JavaScriptCore has ICU to itself; an iOS host asks CFStringTokenizer: TODO with its
+    /// adapter. QuickJS has none).
+    words_of_languages: Support,
 };
 
 /// The capabilities of the engine this build selected.
@@ -2686,6 +2691,9 @@ pub const InspectorExceptionDetails = struct {
 /// `inspectorReleaseStack`.
 pub const InspectorStack = opaque {};
 
+/// An exception that waits for its report (`inspectorKeepException`).
+pub const InspectorException = opaque {};
+
 /// What a remote object id names (`inspectorUnwrap`): the value, OWNED, and
 /// the realm it is of.
 pub const InspectorUnwrapped = struct {
@@ -2881,6 +2889,26 @@ pub inline fn inspectorConsoleMessage(realm: Context, method: []const u8, args: 
 pub inline fn inspectorExceptionThrown(realm: Context, exception: JSValue, details: *const InspectorExceptionDetails) u32 {
     comptime gate(.inspector_protocol, "inspectorExceptionThrown");
     return impl.inspectorExceptionThrown(realm, exception, details);
+}
+
+/// What `inspectorExceptionThrown` would report, kept until it is known whether anybody is told of it: a worker's exception that its `Worker` object may
+/// still handle, on another thread. Everything BORROWED there is the engine's own here. OWNED - release with `inspectorReleaseException`, on the agent's
+/// thread and before the realm ends. Null when there is nobody to tell: no inspector, or the realm unregistered.
+pub inline fn inspectorKeepException(realm: Context, exception: JSValue, details: *const InspectorExceptionDetails) ?*InspectorException {
+    comptime gate(.inspector_protocol, "inspectorKeepException");
+    return impl.inspectorKeepException(realm, exception, details);
+}
+
+/// `inspectorExceptionThrown` of what `inspectorKeepException` kept.
+pub inline fn inspectorTellException(kept: *const InspectorException) u32 {
+    comptime gate(.inspector_protocol, "inspectorTellException");
+    return impl.inspectorTellException(kept);
+}
+
+/// Free what `inspectorKeepException` kept.
+pub inline fn inspectorReleaseException(kept: *InspectorException) void {
+    comptime gate(.inspector_protocol, "inspectorReleaseException");
+    impl.inspectorReleaseException(kept);
 }
 
 /// The running script's stack, as the inspector of `realm`'s agent would
@@ -5862,8 +5890,8 @@ pub const TracedFrom = enum {
 /// platform/bindings/dom_data_store.h, script_wrappable.cc) - and the node
 /// keeps its collections as traced Members (NodeListsNodeData's
 /// `Member<NodeList> child_node_list_`, `Member<HTMLCollection> children_`
-/// and the atomic_name_caches_ Members; core/dom/node_lists_node_data.h;
-/// chromium 0ee8b45cee63, BSD). So whichever world's wrapper reaches the
+/// and the atomic_name_caches_ Members; core/dom/node_lists_node_data.h, which
+/// is LGPL-2.0-or-later; chromium 0ee8b45cee63). So whichever world's wrapper reaches the
 /// owner keeps them, and none waits for a main-world wrapper. Crane hangs
 /// the edge on each wrapper instead of on the object.
 ///
@@ -6172,6 +6200,35 @@ pub inline fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 pub inline fn diagnosticCounters(allocator: std.mem.Allocator) Error![]Counter {
     comptime gate(.diagnostic_counters, "diagnosticCounters");
     return impl.diagnosticCounters(allocator);
+}
+
+// ============================================================================
+// 4.14 Languages
+// ============================================================================
+
+/// What knows the words of the languages that `words_of_languages` names: tables that an engine
+/// has for script (ECMA-402 Intl.Segmenter), and a page's lines need. No script and no realm is in
+/// it; one thread at a time asks one.
+pub const LanguageWords = opaque {};
+
+/// OWNED: `closeLanguageWords`. Null without memory, or data.
+pub inline fn openLanguageWords() ?*LanguageWords {
+    comptime gate(.words_of_languages, "openLanguageWords");
+    return impl.openLanguageWords();
+}
+
+pub inline fn closeLanguageWords(words: *LanguageWords) void {
+    comptime gate(.words_of_languages, "closeLanguageWords");
+    impl.closeLanguageWords(words);
+}
+
+/// Where a line may end in `text`, letters of one of these scripts without a space: where a word
+/// begins that another is right before (UAX #14, LB1, class SA). In bytes of `text`, which is
+/// UTF-8, going up, neither 0 nor its length: as many as `out` has room for are written there, and
+/// the count is that of all. Null where the engine has no words of its language.
+pub inline fn wordsIn(words: *LanguageWords, text: []const u8, out: []u32) ?u32 {
+    comptime gate(.words_of_languages, "wordsIn");
+    return impl.wordsIn(words, text, out);
 }
 
 // ============================================================================

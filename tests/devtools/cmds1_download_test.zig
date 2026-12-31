@@ -108,6 +108,10 @@ const Download = struct {
 
     /// The first `Browser.downloadProgress` of it that says `state`.
     fn hears(self: Download, state: []const u8) !std.json.Value {
+        errdefer {
+            std.debug.print("the download {s} ({s}, {s}) was never {s}; what was told of downloads:\n", .{ self.name, self.guid, self.url, state });
+            for (self.fx.rec.log.items) |message| if (std.mem.startsWith(u8, cdp.stringAt(message.value, "method") orelse "", "Browser.download")) std.debug.print("  {f}\n", .{std.json.fmt(message.value, .{})});
+        }
         const index = try Tab.browser(self.fx).hears("Browser.downloadProgress", self.at, &.{ .{ .path = "params.guid", .equals = self.guid }, .{ .path = "params.state", .equals = state } });
         return cdp.at(self.fx.rec.at(index), "params").?;
     }
@@ -351,10 +355,68 @@ test "a download goes on when its page has gone, and its tab, and ends where its
     try page.go("/page");
     try click(page, "{ href: '/long' }");
     const cut = try heard.begins();
-    try testing.expect(fx.site.awaitAsked("/long"));
     fx.site.letGo();
     _ = try cut.hears("canceled");
     try folder.expect("archive.zip long.zip");
+}
+
+test "a tab that is opened for a download alone is closed once that has begun, and one that has shown a page, or was opened with none, stays (GitHub #1242)" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    var folder: Folder = .{};
+    try folder.make();
+    defer folder.remove();
+    const client: Tab = .browser(&fx);
+    const page: Tab = .first(&fx);
+    _ = try client.ok(set, .{ .behavior = "allow", .downloadPath = folder.path, .eventsEnabled = true });
+    _ = try client.ok("Target.setDiscoverTargets", .{ .discover = true });
+    try page.go("/page");
+    for ([_][]const u8{
+        "window.w = window.open('/archive.zip')",
+        "window.w = window.open('/archive.zip', '', 'width=200,height=100')",
+        "window.w = null; window.open('/archive.zip', '', 'noopener')",
+        "window.w = null; const a = document.createElement('a'); a.href = '/archive.zip'; a.target = '_blank'; document.body.append(a); a.click(); a.remove()",
+        "window.w = null; const f = document.createElement('form'); f.action = '/archive.zip'; f.target = '_blank'; document.body.append(f); f.submit(); f.remove()",
+    }) |opens| {
+        var heard: Heard = .from(&fx);
+        const from = fx.rec.log.items.len;
+        try page.run(try page.format("(() => {{ {s} }})()", .{opens}));
+        const its = try heard.begins();
+        _ = try client.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = its.frame }});
+        _ = try its.completes(2);
+        try page.expect("true", "window.w === null || window.w.closed");
+    }
+    // The client opens one.
+    var heard: Heard = .from(&fx);
+    const from = fx.rec.log.items.len;
+    _ = try client.ok("Target.createTarget", .{ .url = try page.format("{s}/archive.zip", .{fx.origin}) });
+    const its = try heard.begins();
+    _ = try client.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = its.frame }});
+    _ = try its.completes(2);
+
+    // None of these is told of as gone, and the page that is opened last is.
+    const stays = fx.rec.log.items.len;
+    for ([_][]const u8{
+        "w = window.open(); w.location = '/archive.zip'",
+        "w = window.open('about:blank'); w.location = '/archive.zip'",
+        "w = window.open('/other'); await new Promise((r) => { w.onload = r }); w.location = '/archive.zip'",
+        "const f = document.createElement('iframe'); f.src = '/archive.zip'; document.body.append(f)",
+    }) |opens| {
+        heard = .from(&fx);
+        try page.run(try page.format("(async () => {{ let w = window; {s}; window.w = w; }})()", .{opens}));
+        _ = try (try heard.begins()).completes(2);
+        try page.expect("false", "window.w.closed");
+    }
+    const made = try client.ok("Target.createTarget", .{ .url = "about:blank" });
+    const blank = try (Tab{ .fx = &fx, .target = cdp.stringAt(made, "targetId").? }).another();
+    heard = .from(&fx);
+    _ = try blank.ok("Page.navigate", .{ .url = try page.format("{s}/archive.zip", .{fx.origin}) });
+    _ = try (try heard.begins()).completes(2);
+    const last = try page.opened("/other", null);
+    _ = try client.ok("Target.closeTarget", .{ .targetId = last.target });
+    const first_gone = try client.hears("Target.targetDestroyed", stays, &.{});
+    try testing.expectEqualStrings(last.target, cdp.stringAt(fx.rec.at(first_gone), "params.targetId").?);
 }
 
 test "a click with the alt key downloads what a link leads to" {

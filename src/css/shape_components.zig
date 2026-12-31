@@ -22,7 +22,7 @@ pub fn length(options: properties.ParseOptions, stream: *properties.Stream, nega
         // Values4 §10: the component's range clamps the outer math result.
         return properties.mathValue(strict, stream, .{
             .kind = if (percent) .length_percentage else .length,
-            .minimum = if (negative) -std.math.inf(f64) else 0,
+            .minimum = if (negative) -std.math.floatMax(f64) else 0,
         });
     }
     const mark = stream.*;

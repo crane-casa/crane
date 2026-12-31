@@ -1689,6 +1689,14 @@ pub const Engine = struct {
         return engine;
     }
 
+    /// What this heap has drawn at random is drawn anew, from `seed`: in the copy of a process, where every other copy has the same (GitHub
+    /// #2337). On the window agent's thread, before the Browser has a node: one that is there already stays in the bucket that its kind had, and
+    /// goes back to that one.
+    pub fn drawAnew(engine: *Engine, seed: u64) void {
+        engine.prng = .init(seed);
+        engine.halves = .of(engine.prng.random());
+    }
+
     /// Start `heap`'s engine: commit its state and lay out its partitions
     /// by the rung the heap got. `seed` seeds the quarantine's evictions
     /// (the Browser's random stream, so a seeded run replays them).
@@ -2778,6 +2786,26 @@ pub const Engine = struct {
         if (!isZero(block)) self.wroteAfterFree(block);
     }
 
+    /// The smallest page of the systems that Crane runs on: a larger one has several of these beginnings.
+    const page_step = 4096;
+
+    /// Whether a page of memory begins in the `len` bytes from `offset` on: the block that has the beginning is the first of its page to be given out, in new
+    /// memory and in memory that went back to the system (`takeSlots` takes the lowest first).
+    fn beginsPage(offset: usize, len: usize) callconv(hot) bool {
+        return ((offset -% 1) ^ (offset + len - 1)) >= page_step;
+    }
+
+    /// The page that begins in the block at `address` is written to before it is read: a read of a page that nobody wrote to has the system put one of zeros there,
+    /// and the first write another one, two entries into the kernel for each page (GitHub #2281). 0 takes the place of 0 alone: a byte that somebody wrote after the
+    /// end of a block stays for the check behind this to find.
+    ///
+    /// On x86-64: there such an exchange enters the kernel as a write. An arm64 processor says of it that it read, so that Linux gives the page of zeros all the
+    /// same, and no write that is not one of a value unread would do better: it could take the byte away that the check is for.
+    fn takePage(address: usize) void {
+        const at: *u64 = @ptrFromInt(std.mem.alignForward(usize, address, page_step));
+        _ = @cmpxchgStrong(u64, at, 0, 0, .monotonic, .monotonic);
+    }
+
     fn wroteAfterFree(self: *Engine, block: []u8) void {
         @branchHint(.cold);
         self.violation(.write_after_free, @intFromPtr(block.ptr));
@@ -3217,6 +3245,7 @@ pub const Engine = struct {
         if (pid != .bytes) {
             if (!cache.poison) {
                 const checked = @min(size, general_objects_zero_cap);
+                if (comptime builtin.cpu.arch == .x86_64) if (beginsPage(offset, checked)) takePage(@intFromPtr(block));
                 self.verifyZeroSlice(block[0..checked]);
                 if (size > general_objects_zero_cap) @memset(block[general_objects_zero_cap..size], 0);
             } else {

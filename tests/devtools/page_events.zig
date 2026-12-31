@@ -51,6 +51,15 @@ pub const status_line = "X-Status: ";
 /// that is not kept comes from the HTTP cache then, whatever its age (GitHub #2214), but this answer matches no other request (RFC 9111 section 4.1).
 pub const asked_again = "Vary: *\r\n";
 
+/// The header lines of a page that the cache asks about before it gives it again, and that is never another one: the site answers 304.
+pub const unchanged = "ETag: \"unchanged\"\r\nCache-Control: no-cache\r\n";
+const not_modified = "HTTP/1.1 304 Not Modified\r\n" ++ unchanged ++ "Connection: close\r\n\r\n";
+/// How long that answer's head is.
+pub const not_modified_head = not_modified.len;
+
+/// The header lines of a page that the site gives to "user" with the password "right" alone, and to anybody else as a 401 without a body.
+pub const for_the_user = "WWW-Authenticate: Basic realm=\"the site\"\r\n";
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');
@@ -184,19 +193,29 @@ pub const Site = struct {
             }
             if (std.mem.eql(u8, page[1], socket)) {
                 try answerSocket(out, head);
-                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                while (self.isHalved(path) != null) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
                 return;
+            }
+            if (std.mem.eql(u8, page[2], unchanged) and header(head, "If-None-Match") != null) {
+                try out.writeAll(not_modified);
+                return out.flush();
+            }
+            if (std.mem.eql(u8, page[2], for_the_user) and !std.mem.eql(u8, header(head, "Authorization") orelse "", "Basic dXNlcjpyaWdodA==")) {
+                try out.writeAll("HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n" ++ for_the_user ++ "Connection: close\r\n\r\n");
+                return out.flush();
             }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;
+            // Asked before the first byte goes: from there on a client is told of the answer, and the test may let it go at any moment (GitHub #2203).
+            const halved = self.isHalved(path);
             try out.print("HTTP/1.1 {s}\r\n", .{status});
             if (!std.mem.startsWith(u8, page[2], "Content-Type: ")) try out.print("Content-Type: {s}\r\n", .{if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html"});
             try out.print("Content-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ body.len, page[2], body[0..half] });
-            if (self.isHalved(path)) {
+            if (halved) |end| {
                 try out.flush();
-                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
-                if (self.cut) return;
+                while (self.isHalved(path) != null) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                if (end == .cut) return;
             }
             try out.writeAll(body[half..]);
             return out.flush();
@@ -294,10 +313,12 @@ pub const Site = struct {
         self.cut = cut;
     }
 
-    fn isHalved(self: *Site, path: []const u8) bool {
+    /// How an answer for `path` that stops in the middle of its body goes on; null: it does not stop.
+    fn isHalved(self: *Site, path: []const u8) ?enum { rest, cut } {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
-        return std.mem.eql(u8, self.halved orelse return false, path);
+        if (!std.mem.eql(u8, self.halved orelse return null, path)) return null;
+        return if (self.cut) .cut else .rest;
     }
 
     /// Until a request waits for its answer. False when none came.
@@ -398,6 +419,10 @@ pub const Fixture = struct {
     /// How many threads, or processes, the pages may have. A page that stands in a dialog has every other of its thread stand too.
     renderer_limit: u32 = 2,
     pipe: ?ServerOptions.Pipe = null,
+    /// The browser's window, as its command line has it.
+    first_window: ServerOptions.Window = .{},
+    /// The server's own, over `gpa`'s, for a test that has it wait where it takes memory.
+    server_allocator: ?std.mem.Allocator = null,
     gpa: replay.LeakChecked = .init,
     arena_state: std.heap.ArenaAllocator = undefined,
     site: *Site = undefined,
@@ -429,14 +454,14 @@ pub const Fixture = struct {
         errdefer self.arena_state.deinit();
         self.site = try Site.start(allocator, pages);
         errdefer self.site.stop();
-        self.profile = try browser_mod.Profile.create(allocator, .{});
+        self.profile = try browser_mod.Profile.create(allocator, .{ .third_party_storage_partitioning = config.third_party_storage_partitioning });
         errdefer self.profile.release();
         var own = config;
         if (self.shares) own.profile = self.profile;
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = self.renderer_limit, .context_config = config };
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = self.renderer_limit, .first_window = self.first_window, .context_config = config };
         if (self.inProcesses()) {
             self.looker = try .start(allocator);
             self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };
@@ -451,7 +476,7 @@ pub const Fixture = struct {
             // What its handlers send has as long to leave.
             if (@hasField(browser_mod.BrowserConfig, "send_wait_ms")) @field(options.context_config, "send_wait_ms") = @intCast(wait);
         }
-        self.server = try devtools.Server.start(allocator, options);
+        self.server = try devtools.Server.start(self.server_allocator orelse allocator, options);
         errdefer self.server.stop();
         const arena = self.arena_state.allocator();
         self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.allocPrint(arena, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);

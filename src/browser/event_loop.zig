@@ -355,6 +355,9 @@ pub const EventLoop = struct {
     /// 6). In real time (platform.monotonicNow), whatever the Browser's
     /// clock: what a release costs is real.
     memory_idle: memory_release.IdleWatch = .{},
+
+    /// The last collection of the agent's that `hearOfCollection` heard of.
+    heard_collection: u32 = 0,
     /// How long the layout of a page is kept that nobody asks about
     /// (`releaseRestingLayouts`): a test's is as short as it likes.
     layout_rest_ns: u64 = memory_release.layout_rest_ns,
@@ -1287,6 +1290,7 @@ pub const EventLoop = struct {
         // Step 6: a loop with nothing to run for a while asks for the
         // allocator's free memory to go back to the OS - and gives back the
         // heap's spans that have been empty a while.
+        self.hearOfCollection();
         self.releaseMemoryWhenIdle(did_work, turn_now);
         self.decommitWhenIdle(did_work);
         self.releaseRestingLayouts(did_work, turn_now);
@@ -1305,6 +1309,15 @@ pub const EventLoop = struct {
         const now = mgr.nowNs();
         if (deadline <= now) return 0;
         return @intCast(@min(deadline - now, std.time.ns_per_ms));
+    }
+
+    /// The first turn behind a collection: what the documents keep to save memory lets go of what that made useless
+    /// (dom.attribute_block_cache). A page that draws something at every frame has no rest in which all of it would go.
+    fn hearOfCollection(self: *Self) void {
+        const queue = self.deferred_teardown orelse return;
+        if (queue.dead_objects.over == self.heard_collection) return;
+        self.heard_collection = queue.dead_objects.over;
+        if (self.scope) |scope| dom.attribute_block_cache.collectionOver(scope);
     }
 
     /// Step 6 of a turn: return the allocator's free memory to the OS once
@@ -1353,6 +1366,7 @@ pub const EventLoop = struct {
         if (self.scope) |scope| {
             dom.query_index.releaseAll(scope);
             dom.style.restyle_memo.releaseAll(scope);
+            dom.attribute_block_cache.releaseAll(scope);
         }
         if (!self.memory_gate.idleReleaseMayStart()) return;
         self.letGoOfCaches();
@@ -1457,7 +1471,7 @@ pub const EventLoop = struct {
             const not_before = self.memory_gate.hold.not_before_ns.load(.acquire);
             // A release running now (another Browser's): ask again shortly
             // after; its end writes the hold-off, which nothing announces.
-            const gate_open = if (memory_release.HoldOff.isRunning(not_before)) now + release_running_recheck_ns else not_before;
+            const gate_open = if (memory_release.HoldOff.isRunning(not_before)) now + memory_release.running_recheck_ns else not_before;
             due = @max(stretch_ripe, gate_open);
         }
         if (self.heap != null and !self.heap_decommit_idle_done) {
@@ -1485,10 +1499,6 @@ pub const EventLoop = struct {
         if (self.before_wait) |hook| hook.run(hook.context, wait_ns);
         self.sink.waitForWorkSince(wake_seen, wait_ns);
     }
-
-    /// How soon an idle loop asks the process's gate again while another
-    /// Browser's release runs.
-    const release_running_recheck_ns: i64 = 100 * std.time.ns_per_ms;
 
     /// The longest step 4 may wait, whatever its wake-ups (step 3): none
     /// when work came while the turn ran - a command step 3b ran may have

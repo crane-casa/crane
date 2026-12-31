@@ -506,7 +506,8 @@ const RunnerGlobals = struct {
 /// tests/<dir>/**/*_test.zig file, run by the launcher's verify mode from
 /// the file's directory executable - 10 times in one process and 5 times
 /// each alone; under -Dsanitize-thread, once - and any run that is not a
-/// pass fails the step. A named src/**/*.zig file's inline tests are
+/// pass fails the step. With -Dverify-touched another test of these files that takes more than a second
+/// is run twice and once. A named src/**/*.zig file's inline tests are
 /// verified from every src/ module root's executable whose root's directory
 /// holds the file (`addSrcTestVerify`; lane core1). The files: -Dverify-files=<a,b,...> (repository-
 /// relative), or -Dverify-base=<git ref> for the *_test.zig files under
@@ -521,6 +522,8 @@ const TestVerify = struct {
     /// Whether the files were asked for at all (-Dverify-files or
     /// -Dverify-base); without them the step fails, saying how to ask.
     asked: bool = false,
+    /// -Dverify-touched: the tests that the change itself adds or changes (tools/test_launcher/written.zig `isTouched`).
+    touched: ?[]const u8 = null,
     /// The test executables rooted in tools/ or tests/wpt_runner/ that
     /// `addSuiteRun` runs - a tool's or a runner module's tests live in the
     /// module - for `finishTestVerify` to verify the files there
@@ -2671,6 +2674,7 @@ fn testVerifySelection(b: *std.Build, build_probe: *std.Build.Step.Compile) *Tes
     v.* = .{ .step = b.step("test-verify", "Verify new and changed tests: each test of the files -Dverify-files=<a,b> (or -Dverify-base=<ref>: git diff <ref>...HEAD) 10 times in one process and 5 times alone; with -Dsanitize-thread, once") };
     const files_option = b.option([]const u8, "verify-files", "test-verify: comma-separated tests/<dir>/**/*_test.zig files, or src/**/*.zig files with inline tests (repository-relative)");
     const base = b.option([]const u8, "verify-base", "test-verify: the git ref whose diff (<ref>...HEAD) names the changed test files, where there is a git checkout");
+    v.touched = b.option([]const u8, "verify-touched", "test-verify: the tests that the change itself adds or changes, by the numbers of their titles (tools/lander), or none; another one that takes over a second is run twice in one process and once alone. Without it every test counts as changed");
     var files: std.ArrayList([]const u8) = .empty;
     if (files_option) |list| {
         v.asked = true;
@@ -2745,7 +2749,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         // slow one, and a race needs no repetition to be seen.
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
         addThreadSanitizerFiles(b, launch, run);
-    }
+    } else if (launch.verify.touched) |ids| run.addArg(b.fmt("--verify-touched={s}", .{ids}));
     if (launch.many_browsers) run.addArg("--many-browsers");
     _ = addHeldLoop(b, run, launch, test_exe);
     // The row's names (tsan_skip, alone, slow), with the member's prefix.
@@ -2789,7 +2793,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
         addThreadSanitizerFiles(b, launch, run);
-    }
+    } else if (launch.verify.touched) |ids| run.addArg(b.fmt("--verify-touched={s}", .{ids}));
     if (launch.many_browsers) run.addArg("--many-browsers");
     _ = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -2870,7 +2874,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
         addThreadSanitizerFiles(b, launch, run);
-    }
+    } else if (launch.verify.touched) |ids| run.addArg(b.fmt("--verify-touched={s}", .{ids}));
     if (launch.many_browsers) run.addArg("--many-browsers");
     _ = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -3877,7 +3881,7 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "png_writer" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "png_writer" } },
 };
 
 fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
@@ -3886,7 +3890,12 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     var modules: [picture_parts.len]*std.Build.Module = undefined;
     // For the tests, and in the judge's own mode for its program.
     for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
-        const checks = if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode });
+        const checks = if (mode == null) invariant else b.createModule(.{
+            .root_source_file = b.path("src/base/invariant.zig"),
+            .target = target,
+            .optimize = mode,
+            .imports = &.{.{ .name = "copied", .module = copiedModule(b, false) }},
+        });
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
             module.*.addImport("invariant", checks);
@@ -5106,6 +5115,9 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    // Those of the fonts that Crane draws with, which are beside them.
+                    options.addOptionPath("fonts_license", b.path("src/picture/glyphs/faces/OFL.txt"));
+                    options.addOptionPath("symbol_fonts_license", b.path("src/picture/glyphs/faces/DEJAVU-LICENSE.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
@@ -5192,6 +5204,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "invariant", .module = testing_graph.invariant },
             .{ .name = "sorting", .module = testing_graph.sorting },
             .{ .name = "calculation", .module = testing_graph.calculation },
+            .{ .name = "dropping", .module = testing_graph.dropping },
             .{ .name = "invariant_fixtures", .module = invariant_fixtures.createModule() },
         };
         addTestFilesFromDir(b, test_step, "tests/infra", target, &infra_imports, false, test_selection) catch |err| {
@@ -6151,6 +6164,7 @@ pub fn build(b: *std.Build) void {
         // the testing graph's, which its clock and host already import.
         importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
         importInEveryModule(b, &.{old_platform}, "calculation", testing_graph.calculation);
+        importInEveryModule(b, &.{old_platform}, "dropping", testing_graph.dropping);
         importPicture(b, &.{old_platform}, &testing_graph);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
@@ -6185,11 +6199,13 @@ pub fn build(b: *std.Build) void {
             // own, which its clock, host and mimesniff already import.
             importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
             importInEveryModule(b, &.{bound.facade}, "calculation", testing_graph.calculation);
+            importInEveryModule(b, &.{bound.facade}, "dropping", testing_graph.dropping);
             importPicture(b, &.{bound.facade}, &testing_graph);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
             for (bound.kit_tested) |part| {
                 importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
                 importInEveryModule(b, &.{part.module}, "calculation", testing_graph.calculation);
+                importInEveryModule(b, &.{part.module}, "dropping", testing_graph.dropping);
                 importPicture(b, &.{part.module}, &testing_graph);
                 importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
             }
@@ -8534,6 +8550,34 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_page_hunt_tests.step);
     b.step("page-hunt-test", "Run tools/page_hunt.zig's tests alone").dependOn(&run_page_hunt_tests.step);
 
+    // Every number that a page can give, made extreme (tools/number_hunt.zig): it starts the crane that it is given. A tool: std, and
+    // the generator's reader of the IDL, by which a new member is asked with no line written for it.
+    const number_hunt_model_module = b.createModule(.{
+        .root_source_file = b.path("tools/number_hunt/model.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "codegen", .module = forHost(b, &host_copies, codegen_mod) }},
+    });
+    const number_hunt_module = b.createModule(.{
+        .root_source_file = b.path("tools/number_hunt.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "codegen", .module = forHost(b, &host_copies, codegen_mod) },
+            .{ .name = "number_hunt_model", .module = number_hunt_model_module },
+        },
+    });
+    const number_hunt_exe = b.addExecutable(.{ .name = "number_hunt", .root_module = number_hunt_module });
+    b.step("number-hunt", "Build the tool that gives a crane extreme numbers in every call, attribute and style (zig-out/bin/number_hunt)").dependOn(&b.addInstallArtifact(number_hunt_exe, .{}).step);
+    const run_number_hunt_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = number_hunt_module }), "tools-number_hunt", null);
+    test_step.dependOn(&run_number_hunt_tests.step);
+    const run_number_hunt_model_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = number_hunt_model_module }), "tools-number_hunt_model", null);
+    test_step.dependOn(&run_number_hunt_model_tests.step);
+    const number_hunt_test_step = b.step("number-hunt-test", "Run the tests of tools/number_hunt.zig and of its reader of the IDL alone");
+    number_hunt_test_step.dependOn(&run_number_hunt_tests.step);
+    number_hunt_test_step.dependOn(&run_number_hunt_model_tests.step);
+
     // tools/build_probe.zig: what the configure would ask the machine, asked
     // at make time.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_probe_module }), "tools-build_probe", null).step);
@@ -9480,6 +9524,29 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
 
     // ========================================================================
+    // LINT: no float is held to one more than an integer has
+    // ========================================================================
+    // The f64 of the largest i64 is 2^63 (GitHub #2321): tools/lint_last_numbers.zig
+    // fails on any in src/. No baseline and no marker.
+    const lint_last_numbers_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_last_numbers.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_last_numbers_exe = b.addExecutable(.{
+        .name = "lint_last_numbers",
+        .root_module = lint_last_numbers_module,
+    });
+    const lint_last_numbers_step = b.step("lint-last-numbers", "Fail on a float in src/ that is held to the float of the largest i64, u64 or usize, which is one more than it: use std.math.lossyCast");
+    const lint_last_numbers = b.addRunArtifact(lint_last_numbers_exe);
+    // It reads src/, which the build graph does not track.
+    lint_last_numbers.has_side_effects = true;
+    lint_last_numbers.setCwd(b.path("."));
+    lint_last_numbers_step.dependOn(&lint_last_numbers.step);
+    lints_step.dependOn(&lint_last_numbers.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_last_numbers_module }), "tools-lint_last_numbers", null).step);
+
+    // ========================================================================
     // LINT: the lists that every change adds a line to
     // ========================================================================
     // Git takes the lines of both sides where two changes add to one of them
@@ -9562,6 +9629,55 @@ pub fn build(b: *std.Build) void {
     lint_foreign_check.setCwd(b.path("."));
     lints_step.dependOn(&lint_foreign_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_foreign_module }), "tools-lint_foreign_files", null).step);
+
+    // ========================================================================
+    // LINT: no comment has the words of a file that Crane may not open
+    // ========================================================================
+    // tools/lint_foreign_comments.zig, by the hashes of tools/foreign_comments.index (GitHub #2220).
+    // `-- --update` records fewer, `-- --list` prints the places.
+    const lint_foreign_comments_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_foreign_comments.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    // (It has every word of Crane's comments to look up: 10 billion instructions, and 53 in a Debug build.)
+    const lint_foreign_comments_exe = b.addExecutable(.{ .name = "lint_foreign_comments", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_foreign_comments.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const lint_foreign_comments = b.addRunArtifact(lint_foreign_comments_exe);
+    // It reads the source, which the build graph does not track.
+    lint_foreign_comments.has_side_effects = true;
+    lint_foreign_comments.setCwd(b.path("."));
+    lint_foreign_comments.addPassthruArgs();
+    b.step("lint-foreign-comments", "Fail where a new comment has fourteen words of a comment that stands in a file which Crane may not open (-- --update after saying some anew, -- --list to see the places)").dependOn(&lint_foreign_comments.step);
+    const lint_foreign_comments_check = b.addRunArtifact(lint_foreign_comments_exe);
+    lint_foreign_comments_check.has_side_effects = true;
+    lint_foreign_comments_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_foreign_comments_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_foreign_comments_module }), "tools-lint_foreign_comments", null).step);
+
+    // ========================================================================
+    // THE FUNCTIONS OF OTHER BROWSERS that new ones of Crane's stand near
+    // ========================================================================
+    // tools/near_functions.zig (GitHub #2220): for the reading before a release (docs/releasing.md).
+    const near_functions_exe = b.addExecutable(.{ .name = "near_functions", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/near_functions.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const near_functions = b.addRunArtifact(near_functions_exe);
+    near_functions.has_side_effects = true;
+    near_functions.setCwd(b.path("."));
+    near_functions.addPassthruArgs();
+    b.step("near-functions", "Write down which functions of Crane's that are new since a release stand near one of another browser's: -- <the release's tag> <a directory that is not there yet, 8 GB> <report>").dependOn(&near_functions.step);
+    const near_functions_module = b.createModule(.{
+        .root_source_file = b.path("tools/near_functions.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = near_functions_module }), "tools-near_functions", null).step);
 
     // ========================================================================
     // LINT: AGENTS.md is short
@@ -9851,6 +9967,34 @@ pub fn build(b: *std.Build) void {
     lint_inline_check.setCwd(b.path("."));
     lints_step.dependOn(&lint_inline_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_inline_module }), "tools-lint_inline", null).step);
+
+    // ========================================================================
+    // LINT: a list lets go of its items through src/base/dropping.zig
+    // ========================================================================
+    // std's clearRetainingCapacity and shrinkRetainingCapacity fill what they
+    // drop, and call memset for a list that is empty too (GitHub #1124).
+    // tools/lint_dropping.zig refuses them in the files where a count of
+    // cycles found such calls, and counts them in the rest of src/ against
+    // tools/dropping_baseline.txt, which only goes down (`-- --update`;
+    // `-- --list` prints every one).
+    const lint_dropping_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_dropping.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_dropping_exe = b.addExecutable(.{ .name = "lint_dropping", .root_module = lint_dropping_module });
+    const lint_dropping = b.addRunArtifact(lint_dropping_exe);
+    // It reads src/ and the baseline, which the build graph does not track.
+    lint_dropping.has_side_effects = true;
+    lint_dropping.setCwd(b.path("."));
+    lint_dropping.addPassthruArgs();
+    b.step("lint-dropping", "Fail when a file of src/ calls std's clearRetainingCapacity or shrinkRetainingCapacity more often than its baseline: use src/base/dropping.zig (-- --update after changing some, -- --list to see them)").dependOn(&lint_dropping.step);
+    const lint_dropping_check = b.addRunArtifact(lint_dropping_exe);
+    lint_dropping_check.has_side_effects = true;
+    lint_dropping_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_dropping_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_dropping_module }), "tools-lint_dropping", null).step);
 
     // ========================================================================
     // LINT: a construction that fails frees its object whole
@@ -11109,6 +11253,8 @@ const CraneModules = struct {
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
     /// values and the layout both work out (GitHub #1047).
     calculation: *std.Build.Module,
+    /// src/base/dropping.zig: a list lets go of items and keeps its room (GitHub #1124).
+    dropping: *std.Build.Module,
     infra: *std.Build.Module,
     webidl: *std.Build.Module,
     storage: *std.Build.Module,
@@ -11804,6 +11950,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // of the graph imports it, as `invariant`, its one import.
     const sorting_mod = graphModule(b, public, "sorting", .{
         .root_source_file = b.path("src/base/sorting.zig"),
+        .target = target,
+    });
+
+    // How a list lets go of items and keeps its room (src/base/dropping.zig,
+    // GitHub #1124): std's way, and nothing where there is nothing to drop.
+    // Every module of the graph imports it, as the one above.
+    const dropping_mod = graphModule(b, public, "dropping", .{
+        .root_source_file = b.path("src/base/dropping.zig"),
         .target = target,
     });
 
@@ -13304,6 +13458,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "dropping", dropping_mod);
     importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
@@ -13321,6 +13476,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .invariant = invariant_mod,
         .sorting = sorting_mod,
         .calculation = calculation_mod,
+        .dropping = dropping_mod,
         .display_list = display_list_mod,
         .glyphs = glyphs_mod,
         .plain = plain_mod,
@@ -13397,6 +13553,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
     importInEveryModule(b, &roots, "sorting", sorting_mod);
     importInEveryModule(b, &roots, "calculation", calculation_mod);
+    importInEveryModule(b, &roots, "dropping", dropping_mod);
     importPicture(b, &roots, &result);
     importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {

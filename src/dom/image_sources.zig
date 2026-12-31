@@ -27,6 +27,7 @@ const canvas_filters = @import("canvas_filters.zig");
 const canvas_path = @import("canvas_path.zig");
 const platform = @import("platform");
 const available_images = @import("style/available_images.zig");
+pub const Encoded = available_images.Encoded;
 
 /// Pixels a context can draw: `width` x `height`, RGBA8, rows top down.
 /// BORROWED for the call that asked: the source's owner keeps them.
@@ -386,14 +387,19 @@ pub const Picture = struct {
         return .{ .width = width, .height = height, .sizeless = its.sizeless, .ratio = its.ratio, .lacks = its.lacks, .is_sideways = its.is_sideways };
     }
 
-    /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
+    /// ... as a layout asks for it: each of its width, its height and its ratio that it has of its own (CSS Images 3 5.1), and in the place of a size that it has not the default one.
     pub fn natural(self: Picture) platform.NaturalSize {
-        if (!self.sizeless) return switch (self.lacks) {
-            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio, .is_sideways = self.is_sideways },
-            .width => .{ .has_height = true, .height = self.height },
-            .height => .{ .has_width = true, .width = self.width },
+        const has_width = !self.sizeless and self.lacks != .width;
+        const has_height = !self.sizeless and self.lacks != .height;
+        const has_both = has_width and has_height and self.width > 0 and self.height > 0;
+        return .{
+            .has_width = has_width,
+            .has_height = has_height,
+            .width = if (has_width) self.width else 300,
+            .height = if (has_height) self.height else 150,
+            .ratio = if (has_both) 0 else self.ratio,
+            .is_sideways = self.is_sideways,
         };
-        return if (self.ratio > 0) .{ .ratio = self.ratio } else .{ .has_width = true, .width = self.width };
     }
 };
 
@@ -412,6 +418,7 @@ pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance, canvas_colors.Space, When) Usability = null,
     /// HTMLImageElement: the natural size of its image, where there is one to show.
+    image_file: ?*const fn (*runtime.Instance) ?File = null,
     image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
     /// HTMLImageElement: what stands there where there is none.
     image_instead: ?*const fn (image: *runtime.Instance) Instead = null,
@@ -516,12 +523,23 @@ pub fn installImageElement(
     instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
     dimension_source: *const fn (*runtime.Instance) ?*runtime.Instance,
+    file: *const fn (*runtime.Instance) ?File,
 ) void {
     implementation.installField("image_usability", usability);
     implementation.installField("image_size", size);
     implementation.installField("image_instead", instead);
     implementation.installField("update_image_data", update_image_data);
     implementation.installField("dimension_source", dimension_source);
+    implementation.installField("image_file", file);
+}
+
+/// A picture's file and its URL, whose fragment may say what of it is shown (svg_view.zig). BORROWED.
+pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32 };
+
+/// The file of an img element's image; null for one that shows none, or that was made of pixels.
+pub fn imageFile(image: *runtime.Instance) ?File {
+    const step = implementation.read().image_file orelse return null;
+    return step(image);
 }
 
 /// HTML relevant mutations: the source element notifies following img
@@ -624,9 +642,9 @@ pub fn canvasShownSize(canvas: *runtime.Instance) ?[2]u32 {
 pub fn installContext2D(
     attach_context: *const fn (*runtime.Instance, *runtime.Instance, u32, u32, canvas_2d.Settings) anyerror!void,
     set_bitmap_dimensions: *const fn (*runtime.Instance, u32, u32) anyerror!void,
-    filters: ?canvas_filters.Step,
+    filters: canvas_filters.Step,
 ) void {
-    if (filters) |step| implementation.installField("canvas_filters", step);
+    implementation.installField("canvas_filters", filters);
     implementation.installField("attach_context", attach_context);
     implementation.installField("set_bitmap_dimensions", set_bitmap_dimensions);
 }

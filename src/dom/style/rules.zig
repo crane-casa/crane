@@ -134,6 +134,63 @@ pub const Kind = enum {
     }
 };
 
+/// The media query list of an @media rule, parsed: one for all the rules of a sheet that have the same text, of which most have one of a few (GitHub #2263).
+/// Counted, on the agent's thread alone; nothing it is asked changes it. A rule whose list a script writes to has another one from then on.
+pub const SharedMedia = struct {
+    allocator: Allocator,
+    holders: u32 = 1,
+    list: MediaQueryList,
+
+    /// "Parse a media query list" (Media Queries 4, 3) for `text`, with one count, the caller's.
+    pub fn parse(allocator: Allocator, text: []const u8) Allocator.Error!*SharedMedia {
+        const self = try allocator.create(SharedMedia);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .list = try .parse(allocator, text) };
+        return self;
+    }
+
+    /// One count more, the caller's.
+    pub fn hold(self: *SharedMedia) *SharedMedia {
+        self.holders += 1;
+        return self;
+    }
+
+    /// One count less: the last one frees it.
+    pub fn release(self: *SharedMedia) void {
+        self.holders -= 1;
+        if (self.holders != 0) return;
+        self.list.deinit();
+        self.allocator.destroy(self);
+    }
+};
+
+/// The lists of the @media rules that a sheet had so far, by their texts, while it is read.
+pub const MediaLists = struct {
+    allocator: Allocator,
+    /// The texts are OWNED.
+    by_text: std.StringHashMapUnmanaged(*SharedMedia) = .empty,
+
+    pub fn deinit(self: *MediaLists) void {
+        var it = self.by_text.iterator();
+        while (it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.*.release();
+        }
+        self.by_text.deinit(self.allocator);
+    }
+
+    /// The list of `text`, with one count, the caller's.
+    fn of(self: *MediaLists, text: []const u8) Allocator.Error!*SharedMedia {
+        if (self.by_text.get(text)) |known| return known.hold();
+        try self.by_text.ensureUnusedCapacity(self.allocator, 1);
+        const key = try self.allocator.dupe(u8, text);
+        errdefer self.allocator.free(key);
+        const made: *SharedMedia = try .parse(self.allocator, text);
+        self.by_text.putAssumeCapacity(key, made);
+        return made.hold();
+    }
+};
+
 pub const Import = struct {
     /// The URL as the rule wrote it (a string's or url()'s value).
     href: []u8,
@@ -213,7 +270,8 @@ pub const Data = union(Kind) {
     },
     import: Import,
     media: struct {
-        list: MediaQueryList,
+        /// A count of the rule's.
+        shared: *SharedMedia,
         children: std.ArrayList(*Rule) = .empty,
     },
     supports: struct {
@@ -393,7 +451,7 @@ pub const Rule = struct {
                 a.free(l.names);
             },
             .media => |*m| {
-                m.list.deinit();
+                m.shared.release();
                 releaseChildren(a, &m.children);
             },
             .supports => |*s| releaseChildren(a, &s.children),
@@ -612,7 +670,7 @@ pub const Rule = struct {
             // indented by two spaces, joined with LF, LF "}".
             .media => |*m| {
                 try out.appendSlice(allocator, "@media ");
-                const media = try serializeMedia(allocator, &m.list);
+                const media = try serializeMedia(allocator, &m.shared.list);
                 defer allocator.free(media);
                 try out.appendSlice(allocator, media);
                 try out.appendSlice(allocator, " {");
@@ -1125,6 +1183,8 @@ pub const BuildOptions = struct {
     /// Where style rules' declarations are left in the text of the sheet, until something asks for them (`readSheet`; GitHub #1080). Null for every
     /// other build.
     later: ?*sheet_text.Later = null,
+    /// What the @media rules of one sheet share (`SheetBuilder`); null for a rule by itself.
+    media_lists: ?*MediaLists = null,
 };
 
 /// What a build reports to DevTools' CSS domain: Blink's CSSParserObserver
@@ -1255,9 +1315,9 @@ pub fn build(options: BuildOptions, parsed: *const css.rules.Rule, position: Pos
     }
     if (std.mem.eql(u8, name, "media")) {
         const rule = blk: {
-            var list = try MediaQueryList.parse(a, parsed.prelude);
-            errdefer list.deinit();
-            break :blk try make(a, try a.dupe(u8, parsed.prelude), .{ .media = .{ .list = list } });
+            const shared: *SharedMedia = if (options.media_lists) |lists| try lists.of(parsed.prelude) else try .parse(a, parsed.prelude);
+            errdefer shared.release();
+            break :blk try make(a, try a.dupe(u8, parsed.prelude), .{ .media = .{ .shared = shared } });
         };
         errdefer rule.unref();
         try buildChildren(options, rule, parsed.children);
@@ -1893,6 +1953,9 @@ pub fn selectorSupported(allocator: Allocator, text: []const u8, map: ?*const cs
 pub fn parseSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!void {
     var builder: SheetBuilder = .init(options, out, imports);
     defer builder.deinit();
+    var lists: MediaLists = .{ .allocator = options.parse.allocator };
+    defer lists.deinit();
+    builder.options.media_lists = &lists;
     return sheet_text.sheet(&builder, text);
 }
 
@@ -1916,6 +1979,9 @@ pub const Asks = struct {
 pub fn readSheet(options: BuildOptions, text: []const u8, given: enum { given, borrowed }, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!Asks {
     var builder: SheetBuilder = .init(options, out, imports);
     defer builder.deinit();
+    var lists: MediaLists = .{ .allocator = options.parse.allocator };
+    defer lists.deinit();
+    builder.options.media_lists = &lists;
     var asks: Asks = .{};
     builder.asks = &asks;
     var later: sheet_text.Later = .{ .text = text, .given = given == .given };

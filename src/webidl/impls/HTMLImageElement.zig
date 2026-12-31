@@ -86,6 +86,8 @@ const ImageRequest = struct {
     generation: u64 = 0,
     /// HTML 4.8.4.3: the selected source's current pixel density.
     pixel_density: f64 = 1,
+    /// The width of the image that this goes by, where its `sizes` is `auto` (`widthMoved`).
+    auto_width: ?f64 = null,
     /// The CORS setting and origin at source selection, retained until the
     /// request ends. Attribute changes cannot retag a completed image.
     cors: available_images.CorsSetting = .none,
@@ -219,6 +221,8 @@ pub const InternalState = struct {
     /// fetch the image" (step 28.1): the deferred update's URL, its
     /// generation and where its script was (`LazyFetch`).
     lazy_fetch: ?LazyFetch = null,
+    /// HTML 4.8.4.3: the *last auto-sizes width*, in CSS px.
+    auto_width: ?f64 = null,
 
     fn keepLoad(self: *InternalState, instance: *runtime.Instance) void {
         if (self.kept_alive) return;
@@ -722,7 +726,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource, shownFile);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -775,6 +779,14 @@ fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, w
     // "Not origin-clean if image's current request's image data is
     // CORS-cross-origin."
     return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
+}
+
+/// The file of the image that the element shows (dom.image_sources `imageFile`).
+fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.current.state != .completely_available) return null;
+    const image = internal.current.image orelse return null;
+    return .{ .encoded = image.encoded orelse return null, .url = internal.current.url, .is_drawing = image.vector, .size = .{ image.width, image.height } };
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next
@@ -917,8 +929,8 @@ const Stepped = enum { loading, src, srcset, width, sizes, crossorigin, referrer
 /// keeps), the crossorigin or referrerpolicy attribute's state changed.
 ///
 /// Picture-tree mutations are below; source attributes call the image-sources
-/// hook. Auto-sizes rendering changes remain unmodelled. The adopting steps
-/// are `adoptingSteps`.
+/// hook. An image that allows auto-sizes hears of its width by `widthMoved`.
+/// The adopting steps are `adoptingSteps`.
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // HTML 2.5.7: the lazy load resumption steps "are run ... when their
     // lazy loading attribute is set to the Eager state" - from Lazy to
@@ -978,9 +990,12 @@ fn imgInsertionSteps(node: *dom.NodeBase) bool {
 
 /// HTML img removing step 1: removed from a picture parent (oldParent; DOM
 /// supplies it to every descendant, and only the removed subtree root has no
-/// parent after the removal). Step 2 has no stored last-auto-sizes width to
-/// clear: this engine's media environment has no rendered auto-size input.
+/// parent after the removal). Step 2: "set removedNode's last auto-sizes
+/// width to null".
 fn imgRemovingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    if (imgOf(node)) |element| if (getInternal(element)) |internal| {
+        internal.auto_width = null;
+    };
     if (node.parent_node != null) return false;
     const parent = old_parent orelse return false;
     const element = imgOf(node) orelse return false;
@@ -1039,7 +1054,7 @@ fn updateTheImageData(instance: *runtime.Instance) void {
     // not fully active (an inactive history entry's, a removed iframe's)
     // still loads, as before - nothing here resumes an update when its
     // document becomes fully active again.
-    if (!hasBrowsingContext(instance)) return waitForFullyActive(instance);
+    if (!hasBrowsingContext(instance)) return if (!showBroughtImage(instance)) waitForFullyActive(instance);
     dimensionSourceMoved(instance);
 
     // Steps 3–7: only a plain src can reuse the document's list before
@@ -1141,6 +1156,26 @@ fn reuseAvailableImage(instance: *runtime.Instance) bool {
     return true;
 }
 
+/// An img of a drawing in a picture that has HTML in it (dom.box_paint), whose document no window shows and nothing is fetched for: the picture that its `data:` address brings is there at
+/// once, and nobody hears of it. False for any other img and any other address.
+fn showBroughtImage(instance: *runtime.Instance) bool {
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;
+    if (dom.style.paperOf(document) == null) return false;
+    const allocator = instance.ctx.allocator;
+    const image = available_images.ofData(allocator, attributeValue(instance, "src") orelse return false) orelse return false;
+    const internal = getOrCreateInternal(instance) catch {
+        image.release();
+        return false;
+    };
+    waitForFullyActive(instance);
+    internal.abortPending();
+    internal.current.deinit(allocator);
+    internal.current = .{ .state = .completely_available, .image = image, .generation = internal.load_generation };
+    dimensionSourceMoved(instance);
+    naturalSizeChanged(instance);
+    return true;
+}
+
 /// Whether `element`'s node document has a browsing context: a window, as
 /// `defaultView` answers. One without never becomes fully active.
 fn hasBrowsingContext(element: *runtime.Instance) bool {
@@ -1193,10 +1228,62 @@ const sourceTypeSupported = image_source_selection.sourceTypeSupported;
 fn selectImageSource(instance: *runtime.Instance) ?ImageSource {
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
     const environment = dom.style.hooks.mediaValues(document);
+    const auto = autoWidth(instance);
+    // 4.8.4.3.9 steps 5.7-9: a source without sizes goes by those of the img, as in Safari 27.3; Chrome 160 and Firefox 162 have it so far for `auto` alone, and 100vw else.
     if (supplyingSource(instance, &environment)) |source|
-        return image_source_selection.selectFromAttributes(instance.ctx.allocator, "", attributeValue(source, "srcset") orelse "", attributeValue(source, "sizes") orelse "", environment);
+        return image_source_selection.selectFromAttributes(instance.ctx.allocator, "", attributeValue(source, "srcset") orelse "", attributeValue(source, "sizes") orelse attributeValue(instance, "sizes") orelse "", auto, environment);
     // Step 5.1: reaching the img uses its own attributes and fallback src.
-    return image_source_selection.selectFromAttributes(instance.ctx.allocator, attributeValue(instance, "src") orelse "", attributeValue(instance, "srcset") orelse "", attributeValue(instance, "sizes") orelse "", environment);
+    return image_source_selection.selectFromAttributes(instance.ctx.allocator, attributeValue(instance, "src") orelse "", attributeValue(instance, "srcset") orelse "", attributeValue(instance, "sizes") orelse "", auto, environment);
+}
+
+/// HTML 4.8.4.3: "an img element allows auto-sizes if its loading attribute is in the Lazy state, and its sizes attribute's value is "auto" (ASCII case-insensitive), or starts with "auto,"".
+fn allowsAutoSizes(instance: *runtime.Instance) bool {
+    const given = attributeValue(instance, "sizes") orelse return false;
+    return std.ascii.startsWithIgnoreCase(given, "auto") and (given.len == 4 or given[4] == ',') and isLazy(instance);
+}
+
+/// What `auto` is in a `sizes` that this image goes by, as far as a frame has told it (`dom.auto_sizes`); null where it is ignored.
+fn autoWidth(instance: *runtime.Instance) ?f64 {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.auto_width == null) return null;
+    return if (allowsAutoSizes(instance)) internal.auto_width else null;
+}
+
+/// "The element starts being rendered, or its concrete object size width changes" (HTML 4.8.4.3.2): a file is chosen for this width, where the one that it has, or that is on its way, is too
+/// small for it. (A larger one is kept, as in Chrome 160: "select an image source" is "in an implementation-defined manner", and the smaller file is one more to load. Firefox 162 and Safari
+/// 27.3 load it. The same file for another width sends no load event, as in Chrome and Safari, for the flag *maybe omit events* is set; Firefox sends one for each width.)
+fn widthMoved(instance: *runtime.Instance, width: f64) bool {
+    if (!allowsAutoSizes(instance)) return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.auto_width) |last| if (last == width) return true;
+    internal.auto_width = width;
+    const request = if (internal.pending) |*pending| pending else &internal.current;
+    const selected = selectedLoad(instance, .select_source, "");
+    defer if (selected.owned_url) instance.ctx.allocator.free(selected.url);
+    if (selected.selection != .fetch) return true;
+    const is_same = std.mem.eql(u8, selected.url, request.url);
+    // (Its density for the new width.)
+    const density = if (is_same) selected.density else if (request.auto_width) |before| (if (width > 0 and before > 0) request.pixel_density * before / width else 0) else 0;
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return true;
+    if (is_same or density >= dom.style.hooks.mediaValues(document).resolution) {
+        request.auto_width = width;
+        if (request.pixel_density == density) return true;
+        request.pixel_density = density;
+        if (request.available()) naturalSizeChanged(instance);
+        return true;
+    }
+    if (internal.lazy_fetch) |*lazy| {
+        // Nothing of the update has gone out yet: it is for this file.
+        const url = lazy.allocator.dupe(u8, selected.url) catch return true;
+        lazy.allocator.free(lazy.url);
+        lazy.url = url;
+        request.setUrl(internal.allocator, selected.url);
+        request.pixel_density = selected.density;
+        request.auto_width = width;
+        return true;
+    }
+    updateTheImageData(instance);
+    return true;
 }
 
 /// HTML 4.8.4.3.9 steps 2–5: the first eligible preceding source in a
@@ -1441,7 +1528,7 @@ fn endRequests(instance: *runtime.Instance, internal: *InternalState, state: Req
 fn makeImageRequest(instance: *runtime.Instance, internal: *InternalState, url: []const u8, generation: u64, density: f64) void {
     internal.source_moved = false;
     internal.abortPending();
-    var request: ImageRequest = .{ .generation = generation, .pixel_density = density };
+    var request: ImageRequest = .{ .generation = generation, .pixel_density = density, .auto_width = autoWidth(instance) };
     request.setUrl(internal.allocator, url);
     request.cors = available_images.CorsSetting.fromAttribute(attributeValue(instance, "crossorigin"));
     if (request.cors != .none) if (interfaces.Node.get_ownerDocument(instance) catch null) |document| {
@@ -1645,6 +1732,7 @@ fn loadMicrotaskCallback(data: ?*anyopaque) void {
         .fetch => {
             // Steps 16-18.
             makeImageRequest(instance, internal, selected.url, generation, selected.density);
+            if (allowsAutoSizes(instance)) if (interfaces.Node.get_ownerDocument(instance) catch null) |document| dom.auto_sizes.watch(document, instance, &widthMoved);
             // Step 27, "let delay load event be true if the img's lazy
             // loading attribute is in the Eager state, or if scripting is
             // disabled for the img": taken when the update started

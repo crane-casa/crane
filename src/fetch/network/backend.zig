@@ -229,7 +229,8 @@ pub const NetworkRequest = struct {
     /// as it came (`NetworkResponse.certificate`, `head_text`; Observer.hears_details).
     tells_details: bool = false,
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
-    /// may still answer it. In one process no such request is made.
+    /// may still answer it. In one process such a request is made where a client may
+    /// hold it, and goes nowhere once it is let go (FetchJob.isOffLine).
     offline: bool = false,
     /// No page and no worker says that it is theirs, and the process that sends it to the
     /// browser's knows its own clients' rules alone: the browser's holds it to all that are in
@@ -495,6 +496,13 @@ pub const NetworkError = error{
     DnsResolutionFailed,
     /// Connection refused by server
     ConnectionRefused,
+    /// The proxy was not reached: nobody listens there, or its name has no
+    /// address (Chromium's ERR_PROXY_CONNECTION_FAILED).
+    ProxyConnectionFailed,
+    /// The SOCKS proxy is there and did not connect to the site: it refused,
+    /// wanted a password, closed, or is no SOCKS proxy (Chromium's
+    /// ERR_SOCKS_CONNECTION_FAILED).
+    SocksConnectionFailed,
     /// Connection timed out
     ConnectionTimeout,
     /// Request timed out

@@ -15,9 +15,9 @@
 //! - a service worker held for the debugger with Fetch enabled pauses its
 //!   importScripts (resourceType "Script") and then its fetch() (XHR); the
 //!   import reports Network events on the worker's session;
-//! - a shared worker's Fetch.enable pauses nothing there (its requests pause
-//!   on the browser session: queue 202), and a dedicated worker's session
-//!   has no Fetch domain.
+//! - a shared worker's requests pause on its own session too, as in Chrome
+//!   160 (GitHub #1736; Chrome 157 paused them on the browser session alone),
+//!   and a dedicated worker's session has no Fetch domain.
 //! A worker blocked in a held importScripts is let go when its session
 //! detaches, and when it is terminated - as Blink aborts a worker's
 //! synchronous loads at "terminate a worker" (ThreadedMessagingProxyBase::
@@ -296,15 +296,24 @@ test "F3c2a 7: Target.closeTarget on a service worker with a fetch held ends it 
 
 /// A service worker at /sw-import.js held for the debugger, with Network and
 /// Fetch enabled on its session before it runs: it is released, and blocks
-/// in its importScripts' request, which pauses - that event.
+/// in its importScripts' request, which pauses behind its own script's - that event.
 fn heldImport(fx: *Fixture, sw: *Service) !std.json.Parsed(std.json.Value) {
     try registerService(fx, "/sw-import.js", sw);
     try fx.ok("Network.enable", "{}", sw.session());
     try fx.ok("Fetch.enable", "{}", sw.session());
     try fx.ok("Runtime.runIfWaitingForDebugger", "{}", sw.session());
+    var url_buffer: [96]u8 = undefined;
+    // Its own script pauses first (GitHub #1735).
+    {
+        const own = try fx.awaitEvent("Fetch.requestPaused", sw.session(), null);
+        defer own.deinit();
+        try testing.expectEqualStrings(try fx.url(&url_buffer, "/sw-import.js"), cdp.stringAt(own.value, "params.request.url").?);
+        try testing.expectEqualStrings("Other", cdp.stringAt(own.value, "params.resourceType").?);
+        try testing.expectEqualStrings(sw.target(), cdp.stringAt(own.value, "params.frameId").?);
+        try decide(fx, "Fetch.continueRequest", cdp.stringAt(own.value, "params.requestId").?, "", sw.session());
+    }
     const paused = try fx.awaitEvent("Fetch.requestPaused", sw.session(), null);
     errdefer paused.deinit();
-    var url_buffer: [96]u8 = undefined;
     try testing.expectEqualStrings(try fx.url(&url_buffer, "/import.js"), cdp.stringAt(paused.value, "params.request.url").?);
     try testing.expectEqualStrings("Script", cdp.stringAt(paused.value, "params.resourceType").?);
     try testing.expectEqualStrings(sw.target(), cdp.stringAt(paused.value, "params.frameId").?);
@@ -394,7 +403,7 @@ test "F3c2a 10: Target.closeTarget on a service worker blocked in a held importS
     try testing.expectEqual(@as(usize, 0), fx.site.countOf("/import.js"));
 }
 
-test "F3c2a 11: pins - a shared worker's Fetch.enable answers and pauses nothing on its session; a dedicated worker's session has no Fetch domain" {
+test "F3c2a 11: a shared worker's request pauses on its own session; a dedicated worker's session has no Fetch domain" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false, .browser_auto_attach = false });
@@ -416,6 +425,7 @@ test "F3c2a 11: pins - a shared worker's Fetch.enable answers and pauses nothing
     try fx.ok("Fetch.enable", "{}", shared_session);
     try fx.expectEvaluate("new Promise((r) => { const t = setInterval(() => { if (answers.length >= 1) { clearInterval(t); r(answers[0]); } }, 5); })", "{\"type\":\"string\",\"value\":\"connected\"}");
     fx.allocator.free(try fx.evaluate("sw.port.postMessage('/data.json?shared'); 0"));
+    try continueEach(&fx, shared_session, 1);
     try fx.expectEvaluate("new Promise((r) => { const t = setInterval(() => { if (answers.length >= 2) { clearInterval(t); r(answers[1]); } }, 5); })", "{\"type\":\"string\",\"value\":\"status 200\"}");
     try testing.expectEqual(@as(usize, 0), fx.client.?.dropQueued("Fetch.requestPaused"));
 }

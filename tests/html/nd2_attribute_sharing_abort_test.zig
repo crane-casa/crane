@@ -1,12 +1,10 @@
 //! Attribute-block sharing: the paths a parser run ENDS by (lane nd2 batch 4,
 //! plan-v2 A3; the Document's cache, batch 5). A parser shares through its
-//! DOCUMENT's cache (dom.attribute_block_cache: Blink's Document::
-//! element_data_cache_, WebKit's DocumentSharedObjectPool), which holds every
-//! block it handed out, one holder each, until 10 s after the document's
-//! parse. Every path a run ends by - finished, replaced by document.open(),
+//! DOCUMENT's cache (dom.attribute_block_cache), which holds every
+//! block it handed out, one holder each, until it ends. Every path a run ends by - finished, replaced by document.open(),
 //! aborted by window.stop(), navigated away from, or failed - must leave the
-//! cache with its 10 s running, or ended with its document, so that once
-//! they are over a block lives exactly as long as an element holds it. The
+//! cache in a state that it ends from, or ended with its document, so that
+//! once it is gone a block lives exactly as long as an element holds it. The
 //! runs are the scripted parser's tree adapter's (parser_script_execution.
 //! zig), dom_parser.zig's parseHTML and parseFragmentWith, and the XML
 //! builder's (xml_document_parser.zig).
@@ -15,7 +13,7 @@
 //! the elements script kept: they hold ONE block, and that block's holder
 //! count is the number of elements - one more while their document's cache
 //! lives. Where a failed run leaves no element, the Browser's value table
-//! says whether anything still counts the run's values. The 10 s pass on the
+//! says whether anything still counts the run's values. Time passes on the
 //! testing platform's virtual clock. Every Browser here is on
 //! std.testing.allocator: a cache, a table or a block left behind fails the
 //! test as a leak.
@@ -31,7 +29,7 @@ const dom = @import("dom");
 const browser_mod = @import("browser");
 const platform = @import("platform");
 
-/// The 10 s pass on the testing platform's virtual clock: on another
+/// Time passes on the testing platform's virtual clock: on another
 /// platform these tests are skipped.
 const is_testing = std.mem.eql(u8, platform.name, "testing");
 
@@ -63,11 +61,20 @@ fn startBrowser() !*browser_mod.Browser {
     return browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .platform = .{ .virtual_clock = true, .random_seed = 1 } });
 }
 
-/// Let the caches' 10 s pass: a page timer moves the Browser's virtual
-/// clock past them.
-fn passTenSeconds(browser: *browser_mod.Browser) !void {
-    try run(browser, "globalThis.nd2Passed = false; setTimeout(() => { globalThis.nd2Passed = true; }, 10001);");
-    try waitFor(browser, "globalThis.nd2Passed === true");
+/// Let what ends the documents' caches happen (dom.attribute_block_cache):
+/// the page comes to rest. Its loop turns until it finds nothing to do, and is
+/// told that it has had nothing to do for long.
+fn untilCachesEnd(browser: *browser_mod.Browser) !void {
+    const loop = browser.event_loop orelse return error.NoEventLoop;
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the page to rest")) {
+        loop.memory_idle = .{ .idle_since_ns = 0 };
+        _ = loop.runOnceBlocking(5);
+        // (Work ends a rest, and it begins anew.)
+        if (loop.memory_idle.idle_since_ns != null) break;
+    } else return error.TimedOut;
+    // (And it does not rest by itself, however slow the machine is.)
+    loop.memory_idle = .{ .armed = false };
 }
 
 fn run(browser: *browser_mod.Browser, source: []const u8) !void {
@@ -168,7 +175,7 @@ fn documentOpenMidParse() !void {
     try run(browser, "document.open(); document.write('<!doctype html><body>" ++ p ++ p ++ "<div>'); globalThis.kept = [...document.querySelectorAll('p')];");
     const block = try expectOneBlock(browser, "kept", 2, 3);
     // HTML "document open steps" replace that parser: its run ends here, and
-    // leaves the cache its 10 s. The elements script kept still hold the
+    // leaves the cache alive. The elements script kept still hold the
     // block, with the cache.
     try run(browser, "document.open();");
     try testing.expect(try expectOneBlock(browser, "kept", 2, 3) == block);
@@ -176,12 +183,12 @@ fn documentOpenMidParse() !void {
     // block the replaced run's elements hold.
     try run(browser, "document.write('<!doctype html><body>" ++ p ++ "'); document.close(); globalThis.all = [...kept, ...document.querySelectorAll('p')];");
     try testing.expect(try expectOneBlock(browser, "all", 3, 4) == block);
-    // 10 s after that parse the cache is gone: the block is its elements'.
-    try passTenSeconds(browser);
+    // Once the cache is gone the block is its elements'.
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "all", 3, 3) == block);
 }
 
-test "A3 abort: document.open() replaces a parser mid-run - the document's cache stays for the next run, and goes 10 s after it" {
+test "A3 abort: document.open() replaces a parser mid-run - the document's cache stays for the next run, and goes after it" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(documentOpenMidParse);
 }
@@ -194,12 +201,12 @@ fn documentWriteInAParserScript() !void {
     defer browser.deinit();
     // The written element is made by the same run (the script's write
     // re-enters the page's parser): one block, held by the three elements
-    // and the document's cache - and by the elements alone 10 s after the
-    // load.
+    // and the document's cache - and by the elements alone once it is
+    // gone.
     try loadPage(browser, "<!doctype html><body>" ++ p ++ "<script>document.write('" ++ p ++ "')</script>" ++ p ++ "</body>");
     try run(browser, "globalThis.kept = [...document.querySelectorAll('p')];");
     const block = try expectOneBlock(browser, "kept", 3, 4);
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "kept", 3, 3) == block);
 }
 
@@ -213,16 +220,16 @@ fn windowStopInAParserScript() !void {
     defer browser.deinit();
     // window.stop() -> "stop loading" -> "abort a document": the parser is
     // aborted with its script still on the stack, and the rest of the input
-    // is thrown away. The aborted run's end leaves the cache its 10 s, as a
+    // is thrown away. The aborted run's end leaves the cache as a
     // finished one's does.
     try loadPage(browser, "<!doctype html><body>" ++ p ++ p ++ "<script>window.stop()</script><p id=after class=nd2k title=nd2t></p></body>");
     try run(browser, "if (document.getElementById('after')) throw new Error('window.stop() did not abort the parser'); globalThis.kept = [...document.querySelectorAll('p')];");
     const block = try expectOneBlock(browser, "kept", 2, 3);
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "kept", 2, 2) == block);
 }
 
-test "A3 abort: window.stop() in a parser's script - the aborted run leaves the cache its 10 s, then it lets go" {
+test "A3 abort: window.stop() in a parser's script - the aborted run leaves the cache, then it lets go" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(windowStopInAParserScript);
 }
@@ -242,11 +249,10 @@ fn frameNavigatedAwayMidParse() !void {
     const block = try expectOneBlock(browser, "kept", 2, 3);
     // Navigating the frame away unloads that document and aborts its parser:
     // the run ends. The document itself lives on (script keeps it), so its
-    // cache has at most its 10 s left - none if the realm, and its timers,
-    // went first.
+    // cache may live on too, but not without an end.
     try run(browser, "document.getElementById('f').srcdoc = '<p>next';");
     try waitFor(browser, "document.getElementById('f').contentDocument !== old && document.getElementById('f').contentDocument.body?.textContent === 'next'");
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "kept", 2, 2) == block);
 }
 
@@ -284,7 +290,7 @@ fn failedXmlParses() !void {
     // innerHTML with an XML context: the XML fragment parser made two
     // elements sharing a block before the well-formedness error
     // ("SyntaxError", HTML 14.4 step 7). The failed run's elements are gone;
-    // its block is the XML document's cache's alone, for the cache's 10 s.
+    // its block is the XML document's cache's alone, while that lives.
     try run(browser,
         \\globalThis.xml = new DOMParser().parseFromString('<r><a/></r>', 'application/xml');
         \\let name = 'none';
@@ -293,23 +299,23 @@ fn failedXmlParses() !void {
         \\if (xml.documentElement.childElementCount !== 1) throw new Error('the failed parse changed the tree');
     );
     try testing.expectEqual(@as(u32, 1), try referencesOn(browser, "nd2t"));
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try expectNoBlockLeft(browser);
     // DOMParser on malformed XML. Crane follows Chrome and WebKit here
     // (xml_document_parser.zig insertErrorMessageBlock): the document keeps
     // what the run built before the error, beside the error report - so the
     // failed run's two elements live on, holding the block with their
-    // document's cache, and alone once its 10 s are over.
+    // document's cache, and alone once that is gone.
     try run(browser, "globalThis.failed = new DOMParser().parseFromString('<r>" ++ xp ++ xp ++ "<oops', 'application/xml');" ++
         \\if (!failed.querySelector('parsererror')) throw new Error('no parsererror in the failed document');
         \\globalThis.kept = [...failed.querySelectorAll('p')];
     );
     const block = try expectOneBlock(browser, "kept", 2, 3);
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "kept", 2, 2) == block);
 }
 
-test "A3 abort: a failed XML fragment parse leaves its block to the cache's 10 s; DOMParser on malformed XML leaves the kept elements' block theirs" {
+test "A3 abort: a failed XML fragment parse leaves its block to the cache; DOMParser on malformed XML leaves the kept elements' block theirs" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(failedXmlParses);
 }
@@ -358,13 +364,13 @@ fn templateContentsAndShadowRoots() !void {
     // element, with its two `p` in its contents.
     const inner = try expectOneBlock(browser, "fromInner", 5, 16);
     try testing.expect(loaded == fragment and fragment == inner and inner != document);
-    // 10 s on, both caches are gone.
-    try passTenSeconds(browser);
+    // Later, both caches are gone.
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "loaded", 5, 15) == loaded);
     try testing.expect(try expectOneBlock(browser, "fromDocument", 5, 5) == document);
 }
 
-test "A3 abort: a template's contents and a declarative shadow root share with their run's document; its cache is gone 10 s after" {
+test "A3 abort: a template's contents and a declarative shadow root share with their run's document; its cache goes after" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(templateContentsAndShadowRoots);
 }
@@ -379,17 +385,17 @@ fn templateRunReplacedMidParse() !void {
         \\globalThis.kept = [...document.getElementById('sh').shadowRoot.querySelectorAll('p'), ...document.getElementById('t').content.querySelectorAll('p')];
     );
     const block = try expectOneBlock(browser, "kept", 4, 5);
-    // The replaced run and the one that replaces it leave the cache its
-    // 10 s.
+    // The replaced run and the one that replaces it leave the cache
+    // alive.
     try run(browser, "document.open();");
     try testing.expect(try expectOneBlock(browser, "kept", 4, 5) == block);
     try run(browser, "document.close();");
     try testing.expect(try expectOneBlock(browser, "kept", 4, 5) == block);
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "kept", 4, 4) == block);
 }
 
-test "A3 abort: a run replaced inside a template's contents, after a declarative shadow root - the cache lets go 10 s after" {
+test "A3 abort: a run replaced inside a template's contents, after a declarative shadow root - the cache lets go after" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(templateRunReplacedMidParse);
 }
@@ -407,13 +413,13 @@ fn domParserAndXmlRuns() !void {
     const xml = try expectOneBlock(browser, "fromXML", 2, 3);
     const xml_fragment = try expectOneBlock(browser, "fromXMLFragment", 2, 3);
     try testing.expect(html != xml and xml != xml_fragment and html != xml_fragment);
-    try passTenSeconds(browser);
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "fromHTML", 2, 2) == html);
     try testing.expect(try expectOneBlock(browser, "fromXML", 2, 2) == xml);
     try testing.expect(try expectOneBlock(browser, "fromXMLFragment", 2, 2) == xml_fragment);
 }
 
-test "A3 abort: DOMParser's HTML and XML runs and an XML fragment parse each leave their document's cache its 10 s" {
+test "A3 abort: DOMParser's HTML and XML runs and an XML fragment parse each leave their document a cache that ends" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(domParserAndXmlRuns);
 }

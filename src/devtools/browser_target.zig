@@ -141,6 +141,7 @@ pub const BrowserDomain = struct {
         if (b.windowState) |state| if (state != .normal and (b.left != null or b.top != null or b.width != null or b.height != null)) {
             return session.failWithCode(.invalid_params, "The 'minimized', 'maximized' and 'fullscreen' states cannot be combined with 'left', 'top', 'width' or 'height'");
         };
+        noteSize(session, target, b.width, b.height);
         try WindowTask.post(target, .{ .set = reply }, .{
             .x = narrow(b.left),
             .y = narrow(b.top),
@@ -163,11 +164,20 @@ pub const BrowserDomain = struct {
     /// (the window's state before the arguments).
     pub fn setContentsSize(session: *Session, params: B.setContentsSize.Params, reply: Reply(B.setContentsSize)) !void {
         const target = windowTarget(session, params.windowId) orelse return session.fail("Browser window not found");
+        noteSize(session, target, params.width, params.height);
         try WindowTask.post(target, .{ .set_contents = .{ .reply = reply, .width = params.width, .height = params.height } }, .{});
     }
 
+    /// A client makes `target`'s window as large as this: so is the next tab of its context.
+    fn noteSize(session: *Session, target: *targets.Target, width: ?i64, height: ?i64) void {
+        if (length(width) == null and length(height) == null) return;
+        const context = target.context.group();
+        const last = newWindow(serverOf(session), context) orelse viewport.WindowChange{};
+        context.window = .{ .width = length(width) orelse last.width orelse viewport.default_window.width, .height = length(height) orelse last.height orelse viewport.default_window.height };
+    }
+
     /// The window bounds a crashed tab's Browser last had (GH #420).
-    fn crashedWindow(target: *targets.Target) ?WindowTask.viewport.WindowBounds {
+    fn crashedWindow(target: *targets.Target) ?viewport.WindowBounds {
         const page = if (target.type == .tab) (target.partner orelse return null) else target;
         if (!page.crashed) return null;
         const kept = page.crash_tab orelse return null;
@@ -185,6 +195,22 @@ pub const BrowserDomain = struct {
     }
 };
 
+const viewport = @import("browser").viewport;
+
+/// The window of a tab that is made in `context` with no word about it: as large as a client has made
+/// one of the context's last, or else as the browser's first (`--viewport`; GitHub #1539). Null: the
+/// platform's.
+pub fn newWindow(server: *const Server, context: *targets.Context) ?viewport.WindowChange {
+    const size = context.group().window orelse server.options.first_window.size orelse return null;
+    return .{ .width = size.width, .height = size.height };
+}
+
+/// `value` as a window's width or height, or null for one that no window has.
+fn length(value: ?i64) ?i32 {
+    const number = BrowserDomain.narrow(value) orelse return null;
+    return if (number > 0) number else null;
+}
+
 /// Browser thread: a Browser.* window command for a tab - its bounds read,
 /// or changed - answered from there.
 pub const WindowTask = struct {
@@ -193,8 +219,6 @@ pub const WindowTask = struct {
     window_id: i64,
     change: viewport.WindowChange,
     reply: Answer,
-
-    const viewport = @import("browser").viewport;
 
     pub const Answer = union(enum) {
         get_for_target: Reply(B.getWindowForTarget),
@@ -342,6 +366,7 @@ pub const TargetDomain = struct {
         if (session.discover) |*f| f.deinit(server.allocator);
         session.discover = null;
         defer server.updateDiscovered();
+        defer server.updateWorkerHolds();
         if (!params.discover) return .{};
         session.discover = try targets.Filter.fromParams(server.allocator, params.filter);
         if (session.discover.?.matches(.browser)) session.emit(T.targetCreated, .{ .targetInfo = server.browserInfo() });
@@ -358,6 +383,8 @@ pub const TargetDomain = struct {
     /// (its page's). On a tab session: its page child. On a page session:
     /// its tab's dedicated workers (a tab's frames run in its agent and are
     /// no targets); on a worker session, its nested workers (GH #87).
+    /// Switched off, the sessions that it made end; one that only a new
+    /// filter takes no more stays (as in Chrome 160).
     pub fn setAutoAttach(session: *Session, params: T.setAutoAttach.Params) !T.setAutoAttach.Result {
         const server = serverOf(session);
         session.auto_attach.filter.deinit(server.allocator);
@@ -371,7 +398,10 @@ pub const TargetDomain = struct {
         // the sessions waiting for them auto-attach (worker_relay.zig).
         server.updatePopupHolds();
         server.updateWorkerHolds();
-        if (!params.autoAttach) return .{};
+        if (!params.autoAttach) {
+            server.endAutoAttached(session);
+            return .{};
+        }
         switch (session.kind) {
             .browser => {
                 // Existing targets (Chrome reports them not waiting: they
@@ -384,7 +414,7 @@ pub const TargetDomain = struct {
                     // script has not started attaches as it starts.
                     if (t.type == .worker) continue;
                     if (t.relay != null and !t.started) continue;
-                    if (alreadyAttachedBy(server, session, t)) continue;
+                    if (server.alreadyAttachedBy(session, t)) continue;
                     _ = server.attach(session, t, false) catch continue;
                 }
             },
@@ -397,7 +427,7 @@ pub const TargetDomain = struct {
             // a popup is a race with the popup's first request, which one with
             // `noopener` wins (GitHub #1534).
             .tab => if (session.target) |tab| if (tab.partner) |page| {
-                if (session.auto_attach.filter.matches(.page) and !alreadyAttachedBy(server, session, page)) {
+                if (session.auto_attach.filter.matches(.page) and !server.alreadyAttachedBy(session, page)) {
                     _ = try server.attach(session, page, session.auto_attach.wait_for_debugger);
                 }
             },
@@ -411,17 +441,12 @@ pub const TargetDomain = struct {
                     // workers too (Server.pageHasOriginOf).
                     if ((t.type != .worker and t.type != .service_worker) or !t.started) continue;
                     if (!Server.autoAttachesWorker(session, t)) continue;
-                    if (alreadyAttachedBy(server, session, t)) continue;
+                    if (server.alreadyAttachedBy(session, t)) continue;
                     _ = server.attach(session, t, false) catch continue;
                 }
             },
         }
         return .{};
-    }
-
-    fn alreadyAttachedBy(server: *Server, parent: *Session, target: *targets.Target) bool {
-        for (server.sessions.items) |s| if (s.parent == parent and s.target == target) return true;
-        return false;
     }
 
     pub fn getTargetInfo(session: *Session, params: T.getTargetInfo.Params) !T.getTargetInfo.Result {
@@ -470,8 +495,19 @@ pub const TargetDomain = struct {
             },
         };
         const url = if (params.url.len == 0) "about:blank" else params.url;
+        // What the client says of its window. Chrome 160 refuses that without `newWindow`, for there
+        // the tab goes into a window that is there, and its headless shell, whose tabs have none in
+        // common, takes it (the protocol's text). Each tab of Crane's is a window: it is taken.
+        var window: viewport.WindowChange = newWindow(server, browser_context) orelse .{};
+        window.x = BrowserDomain.narrow(params.left);
+        window.y = BrowserDomain.narrow(params.top);
+        if (length(params.width)) |width| window.width = width;
+        if (length(params.height)) |height| window.height = height;
+        if (params.windowState) |state| window.state = switch (state) {
+            inline else => |its| @field(viewport.WindowState, @tagName(its)),
+        };
         const tab = host_bridge.reserveTabId();
-        CreateTabTask.post(server, context, url, params.background orelse false, server.wouldWait(context), tab, null, .kept) catch |err| switch (err) {
+        CreateTabTask.post(server, context, url, params.background orelse false, server.wouldWait(context), tab, if (std.meta.eql(window, .{})) null else window, null, .kept) catch |err| switch (err) {
             error.OutOfMemory => return err,
             error.BrowserGone => return session.fail("Failed to open a new tab"),
         };
@@ -588,7 +624,7 @@ pub const TargetDomain = struct {
         const limit = server.rendererLimit();
         // Its testing APIs are the console's (GitHub #601): the Profile's
         // workers serve the context's Browsers, made from the same config.
-        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils, .send_wait_ms = config.send_wait_ms });
+        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils, .third_party_storage_partitioning = config.third_party_storage_partitioning, .send_wait_ms = config.send_wait_ms });
         var profile_kept = false;
         defer if (!profile_kept) if (profile) |p| p.release();
         config.profile = profile;
@@ -711,8 +747,8 @@ pub const RuntimeDomain = struct {
 
 /// Devtools thread: post the making of tab `tab` (its id reserved, or a
 /// crashed tab's own: GH #420) to `context`'s Browser, as createTarget does.
-pub fn makeTab(server: *Server, context: *targets.Context, url: ?[]const u8, background: bool, hold: bool, tab: host_bridge.TabId) error{ OutOfMemory, BrowserGone }!void {
-    return CreateTabTask.post(server, context, url orelse "about:blank", background, hold, tab, null, .kept);
+pub fn makeTab(server: *Server, context: *targets.Context, url: ?[]const u8, background: bool, hold: bool, tab: host_bridge.TabId, window: ?viewport.WindowChange) error{ OutOfMemory, BrowserGone }!void {
+    return CreateTabTask.post(server, context, url orelse "about:blank", background, hold, tab, window, null, .kept);
 }
 
 /// `makeTab` for a crashed tab revived with its saved session history
@@ -721,8 +757,8 @@ pub fn makeTab(server: *Server, context: *targets.Context, url: ?[]const u8, bac
 /// `current` says (Browser.CreateTabOptions.restore); the tab waits for
 /// what revives it - the reload (browser_side.ReviveReloadTask), or the
 /// queued navigation or traversal.
-pub fn reviveTab(server: *Server, context: *targets.Context, history: host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent, tab: host_bridge.TabId) error{ OutOfMemory, BrowserGone }!void {
-    return CreateTabTask.post(server, context, "about:blank", false, false, tab, history, current);
+pub fn reviveTab(server: *Server, context: *targets.Context, history: host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent, tab: host_bridge.TabId, window: ?viewport.WindowChange) error{ OutOfMemory, BrowserGone }!void {
+    return CreateTabTask.post(server, context, "about:blank", false, false, tab, window, history, current);
 }
 
 const CreateTabTask = struct {
@@ -733,12 +769,13 @@ const CreateTabTask = struct {
     hold: bool,
     /// The id its tab takes (host_bridge.reserveTabId).
     tab: host_bridge.TabId,
+    window: ?viewport.WindowChange,
     /// A revived tab's saved session history (OWNED) and what its current
     /// entry keeps (`reviveTab`).
     history: ?host_bridge.Browser.SavedHistory,
     current: host_bridge.Browser.RestoreCurrent,
 
-    fn post(server: *Server, context: *targets.Context, url: []const u8, background: bool, hold: bool, tab: host_bridge.TabId, history: ?host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent) error{ OutOfMemory, BrowserGone }!void {
+    fn post(server: *Server, context: *targets.Context, url: []const u8, background: bool, hold: bool, tab: host_bridge.TabId, window: ?viewport.WindowChange, history: ?host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent) error{ OutOfMemory, BrowserGone }!void {
         const side = context.side;
         var owned_history = history;
         if (side.remote) |remote| {
@@ -750,6 +787,7 @@ const CreateTabTask = struct {
                 .url = url,
                 .background = background,
                 .hold = hold,
+                .window = window,
                 .restores = if (owned_history) |*h| .{ .history = try h.describe(arena_state.allocator()), .current = current } else null,
             });
         }
@@ -762,7 +800,7 @@ const CreateTabTask = struct {
             if (owned_history) |*h| h.deinit(side.allocator);
             return err;
         };
-        task.* = .{ .server = server, .side = side.retain(), .url = copy, .background = background, .hold = hold, .tab = tab, .history = owned_history, .current = current };
+        task.* = .{ .server = server, .side = side.retain(), .url = copy, .background = background, .hold = hold, .tab = tab, .window = window, .history = owned_history, .current = current };
         // Refused, the post has run `drop` - the task freed, the side let
         // go - already: nothing more to undo here. (An errdefer freed the
         // task a second time: createTarget in a context whose one renderer
@@ -784,7 +822,7 @@ const CreateTabTask = struct {
         // one.
         const restore: ?*const host_bridge.Browser.SavedHistory = if (task.history) |*h| h else null;
         if (side.uninstalled) {
-            _ = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .reserved_id = task.tab, .restore = restore, .restore_current = task.current, .transition = .auto_toplevel }) catch {};
+            _ = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .reserved_id = task.tab, .window = task.window, .restore = restore, .restore_current = task.current, .transition = .auto_toplevel }) catch {};
             return;
         }
         // Its first navigation is an auto_toplevel step, as Chrome's
@@ -792,7 +830,7 @@ const CreateTabTask = struct {
         // target (NavigateParams(..., ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
         // chrome/browser/devtools/chrome_devtools_manager_delegate.cc,
         // Chromium 5a8465c2f0d8): Chrome 160 lists it so (GH #450).
-        const result = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .restore = restore, .restore_current = task.current, .transition = .auto_toplevel });
+        const result = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = restore, .restore_current = task.current, .transition = .auto_toplevel });
         // The tab's host event (tab_created) reached the devtools thread's
         // inbox inside createTab: what follows goes after it.
         _ = task.server.postTask(CreatedTab, .{ .side = side, .tab = task.tab, .made = result catch null });

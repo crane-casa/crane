@@ -2312,11 +2312,9 @@ pub const Parser = struct {
     /// flow-relative directions, and prev / next.
     const scroll_button_directions = [_][]const u8{ "up", "down", "left", "right", "block-start", "block-end", "inline-start", "inline-end", "prev", "next" };
 
-    /// View Transitions 2 §10.4: <pt-name-and-class-selector> =
-    /// <pt-name-selector> <pt-class-selector>? | <pt-class-selector>, with
-    /// <pt-name-selector> = '*' | <custom-ident> and <pt-class-selector> =
-    /// ['.' <custom-ident>]+, "white space is forbidden" between the name
-    /// and the classes and between the classes' components. An escaped
+    /// The argument of a view transition's pseudo-element (View Transitions 2
+    /// §10.4): a name or `*`, classes with a dot before each, or the name and
+    /// the classes behind it, and no space anywhere in it. An escaped
     /// `\*` is an ident token, the ordinary name "*".
     fn parseViewTransitionArgument(self: *Parser, stream: *Stream, pseudo: *PseudoElementSelector) ParserError!void {
         const first = stream.peek();

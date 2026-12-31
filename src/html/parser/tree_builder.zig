@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const infra = @import("infra");
@@ -1495,7 +1496,7 @@ pub const TreeBuilder = struct {
         const nodes = self.run_scanner.nodes.items;
 
         // The elements left open, as tree nodes under the current node.
-        self.run_open.clearRetainingCapacity();
+        dropping.all(&self.run_open);
         var open = run.open;
         while (open != fast_fragment.Node.top_level) : (open = nodes[open].parent)
             try self.run_open.append(self.allocator, .{ .index = open, .node = undefined });
@@ -6080,7 +6081,7 @@ pub const TreeBuilder = struct {
                 // pending replaced elements' insertions go now.
                 if (node_action != .replace_with_children) {
                     for (pending_redirects.items) |replaced| try self.sanitizer_redirects.put(self.allocator, replaced, .{ .parent = replacement });
-                    pending_redirects.clearRetainingCapacity();
+                    dropping.all(&pending_redirects);
                 }
                 // Step 18.11.
                 switch (node_action) {

@@ -279,6 +279,7 @@ touched: both its sides run the harness of one tree.
 | `dom.list-for-of` | `for (const item of list)` over the same list | |
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
+| `dom.find-all-changed` | the same, and an attribute changed before each | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
 | `dom.live-class-each` | `className =` of each element of a `getElementsByClassName()` of 200, in a page of 2,200, with the list's `length` read before each: another class than the list's comes and goes (this and the three below: `workloads/live-lists.html`, GitHub #1112) | |
 | `dom.live-tag-each` | the same for a `getElementsByTagName('a')`, and `href =` | |
@@ -399,6 +400,8 @@ touched: both its sides run the harness of one tree.
 | `style.geometry-read-toggle-3000` | the same over 3,000 elements: beside the 300 row, a cost that grows with the tree shows as the ratio | |
 | `style.geometry-read-insert-3000` | an empty text node appended to the tree, then `clientHeight` of a card, over 3,000 elements: a child-list change no style reads (until lane stylerecalc1 batch 3 it left the whole document's style to the read). The row's history starts anew on 2026-12-22: each run first empties the element they are appended to, where the warm-up used to leave some 150,000 of them and a full collection fell into the measured part of some launches | |
 | `style.geometry-read-text-3000` | a byline's text changed, then `clientHeight` of a card, over 3,000 elements: no style reads that text (lane stylerecalc1 batch 3) | |
+| `layout.point-top` | `elementFromPoint()` in a page of 3,000 elements that nothing changes, a different point each time (GitHub #2278; workloads/point.html) | |
+| `layout.point-end` | the same with the page scrolled to its end | |
 | `style.geometry-read-prepend-3000` | a card put first in the section and removed again, each followed by `clientHeight`, over 3,000 elements: the first card's `:first-child` state moves twice (lane stylerecalc1 batch 3) | |
 | `style.geometry-read-has-append-100` | under a `:has()` sheet, a row no `:has()` argument names appended to a feed and removed again, each followed by `clientHeight`, over 100 elements: a news page's churn (lane stylerecalc1 batch 4, queue 219; until then every child-list change under a `:has()` sheet left the whole document's style to the read) | |
 | `style.geometry-read-has-append-3000` | the same over 3,000 elements | |
@@ -1279,6 +1282,12 @@ BUILD_INFO; a native or unsaid CPU target (crane.modes or a retired console's re
 dir); a perf_bench not built for the portable model (`tools_cpu=`) to a host with another CPU; a
 destination closed for a timed window; another dir of the same name there (`--replace` overwrites it).
 Its dry self-test is a section of `crane-pool.sh selftest`.
+
+**A pair in another form: `--both-args`** (GitHub #691). `perf_bench window --both-args=--single-process` runs both
+sides with these flags, so a change is held against its base with every page in one process, as programs that build
+Crane in have it; `--tip-args` changes the tip alone, and its rows are what the flag costs. The verdict says which form
+each side ran in ("forms: ..."), read from how many processes its launches had and not from the flags, and marks a pair
+of two forms: its rows are no change's cost.
 
 **A change that touches no console byte: `--same-console`** ([ruling build435-7]). A diff that changes
 only the harness - tools/perf_bench, or how build.zig builds perf_bench - leaves the console's bytes as
@@ -2493,7 +2502,12 @@ named counters: `main_thread_instructions`, `main_thread_cycles`, `branch_misses
 `/proc` count stands in - a lower bound across a thread that ends between two marks, and left out of the record
 when that made the sum fall), `page_faults`, `user_ms`, `system_ms`, and `pmu_running_share` - the hardware counters' running time over their enabled time: 1 when none was
 multiplexed. Instructions and cycles are pinned to the PMU, so the gate's figure and the tripwire's are exact even
-where a host keeps a register for itself; the misses share what is left. The servers run `kernel.nmi_watchdog=0`
+where a host keeps a register for itself; the misses share what is left. A launch pins four registers on the
+page's thread, and a pinned counter that finds none free counts nothing from then on, which the kernel tells only of the
+one that was opened and not of a thread's copy (GitHub #2212: with the runner itself under two counters and the test
+launcher's one, the seventh of six). So a record whose page's thread was not counted has `main_thread_counted` 0 and
+neither of its two figures, one whose instructions and cycles were counted for less than 98 % of the time its threads
+were on a CPU has that part as `counted_share`, and the run says both in a line, `NOT COUNTED` and `COUNTED IN PART`. The servers run `kernel.nmi_watchdog=0`
 (the AMD watchdog holds one of Zen 5's six registers) and `kernel.perf_event_paranoid=1` (a user may count its own
 processes in kernel mode: the context-switch event is the kernel's), set 2026-12-20 by
 `tmp/perfm692-host-perf.sh` in `/etc/sysctl.d/60-crane-perf.conf`. Instructions and cycles still exclude the kernel

@@ -29,6 +29,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const css = @import("css");
@@ -116,7 +117,7 @@ pub const TargetIndex = struct {
     /// Any effect may be another than when the index was built: a time moved, or an animation let its effect go.
     pub fn moved(self: *TargetIndex) void {
         self.whole = true;
-        self.given.clearRetainingCapacity();
+        dropping.all(&self.given);
     }
 
     /// `effect` was given something (`registry.effectChanged`), which moves its target and no other.
@@ -150,9 +151,9 @@ pub const TargetIndex = struct {
     /// tests/dom/r3_target_index_test.zig).
     pub fn begin(self: *TargetIndex) void {
         self.revision = 0;
-        self.addresses.clearRetainingCapacity();
+        dropping.all(&self.addresses);
         var it = self.map.valueIterator();
-        while (it.next()) |stack| stack.effects.clearRetainingCapacity();
+        while (it.next()) |stack| dropping.all(&stack.effects);
     }
 
     /// `link` applies to the target `key` names.
@@ -303,7 +304,7 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     if (!index.whole and registry.commit == null) {
         if (buildGiven(registry, index) catch return null) {
             if (comptime builtin.mode == .debug) auditGiven(registry, index);
-            index.given.clearRetainingCapacity();
+            dropping.all(&index.given);
             index.revision = registry.values_revision;
             return index;
         }
@@ -336,7 +337,7 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     index.revision = registry.values_revision;
     // (A commit's own stack is not what the next read finds.)
     index.whole = registry.commit != null;
-    index.given.clearRetainingCapacity();
+    dropping.all(&index.given);
     return index;
 }
 
@@ -364,7 +365,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
                 kept += 1;
             }
             const before = stack.effects.items.len;
-            stack.effects.shrinkRetainingCapacity(kept);
+            dropping.from(&stack.effects, kept);
             break :had before != 0;
         } else false;
         if (isIndexed(registry, animation, effect)) {
@@ -680,6 +681,9 @@ const ValueOps = struct {
     pub fn accumulate(self: ValueOps, a: Value, b: Value) Allocator.Error!Value {
         return interpolation.accumulate(self.allocator, self.longhand, a, b);
     }
+    pub fn isMatrix(_: ValueOps, v: Value) bool {
+        return interpolation.isMatrix(v);
+    }
     pub fn retain(_: ValueOps, v: Value) Value {
         v.retain();
         return v;
@@ -756,10 +760,8 @@ pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, effects: 
         try composited.put(allocator, l, v.*);
         v.* = .{ .keyword = .none }; // moved
     }
-    // CSS Transitions 1 section 4: a transition's value enters the cascade
-    // "if and only if that property is not currently undergoing a CSS
-    // Animation on the same element" (Blink drops those transition
-    // interpolations, kCSSTransitionBlockedByAnimation).
+    // CSS Transitions 1 section 4: a transition says nothing of a property
+    // that a CSS animation of the same element has now.
     if (level == .transitions) dropUnderCssAnimations(allocator, effects, pseudo, base, &composited, &customs);
     if (registry_mod.of(element.ctx)) |registry| if (registry.commit) |commit| {
         if (commit.target == element and pseudo == null) try commit.capture(&composited, &customs);
@@ -1075,7 +1077,7 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
     for (computed_values.items) |seed| {
         if (done.contains(seed.longhand)) continue;
         try done.put(allocator, seed.longhand, {});
-        keyframe_list.clearRetainingCapacity();
+        dropping.all(&keyframe_list);
         const underlying = composited.get(seed.longhand) orelse base.get(seed.longhand);
         // The keyframes in order; a CSS animation's generated keyframe
         // holding an implicit value samples the underlying value with its
@@ -1140,7 +1142,7 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
             if (std.mem.eql(u8, earlier.name.bytes, seed.name.bytes)) break true;
         } else false;
         if (seen) continue;
-        custom_keyframes.clearRetainingCapacity();
+        dropping.all(&custom_keyframes);
         const existing = customIndex(composited_customs, seed.name.bytes);
         const underlying: CustomValue = if (existing) |i| composited_customs.items[i].value else base.customValue(seed.name.bytes);
         for (0..count) |i| {
@@ -1351,6 +1353,10 @@ const CustomOps = struct {
     pub fn accumulate(self: CustomOps, underlying: CustomValue, value: CustomValue) Allocator.Error!CustomValue {
         if (try self.combine(underlying, value, 1, .accumulate)) |v| return v;
         return self.retain(value);
+    }
+    pub fn isMatrix(_: CustomOps, v: CustomValue) bool {
+        const text = (v orelse return false).bytes;
+        return std.mem.indexOf(u8, text, "matrix") != null or std.mem.indexOf(u8, text, "perspective") != null;
     }
     pub fn retain(_: CustomOps, v: CustomValue) CustomValue {
         if (v) |text| text.retain();

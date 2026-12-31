@@ -372,7 +372,7 @@ fn observed(document: *runtime.Instance) bool {
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else: an element of it that remembers its size too.
 pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
+    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or @import("auto_sizes.zig").has(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
@@ -435,7 +435,8 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
     return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).box or boxesAreWaitedFor(document) or
-        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document);
+        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document) or
+        style_engine.resource_loading.waitsForLines(document);
 }
 
 /// Something of `document`, which is watched, changed: it is looked at when
@@ -499,7 +500,7 @@ pub fn look(document: *runtime.Instance) Look {
     const scroll_events = @import("scroll_events.zig");
     if (scroll_events.isScrolled(document)) {
         waits = true;
-        if (scroll_events.mayMoveBack(document)) return .work;
+        if (scroll_events.mayMove(document)) return .work;
     }
     if (@import("fragment_scroll.zig").isShort(document)) {
         waits = true;
@@ -508,6 +509,10 @@ pub fn look(document: *runtime.Instance) Look {
     if (@import("html").scroll_snap.isSnapped(document)) {
         waits = true;
         if (!@import("html").layout_reads.isCurrent(document)) return .work;
+    }
+    if (style_engine.resource_loading.waitsForLines(document)) {
+        waits = true;
+        if (style_engine.resource_loading.linesMayEndElsewhere(document)) return .work;
     }
     // What hears of a style that moved: the frames, which may be shown now or hidden, and the focus.
     const framed = heardInFrames(document).box;
@@ -638,10 +643,11 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
 ///
 /// What the page changes from then on starts its transitions from what it had
 /// until then (GitHub #1378). CSS Transitions 1, 3, "does not define when a
-/// style change event occurs". Firefox 162 has one before the load event
-/// (nsDocumentViewer::LoadComplete flushes the layout "so it's up-to-date by
-/// the time onload is called"); Blink and WebKit as the parser ends
-/// (Document::FinishedParsing, Document::finishedParsing). Both here: a timer of
+/// style change event occurs". Asked of a page before its first frame (December
+/// 29, 2026): what a load listener changes has a transition in Chrome 160,
+/// Firefox 162 and Safari 27.3; what a timer changes that comes behind
+/// DOMContentLoaded has one in Chrome and Safari; and what a script or
+/// DOMContentLoaded itself changes has none anywhere. Both here: a timer of
 /// the page may come before a load that waits for a picture. The first frame
 /// finds the styles as they are and makes none of them again. As in step 16,
 /// where nothing of the document may start a transition or an animation nobody
@@ -649,9 +655,7 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
 ///
 /// The images and the fonts that the styles use are part of the page: its load
 /// event waits for them (GitHub #1418), as in all three browsers, which start
-/// those loads where they make a style. Gecko makes the styles for that very
-/// reason when a document has nothing else to wait for, and asks again whether
-/// it has (nsDocLoader::DocLoaderIsEmpty). So the styles of a document that
+/// those loads where they make a style. So the styles of a document that
 /// names an image or a font are made here as well (dom.style resource_loading,
 /// `updateForSelection`).
 ///

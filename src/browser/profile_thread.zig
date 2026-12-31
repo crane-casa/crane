@@ -4,7 +4,7 @@
 //! storage commit timers and memory-pressure listeners outlive each of a
 //! BrowserContext's renderers.
 //!
-//! Four kinds of work, one at a time, on the one thread:
+//! Five kinds of work, one at a time, on the one thread:
 //! - the profile directory's commit timers (storage.profile.CommitTimer: a
 //!   localStorage area's commit, the cookie jar's, the HTTP cache's), armed
 //!   from any Browser's thread and run here once due. A callback runs with
@@ -20,6 +20,8 @@
 //! - what any thread frees in the Profile's heap, whose memory goes back to
 //!   the system once it has rested (`giveBack`; GitHub #2012, #2197): no
 //!   event loop is that heap's own, and those of the Profile's Browsers sleep;
+//! - where the Profile's pages are processes of their own, what they left free
+//!   in this one, which has no event loop then (`pageWorked`; GitHub #691);
 //! - the memory pressure the Profile's Browsers and its heap report
 //!   (`relieve`): the Profile's HTTP cache gives memory back. A heap's
 //!   pressure hook may call it from inside an allocation, so it only stores
@@ -42,6 +44,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const storage = @import("storage");
+const memory_release = @import("memory_release.zig");
 
 pub const ProfileThread = struct {
     /// A Profile's (runtime.BrowserScope.ScopeOwner): each Browser of the
@@ -62,6 +65,8 @@ pub const ProfileThread = struct {
     heap: ?*runtime.heap.Engine = null,
     /// Something waits there (`heapHasFree`), and nobody has looked yet. As it starts: what was freed before is not told of.
     has_free: std.atomic.Value(bool) = .init(true),
+    /// The Profile's pages that are processes of their own, as far as this one's free memory goes (`pageWorked`).
+    pages: memory_release.OthersWatch = .{},
     timers: std.ArrayListUnmanaged(Timer) = .empty,
     next_id: u64 = 1,
     state: State = .idle,
@@ -251,6 +256,14 @@ pub const ProfileThread = struct {
         return @truncate(@as(u64, @intCast(now)) / std.time.ns_per_ms);
     }
 
+    /// A page that is a process of its own has said something, and this process has done what followed from it, or a client has read the
+    /// last of it: what that left free goes back to the system once there was no more of it for a while. Any thread, for as long as
+    /// the Profile is there.
+    pub fn pageWorked(context: *anyopaque) void {
+        const self = selfOf(context);
+        if (self.pages.worked()) self.wake();
+    }
+
     fn selfOf(context: *anyopaque) *ProfileThread {
         return @ptrCast(@alignCast(context));
     }
@@ -333,8 +346,10 @@ pub const ProfileThread = struct {
                     continue;
                 };
             }
+            const looks_at = self.pages.look(memory_release.processGate(), @intCast(now));
             var due: ?Timer = null;
             var next_due: ?i128 = rested;
+            if (looks_at) |at| next_due = if (next_due) |n| @min(n, at) else at;
             lock(&self.mutex);
             if (self.state == .stopped) {
                 unlock(&self.mutex);

@@ -109,22 +109,17 @@ test "a page with an expression that V8 cannot compile, ends alone" {
     try endsAlone(.{ .how = .{ .script = "new RegExp('[' + 'x'.repeat(2 ** 28) + ']').test('x')" } });
 }
 
-/// Modules with a million types each, none like another. V8 holds two million for the whole process and gives none back.
+/// Two modules with a million types each, and ten types more. V8 holds two million for the whole process and gives none back. The types of a
+/// module are one recursion group, and all alike in it: a group is told from another as a whole, here by its length. (With types that
+/// are each unlike every other the test held 809 MB on macOS, where this one holds 306; GitHub #2301.)
 const many_types =
-    \\const types = (kind) => {
-    \\  const count = 1e6, bytes = new Uint8Array(count * 14 + 20); let at = 0;
-    \\  const put = (n) => { do { bytes[at++] = n & 127 | (n > 127 ? 128 : 0); n >>>= 7; } while (n); };
-    \\  [0, 97, 115, 109, 1, 0, 0, 0, 1].forEach((byte) => { bytes[at++] = byte; });
-    \\  const size = at; at += 5; put(count);
-    \\  for (let i = 0; i < count; i++) {
-    \\    bytes[at++] = 96; bytes[at++] = 10;
-    \\    for (let k = 0, left = i; k < 10; k++, left >>= 2) bytes[at++] = 124 + (left & 3);
-    \\    bytes[at++] = 1; bytes[at++] = 124 + kind;
-    \\  }
-    \\  let left = at - size - 5; for (let k = 0; k < 5; k++) { bytes[size + k] = left & 127 | (k < 4 ? 128 : 0); left >>>= 7; }
-    \\  return bytes.slice(0, at);
-    \\};
-    \\globalThis.modules = [0, 1, 2].map((kind) => new WebAssembly.Module(types(kind)));
+    \\const leb = (n) => [n & 127 | 128, n >> 7 & 127 | 128, n >> 14 & 127 | 128, n >> 21];
+    \\globalThis.modules = [1e6, 1e6 - 1, 10].map((count) => {
+    \\  const bytes = new Uint8Array(19 + 3 * count);
+    \\  bytes.set([0, 97, 115, 109, 1, 0, 0, 0, 1, ...leb(6 + 3 * count), 1, 78, ...leb(count)]);
+    \\  for (let at = 19; at < bytes.length; at += 3) bytes[at] = 96;
+    \\  return new WebAssembly.Module(bytes);
+    \\});
 ;
 
 test "a page with more types of WebAssembly than V8 has room for, ends alone" {

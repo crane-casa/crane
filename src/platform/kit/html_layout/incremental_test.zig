@@ -267,6 +267,13 @@ pub const Fixture = struct {
             _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
         }
         var message: [512]u8 = undefined;
+        for (fresh.tree.boxes.items) |*box| if (!box.flags.free and box.flags.laid_out and !(std.math.isFinite(box.x) and std.math.isFinite(box.y) and std.math.isFinite(box.width) and std.math.isFinite(box.height))) {
+            self.dump(TestTree.document.id, 0);
+            std.debug.print("WHOLE BOXES\n", .{});
+            dumpBoxes(&fresh.tree, fresh.tree.root, 0);
+            std.debug.print("after: {s}\na box of node {d} has no end, or no place\n", .{ self.log.items, box.node.id });
+            return error.TestUnexpectedResult;
+        };
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
             self.dump(TestTree.document.id, 0);
             std.debug.print("INCREMENTAL BOXES\n", .{});
@@ -315,7 +322,9 @@ pub const Fixture = struct {
     /// other one.
     fn expectContainersTold(self: *Fixture, tree: *root.box_tree.Tree) !void {
         var count: usize = 0;
-        for (tree.by_node.keys(), tree.by_node.values()) |node, index| {
+        var nodes = tree.by_node.iterator();
+        while (nodes.next()) |entry| {
+            const node, const index = .{ entry.id, entry.value };
             const box = tree.get(index);
             if (!box.isSizeContainer()) continue;
             count += 1;
@@ -323,7 +332,7 @@ pub const Fixture = struct {
             const size = root.Layout.contentSize(tree, index, sizeOf);
             const told = self.tree.told.get(node) orelse platform.Size{ .width = -1, .height = -1 };
             if (@abs(told.width - size.width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - size.height) < 1.0 / 64.0 + 1e-6) continue;
-            if (self.doc().unsettled) continue;
+            if (self.doc().unsettled.contains(node)) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
@@ -468,6 +477,240 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
     try testing.expectEqual(layouts, f.doc().tree.layouts);
+}
+
+/// How many texts the layout reads for what was told.
+fn readsFor(f: *Fixture) !u64 {
+    const texts = f.doc().contexts.texts;
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    const read = f.doc().contexts.texts - texts;
+    try f.expectWhole();
+    return read;
+}
+
+test "a text is read once for how wide it wants to be and for its lines, in a flex item and in the cells of a table (GitHub #2287)" {
+    // ("deep": a block in the item, whose lines are made before the item is asked.)
+    for ([_][]const u8{ "flex", "deep", "table", "float", "absolute" }) |kind| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, null);
+        var style = test_tree.block();
+        if (std.mem.eql(u8, kind, "flex") or std.mem.eql(u8, kind, "deep")) around.display.inner = .flex;
+        if (std.mem.eql(u8, kind, "float")) style.float = .left;
+        if (std.mem.eql(u8, kind, "absolute")) style.position = .absolute;
+        var box = try f.tree.element(body, "div", around);
+        if (std.mem.eql(u8, kind, "table")) {
+            var table = test_tree.block();
+            table.display.inner = .table;
+            box = try f.tree.element(box, "table", table);
+            style.display = .{ .box = .internal, .internal = .table_cell };
+        }
+        var item = try f.tree.element(box, "div", style);
+        if (std.mem.eql(u8, kind, "deep")) item = try f.tree.element(item, "p", test_tree.block());
+        const text = try f.tree.text(item, "XXXX XX XXXXX XX XXXX XX XXXXX XX XXXX XX XXXXX XX ");
+        const mark = try f.tree.element(item, "b", test_tree.inlineBox());
+        const marked = try f.tree.text(mark, "XX XXX");
+        _ = try f.tree.text(item, "XXX XX XXXX XX XXXXX XX XXXX XX XXXXX");
+        try f.start();
+        errdefer std.debug.print("in a {s}\n", .{kind});
+        // Three texts, in one block.
+        try testing.expectEqual(3, f.doc().contexts.texts);
+        const full = f.layout.full_passes;
+        f.tree.at(text).text = "XXXX XX XXXXX XX XXXX XX XXXXX XX XXXX XX XXXX XXX ";
+        f.mutated(text, .text);
+        try testing.expectEqual(3, try readsFor(&f));
+        f.tree.at(marked).text = "XX XXX XXXXXXXXXXXXXX XX";
+        f.mutated(marked, .text);
+        try testing.expectEqual(3, try readsFor(&f));
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
+test "nothing is kept of a text that is read for its lines alone, whatever else is on the page (GitHub #2287)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const text = try f.tree.text(try f.tree.element(body, "p", test_tree.block()), "XX XXX XXXX XX XXX");
+    try f.start();
+    const contexts = &f.doc().contexts;
+    f.tree.at(text).text = "XX XXX XXXX XX";
+    f.mutated(text, .text);
+    try testing.expectEqual(1, try readsFor(&f));
+    // (No memory was asked for.)
+    try testing.expect(contexts.readings.memory == null and contexts.readings.of.capacity() == 0);
+    // A text in a flex item changes in the same pass, and its pieces are the only ones that are kept.
+    var around = test_tree.block();
+    around.display.inner = .flex;
+    const other = try f.tree.text(try f.tree.element(try f.tree.element(try f.tree.element(body, "div", around), "div", test_tree.block()), "p", test_tree.block()), "XX XX");
+    f.inserted(body, f.tree.at(body).children.items[1]);
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    for ([_]u64{ text, other }) |one| {
+        f.tree.at(one).text = "XX XXXX XX XX";
+        f.mutated(one, .text);
+    }
+    const kept = contexts.kept;
+    try testing.expectEqual(2, try readsFor(&f));
+    try testing.expectEqual(1, contexts.kept - kept);
+}
+
+test "what was read of the texts for their widths is gone when the pass ends, by an error too, and is four megabytes at the most (GitHub #2287)" {
+    const Readings = root.inline_layout.Readings;
+    const words: [2][200][12]u8 = .{ @splat("XX XXX XXXX ".*), @splat("XX XXXX XXX ".*) };
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        errdefer std.debug.print("allocation {d} of the pass\n", .{at});
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.layout.allocator = failing.allocator();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, null);
+        around.display.inner = .flex;
+        const text = try f.tree.text(try f.tree.element(try f.tree.element(body, "div", around), "p", test_tree.block()), std.mem.asBytes(&words[0]));
+        try f.start();
+        f.tree.at(text).text = std.mem.asBytes(&words[1]);
+        f.mutated(text, .text);
+        // (What the pass works in comes from the allocator, and not from what the first one left it.)
+        const contexts = &f.doc().contexts;
+        contexts.trim(0);
+        failing.fail_index = failing.alloc_index + at;
+        _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        failing.fail_index = std.math.maxInt(usize);
+        const readings = &contexts.readings;
+        try testing.expectEqual(0, readings.of.count() + readings.bytes);
+        if (readings.memory) |*memory| try testing.expect(memory.queryCapacity() <= 8 * 1024);
+        try f.expectWhole();
+        if (!failing.has_induced_failure) break;
+    }
+    try testing.expect(at > 3);
+
+    var readings: Readings = .{};
+    defer readings.deinit(testing.allocator);
+    var pieces: [1000]@import("inline.zig").Piece = @splat(.{ .kind = .word, .box = 1 });
+    const collector: @import("inline.zig").Collector = .{ .ctx = undefined, .allocator = undefined, .available = .{ .width = 0, .height = null }, .container_width = 0, .pieces = .initBuffer(&pieces) };
+    var full = collector;
+    full.pieces.items.len = pieces.len;
+    for (0..500) |index| {
+        try readings.keep(testing.allocator, @intCast(index), &full);
+        try testing.expect(readings.of.contains(@intCast(index)));
+        try testing.expect(readings.bytes <= Readings.most and readings.memory.?.queryCapacity() <= 2 * Readings.most);
+    }
+}
+
+test "a new inset lays nothing out where the box is not positioned, and nothing in one that is and has the room it had (GitHub #2282)" {
+    for ([_]platform.LayoutStyle.Position{ .static, .relative, .absolute, .fixed, .sticky }) |position| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = sized(test_tree.block(), 300, null);
+        style.position = position;
+        const box = try f.tree.element(body, "div", style);
+        for (0..30) |_| _ = try f.tree.text(try f.tree.element(box, "p", test_tree.block()), "XXXX XXXX");
+        try f.start();
+        const full = f.layout.full_passes;
+        for ([_][4]LayoutLength{
+            .{ .fixed(7), .{ .kind = .auto }, .{ .kind = .auto }, .{ .kind = .auto } },
+            .{ .fixed(9), .{ .kind = .auto }, .{ .kind = .auto }, .fixed(5) },
+            .{ .{ .kind = .auto }, .fixed(3), .fixed(4), .{ .kind = .auto } },
+            .{ .percentage(10), .{ .kind = .auto }, .{ .kind = .auto }, .percentage(10) },
+        }) |inset| {
+            const layouts = f.doc().tree.layouts;
+            f.tree.at(box).style.inset = inset;
+            f.restyled(box);
+            _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+            const more = f.doc().tree.layouts - layouts;
+            errdefer std.debug.print("{t}: {d} boxes laid out\n", .{ position, more });
+            // (The box itself, and what it is in.)
+            try testing.expect(more <= if (position == .static) @as(u64, 0) else 3);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
+test "what a new inset moves is where the whole layout has it, whatever the box is and holds (GitHub #2282)" {
+    const auto: LayoutLength = .{ .kind = .auto };
+    for ([_]platform.LayoutStyle.Position{ .static, .relative, .absolute, .sticky }) |position| for (0..6) |way| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = sized(test_tree.block(), 200, 90);
+        if (way == 1) around.display = .{ .inner = .flex, .outer = .block };
+        if (way == 2) around.position = .relative;
+        const holder = try f.tree.element(body, "div", around);
+        _ = try f.tree.text(holder, "XX ");
+        var style = if (way == 3) test_tree.inlineBox() else if (way == 4) test_tree.inlineBlock() else test_tree.block();
+        style.position = position;
+        const box = try f.tree.element(holder, "div", style);
+        _ = try f.tree.text(box, "XXXXX XXXXX XXXXX XXXXX XXXXX");
+        const inner = try f.tree.element(box, "div", sized(test_tree.block(), null, 12));
+        _ = try f.tree.text(inner, "XX");
+        // One in it that stands by a box further out, from where it would be in the flow.
+        var apart = test_tree.block();
+        apart.position = .absolute;
+        _ = try f.tree.text(try f.tree.element(if (way == 5) inner else box, "div", apart), "X");
+        _ = try f.tree.text(holder, " XX");
+        try f.start();
+        for ([_][4]LayoutLength{
+            .{ .fixed(7), auto, auto, auto },
+            .{ .fixed(7), .fixed(20), auto, .fixed(30) },
+            .{ auto, .fixed(20), .fixed(3), auto },
+            .{ .percentage(10), auto, auto, .percentage(50) },
+            .{ .fixed(-4), .fixed(0), .fixed(8), .fixed(0) },
+            .{ auto, auto, auto, auto },
+        }) |inset| {
+            errdefer std.debug.print("{t}, way {d}\n", .{ position, way });
+            f.tree.at(box).style.inset = inset;
+            f.restyled(box);
+            try f.expectWhole();
+        }
+    };
+}
+
+test "a positioned box is asked whether it is to be placed only where the pass laid out or moved something between it and its containing block (GitHub #2285)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var relative = sized(test_tree.block(), 100, 20);
+    relative.position = .relative;
+    var absolute = sized(test_tree.block(), 10, 10);
+    absolute.position = .absolute;
+    absolute.inset[1] = .fixed(3);
+    const list = try f.tree.element(body, "ul", test_tree.block());
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    var first: u64 = 0;
+    for (0..1000) |i| {
+        const card = try f.tree.element(elsewhere, "div", relative);
+        // (Some of them are deeper in it.)
+        const own = try f.tree.element(if (i % 2 == 0) card else try f.tree.element(card, "p", test_tree.block()), "div", absolute);
+        if (i == 0) first = own;
+    }
+    try f.start();
+    const full = f.layout.full_passes;
+    // A row with a mark of its own, which is the last thing of its page.
+    for (0..3) |_| {
+        const row = try f.tree.create(.{ .kind = .element, .name = "li", .style = relative });
+        try f.tree.insertBefore(list, row, 0);
+        const mark = try f.tree.element(row, "span", absolute);
+        f.mutated(list, .tree);
+        const asked = f.doc().tree.asked;
+        const placed = f.layout.rechecks.placed;
+        _ = try f.rect(mark);
+        try testing.expectEqual(placed + 1, f.layout.rechecks.placed);
+        const more = f.doc().tree.asked - asked;
+        errdefer std.debug.print("{d} asked\n", .{more});
+        try testing.expect(more <= 6);
+        try f.expectWhole();
+    }
+    // What is asked is asked still: its own style, what it is in, and what that is in.
+    f.tree.at(first).style.width = .fixed(12);
+    f.restyled(first);
+    try f.expectWhole();
+    f.tree.at(f.tree.at(first).parent).style.width = .fixed(140);
+    f.restyled(f.tree.at(first).parent);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
 }
 
 test "a layout has the number of the one before it where no box is another one, so that nobody asks for the boxes again because of a colour (GitHub #1396)" {
@@ -2485,6 +2728,42 @@ test "a page whose root element has no box is laid out once more where what is t
     }
 }
 
+test "a page goes by its body as long as that has no containment, and by its root element alone after it, whichever of the two is heard of first and whichever way the lines run (CSS Writing Modes 4 8; GitHub #2378)" {
+    const Row = struct { mode: LayoutStyle.WritingMode, direction: LayoutStyle.Direction, x: f64 };
+    for ([_]Row{
+        .{ .mode = .horizontal_tb, .direction = .rtl, .x = 500 },
+        .{ .mode = .vertical_rl, .direction = .ltr, .x = 500 },
+        .{ .mode = .vertical_rl, .direction = .rtl, .x = 500 },
+        .{ .mode = .vertical_lr, .direction = .ltr, .x = 0 },
+    }) |row| for ([_]bool{ true, false }) |body_first| {
+        errdefer std.debug.print("{t} {t}, the body first: {}\n", .{ row.mode, row.direction, body_first });
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.width = LayoutLength.fixed(300);
+        f.tree.at(body).style.writing_mode = row.mode;
+        f.tree.at(body).style.direction = row.direction;
+        _ = try f.tree.element(body, "div", sized(test_tree.block(), 100, 20));
+        try f.start();
+        try testing.expectEqual(row.x, (try f.rect(html)).x);
+        for ([_]bool{ true, false, true }) |contained| {
+            const whole = f.layout.full_passes;
+            f.tree.at(body).style.contained = contained;
+            // (The root element is made anew too, and is as it was.)
+            for ([_]u64{ if (body_first) body else html, if (body_first) html else body }) |node| f.restyled(node);
+            try f.expectWhole();
+            try testing.expectEqual(@as(f64, if (contained) 0 else row.x), (try f.rect(html)).x);
+            // All of it is laid out again for that.
+            try testing.expectEqual(whole + 1, f.layout.full_passes);
+        }
+        // What the root element says itself is looked at all the same.
+        f.tree.at(html).style.direction = .rtl;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 500), (try f.rect(html)).x);
+    };
+}
+
 test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -3386,12 +3665,19 @@ test "a size container that is as wide as its cell, whose line goes by what is a
         // what is in the container goes by the size that was said last, in the whole layout too.
         const now = try f.rect(container);
         const settles = percent == 60;
-        try testing.expectEqual(!settles, f.doc().unsettled);
+        try testing.expectEqual(@intFromBool(!settles), f.doc().unsettled.count());
         if (settles) try testing.expectApproxEqAbs(@as(f64, 230), now.width, 1.0 / 32.0) else try testing.expect(now.width > 1000 and now.width < 92.0 / 0.03);
         try testing.expect(f.tree.times_told < 24);
         f.inserted(cell, try f.tree.element(cell, "span", inline_block));
         try f.expectWhole();
+        // A pass that has nothing to do with the container leaves it as it is, and what was said of it (GitHub #2296).
+        const said = f.tree.times_told;
+        f.inserted(body, try f.tree.element(body, "div", sized(test_tree.block(), 10, 10)));
+        try f.expectWhole();
+        try testing.expectEqual(said, f.tree.times_told);
     }
+    // A page of a grid that is a size container, in which a smaller one is 47 px wide where it was said to be 57, and 57 where it was said to be 47, round after round.
+    try fuzzRoundWith(0x494125ee163914ce, 33, .{ .subgrids = true, .marks = false, .changes = 1 });
 }
 
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
@@ -4229,7 +4515,19 @@ const Fuzz = struct {
         self.asColumns(&s);
         if (self.version == 51) self.asTrimmed(&s);
         if (self.version == 55 and (s.column_count != 0 or !std.math.isNan(s.column_width))) self.asRows(&s);
+        if (self.version == 56) self.asFitting(&s);
         return s;
+    }
+
+    /// Sizes along the lines of a box are `fit-content()` of a length or a percentage.
+    fn asFitting(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        const along = if (s.writing_mode == .horizontal_tb) [_]*LayoutLength{ &s.width, &s.min_width, &s.max_width, &s.flex_basis } else [_]*LayoutLength{ &s.height, &s.min_height, &s.max_height, &s.flex_basis };
+        for (along) |length| if (r.uintLessThan(u8, 4) == 0) {
+            length.* = if (r.boolean()) LayoutLength.percentage(@floatFromInt(r.uintLessThan(u32, 150))) else LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 200)));
+            length.kind = .fit_content;
+            length.says_room = true;
+        };
     }
 
     /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
@@ -5137,6 +5435,11 @@ test "pages of random rounds that were painted, and laid out in another way than
         try fuzzRoundWith(0x747315e8f2499f2b, 37, .{ .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0xa32d205972eb70dd, 34, .{ .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0xa175a30aedba5d15, 53, .{ .paints = true, .marks = marks, .changes = 3 });
+        // #2310: on paper a row in a box that clips below its end went down to the end of a column that has none.
+        try fuzzRoundWith(0x379695df510a1385, 53, .{ .paints = true, .marks = marks, .changes = 3 });
+        // #2311: a box that is moved in each of its columns by itself, on paper.
+        try fuzzRoundWith(0x44972abb56b84545, 31, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 40 });
+        try fuzzRoundWith(0x1364d245c227e13, 47, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0x8111c0317a5b52ce, 31, .{ .paints = true, .marks = marks, .changes = 3 });
     }
 }
@@ -5175,6 +5478,8 @@ const Model = struct {
     held_back: ?*usize = null,
     /// It is painted after each read (`Painting`).
     paints: bool = false,
+    /// Half of the elements that are transformed are on a path in what contains them (`TestTree.paths`).
+    paths: bool = false,
 };
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -5185,6 +5490,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     defer f.deinit();
     f.marks = model.marks;
     f.tree.draws = version >= 29;
+    f.tree.paths = model.paths;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -6229,6 +6535,14 @@ test "a fuzz round that once differed (version 31): where the line of an item is
     try fuzzRoundWith(0x255bdb7dce510a2c, 31, .{ .changes = 1 });
 }
 
+test "a fuzz round that once differed (version 32, with subgrids): the height of one at a width that it was asked for before was taken, with what it had told the rows around it at another width (GitHub #1486)" {
+    try fuzzRoundWith(0x8ced49b5c337ff99, 32, .{ .subgrids = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 30): a float before a picture stood where the margin of that would have had it, until it was laid out again" {
+    try fuzzRoundWith(0x2c13bae4ba10fb12, 30, .{ .changes = 1 });
+}
+
 test "fuzz (version 32, with subgrids): their first row shares its line with the items beside it: every box is where the whole layout has it (GitHub #1486)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x34512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .subgrids = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
@@ -6309,12 +6623,12 @@ test "an item of a grid that is aligned by its baseline, and no less high than i
     half.height = LayoutLength.percentage(50);
     _ = try f.tree.element(item, "div", half);
     try f.start();
-    // It says first how high its contents are, of which the second is half of nothing that is known (Firefox 162 the same; in Chrome 160 that is half of the row, 10).
-    try testing.expectEqual(@as(f64, 100), (try f.rect(item)).height);
+    // Its contents are laid out in the row, of which the second is a half, 10, and hold it (Chrome 160. Firefox 162 has 100 and 30, half of nothing that is known, and in Safari 27.3 it is as high as the row: GitHub #1601).
+    try testing.expectEqual(@as(f64, 110), (try f.rect(item)).height);
     f.tree.at(high).style.height = LayoutLength.fixed(30);
     f.restyled(high);
     try f.expectWhole();
-    try testing.expectEqual(@as(f64, 30), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 40), (try f.rect(item)).height);
 }
 
 test "fuzz rounds that once differed (version 33): a caption in a table of nobody's, whose direction is another one with that of the inline box it is in; a table left what is around it to be laid out; an item that is aligned by its baseline was first given a height of what had been in it (GitHub #512)" {
@@ -6360,6 +6674,10 @@ test "fuzz rounds that once differed (version 44): the first columns of a page a
 
 test "a fuzz round that once differed (version 46): a container of columns is scrolled over a column more, where a box was met that has its place elsewhere, wherever that was last time (GitHub #1372)" {
     try fuzzRoundWith(0x31f8edae68f42a92, 46, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 46): how high a box across the columns is was taken off an inline box around it each time that somebody asked how far something can be scrolled (GitHub #2298)" {
+    try fuzzRoundWith(0xb6410eec3582ef05, 46, .{ .marks = false, .changes = 3 });
 }
 
 test "a fuzz round that once had a box without an end (version 47): a float stands where it is, and not where it was when the columns were tried with more above it (GitHub #1372)" {
@@ -6761,6 +7079,15 @@ test "fuzz (version 4, with lines beside floats): what stands on them reaches do
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 4, .{ .lines = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a fuzz round that once differed (version 55): a table with a break in it was without an end in columns that wrap in columns (GitHub #2306)" {
+    try fuzzRoundWith(0x5ccef96353e30036, 55, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz (version 56): widths, limits and flex bases that are fit-content() of a length or a percentage: every box is where the whole layout has it (GitHub #1745)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1745);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 56, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
 test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1602);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 55, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
@@ -6914,6 +7241,8 @@ test "random pages that lines of another way had wrong once (GitHub #1431)" {
     try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
     // A size container whose lines go down is as wide as they are where they have no room, whatever its container's is while it is measured.
     try fuzzRoundWith(0xae676c3cc0bc3c0, 44, .{ .marks = true, .changes = 40 });
+    // #2293: a `<col>` that is a grid with lines of `vertical-lr`: an item without a line in it, with others across it, stands by an edge of the grid's lines.
+    try expectTurned(0xe7d2941880117266, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
 }
 
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
@@ -7074,4 +7403,72 @@ test "a page that is seen in a mirror is laid out as the page is: vertical lines
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51431);
     for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .vertical_lr, .vertical_rl }, .{ .from_right = true });
     for (turned_versions) |version| for (0..6) |_| try expectTurned(prng.random().int(u64), version, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
+}
+
+test "fuzz rounds that once differed (versions 32, 45 and 53): what its contents hold in an area is laid out in the height of that whatever was in it before, and a box that is turned in one that is turned as before (GitHub #1601)" {
+    try fuzzRoundWith(0xfab026248fd82883, 32, .{ .subgrids = true, .marks = true, .changes = 3 });
+    try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = false, .changes = 40 });
+    try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz: transformed boxes whose place is one in what contains them, in columns too: they reach as far as in the whole layout (GitHub #2332)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2332);
+    for ([_]u8{ 23, 25, 27, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
+        for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
+    }
+}
+
+test "a fuzz round that once differed (version 53): how far down the last line of a vertical item of a grid is was taken from when it was asked how wide its contents make it, though it says its width (GitHub #2368)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0x4eac0f31348e220a, 53, .{ .marks = marks, .changes = 1 });
+}
+
+test "a fuzz round that once differed (version 32): a subgrid with other lines than the grid that it is in was laid out by itself after a change in it (GitHub #2369)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xa12b74ead5709c91, 32, .{ .subgrids = true, .marks = marks, .changes = 1 });
+}
+
+test "a stretched item that its contents hold is laid out as high as its line or its area is once something with a percentage of its height came into it, or came to have one (GitHub #2345, #2349)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]platform.LayoutDisplay.Inner{ .flex, .grid }) |inner| for ([_]bool{ true, false }) |comes| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var row = sized(test_tree.block(), 200, 100);
+        row.display.inner = inner;
+        if (inner == .grid) try testing.expect(try test_grid.declare(arena.allocator(), &row, "grid-template-rows", "100px"));
+        const around = try f.tree.element(body, "div", row);
+        var held = test_tree.block();
+        held.max_height = .{ .kind = .min_content };
+        const item = try f.tree.element(around, "div", held);
+        _ = try f.tree.element(item, "div", sized(test_tree.block(), 30, 20));
+        const there = if (comes) null else try f.tree.element(item, "div", sized(test_tree.block(), 10, null));
+        try f.start();
+        try testing.expectEqual(@as(f64, 20), (try f.rect(item)).height);
+        var half = sized(test_tree.block(), 10, null);
+        half.height = LayoutLength.percentage(50);
+        const part = there orelse try f.tree.element(item, "div", half);
+        if (comes) f.inserted(item, part) else {
+            f.tree.at(part).style = half;
+            f.restyled(part);
+        }
+        try f.expectWhole();
+        // It is half of the 100 px that the item is stretched to, and the two hold that one: in Chrome 159. (So it is with the part in there from the first in each: Firefox 162 has 50 and an item of 100; Safari 27.3 50
+        // and 100 in the grid, 10 and 20 in the flex container.)
+        try testing.expectEqual(@as(f64, 50), (try f.rect(part)).height);
+        try testing.expectEqual(@as(f64, 70), (try f.rect(item)).height);
+    };
+}
+
+test "fuzz rounds that once differed (versions 28, 32 and 37): something with a percentage of its height came into an item that its contents hold (GitHub #2345, #2349)" {
+    for ([_]bool{ true, false }) |marks| {
+        try fuzzRoundWith(0xbed64a80a476f201, 28, .{ .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0x68007a636121651, 32, .{ .marks = marks, .changes = 40 });
+        try fuzzRoundWith(0xa60194d1a428338b, 37, .{ .marks = marks, .changes = 40 });
+    }
+}
+
+test "a fuzz round that once differed (version 32): `max-height: stretch` was the room of the container for an item in which something had had a percentage of its height, and else its line" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xbc8ae49760f4677e, 32, .{ .marks = marks, .changes = 3 });
 }

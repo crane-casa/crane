@@ -1,0 +1,3 @@
+# Places in Crane's comments with ten words or more of a comment that stands in a file which Crane may not open, by
+# Crane's file (tools/lint_foreign_comments.zig, GitHub #2220). A ratchet: never edit it by hand. After saying some
+# anew, lower it with `zig build lint-foreign-comments -- --update`.

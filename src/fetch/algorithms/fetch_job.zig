@@ -44,6 +44,7 @@ const validation = @import("../internal/validation.zig");
 const cookies = @import("cookies.zig");
 const orb = @import("orb.zig");
 const scheme_fetch = @import("scheme_fetch.zig");
+const file_fetch = @import("file_fetch.zig");
 const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
 const document_resources = @import("../internal/document_resources.zig");
 const cache_transaction = @import("../cache/transaction.zig");
@@ -185,6 +186,9 @@ pub const FetchJob = struct {
     /// Why the client that held the waiting request, or its answer, failed it
     /// (`failedByClient`), until the failure is read.
     client_failure: ?internal_response.NetError = null,
+    /// What the HTTP cache has for the waiting request, which somebody may
+    /// hold first (`takeCachedAnswer`). OWNED.
+    cached_answer: ?*InternalResponse = null,
     /// HTTP-network-or-cache fetch's use of the HTTP cache while the network
     /// answers `network_request` (steps 11.3-11.5 run on the answer).
     cache_transaction: ?cache_transaction.Transaction = null,
@@ -541,6 +545,7 @@ pub const FetchJob = struct {
         if (self.early_answer) |a| a.deinit(allocator);
         if (self.network_request) |request| http_fetch.freeNetworkRequest(allocator, request);
         if (self.cache_transaction) |*transaction| transaction.deinit();
+        self.dropCachedAnswer();
         // The opaque-response-safelist check never answered: its response
         // is not stored, and its body goes - stopping its transfer.
         self.releaseHeldStore(false);
@@ -731,6 +736,7 @@ pub const FetchJob = struct {
             .network => |needed| {
                 var its = needed;
                 if (its.cache) |*transaction| transaction.deinit();
+                if (its.stored) |stored| stored.deinit();
                 return its.request;
             },
             .response => |response| response.deinit(),
@@ -754,6 +760,8 @@ pub const FetchJob = struct {
     pub fn overrideNetworkRequest(self: *FetchJob, overrides: network.observer.Overrides) Allocator.Error!void {
         const request = &(self.network_request orelse return);
         const allocator = self.allocator;
+        // Another request than the one that the HTTP cache was asked about: the network's, whatever is stored for it.
+        if (overrides.url != null or overrides.method != null or overrides.body != null or overrides.headers != null) self.dropCachedAnswer();
         var owned: std.ArrayList([]const u8) = .empty;
         defer owned.deinit(allocator);
         errdefer for (owned.items) |v| allocator.free(v);
@@ -993,10 +1001,21 @@ pub const FetchJob = struct {
     /// the job's allocator.
     pub fn promptFor(self: *FetchJob, head: *const NetworkResponse) Allocator.Error!?OwnedChallenge {
         if (self.network_request_is_preflight) return null;
+        self.askWhoAnswersPrompts();
         const found = (try http_fetch.wouldPrompt(self.allocator, self.params, self.networkOrCacheOptions(), head.status, head.headers)) orelse return null;
         errdefer self.allocator.free(found.realm);
         const origin = try origins.serializedOriginOf(self.allocator, self.request.currentUrl());
         return .{ .source = if (found.source == .proxy) .proxy else .server, .origin = origin, .realm = found.realm };
+    }
+
+    /// Whether the observer gives passwords for a request that asks no user (InternalRequest.observer_answers_prompts).
+    /// As it goes, for a driver that hears the answer whole, and again as the challenge arrives.
+    fn askWhoAnswersPrompts(self: *FetchJob) void {
+        if (self.request.traversable_for_user_prompts == .traversable) return;
+        const watched = self.watchedRequest() orelse return;
+        const o = self.observer() orelse return;
+        const answers = o.answers_prompts orelse return;
+        self.request.observer_answers_prompts = answers(o.context, watched);
     }
 
     /// The answer to the prompt `promptFor` foresaw, given now: the prompt
@@ -1024,6 +1043,7 @@ pub const FetchJob = struct {
     /// The waiting request brings its server's certificate and its answer's head as it comes,
     /// where somebody hears of them.
     fn askForDetails(self: *FetchJob) void {
+        self.askWhoAnswersPrompts();
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
@@ -1051,6 +1071,8 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
+        // (Nothing went over the network.)
+        if (self.request.is_held_file) return;
         self.askForDetails();
         self.letWatch(false);
         const request = if (self.network_request) |*r| r else return;
@@ -1063,6 +1085,7 @@ pub const FetchJob = struct {
     /// its observer hears it (response_head_received).
     pub fn observeResponseHead(self: *FetchJob, head: *const NetworkResponse) void {
         self.tellAnswer(head, true);
+        if (self.request.is_held_file) return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
         // (A stored response is no answer of the network's.)
@@ -1122,6 +1145,11 @@ pub const FetchJob = struct {
         return reason.networkError();
     }
 
+    /// `err`, by the reason that a client gave for it if one did (`failedByClient`).
+    pub fn failureOf(self: *const FetchJob, err: NetworkError) internal_response.NetError {
+        return self.client_failure orelse .fromNetwork(err);
+    }
+
     /// Carry on from the network's answer to the request the last `.network`
     /// step asked for.
     pub fn resumeNetwork(self: *FetchJob, result: NetworkError!NetworkResponse) FetchError!Step {
@@ -1132,7 +1160,10 @@ pub const FetchJob = struct {
         // the next proxy of its URL's list (fallBackToNextProxy). Otherwise a
         // connection that closed with no response byte: a GET, HEAD or
         // OPTIONS once more, on a new connection (retryEmptyResponse).
-        if (result) |_| {} else |err| if (self.client_failure == null) {
+        if (result) |_| {
+            // (A file that was not there, and that a client has answered for since: `fileAnswer`.)
+            self.client_failure = null;
+        } else |err| if (self.client_failure == null) {
             if (self.fallBackToNextProxy(err, requests_sent) or self.retryEmptyResponse(err, requests_sent)) {
                 return .{ .network = .{ .request = &self.network_request.? } };
             }
@@ -1382,6 +1413,80 @@ pub const FetchJob = struct {
         if (next.location) |location| self.allocator.free(location);
     }
 
+    /// (InternalRequest.is_held_file.)
+    fn isHeldFile(self: *const FetchJob) bool {
+        if (!std.ascii.startsWithIgnoreCase(self.request.currentUrl(), "file:")) return false;
+        return self.mayBeHeld() and scheme_fetch.mayHaveFiles(self.request);
+    }
+
+    /// Whether somebody holds requests now, who may answer this one without a network (Observer.may_hold).
+    fn mayBeHeld(self: *const FetchJob) bool {
+        const o = self.observer() orelse return false;
+        const holds = o.may_hold orelse return false;
+        return holds(o.context, self.request);
+    }
+
+    fn dropCachedAnswer(self: *FetchJob) void {
+        if (self.cached_answer) |stored| stored.deinit();
+        self.cached_answer = null;
+    }
+
+    /// The HTTP cache's answer to the waiting request, let go by whoever held it (GitHub #2318), as the network's: its next holder may
+    /// be asked about it, and Fetch has it as the browser's process gives one to a page's (relay_cache.zig). Null: there is none.
+    pub fn takeCachedAnswer(self: *FetchJob) ?(NetworkError!NetworkResponse) {
+        const stored = self.cached_answer orelse return null;
+        defer self.dropCachedAnswer();
+        const allocator = self.allocator;
+        const headers = allocator.alloc(NetworkResponse.Header, stored.header_list.len()) catch return NetworkError.OutOfMemory;
+        defer allocator.free(headers);
+        for (stored.header_list.iterator(), headers) |its, *header| header.* = .{ .name = its.name, .value = its.value };
+        var answer = network.observer.fulfilledResponse(allocator, self.request.currentUrl(), .{
+            .status = stored.status,
+            .status_message = stored.status_message,
+            .headers = headers,
+            .body = if (stored.body) |body| body.data.items else null,
+        }) catch return NetworkError.OutOfMemory;
+        answer.is_clients = false;
+        answer.address_space = stored.address_space;
+        answer.cache_state = .local;
+        answer.encoded_body_size = stored.body_info.encoded_size;
+        return answer;
+    }
+
+    /// Whether `request`, let go by whoever held it, has no network to go to (emulated: NetworkRequest.offline): it has failed then, as
+    /// off line. (A page's process sends it on, and the browser's says so, whose HTTP cache may have the answer.)
+    pub fn isOffLine(self: *FetchJob, request: *const NetworkRequest) bool {
+        if (!request.offline) return false;
+        if (self.request.network) |context| if (context.channel != null) return false;
+        self.client_failure = .internet_disconnected;
+        return true;
+    }
+
+    /// The network's answer to the waiting request of a held file: the file that its URL names, which a client may have changed. (With a
+    /// URL that is no file's nothing is loaded, as in Chrome 160.)
+    pub fn fileAnswer(self: *FetchJob) NetworkError!NetworkResponse {
+        const allocator = self.allocator;
+        const url = (self.pendingNetworkRequest() orelse return NetworkError.Unknown).url;
+        self.client_failure = .failed;
+        if (!std.ascii.startsWithIgnoreCase(url, "file:")) return NetworkError.Unknown;
+        const file = switch (file_fetch.read(allocator, url, file_fetch.max_file_bytes) catch return NetworkError.OutOfMemory) {
+            .file => |found| found,
+            .not_found, .bad_host => {
+                self.client_failure = .file_not_found;
+                return NetworkError.Unknown;
+            },
+        };
+        defer allocator.free(file.path);
+        defer allocator.free(file.bytes);
+        self.client_failure = null;
+        var date: [29]u8 = undefined;
+        const modified = file_fetch.lastModified(&date, file.path);
+        const headers = [_]NetworkResponse.Header{ .{ .name = "Content-Type", .value = file.mime_type }, .{ .name = "Last-Modified", .value = modified orelse "" } };
+        var response = network.observer.fulfilledResponse(allocator, url, .{ .status = 200, .status_message = "OK", .headers = headers[0..if (modified == null) 1 else 2], .body = file.bytes }) catch return NetworkError.OutOfMemory;
+        response.is_clients = false;
+        return response;
+    }
+
     /// Main fetch, at the current depth, as far as it can go - unless the
     /// host refuses the URL it has come to (Observer.refuses_request).
     fn mainFetch(self: *FetchJob) FetchError!Step {
@@ -1390,6 +1495,7 @@ pub const FetchJob = struct {
             const refused = internal_response.networkErrorWith(allocator, .blocked_by_client) catch return FetchError.OutOfMemory;
             return self.mainFetchFetched(refused);
         };
+        self.request.is_held_file = self.isHeldFile();
         const begun = main_fetch.mainFetchStart(allocator, self.params, self.depth > 0) catch {
             return FetchError.OutOfMemory;
         };
@@ -1648,7 +1754,7 @@ pub const FetchJob = struct {
         const needed = http_fetch.corsPreflightNeeded(allocator, self.request) catch return FetchError.OutOfMemory;
         if (!needed) return self.httpNetworkOrCacheFetch();
         const conditions = http_fetch.networkConditionsOf(allocator, self.request) catch return FetchError.OutOfMemory;
-        if (conditions.offline) {
+        if (conditions.offline and !self.mayBeHeld()) {
             const failed = internal_response.networkErrorWith(allocator, .internet_disconnected) catch return FetchError.OutOfMemory;
             return self.mainFetchFetched(failed);
         }
@@ -1705,6 +1811,7 @@ pub const FetchJob = struct {
             .is_new_connection_fetch = self.is_new_connection_fetch,
             .prompted = if (self.prompted) |c| c.borrowed() else null,
             .may_wait_for_cache = self.can_wait_for_http_cache and !self.cache_wait_given_up,
+            .may_be_held = self.mayBeHeld(),
         };
     }
 
@@ -1726,6 +1833,8 @@ pub const FetchJob = struct {
                 self.retrying = false;
                 self.empty_response_retried = false;
                 self.cache_transaction = needed.cache;
+                self.dropCachedAnswer();
+                self.cached_answer = needed.stored;
                 try self.giveProxyPassword();
                 self.network_start_time = http_fetch.getCurrentTimeMs();
                 return .{ .network = .{ .request = &self.network_request.? } };
@@ -2288,7 +2397,7 @@ pub const FetchJob = struct {
 
     fn transportFailed(self: *FetchJob, err: NetworkError) FetchError!Step {
         const response = try networkError(self.allocator);
-        response.net_error = self.client_failure orelse .fromNetwork(err);
+        response.net_error = self.failureOf(err);
         self.client_failure = null;
         if (self.network_request_is_preflight) {
             self.observePreflightEnd(.{ .failed = .{ .text = response.net_error.text() } });

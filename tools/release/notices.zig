@@ -96,6 +96,8 @@ pub const licenses = struct {
     pub const w3c = License{ .title = "The W3C Software and Document License", .marker = "Permission to copy, modify, and distribute this work, with or without modification, for any purpose" };
     pub const sqlite = License{ .title = "SQLite's blessing", .marker = "The author disclaims copyright to this source code" };
     pub const python = License{ .title = "Python's LICENSE: the PSF License Agreement", .marker = "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2" };
+    pub const liberation = License{ .title = "SIL Open Font License 1.1: the Liberation Fonts' LICENSE", .marker = "SIL OPEN FONT LICENSE Version 1.1" };
+    pub const dejavu = License{ .title = "The DejaVu Fonts' LICENSE", .marker = "Bitstream Vera Fonts Copyright" };
     pub const llvm_libc_legacy = License{ .title = "LLVM libc's LICENSE.TXT: its legacy University of Illinois/NCSA part", .marker = "University of Illinois/NCSA" };
 };
 
@@ -165,6 +167,9 @@ pub const linked = [_]Dependency{
     .{ .name = "The Public Suffix List", .licenses = &.{l.mpl} },
     .{ .name = "Unicode data", .licenses = &.{l.unicode} },
     .{ .name = "The WHATWG standards", .licenses = &.{l.whatwg} },
+    // The fonts for a page that brings none (src/picture/glyphs/faces/).
+    .{ .name = "Liberation Fonts", .licenses = &.{l.liberation} },
+    .{ .name = "DejaVu Fonts", .licenses = &.{l.dejavu} },
     .{ .name = "The W3C's standards", .licenses = &.{l.w3c} },
 };
 

@@ -60,14 +60,14 @@ const Machine = struct {
     lines: [Whose.nobody]std.atomic.Value(?*Lines) = @splat(.init(null)),
     line_count: usize = 0,
     /// How much wider the letters of Arabic, Syriac and N'Ko are where they are joined, by the kinds of `tables` and by `probes`: made once, by whoever meets one first.
-    joins: [4][probes.len]std.atomic.Value(?*glyphs.joining.Widths) = @splat(@splat(.init(null))),
+    joins: [kinds][probes.len]std.atomic.Value(?*glyphs.joining.Widths) = @splat(@splat(.init(null))),
     /// Of what comes, and of a new place among `lines`.
     mutex: std.Io.Mutex = .init,
     /// The fonts that something was asked of beside how wide a letter is, open: there are as many as kinds of texts, and they stay as long as the process.
     fonts: std.ArrayList(*Shaped) = .empty,
     emoji: Joined = .empty,
     /// By the kinds of `tables` and the scripts of glyphs/syllables.zig, the one of them whose rules a word has.
-    of_words: [4][glyphs.syllables.script_count]union(enum) { unasked, none, some: *Shaped } = @splat(@splat(.unasked)),
+    of_words: [kinds][glyphs.syllables.script_count]union(enum) { unasked, none, some: *Shaped } = @splat(@splat(.unasked)),
     /// A test's own fonts, while it runs.
     of_test: if (builtin.is_test) ?OfTest else void = if (builtin.is_test) null else {},
 
@@ -77,8 +77,9 @@ const Machine = struct {
 // process-wide: the fonts of the machine are the same for every page and thread, and so is what they say of a letter
 var machine: Machine = .{};
 
-/// After the four kinds of texts in `tables`: emoji, which look the same in every text.
-const pictures = 4;
+/// How many kinds of texts there are (`kindOf`), and after them in `tables`: emoji, which look the same in every text.
+const kinds = 8;
+const pictures = kinds;
 
 /// The emoji of several characters that somebody asked for, by a hash of those, and how wide the one letter for them is; -1 where there is none. Behind the lock.
 const Joined = std.AutoHashMapUnmanaged(u64, i32);
@@ -198,9 +199,9 @@ noinline fn askWhose(request: platform.FallbackRequest) u8 {
     return @intCast(machine.line_count - 1);
 }
 
-/// Which of the four kinds of texts one in `face` is.
+/// Which of the kinds of texts one in `face` is.
 fn kindOf(face: *const Face) usize {
-    return @as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs);
+    return @as(usize, @intFromBool(face.is_fixed)) * 4 + @as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs);
 }
 
 /// How wide the one letter is that this font has for `all`, the characters of an emoji (emoji.zig); null where it has none for them.
@@ -247,7 +248,7 @@ pub noinline fn syllables(face: *const Face, characters: []const u21, each: []i3
     std.Io.Threaded.mutexLockUncancelable(&machine.mutex);
     defer std.Io.Threaded.mutexUnlock(&machine.mutex);
     const script = glyphs.syllables.scriptOf(characters[0]) orelse return 0;
-    const place = &machine.of_words[@as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs)][script];
+    const place = &machine.of_words[kindOf(face)][script];
     if (place.* == .unasked) place.* = if (opened(&requestOf(face, glyphs.syllables.letterOf(script)))) |its| .{ .some = its } else .none;
     const its = switch (place.*) {
         .unasked, .none => return 0,
@@ -303,7 +304,7 @@ pub fn find(request: *const platform.FallbackRequest, out: *platform.FallbackFon
 
 /// What is asked for a character of a text in `face`.
 pub fn requestOf(face: *const Face, character: u21) platform.FallbackRequest {
-    return .{ .character = character, .weight = if (face.is_bold) 700 else 400, .has_serifs = face.has_serifs };
+    return .{ .character = character, .weight = if (face.is_bold) 700 else 400, .has_serifs = face.has_serifs, .is_fixed = face.is_fixed };
 }
 
 /// What `place` points to, made by the first who asks. (It stays as long as the process.)
@@ -564,4 +565,90 @@ test "each script has a name of its own" {
     try testing.expectEqual(null, scriptOf('a'));
     try testing.expect(scripts.len < 63);
     for (scripts[1..], scripts[0 .. scripts.len - 1]) |*own, *before| try testing.expect(own.first > before.last and own.last >= own.first);
+}
+
+test "a text of one width asks for a font of one width, whose letters are as wide joined as by themselves" {
+    const testing = std.testing;
+    forget();
+    defer end();
+    machine.of_test = .{ .find = struct {
+        fn find(_: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+            const is_fixed = if (@hasField(platform.FallbackRequest, "is_fixed")) request.is_fixed else false;
+            out.* = .{ .key = @as(u64, 1) + @intFromBool(is_fixed), .advance = if (is_fixed) 0.602 else 0.5 };
+            return true;
+        }
+    }.find };
+    const beh = "\u{628}";
+    for ([_]struct { []const u8, f64 }{ .{ "monospace", 0.602 }, .{ "courier new", 0.602 }, .{ "arial", 0.5 }, .{ "times", 0.5 } }) |row| {
+        var style: platform.LayoutStyle = .{ .font_size = 1000 };
+        if (std.mem.eql(u8, row[0], "monospace")) style.font_generic = .monospace else {
+            @memcpy(style.font_family[0..row[0].len], row[0]);
+            style.font_family_len = @intCast(row[0].len);
+        }
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        for ([_]u16{ 400, 700 }) |weight| {
+            style.font_weight = weight;
+            try testing.expectApproxEqAbs(2 * 1000 * row[1], text_metrics.Font.of(&style).width(beh ++ beh), 0.5);
+        }
+    }
+}
+
+test "a word whose letters go by the rules of its script has the font of its own kind of text, whichever kind asked first" {
+    const testing = std.testing;
+    // Lao and Devanagari
+    for ([_][2]u21{ .{ 0xE9E, 0xEB2 }, .{ 0x915, 0x93E } }) |word| for ([_][2][]const u8{ .{ "arial", "courier new" }, .{ "courier new", "arial" } }) |order| {
+        forget();
+        defer end();
+        // How often one of each kind was asked for.
+        var asked: [2]u8 = @splat(0);
+        machine.of_test = .{ .data = &asked, .find = struct {
+            fn find(data: []const u8, request: *const platform.FallbackRequest, _: *platform.FallbackFont) bool {
+                const is_fixed = if (@hasField(platform.FallbackRequest, "is_fixed")) request.is_fixed else false;
+                @constCast(data)[@intFromBool(is_fixed)] += 1;
+                return false;
+            }
+        }.find };
+        for (order) |name| {
+            var style: platform.LayoutStyle = .{ .font_size = 1000 };
+            @memcpy(style.font_family[0..name.len], name);
+            style.font_family_len = @intCast(name.len);
+            var each: [2]i32 = undefined;
+            for (0..2) |_| try testing.expectEqual(0, syllables(text_metrics.Font.of(&style).face, &word, &each));
+        }
+        errdefer std.debug.print("U+{X}, {s} first\n", .{ word[0], order[0] });
+        try testing.expectEqual([2]u8{ 1, 1 }, asked);
+    };
+}
+
+test "letters that are joined over the end of a line are each as wide as they are seen (CSS Text 3 5.6)" {
+    const testing = std.testing;
+    const page_fonts = @import("page_fonts.zig");
+    const beh = "\u{628}";
+    var page = try @import("test_page.zig").Page.init("<div t=word style=\"width: 2200px\">" ++ beh ++ beh ++ beh ++ beh ++ "</div>", "");
+    defer page.deinit();
+    // A beh is 1,000 by itself, 600 where it begins a word, 900 in the middle and 1,200 at the end.
+    var letters: [glyphs.joining.count][3]i16 = @splat(@splat(0));
+    letters[0x28] = .{ -400, -300, 200 };
+    var fonts: page_fonts.TestFonts = undefined;
+    fonts.init(&.{.{ .units = 1000, .tops = &.{ 0, 0, 0, 0, 0, 0, 1 } }});
+    defer fonts.deinit();
+    fonts.advances[0].joins = .{ .letters = &letters };
+    const node = page.node("word");
+    const style = &page.tree.at(node).style;
+    style.font_size = 2048;
+    style.word_break = .break_all;
+    style.fonts = &fonts.fonts;
+    _ = try page.rect(node);
+    const text: platform.LayoutNode = .{ .id = page.tree.at(node).children.items[0] };
+    const lines = try page.layout.textRects(@import("test_tree.zig").TestTree.document, text, 0, 4 * beh.len, testing.allocator);
+    defer testing.allocator.free(lines);
+    try testing.expectEqual(2, lines.len);
+    try testing.expectEqual([2]f64{ 600 + 900, 900 + 1200 }, .{ lines[0].width, lines[1].width });
+    for ([_]f64{ 600, 900, 900, 1200 }, 0..) |wanted, i| {
+        const own = try page.layout.textRects(@import("test_tree.zig").TestTree.document, text, i * beh.len, (i + 1) * beh.len, testing.allocator);
+        defer testing.allocator.free(own);
+        errdefer std.debug.print("letter {d}\n", .{i});
+        try testing.expectEqual(1, own.len);
+        try testing.expectEqual(wanted, own[0].width);
+    }
 }

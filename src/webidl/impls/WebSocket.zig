@@ -782,9 +782,8 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     try fetch.algorithms.main_fetch.upgradeRequestToPotentiallyTrustworthyUrl(request);
     try fetch.mixed_content.nameLocalTarget(request);
     try fetch.mixed_content.upgradeRequest(request);
-    // Main fetch step 7: "If should request be blocked due to a bad port,
-    // should fetching request be blocked as mixed content, should request be
-    // blocked by Content Security Policy ... returns blocked" - the port
+    // Main fetch step 7 asks of the port, of mixed content and of the page's
+    // policies whether the request may go, the port
     // first: a WebSocket to a bad port is failed before its host is looked
     // up or a connection made. Without it each of websockets/
     // Create-blocked-port.any.js's 83 blocked sockets resolved its host and
@@ -1396,11 +1395,11 @@ pub fn set_binaryType(instance: *runtime.Instance, value: enums.BinaryType) anye
 /// The close(code, reason) method steps are:
 /// 1. If code is present but not 1000 or 3000-4999, throw an "InvalidAccessError" DOMException.
 /// 2. If reason is present and UTF-8 encoded is longer than 123 bytes, throw a "SyntaxError" DOMException.
-/// 3. Run the first matching steps from the following list:
-///    - If this's ready state is CLOSING or CLOSED: Do nothing.
-///    - If the WebSocket connection is not yet established: Fail the WebSocket connection.
-///    - If the WebSocket closing handshake has not yet been started: Start the WebSocket closing handshake.
-///    - Otherwise: The WebSocket closing handshake is started.
+/// 3. By how far the socket is:
+///    - CLOSING or CLOSED: nothing is done.
+///    - Not connected yet: the connection fails.
+///    - Connected, and nobody has begun to close it: this end begins the closing handshake.
+///    - The other end has begun: its handshake goes on, and the state is CLOSING.
 pub fn call_close(instance: *runtime.Instance, code: webidl.Opt(u16), reason: webidl.Opt(runtime.USVString)) anyerror!void {
     const internal = getInternal(instance) orelse return;
 

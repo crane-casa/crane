@@ -121,9 +121,8 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     });
 }
 
-/// item(index), and the indexed getter: "the indexth CSSRule object in the
-/// collection. If there is no indexth object in the collection, then the
-/// method must return null."
+/// item(index), and the indexed getter: the rule at that place, from 0 on,
+/// and null behind the last.
 ///
 /// Spec: https://drafts.csswg.org/cssom-1/#dom-cssrulelist-item
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {

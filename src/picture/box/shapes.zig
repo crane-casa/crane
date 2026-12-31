@@ -32,6 +32,8 @@ pub const Box = struct {
     window: dl.Rect = .{},
     /// What a scroll container scrolls, where that is now: what `background-attachment: local` goes by.
     scrolled: ?dl.Rect = null,
+    /// Of a row of a table, a column or a group: how far its background goes where a cell of it goes on beyond it. (Its images are placed in `whole`.)
+    cells: ?dl.Rect = null,
 
     pub fn of(border: dl.Rect) Box {
         return .{ .border = border, .whole = border };
@@ -109,7 +111,7 @@ pub const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
 
 /// Fills what is between two edges of a box.
 pub fn ring(to: *dl.Builder, outer: *const Edge, inner: *const Edge, paint: dl.Paint) Error!void {
-    if (outer.contour == null) return to.add(.fill_ring, .{ .outer = outer.round(), .inner = inner.round(), .paint = paint });
+    if (outer.contour == null and inner.contour == null) return to.add(.fill_ring, .{ .outer = outer.round(), .inner = inner.round(), .paint = paint });
     try to.beginPath();
     try outer.addTo(to);
     try inner.addTo(to);
@@ -140,6 +142,23 @@ pub fn negative(sides: Sides) Sides {
     return out;
 }
 
+/// The sides of a box are on whole pixels, and what is placed in it is with them. `zoom`: how many px of the page one is here.
+pub fn onPixels(rect: dl.Rect, zoom: f32) dl.Rect {
+    const x = @floor(rect.x * zoom + 0.5);
+    const y = @floor(rect.y * zoom + 0.5);
+    return .{ .x = x / zoom, .y = y / zoom, .width = (@floor((rect.x + rect.width) * zoom + 0.5) - x) / zoom, .height = (@floor((rect.y + rect.height) * zoom + 0.5) - y) / zoom };
+}
+
+/// What moves `rect` to where `onPixels` has it; null where it is there. A drawing is stretched so, and not made for another size, for which it might have another shape.
+pub fn toPixels(rect: dl.Rect, zoom: f32) ?dl.Matrix {
+    if (!(rect.width > 0 and rect.height > 0)) return null;
+    const whole = onPixels(rect, zoom);
+    if (!(whole.width > 0 and whole.height > 0) or std.meta.eql(whole, rect)) return null;
+    const across = whole.width / rect.width;
+    const down = whole.height / rect.height;
+    return .{ .a = across, .b = 0, .c = 0, .d = down, .e = whole.x - rect.x * across, .f = whole.y - rect.y * down };
+}
+
 /// `rect` without so much on each side.
 pub fn inset(rect: dl.Rect, by: Sides) dl.Rect {
     const x = @as(f64, rect.x) + by[left];
@@ -157,7 +176,15 @@ pub fn within(shape: Edge, by: Sides) Edge {
         const down: f32 = @floatCast(by[if (i < 2) top else bottom]);
         if (own.x > across and own.y > down) radius.* = .{ .x = own.x - across, .y = own.y - down };
     }
+    // (A corner that is larger than the edge is goes out of it on the sides across from it: a list has no such rectangle.)
+    if (out.contour == null and out.rect.width > 0 and out.rect.height > 0 and isCrowded(&out)) out.contour = .{ .outer = shape.round(), .shapes = @splat(1), .insets = by };
     return out;
+}
+
+fn isCrowded(edge: *const Edge) bool {
+    const r = &edge.radii;
+    const slack = 1e-3;
+    return r[0].x + r[1].x > edge.rect.width + slack or r[3].x + r[2].x > edge.rect.width + slack or r[0].y + r[3].y > edge.rect.height + slack or r[1].y + r[2].y > edge.rect.height + slack;
 }
 
 /// The edge outside of `shape`, `by` from it (for a shadow's spread, an outline and a margin): the corners get rounder by as much, and one that is hardly round by less, so that a sharp corner stays

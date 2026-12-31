@@ -181,6 +181,11 @@ pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return allocator.alloc(platform.TextBox, 0);
 }
 
+pub fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+    _ = .{ browser, document, node };
+    return .{};
+}
+
 pub fn textMetrics(browser: *BrowserPlatform, family: Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
     _ = .{ browser, family, generic, request };
     return null;
@@ -213,6 +218,11 @@ pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.Layo
 
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
+    return .{};
+}
+
+pub fn lastScrollPosition(browser: *BrowserPlatform, document: LayoutNode) platform.Point {
+    _ = .{ browser, document };
     return .{};
 }
 
@@ -493,6 +503,11 @@ pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.Fal
 }
 
 pub fn localFontFace(allocator: std.mem.Allocator, face_name: Str) platform.FontError!?platform.DecodedFont {
+    _ = .{ allocator, face_name };
+    return error.NotSupported;
+}
+
+pub fn localFontFile(allocator: std.mem.Allocator, face_name: Str) platform.FontError!?Bytes {
     _ = .{ allocator, face_name };
     return error.NotSupported;
 }

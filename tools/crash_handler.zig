@@ -28,15 +28,16 @@
 //! - Chrome's crash model (queue 268a, 270; [ruling infra1-6], -7, -8): at
 //!   start-up `installSignalHandlers` records every loaded module (start,
 //!   span, build ID, Crane's or not: `recordImages`, never asked of the
-//!   loader in the crash path). An entry then carries, before its
-//!   symbolized trace, a `Context:` line (how the process started, the
+//!   loader in the crash path). An entry then carries
+//!   a `Context:` line (how the process started, the
 //!   crashing thread's role, uptime and open-tab buckets) and `Images:` /
 //!   `Frames:` sections: each frame as its module and its offset inside it,
 //!   never an absolute address - what the crash reporter sends, for Sentry
 //!   to symbolize from the uploaded debug files (Crashpad's minidump
 //!   module list and Sentry's native `debug_meta` do the same). The banner
 //!   names the build ID and lists the frames as `<module>+0x<offset>`. The
-//!   entry is written under a bounded lock on the log (`lockLog`).
+//!   entry is written under a bounded lock on the log (`lockLog`), and the
+//!   names of its frames after it, as an entry of their own (`appendNames`).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -69,6 +70,8 @@ pub fn modeName(mode: std.builtin.OptimizeMode) []const u8 {
     };
 }
 
+const default_deadline_s: u32 = 30;
+
 pub const BuildInfo = struct {
     /// The binary's name: `crane`, or a nightly's `crane-nightly`
     /// (tools/crane_channel.zig), so a report says which channel crashed.
@@ -87,8 +90,9 @@ pub const BuildInfo = struct {
     crash_log: LogStatus = .off,
     /// How long a crash's tail - the stderr banner and the symbolized stack
     /// trace, after the crash log entry and the opt-in report - may take
-    /// before SIGALRM ends the process (`armFatalDeadline`).
-    fatal_deadline_s: u32 = 30,
+    /// before SIGALRM ends the process: seconds of its own on a processor, or
+    /// of waiting without any (`armFatalDeadline`).
+    fatal_deadline_s: u32 = default_deadline_s,
     /// The program's build ID (lower-case hex: an ELF NT_GNU_BUILD_ID, a
     /// Mach-O LC_UUID), for the banner's "Build ID:" line: the key its
     /// debug files are found by (queue 268a). Filled at the crash from the
@@ -1234,6 +1238,12 @@ const LogFileWriter = struct {
         }
         writeAllFd(self.fd, bytes[run_start..]);
     }
+
+    /// What is written so far is an entry: it goes to the file, and the blank line behind it.
+    fn endEntry(self: *LogFileWriter) void {
+        self.interface.flush() catch {};
+        writeAllFd(self.fd, if (self.last == '\n') "\n" else "\n\n");
+    }
 };
 
 /// write(2) until done or failed (async-signal-safe).
@@ -1251,50 +1261,75 @@ fn writeAllFd(fd: std.c.fd_t, bytes: []const u8) void {
     }
 }
 
-/// How long a crash waits for another process's lock on the crash log
-/// (queue 270, [ruling infra1-8]): then it appends unlocked - an entry in
-/// the middle of another beats no entry. Inside the fatal path's bound
-/// (`fatal_deadline_s`, armed after the entry).
+/// How long a crash waits for another process's lock on the crash log while
+/// that one writes nothing (queue 270, [ruling infra1-8]): then it appends
+/// unlocked - an entry in the middle of another beats no entry. Before the
+/// fatal path's bound (`fatal_deadline_s`, armed after the entry).
 pub const log_lock_wait_ms: u32 = 5000;
-const log_lock_retry_ms: u32 = 50;
+/// And while the log grows, many crashes at once, each with its turn: as long
+/// as the fatal path may take behind it.
+pub const log_lock_most_ms: u32 = default_deadline_s * std.time.ms_per_s;
+pub const log_lock_retry_ms: u32 = 50;
 
 /// Lock the crash log for this crash's entry: an fcntl write lock on the
-/// whole file, tried every 50 ms (nanosleep) for at most
-/// `log_lock_wait_ms`, never waited on without a bound (F_SETLKW could wait
-/// forever on a process stopped holding it). Three crashes in one second on
+/// whole file, tried every 50 ms (nanosleep), never waited on without a bound
+/// (F_SETLKW could wait forever on a process stopped holding it). Three
+/// crashes in one second on
 /// 2026-12-06 wrote three headers in a row and their traces after them.
-/// The lock goes when the file is closed. Async-signal-safe: fcntl and
-/// nanosleep.
+/// The bound is of a log that does not grow (GitHub #2155): it was five seconds
+/// of the clock, which many crashes at once can take together on a busy machine,
+/// and the last of them wrote into another's entry. The lock goes when the file is closed.
+/// Async-signal-safe: fcntl, lseek and nanosleep.
 fn lockLog(fd: std.c.fd_t) void {
     if (comptime !builtin.link_libc) return;
     var lock = std.mem.zeroes(std.c.Flock);
     lock.type = std.c.F.WRLCK;
     lock.whence = std.c.SEEK.SET;
-    var waited: u32 = 0;
+    var wait: LogWait = .{};
     while (true) {
         if (std.c.fcntl(fd, std.c.F.SETLK, &lock) == 0) return;
         const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
         if (e != .AGAIN and e != .ACCES and e != .INTR) return;
-        if (waited >= log_lock_wait_ms) return;
+        // The file is open for appending: where it stands says nothing to a write.
+        if (wait.isOver(std.c.lseek(fd, 0, std.c.SEEK.END))) return;
         const pause: std.c.timespec = .{ .sec = 0, .nsec = log_lock_retry_ms * std.time.ns_per_ms };
         _ = std.c.nanosleep(&pause, null);
-        waited += log_lock_retry_ms;
     }
 }
 
+/// How long `lockLog` tries, in the pauses that it made and not by a clock.
+pub const LogWait = struct {
+    waited_ms: u32 = 0,
+    idle_ms: u32 = 0,
+    size: i64 = -1,
+
+    /// Whether the wait is over, with the log `size` bytes long now; if not, a pause of `log_lock_retry_ms` comes next.
+    pub fn isOver(self: *LogWait, size: i64) bool {
+        if (size != self.size) self.idle_ms = 0;
+        self.size = size;
+        if (self.idle_ms >= log_lock_wait_ms or self.waited_ms >= log_lock_most_ms) return true;
+        self.waited_ms += log_lock_retry_ms;
+        self.idle_ms += log_lock_retry_ms;
+        return false;
+    }
+};
+
 /// Append this crash's entry to the crash log: the header line in a write
-/// of its own (so a fault while the trace is symbolized still leaves it),
-/// then the traces (`writeTraces`), then a blank line. Only
+/// of its own (so a fault of the unwinder's still leaves it), then the frames
+/// as offsets in their modules, then a blank line. It is whole then, and has
+/// all that the reporter sends. The names come after it (`appendNames`): a
+/// release reads for seconds in its symbols, and eight crashes would each wait
+/// for those before it, with the log locked (GitHub #2155). Only
 /// clock_gettime, getpid, open, write and close - all async-signal-safe
 /// (POSIX.1-2017 2.4.3) - on a path set at startup and bytes formatted
-/// here on the stack; the trace is symbolized as the stderr banner's is.
+/// here on the stack.
 /// Called before the stderr banner: a crash whose stderr is a closed pipe
 /// still leaves its entry.
-fn appendCrashLog(info: BuildInfo, kind: CrashKind, error_return_trace: ?*std.builtin.StackTrace, capture: *FrameCapture, key: *EntryKey) LogStatus {
+fn appendCrashLog(info: BuildInfo, kind: CrashKind, capture: *FrameCapture, key: *EntryKey) LogStatus {
     const len = crash_log.path_len.load(.acquire);
     if (len == 0) return .off;
     const path = crash_log.path[0..len :0];
-    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(c_uint, 0o600));
+    const fd = openLog(path);
     if (fd < 0) {
         const e: std.posix.E = @fromBackingInt(@intCast(std.c._errno().*));
         return .{ .failed = .{ .path = path, .err = std.enums.tagName(std.posix.E, e) orelse "error" } };
@@ -1327,15 +1362,59 @@ fn appendCrashLog(info: BuildInfo, kind: CrashKind, error_return_trace: ?*std.bu
     var buffer: [4096]u8 = undefined;
     var log_writer: LogFileWriter = .init(fd, &buffer);
     // Chrome's model (queue 268a, 270): the Context line, then the modules
-    // and the frames as offsets inside them - what the crash reporter sends
-    // - before the symbolized trace, which stays for a person.
+    // and the frames as offsets inside them - what the crash reporter sends.
     writeContextLine(&log_writer.interface, currentContext()) catch {};
     // The frames only now, with the header on disk: unwinding can fault.
     writeModuleSections(&log_writer.interface, loadedImages(), native_arch, capture.get()) catch {};
-    writeTraces(error_return_trace, capture, .{ .writer = &log_writer.interface, .mode = .no_color }) catch {};
-    log_writer.interface.flush() catch {};
-    writeAllFd(fd, if (log_writer.last == '\n') "\n" else "\n\n");
+    log_writer.endEntry();
     return .{ .written = path };
+}
+
+fn openLog(path: [:0]const u8) std.c.fd_t {
+    return std.c.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true, .NOFOLLOW = true }, @as(c_uint, 0o600));
+}
+
+/// Append the names of the frames of the entry `key`, for a person: an entry of
+/// its own, since others may have written theirs while the names were read.
+/// They are read before the log is locked, into memory of the system's own
+/// (no allocator's lock, which the crashing thread may hold). Last of all that
+/// goes to the log, and behind the reporter's start: a fault in reading them
+/// costs neither the entry nor the report.
+fn appendNames(error_return_trace: ?*std.builtin.StackTrace, capture: *FrameCapture, key: *const EntryKey) void {
+    const len = crash_log.path_len.load(.acquire);
+    if (len == 0 or key.len == 0) return;
+    const room = std.heap.page_allocator.alloc(u8, most_names_len) catch return;
+    var names: std.Io.Writer = .fixed(room);
+    var is_cut = false;
+    writeTraces(error_return_trace, capture, .{ .writer = &names, .mode = .no_color }) catch {
+        is_cut = true;
+    };
+    const fd = openLog(crash_log.path[0..len :0]);
+    if (fd < 0) return;
+    // Closing the file gives the lock back.
+    defer _ = std.c.close(fd);
+    lockLog(fd);
+    var buffer: [4096]u8 = undefined;
+    var log_writer: LogFileWriter = .init(fd, &buffer);
+    writeNames(&log_writer.interface, key.slice(), names.buffered(), is_cut) catch {};
+    log_writer.endEntry();
+}
+
+/// The most that the names of one crash take in the log: a frame is three lines, of
+/// some 200 bytes in all.
+const most_names_len = 256 << 10;
+
+/// What follows the key in the first line of an entry that is a crash's names.
+pub const names_mark = " trace: ";
+
+/// The names of the frames of the entry `key`; of `names` that `is_cut`, the whole
+/// lines, and that there were more. An empty line is left out. Pure.
+pub fn writeNames(writer: *std.Io.Writer, key: []const u8, names: []const u8, is_cut: bool) std.Io.Writer.Error!void {
+    try writer.print("{s}{s}the names of its frames\n", .{ key, names_mark });
+    const whole = if (is_cut) names[0..(std.mem.findScalarLast(u8, names, '\n') orelse 0)] else names;
+    var lines = std.mem.tokenizeScalar(u8, whole, '\n');
+    while (lines.next()) |line| try writer.print("{s}\n", .{line});
+    if (is_cut) try writer.writeAll("(the trace is longer, and is cut here: the entry has all frames)\n");
 }
 
 /// An entry's key, kept for the reporter after its file is closed.
@@ -1484,9 +1563,11 @@ pub fn PanicHandler(comptime info: BuildInfo) type {
                 effective_info.build_id = craneBuildId(loadedImages(), &id_buffer);
                 // The log first: stderr may be a pipe nobody reads.
                 var key: EntryKey = .{};
-                effective_info.crash_log = appendCrashLog(effective_info, .{ .panic = msg }, @errorReturnTrace(), &capture, &key);
+                effective_info.crash_log = appendCrashLog(effective_info, .{ .panic = msg }, &capture, &key);
                 // Then, if the user opted in, the reporter (GitHub #129).
                 if (effective_info.crash_log == .written) reportCrash(key.slice());
+                // Then the names of its frames in the log.
+                appendNames(@errorReturnTrace(), &capture, &key);
                 // Then the bounded tail, its first line kept for the deadline
                 // (GH #433).
                 keepCrashLine(effective_info, .{ .panic = msg });
@@ -1548,45 +1629,158 @@ pub fn unblockFatalSignals() void {
     std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &set, null);
 }
 
-/// The deadline of a fatal path's tail: SIGALRM, whose default action ends
-/// the process (`unblockFatalSignals` gave it that action and unblocked it),
-/// in `seconds`. Any hang after it - a lock another thread holds, a slow
-/// symbolization - then ends there. Armed after the crash log entry and the
-/// opt-in report, which come first. When the path kept its report's first
-/// line (`keepDeadlineLine`), the deadline writes that line before it ends
-/// the process (`writeDeadlineLine`, GH #433). Async-signal-safe (sigaction,
-/// alarm, setitimer).
+/// The deadline of a fatal path's tail, the calling thread's: any hang after
+/// it - a lock another thread holds, a slow symbolization - ends there. Armed
+/// after the crash log entry and the opt-in report, which come first.
+///
+/// `seconds` are seconds of the handler's own (GitHub #2155), and not of the
+/// clock on the wall: on a machine whose processors are all busy a thread waits
+/// for one most of the time. The trace of a small program takes a tenth of a
+/// second of work - the symbols, of which a system library's are packed - and
+/// beside 100 busy programs on 20 processors more than a second went by for it.
+/// So SIGALRM comes `Deadline.checks` times in `seconds`, and each time the
+/// thread's processor time is read. The deadline is there when
+/// - the thread has used `seconds` of it: it goes round in circles; or
+/// - that many alarms in a row found it where it was: it waits for something
+///   that does not come. A machine that is only busy does not look so: the
+///   alarm's handler runs when the thread itself could, and the next alarm is
+///   set only then; or
+/// - there have been `Deadline.most_checks` alarms: a report that gets on by a
+///   hair at a time has an end too.
+/// Then the report's first line is written, where the path kept it
+/// (`keepDeadlineLine`), and the process ends by SIGALRM (`endAtDeadline`,
+/// GH #433). Async-signal-safe (sigaction, setitimer, clock_gettime or
+/// thread_info).
+///
+/// Chrome, Firefox and Safari have another process write the report, which this
+/// one may have too one day; how long they let it take was not looked up.
 pub fn armFatalDeadline(seconds: u32) void {
     if (comptime builtin.os.tag == .windows or !std.debug.have_segfault_handling_support) return;
     if (seconds == 0) return;
-    const len = deadline_line.len.load(.acquire);
-    if (len != 0 and len != DeadlineLine.claimed) {
-        // SA_RESETHAND: SIGALRM has its default action again while the
-        // handler runs, and SA_NODEFER leaves it unblocked, so the handler's
-        // hard backstop and its closing raise both end the process
-        // (`armBackstops`).
-        const act: std.posix.Sigaction = .{
-            .handler = .{ .handler = writeDeadlineLine },
-            .mask = std.posix.sigemptyset(),
-            .flags = std.posix.SA.RESETHAND | std.posix.SA.NODEFER,
-        };
-        std.posix.sigaction(.ALRM, &act, null);
+    // The first thread that crashes writes the report, and any other waits for it: the first is watched.
+    if (deadline.seconds.cmpxchgStrong(0, seconds, .acquire, .monotonic) == null) {
+        deadline.thread = thisThread();
+        deadline.began = processorTime(deadline.thread);
+        deadline.seen = deadline.began;
+        deadline.armed.store(true, .release);
     }
-    setAlarm(seconds);
+    // `unblockFatalSignals` has given SIGALRM its default action, whoever called it.
+    catchAlarm();
+    setAlarm(seconds * std.time.ms_per_s / Deadline.checks);
 }
 
-/// SIGALRM in `seconds` (whole seconds; replaces any alarm set before).
-fn setAlarm(seconds: u32) void {
-    if (comptime builtin.link_libc) {
-        _ = std.c.alarm(seconds);
-    } else if (comptime is_linux) {
+const Deadline = struct {
+    /// 0 until a fatal path arms it.
+    seconds: std.atomic.Value(u32) = .init(0),
+    /// Whether what stands below is written.
+    armed: std.atomic.Value(bool) = .init(false),
+    thread: ThreadId = undefined,
+    /// The thread's processor time, in nanoseconds, when the deadline was armed,
+    /// and where it had last got on.
+    began: u64 = 0,
+    seen: u64 = 0,
+    /// The alarms so far, and those since it last got on.
+    alarms: u32 = 0,
+    idle: u32 = 0,
+
+    const checks = 4;
+    const most_checks = 40;
+    /// What the alarm's own handler takes is no progress: some microseconds.
+    const progress_ns = std.time.ns_per_ms;
+
+    /// Whether this alarm is the last one.
+    fn isOver(self: *Deadline) bool {
+        self.alarms += 1;
+        if (!self.armed.load(.acquire)) return self.alarms >= most_checks;
+        const now = processorTime(self.thread);
+        if (now -| self.seen >= progress_ns) {
+            self.seen = now;
+            self.idle = 0;
+        } else self.idle += 1;
+        const allowed = @as(u64, self.seconds.load(.monotonic)) * std.time.ns_per_s;
+        return self.idle >= checks or self.alarms >= most_checks or now -| self.began >= allowed;
+    }
+};
+
+// process-wide: SIGALRM is process-directed, so the alarm's handler can run on any thread and reach only process-wide storage; the first fatal path claims it (cmpxchg of seconds from 0) and publishes it with a release store of armed, and after that the alarm's handler alone writes it, one alarm at a time (setitimer without an interval).
+var deadline: Deadline = .{};
+
+/// What another thread asks the system for a thread's processor time with: its port
+/// on macOS, and the number of its clock elsewhere (0: there is none).
+const ThreadId = if (is_darwin) std.c.mach_port_t else i32;
+
+extern "c" fn pthread_mach_thread_np(thread: std.c.pthread_t) std.c.mach_port_t;
+
+extern "c" fn pthread_getcpuclockid(thread: std.c.pthread_t, clock: *i32) c_int;
+
+fn thisThread() ThreadId {
+    if (comptime is_darwin) return pthread_mach_thread_np(std.c.pthread_self());
+    if (comptime !is_linux or !builtin.link_libc) return 0;
+    var clock: i32 = 0;
+    return if (pthread_getcpuclockid(std.c.pthread_self(), &clock) == 0) clock else 0;
+}
+
+/// The nanoseconds that `thread` has been on a processor; 0 where the system does
+/// not say it, and there the deadline counts the time that goes by.
+fn processorTime(thread: ThreadId) u64 {
+    if (comptime is_darwin) {
+        var info: std.c.thread_basic_info = undefined;
+        var count = std.c.THREAD.BASIC.INFO_COUNT;
+        if (std.c.thread_info(thread, std.c.THREAD.BASIC.INFO, @ptrCast(&info), &count) != 0) return 0;
+        const seconds: u64 = @intCast(info.user_time.seconds + info.system_time.seconds);
+        const microseconds: u64 = @intCast(info.user_time.microseconds + info.system_time.microseconds);
+        return seconds * std.time.ns_per_s + microseconds * std.time.ns_per_us;
+    }
+    if (comptime !is_linux) return 0;
+    if (thread == 0) return 0;
+    const linux = std.os.linux;
+    var time: linux.timespec = undefined;
+    if (linux.errno(linux.syscall2(.clock_gettime, @as(u32, @bitCast(thread)), @intFromPtr(&time))) != .SUCCESS) return 0;
+    return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.nsec));
+}
+
+/// SIGALRM is `alarmCame`'s, once. SA_RESETHAND: it has its default action
+/// again while the handler runs, and SA_NODEFER leaves it unblocked, so the
+/// handler's hard backstop and its closing raise both end the process
+/// (`armBackstops`). SA_RESTART: the report goes on where the alarm met it.
+fn catchAlarm() void {
+    const act: std.posix.Sigaction = .{
+        .handler = .{ .handler = alarmCame },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESETHAND | std.posix.SA.NODEFER | std.posix.SA.RESTART,
+    };
+    std.posix.sigaction(.ALRM, &act, null);
+}
+
+/// The deadline's alarm, on whichever thread it reaches: the process ends, or the
+/// report goes on and the next alarm is set.
+fn alarmCame(_: std.posix.SIG) callconv(.c) void {
+    const errno = if (comptime builtin.link_libc) std.c._errno().* else {};
+    if (deadline.isOver()) endAtDeadline();
+    catchAlarm();
+    setAlarm(deadline.seconds.load(.monotonic) * std.time.ms_per_s / Deadline.checks);
+    if (comptime builtin.link_libc) std.c._errno().* = errno;
+}
+
+/// SIGALRM in `ms` milliseconds, once; it replaces any alarm set before.
+fn setAlarm(ms: u32) void {
+    const seconds = ms / std.time.ms_per_s;
+    const microseconds = ms % std.time.ms_per_s * std.time.us_per_ms;
+    if (comptime is_linux) {
         const linux = std.os.linux;
-        // Whole seconds only: std names the argument itimerspec, the kernel
-        // reads an itimerval, and the two agree in their first fields.
-        const value: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = seconds, .nsec = 0 } };
+        // std names the argument itimerspec, and the kernel reads an itimerval,
+        // whose second field counts microseconds.
+        const value: linux.itimerspec = .{ .it_interval = .{ .sec = 0, .nsec = 0 }, .it_value = .{ .sec = seconds, .nsec = microseconds } };
         _ = linux.setitimer(@backingInt(linux.ITIMER.REAL), &value, null);
+    } else if (comptime builtin.link_libc) {
+        const value: IntervalTimer = .{ .interval = .{ .sec = 0, .usec = 0 }, .value = .{ .sec = @intCast(seconds), .usec = @intCast(microseconds) } };
+        _ = setitimer(0, &value, null);
     }
 }
+
+/// POSIX's struct itimerval; ITIMER_REAL is 0.
+const IntervalTimer = extern struct { interval: std.c.timeval, value: std.c.timeval };
+extern "c" fn setitimer(which: c_int, value: *const IntervalTimer, before: ?*IntervalTimer) c_int;
 
 /// The first line of a fatal path's report, kept for its deadline (GH #433).
 /// Every fatal path armed its deadline before its report's first write, so a
@@ -1608,7 +1802,7 @@ const DeadlineLine = struct {
     const claimed = std.math.maxInt(usize);
 };
 
-// process-wide: SIGALRM is process-directed, so the deadline's handler can run on any thread and reach only process-wide storage; the first fatal path claims the line (cmpxchg of len from 0 to claimed), writes bytes, and publishes it with a release store of its length, which armFatalDeadline and the handler load (acquire).
+// process-wide: SIGALRM is process-directed, so the deadline's handler can run on any thread and reach only process-wide storage; the first fatal path claims the line (cmpxchg of len from 0 to claimed), writes bytes, and publishes it with a release store of its length, which the handler loads (acquire).
 var deadline_line: DeadlineLine = .{};
 
 /// What the deadline writes after the kept line: why the report stops there.
@@ -1654,15 +1848,14 @@ fn keepCrashLine(info: BuildInfo, kind: CrashKind) void {
     keepDeadlineLine("{s}\n", .{w.buffered()});
 }
 
-/// The deadline's SIGALRM handler (installed by `armFatalDeadline` when a
-/// line is kept), on whichever thread the signal reaches. It arms its
-/// backstops first (`armBackstops`), so nothing here waits without a bound;
-/// writes the kept line and the note only if stderr takes a write now - a
+/// The deadline is there (`alarmCame`), on whichever thread the alarm reached.
+/// It arms its backstops first (`armBackstops`), so nothing here waits without a
+/// bound; writes the kept line and the note only if stderr takes a write now - a
 /// full pipe loses the line but never holds the process; then raises
 /// SIGALRM, whose default action ends the process as the deadline always
-/// has. Async-signal-safe: sigaction, sigprocmask, alarm/setitimer,
+/// has. Async-signal-safe: sigaction, sigprocmask, setitimer,
 /// timer_create/timer_settime, poll, write, raise.
-fn writeDeadlineLine(_: std.posix.SIG) callconv(.c) void {
+fn endAtDeadline() void {
     armBackstops();
     const len = deadline_line.len.load(.acquire);
     if (len != 0 and len != DeadlineLine.claimed and stderrTakesAWrite()) {
@@ -1706,7 +1899,7 @@ fn writeDeadlineLine(_: std.posix.SIG) callconv(.c) void {
 /// THREAD_UNINT ones; a caught signal calls thread_abort_safely, which
 /// aborts abort-safe (PCATCH) sleeps only.
 fn armBackstops() void {
-    setAlarm(hard_backstop_s);
+    setAlarm(hard_backstop_s * std.time.ms_per_s);
     if (comptime is_linux) armSoftBackstop();
 }
 
@@ -1959,9 +2152,11 @@ fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuCont
         effective_info.build_id = craneBuildId(loadedImages(), &id_buffer);
         // The log first: stderr may be a pipe nobody reads.
         var key: EntryKey = .{};
-        effective_info.crash_log = appendCrashLog(effective_info, kind, null, &capture, &key);
+        effective_info.crash_log = appendCrashLog(effective_info, kind, &capture, &key);
         // Then, if the user opted in, the reporter (GitHub #129).
         if (effective_info.crash_log == .written) reportCrash(key.slice());
+        // Then the names of its frames in the log.
+        appendNames(null, &capture, &key);
         // Then the bounded tail, its first line kept for the deadline
         // (GH #433).
         keepCrashLine(effective_info, kind);

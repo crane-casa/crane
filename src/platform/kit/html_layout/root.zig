@@ -36,6 +36,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const hot = invariant.hot;
 const platform = @import("platform");
 
@@ -51,7 +52,9 @@ pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
 const grid = @import("grid.zig");
 pub const hit_test = @import("hit_test.zig");
+const HitMap = @import("hit_map.zig").Map;
 pub const scroll = @import("scroll.zig");
+const anchoring = @import("anchoring.zig");
 pub const source = @import("source.zig");
 pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
@@ -62,7 +65,9 @@ const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const markers = @import("markers.zig");
 const paint = @import("paint.zig");
+const NodeTable = @import("node_table.zig").NodeTable;
 const scratch_arena = @import("scratch_arena.zig");
 pub const verify = @import("verify.zig");
 
@@ -129,6 +134,9 @@ pub const DocumentLayout = struct {
     /// (Element::SavedLayerScrollOffset), and Firefox and Safari answer as if
     /// they did - and gone with a removal (`Layout.invalidate`).
     positions: scroll.Positions = .empty,
+    /// What each of those is held by when the contents change (anchoring.zig), and whether they were looked at since the last pass.
+    anchors: anchoring.Anchors = .{},
+    anchored: bool = true,
     /// The changes reported since the last layout, in order.
     reports: std.ArrayList(Report) = .empty,
     /// More were reported than an incremental layout is worth: the next is
@@ -143,7 +151,7 @@ pub const DocumentLayout = struct {
     /// the boxes around them are made with, in a document with size containers: the
     /// source has answered then, and their own reports may be a later round's
     /// (incremental.zig `unboxedMoved`). In `scratch`.
-    unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    unboxed_moved: NodeTable(void) = .empty,
     /// The reports' `alone` are known, for all the rounds of the pass.
     children_planned: bool = false,
     /// Some child list changed, or what a slot is assigned, for all the rounds of the
@@ -162,8 +170,9 @@ pub const DocumentLayout = struct {
     /// Those of them that were laid out in the open pass, which the source knows the sizes of. A document that is made as a whole once more in that pass, as one with a ::first-letter is for each
     /// change, reads what is in them at once: else it would wait for the same sizes, be told of, and be made again.
     said: std.AutoHashMapUnmanaged(u64, void) = .empty,
-    /// The last pass was at the limit of its rounds, and a container is not as large as the source was told (`tooMany`).
-    unsettled: bool = false,
+    /// Those of `containers` that are not as large as the source was told, by their nodes: the pass that laid them out last was at the limit of its rounds (`tooMany`). They stay so until they are laid
+    /// out again: a pass that leaves them alone has nothing new to say of them.
+    unsettled: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -180,6 +189,8 @@ pub const DocumentLayout = struct {
     /// same one elsewhere (`currentNumber`): a pass that was told of a colour, and
     /// found that nothing which it knows of is another, leaves this as it was.
     boxes_epoch: u64 = 0,
+    /// The same but for what a transform moves, which leaves every box where it is on the page as it is laid out (hit_map.zig).
+    places_epoch: u64 = 0,
     /// A box was moved by its transform while a pass was running (`Layout.boxMoved`).
     moved_in_pass: bool = false,
     /// The epoch `scroll` and `positions` were last clamped at (`frameOf`): a
@@ -236,10 +247,12 @@ pub const DocumentLayout = struct {
         self.tree.deinit(allocator);
         self.control.deinit(allocator);
         self.positions.deinit(allocator);
+        self.anchors.deinit(allocator);
         self.reports.deinit(allocator);
         self.postponed.deinit(allocator);
         self.containers.deinit(allocator);
         self.said.deinit(allocator);
+        self.unsettled.deinit(allocator);
         self.moves.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
@@ -459,7 +472,7 @@ pub const Layout = struct {
         // box in this document's layout, which this change may move before
         // any pass of it (GitHub #585).
         self.inputsMoved();
-        if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
+        if (reason == .removed and (doc.positions.count() != 0 or doc.scroll.x != 0 or doc.scroll.y != 0)) self.leaves(doc, child);
         // Its boxes went back (`giveBack`): as for a document not laid out yet.
         if (doc.revision == null and !doc.in_pass) return true;
         const read_again = switch (reason) {
@@ -501,6 +514,7 @@ pub const Layout = struct {
     /// A pseudo-element's change is told of its element.
     fn boxMoved(self: *Layout, doc: *DocumentLayout, node: LayoutNode) void {
         const tree = &doc.tree;
+        if (doc.scroll.x != 0 or doc.scroll.y != 0 or doc.positions.count() != 0) doc.anchors.transformed.put(self.allocator, node.id, {}) catch {};
         // (A pass that is running has its own number.)
         if (!doc.in_pass) {
             doc.epoch = self.nextNumber();
@@ -563,7 +577,12 @@ pub const Layout = struct {
 
     /// `removed` has left the document: the elements in it begin again where
     /// they are inserted.
-    noinline fn forgetIn(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
+    noinline fn leaves(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
+        doc.anchors.leaves(self.allocator, removed);
+        if (doc.positions.count() != 0) self.forgetIn(doc, removed);
+    }
+
+    fn forgetIn(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
         const src = self.sourceNow() orelse return;
         var i = doc.positions.count();
         while (i > 0) {
@@ -577,7 +596,7 @@ pub const Layout = struct {
     fn overflow(self: *Layout, doc: *DocumentLayout) void {
         _ = self;
         doc.reports_overflowed = true;
-        doc.reports.clearRetainingCapacity();
+        dropping.all(&doc.reports);
     }
 
     /// Every document's layout compares its revision at its next read: an
@@ -761,11 +780,12 @@ pub const Layout = struct {
     noinline fn pass(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
         doc.in_pass = true;
         defer doc.in_pass = false;
+        const is_held = (doc.scroll.x != 0 or doc.scroll.y != 0 or doc.positions.count() != 0) and self.holdPlaces(doc, src, document, now);
         self.passes += 1;
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
-        doc.unsettled = false;
+        doc.moves.forgetPlaced(&doc.tree);
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -776,12 +796,17 @@ pub const Layout = struct {
         defer if (src.endPass) |end| end(src.context, document);
         defer {
             forgetReports(doc);
-            doc.tree.unsaid.clearRetainingCapacity();
+            dropping.all(&doc.tree.unsaid);
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
         }
+        if (is_held) {
+            var frame = doc.frame;
+            frame.scroll = doc.scroll;
+            anchoring.letGo(&doc.anchors, &doc.tree, frame, document, &doc.positions, src, self.allocator) catch {};
+        }
         doc.tree.defers = src.containerSized != null;
-        doc.said.clearRetainingCapacity();
+        dropping.all(&doc.said);
         doc.tree.said = &doc.said;
         // The whole document: its first layout, a document-wide change, more
         // reports than are worth reading, or the tree's version moved with no
@@ -828,6 +853,9 @@ pub const Layout = struct {
                 whole = true;
             }
         }
+        // (The pass itself may have asked what moves a box that it had yet to put in its place.)
+        doc.moves.forgetPlaced(&doc.tree);
+        if (made_whole or is_another) doc.places_epoch = doc.epoch;
         if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
         if (self.verify_incremental and (!made_whole or rounds > 0)) {
             // (Before the other layout, which reads everything.)
@@ -851,9 +879,28 @@ pub const Layout = struct {
         return doc;
     }
 
+    /// Something in the document is scrolled: what holds its place is known before the pass that may move it (anchoring.zig).
+    /// Whether something is held by what that layout had, and what goes in this pass is asked for (`anchoring.letGo`).
+    noinline fn holdPlaces(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) bool {
+        const was_anchored = doc.anchored;
+        doc.anchored = false;
+        // (What was held before the boxes were given back is held still.)
+        const was = doc.revision orelse return false;
+        sticky.unstick(&doc.tree);
+        var frame = doc.frame;
+        frame.scroll = doc.scroll;
+        anchoring.prepare(&doc.anchors, &doc.tree, frame, document, &doc.positions, was_anchored, src, self.allocator) catch {};
+        if (doc.anchors.held.count() == 0) return false;
+        if (was.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0) {
+            var nodes = doc.tree.by_node.iterator();
+            while (nodes.next()) |entry| anchoring.note(&doc.anchors, &doc.tree, .{ .id = entry.id }, self.allocator) catch break;
+        } else for (doc.reports.items) |*report| anchoring.note(&doc.anchors, &doc.tree, report.node, self.allocator) catch break;
+        return was_anchored;
+    }
+
     fn forgetReports(doc: *DocumentLayout) void {
-        doc.reports.clearRetainingCapacity();
-        doc.postponed.clearRetainingCapacity();
+        dropping.all(&doc.reports);
+        dropping.all(&doc.postponed);
         doc.unboxed_moved = .empty;
         doc.reports_overflowed = false;
         doc.children_planned = false;
@@ -883,11 +930,13 @@ pub const Layout = struct {
         const tree = &doc.tree;
         for (tree.sized.items) |node| {
             const index = tree.of(node) orelse {
+                _ = doc.unsettled.swapRemove(node.id);
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
             };
             const box = tree.get(index);
             box.more.sized = false;
+            _ = doc.unsettled.swapRemove(node.id);
             if (!box.isSizeContainer()) {
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
@@ -901,14 +950,14 @@ pub const Layout = struct {
                 if (@abs(was.width - size.width) < 1.0 / 64.0 and @abs(was.height - size.height) < 1.0 / 64.0) continue;
                 // After the last round nothing is laid out by it any more: what is in there goes by the size that it has.
                 if (!tree.defers) {
-                    doc.unsettled = true;
+                    try doc.unsettled.put(self.allocator, node.id, {});
                     continue;
                 }
             }
             known.value_ptr.* = size;
             tell(src.context, document, node, true, size.width, size.height);
         }
-        tree.sized.clearRetainingCapacity();
+        dropping.all(&tree.sized);
         const more = doc.reports.items.len != 0 or doc.reports_overflowed or (tree.defers and tree.waiting.items.len != 0);
         if (more or !whole) return more;
         var i = doc.containers.count();
@@ -917,6 +966,7 @@ pub const Layout = struct {
             const node: LayoutNode = .{ .id = doc.containers.keys()[i] };
             if (tree.of(node)) |index| if (tree.get(index).isSizeContainer()) continue;
             doc.containers.swapRemoveAt(i);
+            _ = doc.unsettled.swapRemove(node.id);
             tell(src.context, document, node, false, 0, 0);
         }
         return doc.reports.items.len != 0 or doc.reports_overflowed;
@@ -1005,7 +1055,7 @@ pub const Layout = struct {
     /// report is dropped.
     fn check(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) void {
         const kept = doc.reports.items.len;
-        defer doc.reports.shrinkRetainingCapacity(kept);
+        defer dropping.from(&doc.reports, kept);
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
@@ -1231,6 +1281,19 @@ pub const Layout = struct {
         return boxes;
     }
 
+    /// Protocol 6.9 lineEnds.
+    pub fn lineEnds(self: *Layout, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+        const doc, const index = self.boxOf(document, node) orelse return .{};
+        const src = self.sourceNow() orelse return .{};
+        if (control_text.isControl(doc.tree.get(index))) {
+            const field: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
+            return .{ .cut = field.isLonger() catch false };
+        }
+        defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+        const page: page_text.Asked = .{ .tree = &doc.tree, .frame = self.frameOf(document, doc), .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
+        return page.lineEnds(index) catch .{};
+    }
+
     /// Protocol 6.9 displayList (paint.zig).
     pub fn displayList(self: *Layout, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
         const doc = self.ensure(document) orelse return false;
@@ -1265,6 +1328,10 @@ pub const Layout = struct {
             .doc_allocator = self.allocator,
             .canvas = canvas,
             .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
+        };
+        var caret: platform.TextCaret = .{};
+        if (src.caret) |ask| if (ask(src.context, document, &caret)) {
+            painter.caret = caret;
         };
         painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
     }
@@ -1325,13 +1392,13 @@ pub const Layout = struct {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
         const frame = self.frameOf(document, doc);
-        const size = fragments.sizes(&doc.tree, frame, index);
         if (builtin.mode == .debug) {
+            const size = fragments.sizes(&doc.tree, frame, index);
             const full = fragments.metrics(&doc.tree, frame, index);
             if (full.offset.width != size.offset.width or full.offset.height != size.offset.height or !std.meta.eql(full.client, size.client))
                 std.debug.panic("html_layout: boxSize of node {d} differs from layoutBox's sizes", .{node.id});
         }
-        return size;
+        return fragments.sizes(&doc.tree, frame, index);
     }
 
     /// Protocol 6.9 contentBox (fragments.contentOf): a size read, as `boxSize`
@@ -1345,9 +1412,23 @@ pub const Layout = struct {
 
     /// Protocol 6.9 usedBox (fragments.usedBox), another of them.
     pub fn usedBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
-        const doc, const index = self.boxOf(document, node) orelse return null;
+        const doc, const index = self.boxOf(document, node) orelse return self.usedMarker(document, node);
         self.size_reads += 1;
         return fragments.usedBox(&doc.tree, self.frameOf(document, doc), index);
+    }
+
+    /// The same of `node` where that is the marker which stands beside a list item (markers.zig): it has no box of its own.
+    noinline fn usedMarker(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
+        const src = self.sourceNow() orelse return null;
+        const ask_marker = src.markerOf orelse return null;
+        const item = src.parent(src.context, node);
+        if (item.id == 0 or ask_marker(src.context, item).id != node.id) return null;
+        const doc, const index = self.boxOf(document, item) orelse return null;
+        self.size_reads += 1;
+        const own = markers.of(.{ .tree = &doc.tree, .frame = self.frameOf(document, doc), .reader = .{ .source = src, .scratch = doc.scratch.allocator() } }, index) orelse return null;
+        const none: [4]f64 = @splat(0);
+        const size = doc.tree.spaceOf(doc.tree.insideOf(index)).size(.{ .width = own.width, .height = own.above + own.below });
+        return .{ .content = size, .margin = none, .border = none, .padding = none, .inset = none, .inline_box = false };
     }
 
     /// Protocol 6.9 gridTracks (grid.tracksOf).
@@ -1364,14 +1445,21 @@ pub const Layout = struct {
 
     /// The scroll position of `node`'s scrolling box (protocol 6.9
     /// scrollPosition). The viewport's when `node` is the document: that lays
-    /// nothing out - the position kept, which a set clamped and a read
-    /// re-clamps against the layout it reads. An element's is the origin for
+    /// nothing out at the origin; elsewhere what a layout moves may take the
+    /// position with it (anchoring.zig). An element's is the origin for
     /// one with no box, or whose box does not scroll, and clamped to its
     /// contents as they are now: with no element scrolled that lays nothing out
     /// either.
     pub fn scrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode) platform.Point {
         const kept = self.documents.get(document.id) orelse return .{};
-        if (node.id == document.id) return kept.scroll;
+        if (node.id == document.id) {
+            // (At its beginning it is held by nothing, and stays there.)
+            if (kept.scroll.x == 0 and kept.scroll.y == 0) return .{};
+            // (Nor are the boxes made again for it that were given back.)
+            if (kept.revision == null) return kept.scroll;
+            const page = self.ensure(document) orelse return kept.scroll;
+            return self.frameOf(document, page).scroll;
+        }
         if (kept.positions.count() == 0) return .{};
         const doc, const index = self.boxOf(document, node) orelse return .{};
         if (self.frameOf(document, doc).positions == null) return .{};
@@ -1401,13 +1489,16 @@ pub const Layout = struct {
             if (self.documents.get(document.id)) |doc| {
                 doc.scroll = .{};
                 doc.scrolls += 1;
+                doc.anchors.forget(self.allocator, document);
             }
             return;
         }
         const doc = self.ensure(document) orelse return;
         // The elements' positions with it, once in this epoch.
         _ = self.frameOf(document, doc);
-        doc.scroll = clampScroll(doc, point);
+        const to = clampScroll(doc, point);
+        if (!std.meta.eql(to, doc.scroll)) doc.anchors.forget(self.allocator, document);
+        doc.scroll = to;
         doc.scrolls += 1;
         doc.clamped_epoch = doc.epoch;
     }
@@ -1423,6 +1514,7 @@ pub const Layout = struct {
 
     fn keepPosition(self: *Layout, doc: *DocumentLayout, node: LayoutNode, point: platform.Point) Allocator.Error!void {
         doc.scrolls += 1;
+        if (!std.meta.eql(point, doc.positions.get(node.id) orelse platform.Point{})) doc.anchors.forget(self.allocator, node);
         if (point.x == 0 and point.y == 0) {
             _ = doc.positions.swapRemove(node.id);
         } else {
@@ -1471,10 +1563,10 @@ pub const Layout = struct {
         defer if (animated.len > some[1].len) self.allocator.free(animated);
         if (tree.paint_order != null and !(areSame(top_layer, tree.top_order.items) and areSame(animated, tree.animated.items))) tree.invalidatePaintOrder(self.allocator);
         if (tree.paint_order != null) return;
-        tree.top_order.clearRetainingCapacity();
+        dropping.all(&tree.top_order);
         try tree.top_order.appendSlice(self.allocator, top_layer);
-        tree.animated.clearRetainingCapacity();
-        tree.animated_boxes.clearRetainingCapacity();
+        dropping.all(&tree.animated);
+        dropping.all(&tree.animated_boxes);
         try tree.animated.appendSlice(self.allocator, animated);
         for (animated) |node| if (tree.of(node)) |index| try tree.animated_boxes.put(self.allocator, index, {});
         tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);
@@ -1497,6 +1589,21 @@ pub const Layout = struct {
         return std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(a)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(b)));
     }
 
+    /// Where the boxes of `doc` are, whose painting order is known: made by the first question after one of them moved.
+    fn placesOf(doc: *DocumentLayout, frame: fragments.Frame, allocator: Allocator) Allocator.Error!*HitMap {
+        const tree = &doc.tree;
+        if (tree.hit_map) |map| if (map.epoch == doc.places_epoch) return map;
+        const map = tree.hit_map orelse new: {
+            const own = try allocator.create(HitMap);
+            own.* = .{};
+            tree.hit_map = own;
+            break :new own;
+        };
+        errdefer tree.forgetPlaces(allocator);
+        try map.make(tree, tree.paint_order.?, doc.places_epoch, frame, allocator);
+        return map;
+    }
+
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
         const doc = self.ensure(document) orelse return allocator.alloc(LayoutNode, 0);
         // CSSOM View 5 step 1: a point outside the viewport hits nothing.
@@ -1506,7 +1613,9 @@ pub const Layout = struct {
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
         const src = self.sourceNow() orelse return allocator.alloc(LayoutNode, 0);
-        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
+        const frame = self.frameOf(document, doc);
+        const map = placesOf(doc, frame, self.allocator) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, map, point, targets, frame, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -1538,6 +1647,8 @@ pub const Layout = struct {
     noinline fn stick(self: *Layout, doc: *DocumentLayout, frame: fragments.Frame) void {
         doc.stuck_at = .{ doc.epoch, doc.scrolls };
         sticky.stick(&doc.tree, frame, self.allocator) catch {};
+        // (Elsewhere what is at a point is asked as it sticks: hit_map.zig `Plane.stuck_by`.)
+        if (doc.tree.has_turned) doc.tree.forgetPlaces(self.allocator);
     }
 
     /// Protocol 6.9 forceLayout: with what is scrolled within what there is now (`frameOf`).
@@ -1548,10 +1659,24 @@ pub const Layout = struct {
     noinline fn clampAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout) void {
         doc.clamped_epoch = doc.epoch;
         doc.scrolls += 1;
-        const page = clampScroll(doc, doc.scroll);
+        // What was looked at stays where it is, as far as there is something to scroll.
+        if (!doc.anchored) {
+            doc.anchored = true;
+            const Told = struct { layout: *Layout, document: LayoutNode };
+            anchoring.follow(&doc.anchors, &doc.tree, doc.frame, document, &doc.positions, &doc.scroll, self.allocator, Told{ .layout = self, .document = document }, struct {
+                fn moved(told: Told, node: LayoutNode, from: platform.Point) void {
+                    told.layout.scrolledByLayout(told.document, node, from);
+                }
+            }.moved);
+        } else doc.anchors.stayed();
+        // (A page in a frame that is not displayed has no boxes and no room, and is where it was when the frame is displayed again, as in Chrome 160, Firefox 162 and
+        // Safari 27.3.)
+        const is_away = doc.tree.root == box_tree.none and doc.frame.viewport.width == 0 and doc.frame.viewport.height == 0;
+        const page = if (is_away) doc.scroll else clampScroll(doc, doc.scroll);
         if (page.x != doc.scroll.x or page.y != doc.scroll.y) {
+            const from = doc.scroll;
             doc.scroll = page;
-            self.scrolledByLayout(document, document);
+            self.scrolledByLayout(document, document, from);
         }
         var i = doc.positions.count();
         while (i > 0) {
@@ -1578,15 +1703,15 @@ pub const Layout = struct {
         if (now.x == was.x and now.y == was.y) return;
         doc.scrolls += 1;
         if (now.x == 0 and now.y == 0) doc.positions.swapRemoveAt(i) else doc.positions.values()[i] = now;
-        self.scrolledByLayout(document, node);
+        self.scrolledByLayout(document, node, was);
     }
 
-    /// Crane fires the scroll events of a position that a layout moved
-    /// (LayoutSource.scrolled).
-    fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode) void {
+    /// Crane fires the scroll events of a position that a layout moved, `from`
+    /// where it was (LayoutSource.scrolled).
+    fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode, from: platform.Point) void {
         const src = self.sourceNow() orelse return;
         const tell = src.scrolled orelse return;
-        tell(src.context, document, node);
+        tell(src.context, document, node, from);
     }
 
     /// Whether `node` has a box that is shown: one in contents that are skipped (`skippedBoxOf`) is not.
@@ -1636,6 +1761,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: *const platform.Layou
     reader.boxesMade(document);
     _ = try table_borders.resolveAll(&doc.tree, allocator, reader.scratch);
     doc.tree.passes +%= 1;
+    doc.contexts.begin();
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
 }
@@ -1684,6 +1810,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).scrollPosition(document, node);
         }
 
+        pub fn lastScrollPosition(browser: *BrowserPlatform, document: LayoutNode) platform.Point {
+            return if (layoutOf(browser).documents.get(document.id)) |doc| doc.scroll else .{};
+        }
+
         pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
             layoutOf(browser).setScrollPosition(document, node, point, behavior);
         }
@@ -1702,6 +1832,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
             return layoutOf(browser).textBoxes(document, node, allocator);
+        }
+
+        pub fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+            return layoutOf(browser).lineEnds(document, node);
         }
 
         pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
@@ -1786,6 +1920,7 @@ test {
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
+    _ = @import("anchoring_test.zig");
     _ = @import("moved_test.zig");
     _ = @import("corners.zig");
     _ = @import("corners_test.zig");
@@ -1793,6 +1928,7 @@ test {
     _ = @import("control_text_test.zig");
     _ = letters;
     _ = @import("few.zig");
+    _ = @import("node_table.zig");
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");
     _ = @import("paint_test.zig");
@@ -1826,4 +1962,5 @@ test {
     _ = @import("machine_fonts.zig");
     _ = @import("syllabic.zig");
     _ = @import("conjuncts.zig");
+    _ = @import("unspaced.zig");
 }

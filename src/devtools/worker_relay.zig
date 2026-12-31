@@ -44,6 +44,7 @@ const html = @import("html");
 const inspection = html.worker_inspection;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const worker_log = @import("domains/worker_log.zig");
 const worker_runtime = @import("domains/worker_runtime.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const fetch_domain = @import("domains/fetch.zig");
@@ -135,7 +136,7 @@ pub const WorkerDoor = struct {
     /// worker is held.
     closed: bool = false,
     sink: EventSink,
-    /// The page sessions with Fetch enabled, in the order they enabled it,
+    /// The page sessions with Fetch enabled, as fetch_interception.Asked orders them,
     /// each with its tab and patterns (ruling cdp2-2 (A)): the one copy, read
     /// by the Browser's thread for its pages' requests
     /// (fetch_interception.interceptRequest) and by its dedicated workers'
@@ -158,6 +159,8 @@ pub const WorkerDoor = struct {
     tab_waiters: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     shared_waiters: u32 = 0,
     service_waiters: u32 = 0,
+    /// (`Waiters.hears_service`.)
+    hears_service: bool = false,
     /// The page sessions that will wait for a new service worker of an
     /// origin - their page's (Chrome's FrameAutoAttacher, ruling
     /// cdpworker1-14). Keys OWNED.
@@ -306,6 +309,7 @@ pub const WorkerDoor = struct {
         }
         self.shared_waiters = waiters.shared;
         self.service_waiters = waiters.service;
+        self.hears_service = waiters.hears_service;
     }
 
     /// The sessions that will wait for a new worker: a dedicated one's by its tab, a service
@@ -314,6 +318,8 @@ pub const WorkerDoor = struct {
         tabs: []const TabWaiters = &.{},
         shared: u32 = 0,
         service: u32 = 0,
+        /// A client hears of new service workers, whether it waits for them or not.
+        hears_service: bool = false,
         origins: []const []const u8 = &.{},
 
         /// For who tells another process of them: whether they are the ones that it has.
@@ -375,7 +381,15 @@ pub const WorkerDoor = struct {
         .release = doorRelease,
         .asked = doorAsked,
         .open = doorOpen,
+        .attends = doorAttends,
     };
+
+    fn doorAttends(ptr: *anyopaque, origin: []const u8) bool {
+        const self: *WorkerDoor = @ptrCast(@alignCast(ptr));
+        self.lock();
+        defer self.unlock();
+        return !self.closed and (self.hears_service or self.wouldHold(.service, 0, origin));
+    }
 
     fn doorRetain(ptr: *anyopaque) void {
         const self: *WorkerDoor = @ptrCast(@alignCast(ptr));
@@ -563,6 +577,8 @@ pub const WorkerRelay = struct {
     /// Its script waits for the debugger (`starting` answered true) until
     /// the release task runs.
     held: bool = false,
+    /// (`relayAsks`.)
+    has_asked: bool = false,
     /// Its DevTools sessions attached on its thread (worker_session.zig),
     /// each holding a reference of theirs.
     sessions: std.ArrayListUnmanaged(*WorkerSession) = .empty,
@@ -582,6 +598,8 @@ pub const WorkerRelay = struct {
     /// Its realm and its agent's inspector, for its sessions' Runtime domain
     /// (domains/worker_runtime.zig).
     runtime: worker_runtime.Worker = .{},
+    /// What the browser said of it, and who hears it (domains/worker_log.zig).
+    log: worker_log.Worker = .{},
 
     fn create(door: *WorkerDoor, opening: inspection.Opening) Allocator.Error!*WorkerRelay {
         const allocator = door.allocator;
@@ -822,6 +840,9 @@ pub const WorkerRelay = struct {
         .id = relayId,
         .channel = relayChannel,
         .realm_made = relayRealmMade,
+        .asks = relayAsks,
+        .holding_request = relayHoldingRequest,
+        .answered = relayAnswered,
         .starting = relayStarting,
         .holding = relayHolding,
         .loaded = relayLoaded,
@@ -857,6 +878,7 @@ pub const WorkerRelay = struct {
             }
         }
         worker_runtime.realmMade(self, realm, name, url);
+        worker_log.realmMade(self, realm);
     }
 
     /// The worker's thread: its script is about to run. Held when
@@ -866,6 +888,8 @@ pub const WorkerRelay = struct {
     /// go, or now.
     fn relayStarting(ptr: *anyopaque, script: inspection.Script) bool {
         const self = of(ptr);
+        // (Said before its script was asked for: `relayAsks`.)
+        if (self.has_asked) return self.held;
         self.net.script.ready = script;
         defer if (!self.held) worker_fetch_observer.tellScript(self);
         const owned = self.allocator.dupe(u8, script.url) catch return false;
@@ -880,6 +904,31 @@ pub const WorkerRelay = struct {
         }
         self.held = held;
         return held;
+    }
+
+    /// The thread of a service worker that asks for its main script itself: it is about to. Its target has its URL and its sessions now, and
+    /// they wait for the debugger where they asked to, so that whatever comes of the script comes to them.
+    fn relayAsks(ptr: *anyopaque, url: []const u8) bool {
+        const self = of(ptr);
+        const held = relayStarting(ptr, .{ .url = url, .text = "", .fetched = false });
+        self.net.script = .{ .by_worker = true };
+        self.has_asked = true;
+        return held;
+    }
+
+    fn relayHoldingRequest(ptr: *anyopaque) bool {
+        const self = of(ptr);
+        if (!self.held) return false;
+        // `Runtime.enable` among them: its client hears of the worker's one context with it, and may wait for that. (Playwright says before
+        // it what it wants of the worker's requests.)
+        for (self.sessions.items) |session| if (session.runtime.early.items.len != 0) return false;
+        return true;
+    }
+
+    fn relayAnswered(ptr: *anyopaque, script: inspection.Script) void {
+        const self = of(ptr);
+        self.net.script.ready = script;
+        worker_fetch_observer.tellScript(self);
     }
 
     /// The worker's thread, its script not in yet: whether a session waits
@@ -941,6 +990,7 @@ pub const WorkerRelay = struct {
         self.messages.close();
         self.script_abort.retire();
         @import("worker_session.zig").detachAllOn(self);
+        worker_log.workerEnded(self);
         worker_runtime.workerEnded(self);
         _ = self.postEvent(.{ .destroyed = self.retain() });
         // The link goes back now, on the worker's thread, before its

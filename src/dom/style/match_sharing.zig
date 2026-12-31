@@ -155,12 +155,22 @@ pub const HintKinds = packed struct(u8) {
     dimension: bool = false,
     list: bool = false,
     svg: bool = false,
-    _: u3 = 0,
+    /// Of a table in quirks mode: the color of the body (engine.zig `settleTableColor`).
+    table_color: bool = false,
+    _: u2 = 0,
 
     pub fn any(self: HintKinds) bool {
         return self != HintKinds{};
     }
 };
+
+/// The pseudo-elements that have paths, and what stands for an element's name in theirs.
+pub const PseudoPart = enum { before, after, marker };
+const pseudo_names: std.enums.EnumArray(PseudoPart, element_name.ElementName) = .init(.{
+    .before = .initStatic("", "::before"),
+    .after = .initStatic("", "::after"),
+    .marker = .initStatic("", "::marker"),
+});
 
 const PathEntry = struct {
     parent: Path,
@@ -172,6 +182,9 @@ const PathEntry = struct {
     hints: HintKinds = .{},
     /// How many of `matched` stand before the elements' own hints.
     hints_at: u32 = 0,
+    /// Of a pseudo-element's (`Memo.pseudoPath`): one of its rules may say something of an element that its path does not
+    /// (engine.zig `Resolution.beyond_path`).
+    beyond: bool = false,
     /// The declarations the path's rules match with, in cascade input
     /// order, the retested rules' among them (`retests`).
     matched: Span = .{},
@@ -577,6 +590,9 @@ pub const Memo = struct {
         return first_tree + @as(Path, @intCast(self.trees.items.len - 1));
     }
 
+    /// Whether one that is not there yet is made.
+    const Find = enum { found, or_made };
+
     /// The path of the element `view` under `parent`, made when new;
     /// `untracked` past the cap, and for an element whose class is an SVG
     /// animation's: its attributes do not say what matches it.
@@ -590,17 +606,38 @@ pub const Memo = struct {
         return self.pathIn(.found, allocator, parent, view, mentions, quirks);
     }
 
-    fn pathIn(self: *Memo, comptime how: enum { found, or_made }, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) callconv(hot) Allocator.Error!Path {
+    fn pathIn(self: *Memo, comptime how: Find, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) callconv(hot) Allocator.Error!Path {
         if (view.hasAnimatedClass()) return untracked;
-        if (self.table.len == 0) try self.grow(allocator, 128);
         const first = self.keys.items.len;
         var made = false;
         defer if (!made) {
             self.keys.items.len = first;
         };
         try self.addKeys(allocator, view, mentions, quirks);
+        const path = try self.entryFor(how, allocator, parent, view.name, first);
+        made = path.is_new;
+        if (made) {
+            if (!view.name.is_static) element_name.retain(view.name);
+            for (self.keys.items[first..]) |key| key.hold(view.scope);
+        }
+        return path.path;
+    }
+
+    /// The path of the `part` of an element of `parent`: what its rules say hangs on nothing but the element's path and which
+    /// of the three it is, but for the rules that are asked again. Made when new; `untracked` past the cap, and of an element
+    /// that has none.
+    pub fn pseudoPath(self: *Memo, allocator: Allocator, parent: Path, part: PseudoPart) Allocator.Error!Path {
+        if (self.entryOf(parent) == null) return untracked;
+        return (try self.entryFor(.or_made, allocator, parent, pseudo_names.getPtrConst(part), self.keys.items.len)).path;
+    }
+
+    /// The entry of an element or a pseudo-element with `name` below `parent`, whose keys are those from `first` on. They are a new
+    /// entry's from then on.
+    fn entryFor(self: *Memo, comptime how: Find, allocator: Allocator, parent: Path, name: *const element_name.ElementName, first: usize) callconv(hot) Allocator.Error!struct { path: Path, is_new: bool = false } {
+        // Room first: nothing fails once there is an entry.
+        if (self.table.len == 0) try self.grow(allocator, 128) else if (self.entries.items.len * 2 >= self.table.len) try self.grow(allocator, self.table.len * 4);
         const keys = self.keys.items[first..];
-        var h: u64 = (@as(u64, parent) << 32 | view.name.number) *% 0x9e3779b97f4a7c15;
+        var h: u64 = (@as(u64, parent) << 32 | name.number) *% 0x9e3779b97f4a7c15;
         for (keys) |key| {
             h ^= h >> 32;
             h = (h ^ @as(u64, @bitCast(key))) *% 0xff51afd7ed558ccd;
@@ -612,20 +649,16 @@ pub const Memo = struct {
             const index = self.table[slot] - 1;
             const known = &self.entries.items[index];
             // The hash finds a candidate; the whole key decides.
-            if (known.hash == hash and known.parent == parent and known.name == view.name and
-                std.mem.eql(u64, @ptrCast(known.keys.of(self.keys.items)), @ptrCast(keys))) return first_entry + index;
+            if (known.hash == hash and known.parent == parent and known.name == name and
+                std.mem.eql(u64, @ptrCast(known.keys.of(self.keys.items)), @ptrCast(keys))) return .{ .path = first_entry + index };
         }
-        if (how == .found) return unknown;
-        if (self.entries.items.len >= max_entries) return untracked;
-        try self.entries.append(allocator, .{ .parent = parent, .hash = hash, .name = view.name, .keys = .{ .start = @intCast(first), .len = @intCast(keys.len) } });
-        made = true;
-        if (!view.name.is_static) element_name.retain(view.name);
-        for (keys) |key| key.hold(view.scope);
+        if (how == .found) return .{ .path = unknown };
+        if (self.entries.items.len >= max_entries) return .{ .path = untracked };
+        try self.entries.append(allocator, .{ .parent = parent, .hash = hash, .name = name, .keys = .{ .start = @intCast(first), .len = @intCast(keys.len) } });
         self.trial.paths += 1;
         self.table[slot] = @intCast(self.entries.items.len);
         const path: Path = first_entry + @as(u32, @intCast(self.entries.items.len - 1));
-        if (self.entries.items.len * 2 > self.table.len) try self.grow(allocator, self.table.len * 4);
-        return path;
+        return .{ .path = path, .is_new = true };
     }
 
     /// Adds to `keys` what the selectors can tell of the attributes of `view`,
@@ -719,6 +752,7 @@ pub const Memo = struct {
         hints: HintKinds,
         /// How many of `matched` stand before the element's own hints.
         hints_at: u32,
+        beyond: bool,
     };
 
     /// The answers recorded for `path` (`modeOf`: replay).
@@ -731,6 +765,7 @@ pub const Memo = struct {
             .generated = entry.generated.of(self.generated.items),
             .hints = entry.hints,
             .hints_at = entry.hints_at,
+            .beyond = entry.beyond,
         };
     }
 
@@ -748,6 +783,16 @@ pub const Memo = struct {
         const entry = self.entryOf(path).?;
         entry.hints = hints;
         entry.hints_at = @intCast(self.matched.items.len - entry.matched.start);
+    }
+
+    /// Whether some rule of `path`, whose answers were just recorded, is matched again for each that takes them, or all of them are.
+    pub fn isAskedAgain(self: *Memo, path: Path) bool {
+        return self.refuse or self.retests.items.len != self.entryOf(path).?.retests.start;
+    }
+
+    /// What one of the rules of `path`, a pseudo-element's that is being recorded, says is not its path's alone.
+    pub fn noteBeyond(self: *Memo, path: Path) void {
+        self.entryOf(path).?.beyond = true;
     }
 
     /// Note a candidate rule of the element of `path` being recorded: its

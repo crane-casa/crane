@@ -662,7 +662,7 @@ pub fn domStringToUpperCase(allocator: Allocator, string: DOMString) !DOMString 
 ///
 /// Spec: WHATWG Infra Standard §4.6 - Strip leading/trailing ASCII whitespace
 ///
-/// ASCII whitespace: U+0009 TAB, U+000A LF, U+000C FF, U+000D CR, U+0020 SPACE
+/// That is the tab, the line feed, the form feed, the carriage return and the space.
 ///
 /// Example:
 /// ```zig

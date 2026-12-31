@@ -109,7 +109,7 @@ pub fn parseByteSize(arena: Allocator, value: []const u8) Allocator.Error!ParseS
     }
     if (unit_str.len == 0) {
         const rounded = @floor(num + 0.5);
-        if (!std.math.isFinite(rounded) or rounded > @as(f64, @floatFromInt(std.math.maxInt(u64)))) {
+        if (!std.math.isFinite(rounded) or rounded > 0x1p64) {
             return .{ .err = try std.fmt.allocPrint(arena, "Invalid byte size: \"{s}\"", .{value}) };
         }
         return .{ .ok = std.math.lossyCast(u64, rounded) };
@@ -118,7 +118,7 @@ pub fn parseByteSize(arena: Allocator, value: []const u8) Allocator.Error!ParseS
         return .{ .err = try std.fmt.allocPrint(arena, "Unknown unit \"{s}\" in \"{s}\". Supported units: B, KB, KiB, MB, MiB, GB, GiB, TB, TiB.", .{ unit_str, value }) };
     };
     const bytes = @floor(num * mult + 0.5);
-    if (!std.math.isFinite(bytes) or bytes > @as(f64, @floatFromInt(std.math.maxInt(u64)))) {
+    if (!std.math.isFinite(bytes) or bytes > 0x1p64) {
         return .{ .err = try std.fmt.allocPrint(arena, "Invalid byte size: \"{s}\"", .{value}) };
     }
     return .{ .ok = std.math.lossyCast(u64, bytes) };

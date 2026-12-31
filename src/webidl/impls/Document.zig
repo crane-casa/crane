@@ -157,6 +157,11 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
+        // (A drawing in a picture: dom.box_paint.)
+        if (@import("dom").style.placeOf(instance)) |place| {
+            values.width, values.height = .{ place.size.width, place.size.height };
+            if (place.is_dark) values.prefers_color_scheme = .dark;
+        }
         return values;
     };
     const scripting = @import("dom").document_scripts.scriptingEnabled(instance);
@@ -307,10 +312,7 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
     };
     // Media Queries 5 12.5: "embedded documents such as iframes automatically match the color scheme of the parent document rather than the user's preference": the scheme that the frame's
     // element is shown in (Chrome 160, Firefox 162 and Safari 27.3; css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred*.html).
-    if (@import("html").focus.containerOf(instance)) |container| if (@import("dom").style.computedStyle(container, null) catch null) |held| {
-        defer held.release();
-        values.prefers_color_scheme = if (held.style.flags.used_color_scheme == .dark) .dark else .light;
-    };
+    if (@import("dom").style.engine.frameScheme(window) catch null) |scheme| values.prefers_color_scheme = if (scheme == .dark) .dark else .light;
     // CSS Color Adjustment 1 section 5.1 "get emulated forced colors theme
     // data": the document's node navigable's top-level traversable's. Not
     // "none": forced colors mode is active with that theme's section 5.2
@@ -414,6 +416,7 @@ pub fn installHooks() void {
         .finish_loading = &lifecycleFinishLoading,
         .load_delay_may_have_ended = &lifecycleLoadDelayMayHaveEnded,
         .script_load_delay_may_have_ended = &lifecycleScriptLoadDelayMayHaveEnded,
+        .sheet_task_ends = &lifecycleSheetTaskEnds,
         .script_delivery_discarded = &lifecycleScriptDeliveryDiscarded,
         .delays_load_event = &lifecycleDelaysLoadEvent,
         .load_under_way = &lifecycleLoadUnderWay,
@@ -2771,19 +2774,16 @@ pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue 
 /// a target for hit testing at coordinates x,y ..., return the associated
 /// element. 3. If the document has a root element, return the root element.
 /// 4. Return null." Steps 1-3 are the renderer's hit test (html.layout_reads
-/// .hitTestOf: its answers end with the root element; a text answers the
+/// .topmostAt: the root element where nothing else is; a text answers the
 /// element that it is a child of), retargeted against this document, as
 /// Blink's TreeScope::HitTestPoint retargets: a hit in a shadow tree answers
 /// its host. With no renderer there is no viewport to hit test in, and every
 /// point answers null.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
 pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!?*runtime.Instance {
-    const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
-    defer allocator.free(hits);
-    if (hits.len == 0) return null;
+    const hit = (try @import("html").layout_reads.topmostAt(instance, x, y, instance.ctx.allocator)) orelse return null;
     // An image with an image map answers the area there, as in every browser.
-    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hits[0], .{ .x = x, .y = y }), instance);
+    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hit, .{ .x = x, .y = y }), instance);
 }
 
 /// `document.createElement(name)`, answered from the call's own words (engines/v8 direct_members.zig): another element of
@@ -3008,22 +3008,6 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     // the document ("abort a document" step 2 cancels every fetch in its
     // context, whatever its progress), and the refresh, the navigation
     // stopped, ends with it.
-    // - Blink, third_party/blink/renderer/core/dom/document.cc
-    //   Document::open(): StopAllLoaders when HasProvisionalNavigation() or
-    //   IsHttpRefreshScheduledWithin(base::TimeDelta()) ("we want to treat
-    //   ongoing navigation and queued navigation the same way", whatwg/html
-    //   #3975). core/loader/frame_loader.cc FrameLoader::StopAllLoaders
-    //   calls Document::CancelParsing, which cancels the refresh
-    //   (http_refresh_scheduler_->Cancel()).
-    // - WebKit, Source/WebCore/dom/Document.cpp Document::open: stopAllLoaders
-    //   when loader/NavigationScheduler.cpp hasQueuedNavigation() (a
-    //   scheduled redirect whose delay is 0). loader/FrameLoader.cpp
-    //   FrameLoader::didExplicitOpen cancels the scheduler.
-    // - Gecko follows the spec text: dom/base/Document.cpp Document::Open
-    //   stops only when docshell/base/nsDocShell.cpp
-    //   nsDocShell::GetIsAttemptingToNavigate() ("the document.open spec says
-    //   to abort even if there's just a queued navigation task, sort of ...
-    //   for now let's not do that").
     // When a refresh waits is an open spec issue (whatwg/html#4003, "meta
     // refresh waiting is broken").
     // wpt.fyi (WPT 792c7512e3: Chrome 157, Firefox 159, Safari 27.2),
@@ -3161,7 +3145,7 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     internal.load_aborted = internal.in_load_event or internal.iframe_load_in_progress;
 
     // Step 15: "Set document to no-quirks mode."
-    internal.mode = .no_quirks;
+    try @import("dom").document_internals.setMode(instance, .no_quirks);
 
     // Steps 16-17: create a parser that waits for document.close()'s EOF,
     // with its insertion point just before its empty stream's end.
@@ -3618,15 +3602,10 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
     return live_collections.collectionFor(instance, .{ .namespace_local_name = .{ .namespace = if (namespace) |ns| ns.asSlice() else null, .local_name = localName.asSlice() } });
 }
 
-/// Operation: elementsFromPoint (CSSOM View 5): "1. Let sequence be a new
-/// empty sequence. 2. If either argument is negative, ... or there is no
-/// viewport associated with the document, return sequence. 3. For each box
-/// in the viewport, in paint order, starting with the topmost box, that
-/// would be a target for hit testing at coordinates x,y even if nothing
-/// would be overlapping it, when applying the transforms ..., append the
-/// associated element to sequence. 4. If the document has a root element,
-/// and the last item in sequence is not the root element, append the root
-/// element to sequence. 5. Return sequence." Steps 2-4 are the renderer's
+/// Operation: elementsFromPoint (CSSOM View 5): the elements of all boxes
+/// that a pointer could meet at that point, the topmost first, those below
+/// others too, and the root element at the end. None for a point outside
+/// the viewport. Steps 2-4 are the renderer's
 /// (html.layout_reads.hitTestOf), each element retargeted against this
 /// document, and said once for boxes that nothing is between (Chrome, Firefox).
 /// Empty with no renderer.
@@ -4077,9 +4056,8 @@ inline fn madeNode(made: anyerror!*runtime.Instance) error{AskGeneric}!*NodeBase
 /// DOM §4.6 - Creates an Attr node in the given namespace
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createattributens
 ///
-/// Steps:
-/// 1. Let namespace, prefix, and localName be the result of passing namespace and qualifiedName
-/// 2. Return a new Attr with namespace, prefix, localName, and empty value
+/// The name is taken apart and checked (step 1), and the attribute of it
+/// belongs to this document and has no value yet (step 2).
 pub fn call_createAttributeNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, qualifiedName: runtime.DOMString) anyerror!*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
 
@@ -4945,15 +4923,8 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     //
     // Stated deviation from HTML "the end" step 6, which queues it - golden
     // rule 2, no newer spec involved, so the browsers decide (the user's
-    // ruling, 2026-11-12): all three fire it synchronously when the parser
-    // stops. Blink Document::FinishedParsing dispatches it ("FIXME:
-    // DOMContentLoaded is dispatched synchronously, but this should be
-    // dispatched in a queued task, see https://crbug.com/961428"), WebKit
-    // Document::finishedParsing too ("FIXME: Schedule a task to fire
-    // DOMContentLoaded event instead. See webkit.org/b/82931"), and Gecko
-    // Document::UnblockDOMContentLoaded through a script runner
-    // (dom.document.domcontentloaded_synchronous.enabled). The FIXMEs date
-    // from 2019 and 2012, with no spec change since. The trade, accepted by
+    // ruling, 2026-11-12): in none of the three does a timer that a defer
+    // script queued run before it. The trade, accepted by
     // the user: html/syntax/parsing/DOMContentLoaded-defer.html (a timer a
     // defer script queued must run before DOMContentLoaded) goes 1 -> 0 and
     // fails as it does in Chrome 157, Firefox 160 and Safari 27.2, whose
@@ -5309,6 +5280,18 @@ fn loadDelayMayHaveEndedBy(document: *runtime.Instance, queued: QueuedLoad) void
     @import("dom").content_navigables.loadDelayMayHaveEnded(document);
 }
 
+/// dom.document_lifecycle.sheetTaskEnds: the script that waits goes on here, as the task that `loadDelayMayHaveEndedBy` would queue does. No script is beneath it, for the caller is a task that has
+/// nothing left to do; what its listeners left to the microtasks is done first, as between any two tasks.
+fn lifecycleSheetTaskEnds(document: *runtime.Instance) void {
+    const internal = getInternal(document) orelse return;
+    if (!internal.parsing_end_waiting_on_scripts and !@import("html").script_execution.pendingParserBlockingScriptReady(document)) return lifecycleLoadDelayMayHaveEnded(document);
+    const task = ownTask(&(continuationOf(document, internal, false) orelse return)) orelse return;
+    @import("dom").long_tasks.another(document);
+    endOfParseMicrotaskCheckpoint(document);
+    // (A microtask may have ended the document, or its parser.)
+    runLifecycleTask(task);
+}
+
 /// Task-only parser and deferred-script continuation after a load delay ends.
 fn resumeAfterLoadDelay(document: *runtime.Instance) void {
     // An inline parser script can wait on a style sheet without a script
@@ -5368,24 +5351,13 @@ fn lifecycleScriptDeliveryDiscarded(document: *runtime.Instance, removed_parser_
 
 fn queueScriptDeliveryContinuation(document: *runtime.Instance, removed_parser_blocker: bool) void {
     const internal = getInternal(document) orelse return;
-    const task = LifecycleTask{
-        .allocator = document.ctx.allocator,
-        .target = document,
-        .generation = runtime.SlabAllocator.generationOf(document),
-        .step = .resume_script_delivery,
-        .parser_epoch = internal.parser_epoch,
-        .had_engine = document.ctx.hasEngine(),
-        .removed_parser_blocker = removed_parser_blocker,
-    };
-    if (!canResumeScriptDelivery(&task)) return;
-    if (continuationQueued(&task)) return;
     // No synchronous fallback: this hook can be running inside queueTask's
     // allocation-failure drop. Losing this task to OOM never retries it from
     // drop, nor turns an asynchronous completion into script on that stack.
     const loop = document.ctx.getOptionalEventLoop() orelse return;
-    const queued = task.allocator.create(LifecycleTask) catch return;
-    queued.* = task;
-    queued.ref.take(document, @import("dom").instance_bridge.getNodeBase(@ptrCast(document)));
+    const task = continuationOf(document, internal, removed_parser_blocker) orelse return;
+    if (continuationQueued(&task)) return;
+    const queued = ownTask(&task) orelse return;
     linkLifecycleTask(queued);
     loop.queueTask(.{
         .callback = &runLifecycleTask,
@@ -5395,6 +5367,28 @@ fn queueScriptDeliveryContinuation(document: *runtime.Instance, removed_parser_b
         .document_generation = task.generation,
         .source = .internal,
     });
+}
+
+/// The task that goes on with the parser of `document`, or with the scripts that its end waits for; null where that is not to be.
+fn continuationOf(document: *runtime.Instance, internal: *const InternalState, removed_parser_blocker: bool) ?LifecycleTask {
+    const task = LifecycleTask{
+        .allocator = document.ctx.allocator,
+        .target = document,
+        .generation = runtime.SlabAllocator.generationOf(document),
+        .step = .resume_script_delivery,
+        .parser_epoch = internal.parser_epoch,
+        .had_engine = document.ctx.hasEngine(),
+        .removed_parser_blocker = removed_parser_blocker,
+    };
+    return if (canResumeScriptDelivery(&task)) task else null;
+}
+
+/// `task`, which holds its document from here until it has run or is dropped; null for want of memory.
+fn ownTask(task: *const LifecycleTask) ?*LifecycleTask {
+    const own = task.allocator.create(LifecycleTask) catch return null;
+    own.* = task.*;
+    own.ref.take(own.target, @import("dom").instance_bridge.getNodeBase(@ptrCast(own.target)));
+    return own;
 }
 
 /// Whether a continuation waits for its turn that will do what `task` would: it sees all that has happened when it runs. The load event of each style element

@@ -158,7 +158,7 @@ pub const Process = struct {
         }
         // The platform's process-wide start first (docs/platform-protocol.md
         // 6.1: "once, before any Browser; crane.Process calls it").
-        @import("platform").initializePlatform(&.{ .without_font_fallback = !options.system_fonts }) catch {
+        @import("platform").initializePlatform(&.{ .without_font_fallback = !options.system_fonts, .without_pages = !options.runs_pages }) catch {
             process_start.end();
             return error.PlatformStartFailed;
         };

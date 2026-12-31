@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
 const browser_mod = @import("browser");
+const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
@@ -24,6 +25,8 @@ const pages = [_]events.Page{
     .{ "/once", standing("Timeout"), "" },
     .{ "/again", standing("Interval"), "" },
     .{ "/leaving", "<!doctype html><title>stands</title><script>onpagehide = () => { for (;;); }</script>", "" },
+    .{ "/waits", "<!doctype html><title>waits</title><script>fetch('/go').then(() => { fetch('/stands'); for (;;); })</script>", "" },
+    .{ "/go", "", "" },
     .{ "/works", "<!doctype html><title>works</title><script>" ++ works ++ "document.title = 'done'</script>", "" },
     .{ "/next", "<!doctype html><title>next</title>", "" },
     .{ "/none", events.nothing, "" },
@@ -52,6 +55,102 @@ test "a script that begins to stand while the next page is on its way does not k
             } else return error.StillThere;
             try tab.expect("next", "document.title");
         }
+    }
+}
+
+/// The server takes a copy of a navigation behind the word that goes ahead of it to the page's thread, and before the command itself goes there
+/// (devtools server.zig `watchNavigate`, `giveToPage`). It waits there until the page's thread has heard the one, and stands before it gets the
+/// other: what a machine with more to do than processors comes to by itself, one time in fifteen (GitHub #2275).
+const Between = struct {
+    fx: *events.Fixture,
+    child: std.mem.Allocator,
+    /// The command's length, which nothing else has.
+    len: std.atomic.Value(usize) = .init(0),
+    /// The server's.
+    thread: std.Thread.Id = 0,
+    stood: bool = false,
+
+    fn allocator(self: *Between) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn alloc(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, at: usize) ?[*]u8 {
+        const self: *Between = @ptrCast(@alignCast(ptr));
+        if (len == self.len.load(.acquire)) self.hold();
+        return self.child.rawAlloc(len, alignment, at);
+    }
+
+    fn resize(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, at: usize) bool {
+        const self: *Between = @ptrCast(@alignCast(ptr));
+        return self.child.rawResize(memory, alignment, len, at);
+    }
+
+    fn remap(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, at: usize) ?[*]u8 {
+        const self: *Between = @ptrCast(@alignCast(ptr));
+        return self.child.rawRemap(memory, alignment, len, at);
+    }
+
+    fn free(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, at: usize) void {
+        const self: *Between = @ptrCast(@alignCast(ptr));
+        self.child.rawFree(memory, alignment, at);
+    }
+
+    /// The next copy of a command that is `len` long, once its word has gone.
+    fn waitFor(self: *Between, len: usize) !void {
+        const Ask = struct {
+            thread: *std.Thread.Id,
+            is_over: *std.Io.Event,
+
+            pub fn run(ask: *const @This(), _: *devtools.Server) void {
+                ask.thread.* = std.Thread.getCurrentId();
+                ask.is_over.set(testing.io);
+            }
+        };
+        var is_over: std.Io.Event = .unset;
+        if (!self.fx.server.postTask(Ask, .{ .thread = &self.thread, .is_over = &is_over })) return error.OutOfMemory;
+        is_over.waitUncancelable(testing.io);
+        self.len.store(len, .release);
+    }
+
+    /// A copy of the command is taken: the first of the server's own thread that finds the word gone.
+    fn hold(self: *Between) void {
+        if (std.Thread.getCurrentId() != self.thread) return;
+        const watches = self.fx.server.page_watches.items;
+        if (watches.len == 0 or watches[watches.len - 1].leaves != null) return;
+        const marker = watches[watches.len - 1].marker orelse return;
+        self.len.store(0, .release);
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the page's thread to hear of the navigation")) {
+            if (marker.passed.heard() != null) break;
+            std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        self.fx.site.letGo();
+        self.stood = self.fx.site.awaitAsked("/stands");
+    }
+};
+
+test "a script that begins to stand between the word of a navigation and the navigation does not keep the tab" {
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{ .own_processes = in_own_process };
+        var between: Between = .{ .fx = &fx, .child = fx.gpa.allocator() };
+        fx.server_allocator = between.allocator();
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab: Tab = .first(&fx);
+        fx.site.hold("/go");
+        try tab.go("/waits");
+        // (So long an address that no other text is as long.)
+        const params = try tab.format("{{\"url\":\"{s}/next?{s}\"}}", .{ fx.origin, &@as([3000]u8, @splat('n')) });
+        const command = try tab.format("{{\"id\":{d},\"method\":\"Page.navigate\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ fx.rec.next_id, params, tab.session });
+        try between.waitFor(command.len);
+        const asked = try fx.rec.send("Page.navigate", params, tab.session);
+        const answer = fx.rec.at(try fx.rec.awaitResponse(asked));
+        try testing.expect(between.stood);
+        try testing.expectEqual(null, cdp.at(answer, "result.errorText"));
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the next page")) if (std.mem.eql(u8, "next", tab.says("document.title") catch "")) break;
+        try tab.expect("next", "document.title");
     }
 }
 

@@ -30,13 +30,17 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const calculation = @import("calculation");
+const script_engine = @import("engine");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
 const css = @import("css");
+const control_paint = @import("control_paint.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
+const box_paint = @import("box_paint.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
 const shown_text = @import("shown_text.zig");
@@ -221,6 +225,8 @@ pub const Source = struct {
     letters: std.AutoHashMapUnmanaged(u64, LayoutNode) = .empty,
     /// What is asked is asked of a first line (`onFirstLine`).
     line: Line = .{},
+    /// What knows the words of Thai and its kin (`wordsIn`), from the first text in one of these on.
+    words: if (script_engine.capabilities.words_of_languages != .unsupported) ?*script_engine.LanguageWords else ?noreturn = null,
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -236,6 +242,8 @@ pub const Source = struct {
     /// Browser's reads: what a test reads to see that an element that
     /// cannot be an editing host's root asks none (GitHub #637).
     read_write_tests: u64 = 0,
+    /// A picture is made (box_paint.zig), and this is its.
+    picturing: ?*box_paint.Picturing = null,
 
     /// The source of `scope`'s Browser. Its heap may not exist yet - the
     /// platform state is made as the Browser starts, the heap with its first
@@ -293,6 +301,7 @@ pub const Source = struct {
             if (pass.reader) |*reader| reader.deinit();
             pass.numbered.deinit(self.allocator);
         }
+        if (script_engine.capabilities.words_of_languages != .unsupported) if (self.words) |words| script_engine.closeLanguageWords(words);
         self.line.leave();
         self.line.blocks.deinit(self.allocator);
         self.line.layers.deinit(self.allocator);
@@ -514,6 +523,8 @@ pub const Source = struct {
             .endPass = endPass,
             .passRanOutOfMemory = passRanOutOfMemory,
             .scrolled = scrolled,
+            .anchorHints = anchorHints,
+            .anchorGone = anchorGone,
             .boxesMade = boxesMade,
             .shownText = shownText,
             .isIdeographic = isTextIdeographic,
@@ -532,8 +543,13 @@ pub const Source = struct {
             .clipPathAt = clipPathAt,
             .floatShape = floatShape,
             .foreignObjects = foreignObjects,
+            .paint = paintBox,
+            .textLook = textLook,
+            .caret = caretOf,
+            .controlLabel = controlLabel,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .wordsIn = wordsIn,
         };
     }
 };
@@ -551,7 +567,26 @@ fn containerSized(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, 
     pass.last = null;
     // ("Container queries use CSS pixels": the element's own.)
     const zoom = @import("zoom.zig").used(container.node);
-    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width / zoom, .height = height / zoom } else null) catch noteOutOfMemory(self);
+    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width / zoom, .height = height / zoom } else null, zoom) catch noteOutOfMemory(self);
+}
+
+/// The size containers of `document` whose zoom is another one than they were counted with: as large on the page as they were, or told of already, and of other px of
+/// their own. Whether there was one.
+noinline fn countZoomedAgain(self: *Source, document: *Instance) bool {
+    const records = style_engine.takeZoomedContainers(document) orelse return false;
+    var is_one = false;
+    // (What is said of one changes its record, and none comes or goes. But the list of them may be in another place then.)
+    for (0..records.count()) |at| {
+        const id = records.keys()[at];
+        const record = records.values()[at];
+        const container = self.resolveRead(.{ .id = id }) orelse continue;
+        const zoom = @import("zoom.zig").used(container.node);
+        if (zoom == record.zoom) continue;
+        is_one = true;
+        const by = record.zoom / zoom;
+        style_engine.layoutSaid(document, container.node, id, .{ .width = record.size.width * by, .height = record.size.height * by }, zoom) catch noteOutOfMemory(self);
+    }
+    return is_one;
 }
 
 /// Protocol 6.9 LayoutSource.passEnds: what the renderer has left to read when
@@ -560,12 +595,13 @@ fn passEnds(context: ?*anyopaque, document: LayoutNode) callconv(.c) platform.La
     const self = sourceOf(context);
     const of = (self.resolveId(document) orelse return .nothing).node;
     const pass = self.openPass() orelse return .nothing;
+    const is_counted_again = countZoomedAgain(self, of);
     const rest = style_engine.layoutEnds(of);
     if (rest == .whole) pass.containers = true;
     if (pass.last) |last| last.held.release();
     pass.last = null;
     // The texts of counters are the last thing that is settled, once every style is there.
-    if (rest == .nothing and settleTexts(self, of, true)) return .reported;
+    if (rest == .nothing and (is_counted_again or settleTexts(self, of, true))) return .reported;
     return rest;
 }
 
@@ -807,13 +843,48 @@ fn passRanOutOfMemory(context: ?*anyopaque, document: LayoutNode) callconv(.c) b
 }
 
 /// Protocol 6.9 LayoutSource.scrolled: a layout moved the scroll position of
-/// `node`'s scrolling box, to the end of what there is now. The page hears of it
-/// as of any scroll (CSSOM View 13.2), in the next frame.
-fn scrolled(context: ?*anyopaque, document: LayoutNode, node: LayoutNode) callconv(.c) void {
+/// `node`'s scrolling box, `from` where it was: to the end of what there is now, or
+/// with what it is held by. The page hears of it as of any scroll (CSSOM View 13.2),
+/// in the next frame, unless it is back there by then.
+fn scrolled(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, from: platform.Point) callconv(.c) void {
     const self = sourceOf(context);
     const of = (self.resolveId(document) orelse return).node;
-    if (node.id == document.id) return scroll_events.queueViewportScroll(of);
-    scroll_events.queueTargetScroll(of, (self.resolveId(node) orelse return).node, true);
+    scroll_events.queueLayoutScroll(of, if (node.id == document.id) of else (self.resolveId(node) orelse return).node, from);
+}
+
+/// Protocol 6.9 LayoutSource.anchorHints: the `scroll-padding` of the scroll container - the root element's for a viewport - and what is edited in the document. A style
+/// that is not made is not made for it: the layout is about to read it.
+fn anchorHints(context: ?*anyopaque, node: LayoutNode, port: platform.Size, out: *platform.AnchorHints) callconv(.c) void {
+    const of = (sourceOf(context).resolveId(node) orelse return).node;
+    const base = bridge.getNodeBase(of) orelse return;
+    const document = if (base.node_type == NodeBase.DOCUMENT_NODE) of else (interfaces.Node.get_ownerDocument(of) catch null) orelse return;
+    if (@import("html").focus.editedArea(document)) |edited| out.preferred = idOf(edited, .none);
+    const element = if (of != document) of else (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    const cached = (element_style.existingOf(element) orelse return).cached orelse return;
+    const zoom = if (cached.style.flags.zoomed) @import("zoom.zig").ofStyle(element, cached.style, false) else 1;
+    for (&out.padding, [_]Longhand{ .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left }, 0..) |*side, which, i| {
+        side.* = zoom * usedLength(document.ctx.allocator, cached.style.get(which), (if (i % 2 == 0) port.height else port.width) / zoom);
+    }
+}
+
+/// Protocol 6.9 LayoutSource.anchorGone.
+fn anchorGone(context: ?*anyopaque, container: LayoutNode, anchor: LayoutNode) callconv(.c) LayoutNode {
+    const source = sourceOf(context);
+    var gone: LayoutNode = .none;
+    var at = anchor;
+    while (at.id != container.id) {
+        const resolved = source.resolveRead(at) orelse return at;
+        const base = resolved.nodeBase() orelse return gone;
+        if (base.node_type == NodeBase.ELEMENT_NODE) if (source.passReader()) |reader| {
+            // (Out of memory nothing is known of it, and the pass that is open hears of that by itself.)
+            const computed = (reader.walkStyle(resolved.node) catch return gone) orelse return at;
+            if (computed.display().box == .none) gone = at;
+        };
+        const up = parentOf(context, at);
+        if (up.id == 0) return at;
+        at = up;
+    }
+    return gone;
 }
 
 fn endPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
@@ -832,7 +903,7 @@ fn endPassOf(self: *Source) void {
     if (pass.last) |last| last.held.release();
     pass.last = null;
     for (pass.numbered.keys()) |kept| kept.held.release();
-    if (pass.numbered.capacity() > Pass.numbered_kept) pass.numbered.clearAndFree(self.allocator) else pass.numbered.clearRetainingCapacity();
+    if (pass.numbered.capacity() > Pass.numbered_kept) pass.numbered.clearAndFree(self.allocator) else dropping.all(&pass.numbered);
     // A generated text's style, read while its box was placed, is inside the
     // layout.
     script_timing.endStyleOrLayoutWork(pass.recalculation);
@@ -1275,7 +1346,7 @@ fn letterStyle(context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out:
     const source = sourceOf(context);
     const element = (source.resolveRead(block) orelse return .none).node;
     // (Those of blocks that have none any more stay until there are many.)
-    if (source.letters.count() > 4096) source.letters.clearRetainingCapacity();
+    if (source.letters.count() > 4096) dropping.all(&source.letters);
     source.letters.put(source.allocator, block.id, around) catch {
         noteOutOfMemory(source);
         return .none;
@@ -1308,10 +1379,10 @@ pub const Line = struct {
 
     fn leave(self: *Line) void {
         for (self.styles.values()) |held| held.release();
-        self.styles.clearRetainingCapacity();
+        dropping.all(&self.styles);
         for (self.layers.items) |*layer| layer.held.release();
-        self.layers.clearRetainingCapacity();
-        self.blocks.clearRetainingCapacity();
+        dropping.all(&self.layers);
+        dropping.all(&self.blocks);
     }
 };
 
@@ -1329,7 +1400,7 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     defer held.release();
     const read: Read = .{ .style = held.style };
     const value = read.get(.content);
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     if (value == .content) {
         if (generated_text.isCounted(value)) return countedText(source, id, resolved.node);
         const content = value.content;
@@ -1343,7 +1414,10 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
         .number => {
-            return countedText(source, id, resolved.node);
+            const counted = try countedText(source, id, resolved.node);
+            if (counted.len != 0) return counted;
+            const document = documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "";
+            return if (source.picturing) |picturing| picturing.markerText(document, id.id) else try generated_text.markerText(document, id.id);
         },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
@@ -1393,17 +1467,12 @@ fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *co
     };
 }
 
-/// CSS Content 3 1.1: what an element shows whose `content` is one picture, "a replaced element"; null for any other.
-pub fn pictureOf(computed: *const ComputedStyle) ?*const std.meta.Elem(@FieldType(css.style_values.Content, "items")) {
-    comptime checkRead(.content);
-    const value = (Read{ .style = computed }).get(.content);
-    if (value != .content) return null;
-    const items = if (value.content.alternate) |alternate| value.content.items[0..alternate] else value.content.items;
-    return if (items.len == 1 and items[0].kind == .image) &items[0] else null;
-}
-
+/// How large the picture is that `element`, whose style is `computed`, shows in the place of what is in it (CSS Content 3 1.1); null for any other.
 fn contentPicture(id: LayoutNode, element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
-    const item = pictureOf(computed) orelse return null;
+    comptime checkRead(.content);
+    const item = generated_pictures.alone(computed) orelse return null;
+    // (One that is no box has none for a picture.)
+    if (displayOf(computed.display()).box == .contents or !generated_pictures.isTakenBy(element)) return null;
     const base = bridge.getNodeBase(element) orelse return null;
     if (item.image) |image| if (css.image_values.view(image)) |seen| if (seen == .gradient or seen == .solid_color) return .{};
     // One that is not there, or not yet, has no size, and what is in the element is not shown for it either (Chrome 160, Firefox 162 and Safari 27.3).
@@ -1464,10 +1533,10 @@ fn markerRoom(marker: *const ComputedStyle, is_picture: bool, out: *LayoutStyle)
 fn controlText(source: *Source, node: *Instance) ?[]const u8 {
     const is_area = node.stateAs(interfaces.HTMLTextAreaElement.State) != null;
     if (!is_area and (node.stateAs(interfaces.HTMLInputElement.State) == null or form_controls.editorSelection(node) == null)) return null;
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     writeControlText(node, is_area, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
-        source.scratch.clearRetainingCapacity();
+        dropping.all(&source.scratch);
     };
     return source.scratch.items;
 }
@@ -1522,7 +1591,7 @@ fn alternativeText(node: *Instance) ?[]const u8 {
 fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
     const node = resolved.nodeBase() orelse return null;
     const what = option_list.rowOf(node) orelse return null;
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     if (what == .option) labelsRead(node);
     option_list.writeLabel(node, what, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
@@ -1544,7 +1613,7 @@ fn isRow(node: *const NodeBase) bool {
 fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     const select = resolved.nodeBase() orelse return "";
     if (!option_list.isSelect(select)) return "";
-    source.scratch.clearRetainingCapacity();
+    dropping.all(&source.scratch);
     labelsRead(select);
     option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
@@ -1638,6 +1707,7 @@ fn zoomOf(resolved: Resolved, style_values: *const ComputedStyle) f64 {
 
 /// The `zoom` of `root` is another one, and so are the lengths of all that is in it in the flat tree, whose styles are as they were.
 pub fn zoomMoved(document_base: *NodeBase, root: *NodeBase) void {
+    if (document_base.registeredInstance()) |document| style_engine.containersZoomed(document);
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
@@ -1662,7 +1732,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         return false;
     }) orelse return false;
     defer held.release();
-    source.steps.clearRetainingCapacity();
+    dropping.all(&source.steps);
     if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
     const zoom_of_it = zoomOf(resolved, held.style);
     fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom_of_it }, out) catch {
@@ -1689,7 +1759,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         };
         if (!is_there) out.float_shape = 0;
     };
-    source.pictures.clearRetainingCapacity();
+    dropping.all(&source.pictures);
     switch (resolved.pseudo) {
         .before, .after, .marker, .before_marker, .after_marker => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
@@ -1892,7 +1962,8 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,
-        .relevance = is_auto,
+        // (All of a picture is seen, and of what is printed: content_visibility.isIrrelevant.)
+        .relevance = is_auto and style_engine.paperOf(document) == null,
     })) orelse return;
     if (its.relevance.isSkipped()) {
         // (A count may have been made before this was read, and had what is in it.)
@@ -2036,6 +2107,7 @@ fn transformsIn(source: *Source, resolved: Resolved, style_values: *const Comput
     };
     if (own) |matrix| out.own = zoomedMatrix(matrix, zoom);
     if (contents) |matrix| out.contents = zoomedMatrix(matrix, zoom);
+    out.of_holder = style_values.get(.offset_path) == .motion_path;
     return own != null or contents != null;
 }
 
@@ -2077,6 +2149,66 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
     return true;
 }
 
+/// What is seen of `id`'s box (LayoutSource.paint).
+fn paintBox(context: ?*anyopaque, id: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return 0;
+    const resolved = source.resolveRead(id) orelse return 0;
+    const pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    const held = ((if (pseudo == null) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudo)) catch return -1) orelse return 0;
+    defer held.release();
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator(), .zoom = zoomOf(resolved, held.style) }, held.style) catch return -1;
+    return @intCast(opened);
+}
+
+/// The caret of `document` (LayoutSource.caret).
+fn caretOf(context: ?*anyopaque, document: LayoutNode, out: *platform.TextCaret) callconv(.c) bool {
+    const source = sourceOf(context);
+    if (source.picturing == null) return false;
+    const resolved = source.resolveRead(document) orelse return false;
+    return @import("caret_paint.zig").of(source, resolved.node, out);
+}
+
+/// How the letters look of the text `id` (LayoutSource.textLook).
+fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    const base = resolved.nodeBase() orelse return false;
+    const element = if (base.node_type == NodeBase.ELEMENT_NODE) resolved.node else source.elementAround(resolved.node) orelse return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    // (What stands right in a details element is in its ::details-content.)
+    const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
+    if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
+    const chosen = if (base.node_type == NodeBase.ELEMENT_NODE and resolved.pseudo == .none) @import("caret_paint.zig").selectedIn(element) else null;
+    if (is_seen and (base.node_type != NodeBase.ELEMENT_NODE or chosen != null)) {
+        // (The next read has the room of its lines and its shadows.)
+        const lines = picturing.keep.dupe(platform.TextLine, if (out.lines) |lines| lines[0..out.line_count] else &.{}) catch return false;
+        const thrown = picturing.keep.dupe(platform.TextShadow, if (out.shadows) |its| its[0..out.shadow_count] else &.{}) catch return false;
+        out.lines = lines.ptr;
+        out.shadows = thrown.ptr;
+        (if (chosen) |own| box_paint.fieldParts(source, picturing, arena.allocator(), element, own, out) else box_paint.textParts(source, picturing, arena.allocator(), element, base, out)) catch return false;
+    }
+    return is_seen;
+}
+
+/// `look`, whose lengths are an element's own, in px of the page.
+fn zoomLook(look: *platform.TextLook, zoom: f64) void {
+    if (zoom == 1) return;
+    look.stroke *= zoom;
+    if (look.lines) |lines| for (@constCast(lines[0..look.line_count])) |*line| {
+        inline for (.{ "thickness", "offset", "font_size" }) |length| @field(line, length) *= zoom;
+        for (&line.inset) |*side| side.* *= zoom;
+    };
+    if (look.shadows) |thrown| for (@constCast(thrown[0..look.shadow_count])) |*shadow| {
+        inline for (.{ "x", "y", "blur" }) |length| @field(shadow, length) *= zoom;
+    };
+}
+
 /// The ::marker of a list item (LayoutSource.markerOf).
 fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const source = sourceOf(context);
@@ -2089,6 +2221,45 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const own = (source.readStyleOf(resolved.node, pseudoName(marker)) catch return .none) orelse return .none;
     defer own.release();
     return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, marker);
+}
+
+/// What a control says (LayoutSource.controlLabel).
+fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabel) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    if (!(box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false)) return false;
+    const zoom = @import("zoom.zig").used(resolved.node);
+    zoomLook(&out.look, zoom);
+    if (control_paint.kindOf(resolved.node)) |control| if (control == .text or control == .area) {
+        const held = (source.readStyleOf(resolved.node, "placeholder") catch null) orelse return true;
+        defer held.release();
+        dropping.all(&source.steps);
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.hint = .{};
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+    } else if (control == .file) {
+        const held = (source.readStyleOf(resolved.node, "file-selector-button") catch null) orelse return true;
+        defer held.release();
+        if (held.style.display().box == .none) return true;
+        dropping.all(&source.steps);
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.button = .{ .text = .from(@import("control_labels.zig").choose_file) };
+        const button = &out.button.?;
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &button.style) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &button.style);
+        button.look.color = box_paint.lettersColor(held.style);
+        button.look.language = out.look.language;
+        button.border = button.style.border;
+        // (A percentage of either is of nothing: APPROXIMATION.)
+        for (&button.margin, button.style.margin) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+        for (&button.padding, button.style.padding) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+    };
+    return true;
 }
 
 fn isFileControl(resolved: Resolved) bool {
@@ -2117,8 +2288,20 @@ fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle)
         .sideways_lr => .{ 3, 1 },
         else => .{ 1, 3 },
     };
-    const size = px(read.get(.font_size)) * zoom;
-    out.file_button = .{ @floatCast(edges[above] * zoom), @floatCast(edges[below] * zoom), if (size == out.font_size) 0 else @floatCast(size) };
+    const size = bounded(px(read.get(.font_size)) * zoom);
+    out.file_button = .{ @floatCast(bounded(edges[above] * zoom)), @floatCast(bounded(edges[below] * zoom)), if (size == out.font_size) 0 else @floatCast(size) };
+}
+
+/// Protocol 6.9 LayoutSource.wordsIn: the engine has dictionaries.
+fn wordsIn(context: ?*anyopaque, data: platform.Str, out: [*]u32, capacity: u32) callconv(.c) u32 {
+    const none = platform.LayoutSource.no_words;
+    if (script_engine.capabilities.words_of_languages == .unsupported) return none;
+    const source = sourceOf(context);
+    const words = source.words orelse opened: {
+        source.words = script_engine.openLanguageWords() orelse return none;
+        break :opened source.words.?;
+    };
+    return script_engine.wordsIn(words, data.slice(), out[0..capacity]) orelse none;
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.
@@ -2447,6 +2630,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
+    // (Nor what element it is, which some that have a picture as their `content` show it by.)
+    if (generated_pictures.alone(held.style) != null and !generated_pictures.isTakenBy(element)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
@@ -2605,6 +2790,7 @@ fn baselineOf(keyword: css.style_values.Keyword) platform.LayoutBaseline {
         .hanging => .hanging,
         .text_top, .text_before_edge => .text_top,
         .text_bottom, .text_after_edge => .text_bottom,
+        ._webkit_baseline_middle => .box_middle,
         else => .auto,
     };
 }
@@ -2937,7 +3123,12 @@ fn embeddedDrawing(container: *Instance) platform.NaturalSize {
         const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return .{}));
         const root = (bridge.getNodeBase(document) orelse return .{}).firstElementChild() orelse return .{};
         const data = element_data.ofNode(root) orelse return .{};
-        return if (data.name.is(.svg, "svg")) drawingsSize(root.registeredInstance() orelse return .{}) else .{};
+        if (!data.name.is(.svg, "svg")) return .{};
+        var size = drawingsSize(root.registeredInstance() orelse return .{});
+        // (A drawing without a size is one all the same: `NaturalSize.width`.)
+        if (!size.has_width) size.width = 300;
+        if (!size.has_height) size.height = 150;
+        return size;
     }
     return .{};
 }
@@ -3229,6 +3420,7 @@ pub const layout_longhands = [_]Longhand{
     .text_autospace,          .white_space_trim,          .wrap_inside,               .zoom,
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
+    .overflow_anchor,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -3694,6 +3886,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.min_height = try calculations.size(computed.get(.min_height));
         out.max_width = try calculations.size(computed.get(.max_width));
         out.max_height = try calculations.size(computed.get(.max_height));
+        // (Across its lines a box is as high as what is in it at the least and at the most, so that no room is a part of `fit-content()`: CSS Sizing 3 5.1.)
+        const across = if (computed.keyword(.writing_mode) == .horizontal_tb) [_]*LayoutLength{ &out.height, &out.min_height, &out.max_height } else [_]*LayoutLength{ &out.width, &out.min_width, &out.max_width };
+        for (across) |length| if (length.says_room) {
+            length.* = .{ .kind = .fit_content };
+        };
     }
     const sides = [4][3]Longhand{ .{ .margin_top, .padding_top, .top }, .{ .margin_right, .padding_right, .right }, .{ .margin_bottom, .padding_bottom, .bottom }, .{ .margin_left, .padding_left, .left } };
     if (computed.hasOwn(.margin_top)) inline for (sides, 0..) |side, i| {
@@ -3704,7 +3901,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     const edges = [4][2]Longhand{ .{ .border_top_width, .border_top_style }, .{ .border_right_width, .border_right_style }, .{ .border_bottom_width, .border_bottom_style }, .{ .border_left_width, .border_left_style } };
     if (computed.hasOwn(.border_top_width)) inline for (edges, 0..) |edge, i| {
         // Backgrounds 3 3.3: a none or hidden side has a used width of 0.
-        out.border[i] = if (computed.undrawnBorderWidth(edge[0])) 0 else px(computed.get(edge[0])) * calculations.zoom;
+        out.border[i] = if (computed.undrawnBorderWidth(edge[0])) 0 else bounded(px(computed.get(edge[0])) * calculations.zoom);
         if (computed.keyword(edge[1]) == .hidden) out.border_hidden |= @as(u8, 1) << i;
     };
     out.overflow_x = overflow(computed.keyword(.overflow_x));
@@ -3794,7 +3991,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.layout_containment = containment.layout or out.content_visibility_hidden;
     if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) {
         clipEdge(computed.get(.overflow_clip_margin), out);
-        if (calculations.zoom != 1) out.overflow_clip_margin *= @floatCast(calculations.zoom);
+        if (calculations.zoom != 1) out.overflow_clip_margin = @floatCast(bounded(out.overflow_clip_margin * calculations.zoom));
     }
     inline for (.{ "letter_spacing", "word_spacing" }) |between| {
         const value = computed.get(@field(Longhand, between));
@@ -3854,6 +4051,8 @@ noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculatio
         .break_all => .break_all,
         .keep_all => .keep_all,
         .break_word => .break_word,
+        .manual => .manual,
+        // (`auto-phrase` too: "must behave as normal" where nobody "know[s] how to detect phrase boundaries", CSS Text 4 6.1.)
         else => .normal,
     };
     out.line_break = switch (computed.keyword(.line_break)) {
@@ -3887,15 +4086,15 @@ noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculatio
     out.caption_bottom = computed.keyword(.caption_side) == .bottom;
     const spacing = computed.get(.border_spacing);
     if (spacing == .corner_radius) for (&out.border_spacing, spacing.corner_radius.axes()) |*side, length| {
-        side.* = px(length) * calculations.zoom;
+        side.* = bounded(px(length) * calculations.zoom);
     };
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     out.autospace = autospaceOf(computed.get(.text_autospace));
     switch (computed.get(.tab_size)) {
-        .number => |spaces| out.tab_size = @floatCast(spaces),
+        .number => |spaces| out.tab_size = @floatCast(bounded(spaces)),
         else => |length| {
-            out.tab_size = @floatCast(px(length) * calculations.zoom);
+            out.tab_size = @floatCast(bounded(px(length) * calculations.zoom));
             out.tab_in_px = true;
         },
     }
@@ -3965,7 +4164,7 @@ noinline fn fillRareOwn(computed: RareRead(false), calculations: Calculations, o
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
     if (calculations.zoom != 1) for ([_]*f64{ &out.contain_intrinsic_width, &out.contain_intrinsic_height }) |size| if (size.* > 0) {
-        size.* *= calculations.zoom;
+        size.* = bounded(size.* * calculations.zoom);
     };
     // margin-trim computes to none, block (both sides), block-start or
     // block-end (CSS Box 4 3.3).
@@ -4056,9 +4255,9 @@ fn inColumns(computed: RareRead(false), calculations: Calculations, out: *Layout
         const count = computed.get(.column_count);
         if (count == .integer) out.column_count = @intCast(std.math.clamp(count.integer, 1, std.math.maxInt(u16)));
         const width = computed.get(.column_width);
-        if (width != .keyword) out.column_width = @max(0, px(width) * calculations.zoom);
+        if (width != .keyword) out.column_width = @max(0, bounded(px(width) * calculations.zoom));
         const height = computed.get(.column_height);
-        if (height != .keyword) out.column_height = @max(0, px(height) * calculations.zoom);
+        if (height != .keyword) out.column_height = @max(0, bounded(px(height) * calculations.zoom));
         const wrap = computed.keyword(.column_wrap);
         out.columns_wrap = wrap == .wrap or (wrap == .auto and height != .keyword);
         // (A flex and a grid container are none of columns, and `normal` is no gap at all in them: CSS Box Alignment 3 8.)
@@ -4082,6 +4281,7 @@ fn inColumns(computed: RareRead(false), calculations: Calculations, out: *Layout
         out.avoids_page_break = own == .avoid or own == .avoid_page;
     }
     if (computed.hasOwn(.box_decoration_break)) out.frames_each_piece = computed.keyword(.box_decoration_break) == .clone;
+    if (computed.hasOwn(.overflow_anchor)) out.overflow_anchor_none = computed.keyword(.overflow_anchor) == .none;
 }
 
 fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {
@@ -4634,6 +4834,13 @@ pub const Calculations = struct {
                 else => .{},
             },
             .calculation => |expression| self.calculated(expression.root),
+            // `fit-content()` (CSS Sizing 4 4.3).
+            .sizing_function => |function| fitting: {
+                var said = try self.size(function.argument);
+                said.says_room = said.kind == .length;
+                said.kind = .fit_content;
+                break :fitting said;
+            },
             else => .{},
         };
     }
@@ -4649,14 +4856,14 @@ pub const Calculations = struct {
             // It has something that no style and no size says (an anchor), or
             // more than any page writes: as `auto`.
             error.Unknown, error.TooDeep => {
-                self.steps.shrinkRetainingCapacity(list.start);
+                dropping.from(&self.steps, list.start);
                 return .{};
             },
         };
         const made = list.made();
         if (made.len == 1 or !has_percent) {
             const sum: platform.LayoutStep = if (made.len == 1) made[0] else .{ .px = calculation.evaluate(made, 0) };
-            self.steps.shrinkRetainingCapacity(list.start);
+            dropping.from(&self.steps, list.start);
             // CSS Values 4 10.9.2: "Any operation with at least one NaN argument
             // produces NaN", infinity less infinity does, and NaN is "censored
             // into a zero value".
@@ -4665,7 +4872,7 @@ pub const Calculations = struct {
         }
         const last = std.math.maxInt(u16);
         if (self.steps.items.len > last) {
-            self.steps.shrinkRetainingCapacity(list.start);
+            dropping.from(&self.steps, list.start);
             return .{};
         }
         return .{ .kind = .length, .has_percent = true, .first_step = @intCast(list.start), .step_count = @intCast(made.len) };

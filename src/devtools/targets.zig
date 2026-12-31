@@ -90,6 +90,10 @@ pub const Context = struct {
     /// Target.createBrowserContext {disposeOnDetach}: disposed when this
     /// connection closes (the first renderer's).
     dispose_with: ?u32 = null,
+    /// The first renderer's: how large a client has made a window of the context's last
+    /// (Browser.setWindowBounds, setContentsSize). The next tab is as large, as one that is put in
+    /// that window is (GitHub #1539). Null: as the browser's window (Server.Options.first_window).
+    window: ?@import("browser").viewport.ViewportSize = null,
     /// Its Browser's workers' door (worker_relay.zig): the context's
     /// reference, closed when the context is retired.
     door: *worker_relay.WorkerDoor,
@@ -386,6 +390,9 @@ pub const Session = struct {
     /// attachedToTarget and detachedFromTarget go there).
     parent: ?*Session = null,
     auto_attach: AutoAttach = .{},
+    /// Made by `parent`'s Target.setAutoAttach, which ends it when it is
+    /// switched off.
+    by_auto_attach: bool = false,
     /// Target.setDiscoverTargets: null when off.
     discover: ?Filter = null,
     /// Whether this session was told waitingForDebugger: true.
@@ -460,6 +467,20 @@ pub fn targetInfo(target: *const Target) protocol.Target.TargetInfo {
         .canAccessOpener = target.opener != null and target.has_opener,
         .browserContextId = target.context.id.slice(),
     };
+}
+
+/// `targetInfo` as an event says it. Of a tab target it names nobody that opened it: its page target
+/// does, which is made behind it. Puppeteer's `waitForTarget(t => t.opener() === page.target())` takes
+/// the first of the two that does, and a tab has no page to give (GitHub #1552). Chrome 160 the same
+/// as a tab is made; it lists both with their opener, as `targetInfo` has them.
+pub fn targetNews(target: *const Target) protocol.Target.TargetInfo {
+    var info = targetInfo(target);
+    if (target.type == .tab) {
+        info.openerId = null;
+        info.openerFrameId = null;
+        info.canAccessOpener = false;
+    }
+    return info;
 }
 
 /// The title a target shows: its document's, else - once it has

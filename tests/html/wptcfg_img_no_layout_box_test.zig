@@ -7,11 +7,9 @@
 //! is the body. Built without layout (-Dplatform-without=layout) it has no
 //! layout box, so CSSOM View's no-box answers hold:
 //!
-//! - clientWidth, clientHeight: "1. If the element has no associated CSS
-//!   layout box or if the CSS layout box is inline, return zero." (CSSOM View
-//!   3.1; an img's box is atomic inline-level, not an inline box);
-//! - offsetParent: "1. If any of the following holds true return null ...:
-//!   The element does not have an associated CSS layout box." (CSSOM View 7);
+//! - clientWidth, clientHeight: 0 without a box, as for an inline one (CSSOM
+//!   View 6; an img's box is atomic inline-level, not an inline box);
+//! - offsetParent: null without a box (CSSOM View 7);
 //! - width, height: not being rendered, HTML's "determine the dimensions"
 //!   gives the attributes' values (HTML 4.8.4.3, the dimension attributes).
 

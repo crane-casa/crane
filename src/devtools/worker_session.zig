@@ -29,6 +29,7 @@ const ids = @import("ids.zig");
 const outbound = @import("outbound.zig");
 const protocol = @import("protocol/root.zig");
 const WorkerRelay = @import("worker_relay.zig").WorkerRelay;
+const worker_log = @import("domains/worker_log.zig");
 const worker_network = @import("domains/worker_network.zig");
 const worker_runtime = @import("domains/worker_runtime.zig");
 
@@ -50,6 +51,8 @@ pub const WorkerSession = struct {
     /// this one is the browser's then, and never attached. 0: none.
     line: u64 = 0,
     id: ids.Token,
+    /// Its place among the worker's sessions in the order they were attached (fetch_interception.Asked).
+    place: u64,
     /// The worker's thread only: attached there (its attach task ran, its
     /// detach has not).
     attached: bool = false,
@@ -59,12 +62,14 @@ pub const WorkerSession = struct {
     /// The worker's thread only: its session of the agent's inspector:
     /// domains/worker_runtime.zig.
     runtime: worker_runtime.State = .{},
+    /// The worker's thread only: domains/worker_log.zig.
+    log: worker_log.State = .{},
 
     /// Devtools thread: a session for the worker `relay` names, not yet
     /// attached; the caller's reference. `link` and `relay` are retained.
     pub fn allocate(allocator: Allocator, link: *outbound.SessionLink, relay: *WorkerRelay, id: ids.Token) Allocator.Error!*WorkerSession {
         const self = try allocator.create(WorkerSession);
-        self.* = .{ .allocator = allocator, .link = link.retain(), .relay = relay.retain(), .id = id };
+        self.* = .{ .allocator = allocator, .link = link.retain(), .relay = relay.retain(), .id = id, .place = relay.door.browser_fetch.nextPlace() };
         return self;
     }
 
@@ -179,6 +184,7 @@ pub const Handlers = struct {
     pub const Runtime = worker_runtime;
     pub const Debugger = worker_runtime.Debugger;
     pub const Network = worker_network;
+    pub const Log = worker_log;
     pub const Emulation = worker_network.Emulation;
     // No Fetch: a shared or service worker's is the devtools thread's
     // (domains/fetch.zig WorkerHandlers), and a dedicated worker's session

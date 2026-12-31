@@ -31,6 +31,8 @@ pub const ancestor_bloom_filter = @import("ancestor_bloom_filter.zig");
 /// and go (TombstoneGuard). Here so every module that keeps such a map -
 /// fetch, file and storage among them, which do not import webidl - can.
 pub const tombstones = @import("tombstones.zig");
+/// Not Infra's: when a table that was large gives slots back, and how many.
+pub const spare_slots = @import("spare_slots.zig");
 pub const ReactionScopes = @import("reaction_scopes.zig").ReactionScopes;
 /// Not Infra's: the hash map every table keyed by an object's address uses,
 /// each table with a seed of its own (AddressHashMap), so that a teardown

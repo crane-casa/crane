@@ -1,5 +1,5 @@
 //! Makes a display list, command after command (root.zig). What it makes is good (`check`): it asks of who uses it that each index be one it gave, that what is
-//! opened be closed, and that no number be an infinite one.
+//! opened be closed. The numbers it holds itself (`held`): they come from a page's style, which may say any.
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -31,6 +31,46 @@ fn free(allocator: Allocator, kept: ?*std.heap.ArenaAllocator) void {
     const arena = kept orelse return;
     arena.deinit();
     allocator.destroy(arena);
+}
+
+/// Past this a number of a list is as good as this: far beyond any picture, and what is made of two of them is a number still.
+const farthest = 1e18;
+/// What is no less than 0, by its name in an entry.
+const lengths = [_][]const u8{ "width", "height", "radii", "sigma", "size", "outline", "miter_limit", "from_radius", "to_radius", "step" };
+
+/// `value` as a list has it: no number in it is none or too large to count with, no length is below 0, and no opacity is another than 0 to 1.
+fn held(comptime T: type, value: T) T {
+    return heldAs(T, value, -farthest, farthest);
+}
+
+fn heldAs(comptime T: type, value: T, comptime least: f32, comptime most: f32) T {
+    switch (@typeInfo(T)) {
+        // (`@max` and `@min` take the other one of a number that is none: it would be the least.)
+        .float => return if (value != value) 0 else @min(@max(value, least), most),
+        .array => |array| {
+            var out = value;
+            for (&out) |*one| one.* = heldAs(array.child, one.*, least, most);
+            return out;
+        },
+        .@"struct" => {
+            var out = value;
+            inline for (@typeInfo(T).@"struct".field_names) |name| {
+                const from = comptime for (lengths) |length| {
+                    if (std.mem.eql(u8, length, name)) break @as(f32, 0);
+                } else least;
+                const to = comptime if (std.mem.eql(u8, name, "opacity")) @as(f32, 1) else most;
+                @field(out, name) = heldAs(@FieldType(T, name), @field(value, name), if (to == 1) 0 else from, to);
+            }
+            return out;
+        },
+        else => return value,
+    }
+}
+
+/// Whether every number of a matrix is one. Of what is moved by another nothing is seen, as of what is moved onto a line (CSS Transforms 1 8).
+fn isWhole(matrix: []const f32) bool {
+    for (matrix) |n| if (!std.math.isFinite(n)) return false;
+    return true;
 }
 
 /// The type of the entries of an op's table.
@@ -128,7 +168,7 @@ pub const Builder = struct {
         const allocator = self.allocator;
         const main: root.Range = .{ .start = try count(self.done.items.len), .len = try count(self.commands.items.len) };
         try self.done.appendSlice(allocator, self.commands.items);
-        var out: Owned = .{ .allocator = allocator, .list = .{ .size = size, .main = main, .title = self.title, .language = self.language } };
+        var out: Owned = .{ .allocator = allocator, .list = .{ .size = .{ .x = @max(1, held(f32, size.x)), .y = @max(1, held(f32, size.y)) }, .main = main, .title = self.title, .language = self.language } };
         errdefer out.deinit();
         out.kept = self.kept;
         self.kept = null;
@@ -149,7 +189,10 @@ pub const Builder = struct {
         const table = &@field(self.tables, @tagName(op));
         const index = std.math.cast(u24, table.items.len) orelse return error.TooLarge;
         try self.commands.ensureUnusedCapacity(self.allocator, 1);
-        try table.append(self.allocator, entry);
+        try table.append(self.allocator, if (op == .transform or op == .projection) moved: {
+            const numbers: *const [@divExact(@sizeOf(Entry(op)), @sizeOf(f32))]f32 = @ptrCast(&entry);
+            break :moved if (isWhole(numbers)) held(Entry(op), entry) else std.mem.zeroes(Entry(op));
+        } else held(Entry(op), entry));
         self.commands.appendAssumeCapacity(.{ .op = op, .index = index });
         if (op.holds()) self.depth += 1;
         if (@hasField(Entry(op), "paint")) self.uses(&entry.paint);
@@ -159,6 +202,12 @@ pub const Builder = struct {
         invariant.assert(self.depth != 0, @src());
         try self.commands.append(self.allocator, .{ .op = .pop });
         self.depth -= 1;
+    }
+
+    /// The number of a pattern that a filter's step draws (`StepOp.pattern`), which is used by a layer of what is made now.
+    pub fn drawn(self: *Builder, paint: *const root.Paint) f32 {
+        self.uses(paint);
+        return @floatFromInt(paint.index);
     }
 
     fn uses(self: *Builder, paint: *const root.Paint) void {
@@ -173,7 +222,8 @@ pub const Builder = struct {
         self.path_points = try count(self.tables.points.items.len);
     }
 
-    pub fn moveTo(self: *Builder, x: f32, y: f32) Error!void {
+    pub fn moveTo(self: *Builder, to_x: f32, to_y: f32) Error!void {
+        const x, const y = .{ held(f32, to_x), held(f32, to_y) };
         // (A part with no segment is nothing that is seen, but for its round cap: a line to itself.)
         const verbs = self.tables.verbs.items[self.path_verbs..];
         if (verbs.len != 0 and verbs[verbs.len - 1] == .move) {
@@ -204,7 +254,7 @@ pub const Builder = struct {
         invariant.assert(verb == .move or (verbs.len != 0 and verbs[verbs.len - 1] != .close), @src());
         try self.tables.points.ensureUnusedCapacity(self.allocator, points.len);
         try self.tables.verbs.append(self.allocator, verb);
-        self.tables.points.appendSliceAssumeCapacity(points);
+        for (points) |point| self.tables.points.appendAssumeCapacity(held(root.Point, point));
     }
 
     pub fn endPath(self: *Builder) Error!u32 {
@@ -237,7 +287,15 @@ pub const Builder = struct {
             .to_radius = like.to_radius,
             .angle = like.angle,
             .premultiplied = like.premultiplied,
-            .stops = try self.putAll("stops", stops),
+            .stops = in_order: {
+                const range = try self.putAll("stops", stops);
+                var last: f32 = 0;
+                for (self.tables.stops.items[range.start..]) |*stop| {
+                    stop.offset = std.math.clamp(stop.offset, last, 1);
+                    last = stop.offset;
+                }
+                break :in_order range;
+            },
             .matrix = like.matrix,
         });
         return .{ .kind = .gradient, .index = index, .color = .withAlpha(.black, alpha) };
@@ -310,7 +368,7 @@ pub const Builder = struct {
         inline for (.{ "glyph_ids", "glyph_places", "glyph_text" }) |name| try @field(self.tables, name).ensureUnusedCapacity(self.allocator, letters.len);
         for (letters) |letter| {
             self.tables.glyph_ids.appendAssumeCapacity(letter.id);
-            self.tables.glyph_places.appendAssumeCapacity(.{ .x = letter.x, .y = letter.y });
+            self.tables.glyph_places.appendAssumeCapacity(held(root.Point, .{ .x = letter.x, .y = letter.y }));
             self.tables.glyph_text.appendAssumeCapacity(letter.text);
         }
         return .{ .start = start, .len = len };
@@ -345,7 +403,7 @@ pub const Builder = struct {
     fn put(self: *Builder, comptime table: []const u8, one: std.meta.Elem(@FieldType(root.Tables, table))) Error!u32 {
         const list = &@field(self.tables, table);
         const index = try count(list.items.len);
-        try list.append(self.allocator, one);
+        try list.append(self.allocator, held(@TypeOf(one), one));
         return index;
     }
 
@@ -354,6 +412,10 @@ pub const Builder = struct {
         const start = try count(list.items.len);
         const len = try count(some.len);
         try list.appendSlice(self.allocator, some);
+        const Of = std.meta.Elem(@TypeOf(some));
+        if (Of != u8) for (list.items[start..]) |*one| {
+            one.* = held(Of, one.*);
+        };
         return .{ .start = start, .len = len };
     }
 };
@@ -385,6 +447,44 @@ test "a list has what was added to it, in its order, and a pattern's commands ar
     const tile = list.commandsOf(list.tables.patterns[filled.paint.index].commands);
     try testing.expectEqual(@as(usize, 1), tile.len);
     try testing.expectEqual(@as(f32, 2), list.item(tile[0]).fill_rect.rect.width);
+}
+
+test "no number that is none gets into a list, no length below 0 and no opacity past 1" {
+    const allocator = std.testing.allocator;
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    for ([_]f32{ nan, inf, -inf, -1, 3e38 }) |n| {
+        var b: Builder = .init(allocator);
+        defer b.deinit();
+        const wild: root.Rect = .of(n, n, n, n);
+        const shape: root.RoundRect = .{ .rect = wild, .radii = @splat(.{ .x = n, .y = n }) };
+        const color: root.Color = .{ .red = n, .green = n, .blue = n, .alpha = n };
+        const shades = try b.gradient(.{ .kind = .radial, .from = .{ .x = n, .y = n }, .to = .{ .x = n, .y = n }, .from_radius = n, .to_radius = n, .angle = n, .matrix = .{ .a = n } }, &.{ .{ .offset = n, .color = color }, .{ .offset = 0.5, .color = color }, .{ .offset = n, .color = color } }, n);
+        try b.beginPattern();
+        try b.add(.fill_rect, .{ .rect = wild, .paint = shades });
+        const tiles = try b.endPattern(.{ .tile = wild, .step = .{ .x = n, .y = n }, .matrix = .{ .e = n } }, n);
+        try b.add(.transform, .{ .a = n, .d = n, .e = n });
+        try b.add(.projection, .{ .m = @splat(n) });
+        try b.add(.clip_rect, .{ .shape = shape });
+        try b.add(.layer, .{ .bounds = wild, .opacity = n, .behind = shape });
+        try b.add(.fill_ring, .{ .outer = shape, .inner = shape, .paint = tiles });
+        try b.add(.fill_round_rect, .{ .shape = shape, .paint = .of(color) });
+        try b.beginPath();
+        try b.moveTo(n, n);
+        try b.moveTo(n, 0);
+        try b.cubicTo(.{ .x = n }, .{ .y = n }, .{ .x = n, .y = n });
+        try b.add(.stroke_path, .{ .path = try b.endPath(), .paint = .of(color), .width = n, .miter_limit = n, .dash_offset = n });
+        try b.add(.shadow, .{ .shape = shape, .box = shape, .color = color, .sigma = n });
+        try b.add(.link, .{ .rect = wild, .target = try b.textOf("a") });
+        const letters = try b.font(.{ .data = "a font" }, &.{.{ .tag = "wght".*, .value = n }});
+        try b.add(.glyphs, .{ .font = letters, .size = n, .glyphs = try b.glyphsOf(&.{.{ .id = 1, .x = n, .y = n }}), .paint = .of(color), .embolden = n, .slant = n });
+        for (0..4) |_| try b.pop();
+        var made = try b.finish(.{ .x = n, .y = n });
+        defer made.deinit();
+        try std.testing.expectEqual(null, @import("check.zig").faultOf(&made.list));
+        // (Of a matrix with one of them nothing is seen.)
+        if (!std.math.isFinite(n)) try std.testing.expectEqual(root.Matrix{ .a = 0, .b = 0, .c = 0, .d = 0, .e = 0, .f = 0 }, made.list.tables.transform[0]);
+    }
 }
 
 test "no memory at any moment: the builder and what it made are let go of" {

@@ -338,7 +338,7 @@ const Painter = struct {
                 .fill_round_rect => |fill| try self.fillShape(&now, try self.box(&fill.shape, .snapped, now.matrix), .nonzero, &fill.paint),
                 .fill_ring => |fill| {
                     var shape = try self.box(&fill.outer, .snapped, now.matrix);
-                    const hole = try self.box(&fill.inner, .snapped, now.matrix);
+                    const hole = try self.holeOf(&fill.outer.rect, &fill.inner, now.matrix);
                     try shape.points.appendSlice(arena, hole.points.items);
                     try shape.end(arena);
                     try self.fillShape(&now, shape, .evenodd, &fill.paint);
@@ -427,6 +427,33 @@ const Painter = struct {
         const b = mapped(m, .{ .x = x1, .y = y1 });
         const left, const right = whole(@min(a.x, b.x), @max(a.x, b.x));
         const top, const bottom = whole(@min(a.y, b.y), @max(a.y, b.y));
+        return self.onWhole(shape, left, top, right, bottom, m);
+    }
+
+    /// `shape` in what is `outer`, of which each side is at the nearest whole pixel, no pixel between two of them at the least; where it has one of `outer` it is that.
+    fn holeOf(self: *Painter, outer: *const dl.Rect, shape: *const dl.RoundRect, m: Matrix) Allocator.Error!Shape {
+        if (!keepsRectangles(m)) return self.box(shape, .snapped, m);
+        const r = &shape.rect;
+        const a, const b, const c, const d = .{
+            mapped(m, .{ .x = outer.x, .y = outer.y }),
+            mapped(m, .{ .x = @as(f64, outer.x) + outer.width, .y = @as(f64, outer.y) + outer.height }),
+            mapped(m, .{ .x = r.x, .y = r.y }),
+            mapped(m, .{ .x = @as(f64, r.x) + r.width, .y = @as(f64, r.y) + r.height }),
+        };
+        const left, const right = wholeIn(@min(a.x, b.x), @max(a.x, b.x), @min(c.x, d.x), @max(c.x, d.x));
+        const top, const bottom = wholeIn(@min(a.y, b.y), @max(a.y, b.y), @min(c.y, d.y), @max(c.y, d.y));
+        return self.onWhole(shape, left, top, right, bottom, m);
+    }
+
+    fn wholeIn(outer_from: f64, outer_to: f64, from: f64, to: f64) struct { f64, f64 } {
+        const least, const most = whole(outer_from, outer_to);
+        const first = if (@abs(from - outer_from) < 1.0 / 1024.0) least else @min(@max(@floor(from + 0.5), least), most);
+        const last = if (@abs(to - outer_to) < 1.0 / 1024.0) most else @min(@max(@floor(to + 0.5), least), most);
+        return .{ first, @max(first, last) };
+    }
+
+    /// `shape` with its sides on these pixels.
+    fn onWhole(self: *Painter, shape: *const dl.RoundRect, left: f64, top: f64, right: f64, bottom: f64, m: Matrix) Allocator.Error!Shape {
         if (!shape.isRound() or right == left or bottom == top) return .rect(self.arena, left, top, right, bottom);
         // The same corners, on the box as it now is: seen back through the matrix, whose scale the radii have.
         const back = inverse(m) orelse return .{};
@@ -697,11 +724,17 @@ const Painter = struct {
         };
         const m = &now.matrix;
         const is_level = m[1] == 0 and m[3] == 0 and m[6] == 0 and m[7] == 0 and m[4] != 0;
+        const is_upright = m[0] == 0 and m[4] == 0 and m[6] == 0 and m[7] == 0 and m[1] != 0;
         for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, given| {
-            // A line of text that is level stands on a whole pixel (`GlyphRun`).
-            const place: P = .{ .x = given.x, .y = if (is_level) (@floor(m[4] * given.y + m[5] + 0.5) - m[5]) / m[4] else given.y };
+            // A line of text that is level stands on a whole pixel, and one that goes straight down or up (`GlyphRun`).
+            const place: P = .{ .x = given.x, .y = if (is_level) (@floor(m[4] * given.y + m[5] + 0.5) - m[5]) / m[4] else if (is_upright) (@floor(m[1] * given.y + m[2] + 0.5) - m[2]) / m[1] else given.y };
             var letter: glyphs.Outline = .{};
             try face.outline(self.arena, id, run.size, .{ .slant = run.slant, .embolden = if (run.outline > 0) 0 else run.embolden }, &letter);
+            // One that is a block has its sides on whole pixels as any box has.
+            if ((is_level or is_upright) and run.outline == 0) if (face.blockOf(id, run.size, &letter)) |own| {
+                try self.fillShape(now, try self.box(&.{ .rect = .of(@floatCast(place.x + own.x), @floatCast(place.y + own.y), own.width, own.height) }, .snapped, now.matrix), .nonzero, &run.paint);
+                continue;
+            };
             var outline: Outline = .{ .arena = self.arena };
             var points = letter.points.items;
             for (letter.verbs.items) |verb| {

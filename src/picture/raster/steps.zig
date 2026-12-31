@@ -4,9 +4,11 @@
 //! The numbers are exact, and each primitive is done as its text has it: nothing here is fast. What a page has most, a blur and a shadow, comes as filters of their own (sheets.zig).
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const dl = @import("display_list");
 const geometry = @import("geometry.zig");
 const pixels = @import("pixels.zig");
+const sheets = @import("sheets.zig");
 const modes = @import("modes.zig");
 const blurs = @import("blur.zig");
 const Plane = @import("sheets.zig").Plane;
@@ -39,7 +41,8 @@ fn reachOf(steps: []const Step, matrix: *const Matrix) i32 {
             .displacement => @abs(n[0]) * most / 2 + 1,
             .convolve => @max(n[0], n[1]),
             .lighting => 1,
-            .tile => return -1,
+            // (One that is as large as where it is put again and again is there once, as it is.)
+            .tile => if (n[0] <= step.region.x and n[1] <= step.region.y and n[0] + n[2] >= step.region.x + step.region.width and n[1] + n[3] >= step.region.y + step.region.height) 0 else return -1,
             else => 0,
         };
     }
@@ -60,7 +63,7 @@ pub fn neededFor(list: *const dl.List, filter: *const dl.Filter, matrix: *const 
 fn areaOf(filter: *const dl.Filter, matrix: *const Matrix, reach: i32, out: Box) Box {
     const n = &filter.numbers;
     const all = onPixels(&.{ .x = n[0], .y = n[1], .width = n[2], .height = n[3] }, matrix);
-    return if (reach < 0) all else all.within(out.wider(reach, reach));
+    return (if (reach < 0) all else all.within(out.wider(reach, reach))).near(out);
 }
 
 /// A rectangle of the list on whole pixels.
@@ -79,13 +82,17 @@ fn onPixels(rect: *const dl.Rect, matrix: *const Matrix) Box {
     return if (out.isEmpty()) .{} else out;
 }
 
-/// What the last of the steps of `filter` has in `out`, of what `source` is. Everything is `arena`'s.
-pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, matrix: *const Matrix, source: *const Plane, out: Box) Allocator.Error!Plane {
+/// What the last of the steps of `filter` has in `out`, of what `source` is: the caller's.
+///
+/// There is a plane for each step that a later one looks at, and for as long as one does: a filter of a hundred steps takes no more memory than one of three.
+pub fn run(allocator: Allocator, list: *const dl.List, filter: *const dl.Filter, matrix: *const Matrix, source: *const Plane, out: Box, drawer: ?sheets.Drawer) Allocator.Error!Plane {
     const steps = dl.some(list.tables.steps, filter.steps);
     const box = areaOf(filter, matrix, reachOf(steps, matrix), out);
     if (box.isEmpty()) return .{ .box = .{}, .data = &.{} };
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
     var it: Running = .{
-        .arena = arena,
+        .arena = arena.allocator(),
         .list = list,
         .matrix = matrix,
         .back = matrix.inverse() orelse return .{ .box = .{}, .data = &.{} },
@@ -93,21 +100,45 @@ pub fn run(arena: Allocator, list: *const dl.List, filter: *const dl.Filter, mat
         .box = box,
         .width = box.width(),
         .height = box.height(),
-        .made = try arena.alloc([]Exact, steps.len),
-        .source = undefined,
+        .made = try allocator.alloc([]Exact, steps.len),
+        .source = &.{},
+        .drawer = drawer,
     };
-    it.source = try it.empty();
+    @memset(it.made, &.{});
+    defer {
+        for (it.made) |plane| allocator.free(plane);
+        allocator.free(it.made);
+        allocator.free(it.source);
+    }
+    it.source = try it.empty(allocator);
     const there = box.within(source.box);
     var y = there.top;
     while (y < there.bottom) : (y += 1) {
         const from = source.data[@as(usize, @intCast(y - source.box.top)) * source.box.width() + @as(usize, @intCast(there.left - source.box.left)) ..][0..there.width()];
         @memcpy(it.source[@as(usize, @intCast(y - box.top)) * it.width + @as(usize, @intCast(there.left - box.left)) ..][0..from.len], from);
     }
-    for (steps, 0..) |*step, i| it.made[i] = try it.one(step);
+    // The last step that looks at each.
+    const last = try allocator.alloc(usize, steps.len);
+    defer allocator.free(last);
+    @memset(last, 0);
+    for (steps, 0..) |*step, i| for ([_]i32{ step.in, step.in2 }) |in| if (in >= 0) {
+        last[@intCast(in)] = i;
+    };
+    for (steps, 0..) |*step, i| {
+        it.made[i] = try it.empty(allocator);
+        try it.one(step, it.made[i]);
+        _ = arena.reset(.free_all);
+        if (i + 1 != steps.len) for (it.made[0 .. i + 1], last[0 .. i + 1]) |*plane, until| if (until <= i) {
+            allocator.free(plane.*);
+            plane.* = &.{};
+        };
+    }
+    defer it.made[steps.len - 1] = &.{};
     return .{ .box = box, .data = it.made[steps.len - 1] };
 }
 
 const Running = struct {
+    /// For as long as one step takes.
     arena: Allocator,
     list: *const dl.List,
     matrix: *const Matrix,
@@ -119,9 +150,10 @@ const Running = struct {
     /// What each step made.
     made: [][]Exact,
     source: []Exact,
+    drawer: ?sheets.Drawer = null,
 
-    fn empty(self: *const Running) Allocator.Error![]Exact {
-        const out = try self.arena.alloc(Exact, self.width * self.height);
+    fn empty(self: *const Running, allocator: Allocator) Allocator.Error![]Exact {
+        const out = try allocator.alloc(Exact, self.width * self.height);
         @memset(out, none);
         return out;
     }
@@ -131,22 +163,22 @@ const Running = struct {
         const its: []const Exact = switch (in) {
             Step.from_source => self.source,
             Step.from_alpha => dark: {
-                const out = try self.empty();
+                const out = try self.empty(self.arena);
                 for (out, self.source) |*to, color| to.* = .{ 0, 0, 0, color[3] };
                 break :dark out;
             },
-            Step.from_nothing => return self.empty(),
+            Step.from_nothing => return self.empty(self.arena),
             else => self.made[@intCast(in)],
         };
         if (step.light != .linear or in == Step.from_alpha) return its;
         const out = try self.arena.alloc(Exact, its.len);
-        for (out, its) |*to, color| to.* = lit(color, linear);
+        lit(out, its, &to_linear);
         return out;
     }
 
-    fn one(self: *const Running, step: *const Step) Allocator.Error![]Exact {
+    /// What `step` makes, in `out`, which is empty.
+    fn one(self: *const Running, step: *const Step, out: []Exact) Allocator.Error!void {
         const n = &step.numbers;
-        const out = try self.empty();
         const width = self.width;
         switch (step.op) {
             .blur => {
@@ -201,7 +233,7 @@ const Running = struct {
             .tile => {
                 const rect: dl.Rect = .{ .x = n[0], .y = n[1], .width = n[2], .height = n[3] };
                 const tile = onPixels(&rect, self.matrix);
-                if (tile.isEmpty()) return out;
+                if (tile.isEmpty()) return;
                 const in = try self.input(step.in, step);
                 const wide: i64 = @intCast(tile.width());
                 const high: i64 = @intCast(tile.height());
@@ -242,21 +274,23 @@ const Running = struct {
                 self.image(out, n);
                 return self.cut(out, step);
             },
+            .pattern => {
+                const drawer = self.drawer orelse return;
+                const own = try drawer.draw(drawer.context, @intFromFloat(n[0]), self.matrix, self.box);
+                defer drawer.allocator.free(own);
+                for (out, own) |*to, pixel| to.* = pixels.exact(pixel);
+                return self.cut(out, step);
+            },
             _ => {},
         }
-        if (step.light == .linear) for (out) |*color| {
-            color.* = lit(color.*, bent);
-        };
+        if (step.light == .linear) lit(out, out, &from_linear);
         return self.cut(out, step);
     }
 
     /// Nothing of `out` outside of the step's rectangle.
-    fn cut(self: *const Running, out: []Exact, step: *const Step) []Exact {
+    fn cut(self: *const Running, out: []Exact, step: *const Step) void {
         const seen = onPixels(&step.region, self.matrix).within(self.box);
-        if (seen.isEmpty()) {
-            @memset(out, none);
-            return out;
-        }
+        if (seen.isEmpty()) return @memset(out, none);
         for (0..self.height) |y| {
             const row = out[y * self.width ..][0..self.width];
             const from_top = self.box.top + @as(i32, @intCast(y));
@@ -267,7 +301,6 @@ const Running = struct {
             @memset(row[0..@intCast(seen.left - self.box.left)], none);
             @memset(row[@intCast(seen.right - self.box.left)..], none);
         }
-        return out;
     }
 
     fn xOf(self: *const Running, i: usize) i64 {
@@ -295,23 +328,55 @@ const Running = struct {
         const down: usize = @intFromFloat(@round(@min(4096, n[1] * self.scales.y)));
         // "A negative or zero value disables the effect of the given filter primitive (i.e., the result is the filter input image)."
         if (n[0] <= 0 and n[1] <= 0) return @memcpy(out, in);
-        const grows = n[2] != 0;
         const between = try self.arena.alloc(Exact, in.len);
-        for (between, 0..) |*to, i| {
-            const x = i % self.width;
-            const row = in[i - x ..][0..self.width];
-            // (Beyond the plane there is nothing.)
-            var most: Exact = if (!grows and (x < across or x + across >= self.width)) none else row[x];
-            for (row[x -| across..@min(self.width, x + across + 1)]) |color| most = if (grows) @max(most, color) else @min(most, color);
-            to.* = most;
+        const longest = @max(self.width + 2 * across, self.height + 2 * down);
+        const room = [2][]Lanes{ try self.arena.alloc(Lanes, longest), try self.arena.alloc(Lanes, longest) };
+        switch (n[2] != 0) {
+            inline else => |grows| {
+                for (0..self.height) |y| spread(grows, 1, between[y * self.width ..], in[y * self.width ..], self.width, 1, across, room);
+                var x: usize = 0;
+                while (x + lanes <= self.width) : (x += lanes) spread(grows, lanes, out[x..], between[x..], self.height, self.width, down, room);
+                while (x < self.width) : (x += 1) spread(grows, 1, out[x..], between[x..], self.height, self.width, down, room);
+            },
         }
-        for (out, 0..) |*to, i| {
-            const x = i % self.width;
-            const y = i / self.width;
-            var most: Exact = if (!grows and (y < down or y + down >= self.height)) none else between[i];
-            for (y -| down..@min(self.height, y + down + 1)) |row| most = if (grows) @max(most, between[row * self.width + x]) else @min(most, between[row * self.width + x]);
-            to.* = most;
+    }
+
+    const lanes = 4;
+    const Lanes = [lanes]Exact;
+
+    /// Of `many` lines beside one another, `count` colours each and `stride` from one to the next: each is the most of those that are up to `reach` before it and behind it, or the least. Beyond the ends
+    /// there is nothing.
+    ///
+    /// However wide that is, it takes three looks at each: a line is cut into pieces as long as what is looked at, so that any such stretch is the end of one piece and the beginning of the next, and of
+    /// each piece all beginnings and all ends are known (van Herk, "A fast algorithm for local minimum and maximum filters on rectangular and octagonal kernels", 1992; Gil and Werman, "Computing 2-D
+    /// min, median, and max filters", 1993).
+    fn spread(comptime grows: bool, comptime many: usize, out: []Exact, in: []const Exact, count: usize, stride: usize, reach: usize, room: [2][]Lanes) void {
+        const begun, const ended = room;
+        const long = 2 * reach + 1;
+        const all = count + 2 * reach;
+        const own = struct {
+            fn read(from: []const Exact, i: usize, k: usize, r: usize, n: usize, by: usize) callconv(hot) Exact {
+                return if (i < r or i >= r + n) none else from[(i - r) * by + k];
+            }
+            fn of(a: Exact, b: Exact) callconv(hot) Exact {
+                return if (grows) @max(a, b) else @min(a, b);
+            }
+        };
+        for (0..all) |i| inline for (0..many) |k| {
+            const color = own.read(in, i, k, reach, count, stride);
+            begun[i][k] = if (i % long == 0) color else own.of(begun[i - 1][k], color);
+        };
+        var i = all;
+        while (i != 0) {
+            i -= 1;
+            inline for (0..many) |k| {
+                const color = own.read(in, i, k, reach, count, stride);
+                ended[i][k] = if ((i + 1) % long == 0 or i + 1 == all) color else own.of(ended[i + 1][k], color);
+            }
         }
+        for (0..count) |n| inline for (0..many) |k| {
+            out[n * stride + k] = own.of(ended[n][k], begun[n + 2 * reach][k]);
+        };
     }
 
     /// 9.9.
@@ -451,11 +516,74 @@ fn colored(numbers: *const [20]f32, color: Exact) Exact {
     return out * Exact{ out[3], out[3], out[3], 1 };
 }
 
-/// `color` with each of its three parts as `how` has it.
-fn lit(color: Exact, comptime how: fn (f32) f32) Exact {
-    const alpha = color[3];
-    if (alpha <= 0) return none;
-    return .{ how(@min(1, color[0] / alpha)) * alpha, how(@min(1, color[1] / alpha)) * alpha, how(@min(1, color[2] / alpha)) * alpha, alpha };
+/// The colours of `from` with each of their three parts as `curve` has it, in `to`, which may be the same.
+fn lit(to: []Exact, from: []const Exact, curve: *const Curve) void {
+    // (What is next to one another is mostly of one colour.)
+    var last: Exact = none;
+    var made: Exact = none;
+    for (to, from) |*own, color| {
+        if (!@reduce(.And, color == last)) {
+            last = color;
+            made = curve.of(color);
+        }
+        own.* = made;
+    }
+}
+
+/// A function of 0 to 1 by its values at places as far from one another as the next, and straight between two: nowhere a 10,000th off, where a byte is a 255th. (Every pixel of a filter in linear light
+/// goes there and back, three parts of it, and a power is some hundred instructions.)
+const Curve = struct {
+    values: [steps + 2]f32,
+
+    const steps = 4096;
+
+    fn init(comptime how: fn (f32) f32) Curve {
+        @setEvalBranchQuota(10_000_000);
+        var out: Curve = undefined;
+        for (&out.values, 0..) |*value, i| value.* = how(@min(1, @as(f32, @floatFromInt(i)) / steps));
+        return out;
+    }
+
+    fn of(self: *const Curve, color: Exact) Exact {
+        const alpha = color[3];
+        if (!(alpha > 0)) return none;
+        const whole: Exact = .{ alpha, alpha, alpha, 1 };
+        const at = clamped(color / whole) * @as(Exact, @splat(steps));
+        const below = @floor(at);
+        const place: @Vector(4, u32) = @intFromFloat(below);
+        const v = &self.values;
+        const first: Exact = .{ v[place[0]], v[place[1]], v[place[2]], 1 };
+        const second: Exact = .{ v[place[0] + 1], v[place[1] + 1], v[place[2] + 1], 1 };
+        var out = (first + (at - below) * (second - first)) * whole;
+        out[3] = alpha;
+        return out;
+    }
+};
+
+const to_linear: Curve = .init(linear);
+const from_linear: Curve = .init(bent);
+
+test "the curves of the light are what their powers say" {
+    const testing = std.testing;
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for (0..20_000) |i| {
+        const alpha = if (i % 3 == 0) 1 else random.float(f32);
+        const plain: [3]f32 = if (i < 256) @splat(@as(f32, @floatFromInt(i)) / 255) else .{ random.float(f32), random.float(f32), random.float(f32) };
+        const color: Exact = .{ plain[0] * alpha, plain[1] * alpha, plain[2] * alpha, alpha };
+        const light: [4]f32 = to_linear.of(color);
+        const back: [4]f32 = from_linear.of(color);
+        for (plain, light[0..3], back[0..3]) |c, one, other| {
+            try testing.expectApproxEqAbs(linear(c) * alpha, one, 1e-6);
+            try testing.expectApproxEqAbs(bent(c) * alpha, other, 1e-4);
+        }
+        try testing.expect(light[3] == alpha and back[3] == alpha);
+    }
+    // Nothing is nothing, more than all of it is all, and what is no number ends nothing.
+    try testing.expectEqual(@as([4]f32, none), @as([4]f32, to_linear.of(none)));
+    const all: [4]f32 = from_linear.of(.{ 1, 0.5, 9, 0.5 });
+    for (all) |part| try testing.expectApproxEqAbs(0.5, part, 1e-6);
+    _ = from_linear.of(.{ std.math.nan(f32), std.math.inf(f32), 0, 1 });
 }
 
 fn linear(c: f32) f32 {
@@ -646,7 +774,7 @@ test "each step of a filter does what its text says" {
     var source = [_]Exact{ none, .{ 1, 0, 0, 1 }, none, none };
     const box: Box = .{ .right = 4, .bottom = 1 };
     for (rows, ranges, 0..) |row, range, i| {
-        const made = try run(arena.allocator(), &owned.list, &.{ .kind = .steps, .numbers = @as([4]f32, .{ 0, 0, 4, 1 }) ++ @as([16]f32, @splat(0)), .steps = range }, &.identity, &.{ .box = box, .data = &source }, box);
+        const made = try run(arena.allocator(), &owned.list, &.{ .kind = .steps, .numbers = @as([4]f32, .{ 0, 0, 4, 1 }) ++ @as([16]f32, @splat(0)), .steps = range }, &.identity, &.{ .box = box, .data = &source }, box, null);
         try testing.expectEqual(box, made.box);
         for (made.data, row[1], 0..) |color, want, x| {
             const got: [4]u8 = @bitCast(pixels.rounded(color));

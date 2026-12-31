@@ -425,6 +425,12 @@ pub const ContextData = struct {
 
     console_state: ConsoleState,
 
+    /// Of a worker's realm, who hears what the browser says in its console: a
+    /// `dom.console_messages.Listener`, set and taken back by its DevTools on
+    /// the worker's thread. Null for nobody, and for a Window, whose Browser
+    /// has one for all its pages.
+    console_listener: ?*const anyopaque = null,
+
     /// Event loop for async operations (streams, promises, etc.)
     /// Optional - only needed for async features like ReadableStream
     event_loop: ?event_loop_mod.EventLoop,

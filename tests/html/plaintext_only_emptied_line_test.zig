@@ -2,8 +2,7 @@
 //!
 //! The next letter had the element's style while the caret stayed: the state overrides carry it (specs/w3c/execCommand.md), and they are
 //! unset when the caret moves. In a rich text the user makes the style again; in a plaintext-only host nobody can, for its styling
-//! commands are disabled. Gecko keeps the element for that reason (HTMLEditorDeleteHandler.cpp: "Don't remove empty inline elements in the
-//! plaintext-only mode because nobody can restore the style again"), and so does the specification's own order: "delete the selection"
+//! commands are disabled. Firefox keeps the element there, and so does the specification's own order: "delete the selection"
 //! pads the emptied parent (step 25.3) before it strips what is empty (25.4). In a rich text all three browsers strip first.
 //!
 //! WPT editing/plaintext-only/insertText.html, "Moving caret shouldn't cause loosing the style"; for the rich text editing/run/delete.html.

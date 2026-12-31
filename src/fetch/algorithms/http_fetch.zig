@@ -86,6 +86,11 @@ pub const HttpFetchOptions = struct {
     /// another fetch is bringing (HttpNetworkStart.wait; GitHub #570): the
     /// driver asks again every turn of its loop. A blocking fetch cannot.
     may_wait_for_cache: bool = false,
+    /// Somebody may hold the request before it goes (Observer.may_hold): it
+    /// is refused as off line (NetworkRequest.offline; GitHub #1705), and
+    /// answered from the HTTP cache (`Network.stored`; #2318), only once it
+    /// has been let go.
+    may_be_held: bool = false,
 };
 
 /// A username and password (borrowed).
@@ -123,10 +128,8 @@ pub const HttpFetchNext = union(enum) {
 /// 2. Let response be null
 /// 3. If request's service-workers mode is 'all'...
 /// 4. If response is null:
-///    - If request's redirect mode is 'follow', set response to the result of
-///      running HTTP-redirect fetch
-///    - Otherwise, set response to the result of running HTTP-network-or-cache fetch
-/// 5. If CORS flag is set and response is not a network error, run CORS check
+///    - the network or the cache is asked for it (HTTP-network-or-cache fetch)
+/// 5. A response to a CORS request is let through by the CORS check
 pub fn httpFetchFinish(
     allocator: Allocator,
     params: *FetchParams,
@@ -371,8 +374,7 @@ fn redirectSteps(allocator: Allocator, params: *FetchParams, response: *Internal
                 return .{ .response = final_response };
             },
             .follow => {
-                // Step 6.2 "follow": "Set response to the result of running
-                // HTTP-redirect fetch given fetchParams and response." The
+                // Step 6.2 "follow": on with HTTP-redirect fetch. The
                 // response in hand IS the redirect - it is not fetched again.
                 return httpRedirectFetchStart(allocator, params, final_response);
             },
@@ -712,7 +714,9 @@ pub fn httpRedirectFetchStart(
 
     // Step 6: If locationURL's scheme is not an HTTP(S) scheme, return a
     // network error.
-    if (!std.mem.startsWith(u8, location_url, "http:") and !std.mem.startsWith(u8, location_url, "https:")) {
+    // (Where a client answers for a file, it may name another one: Chrome 160.)
+    const is_other_file = request.is_held_file and std.mem.startsWith(u8, location_url, "file:");
+    if (!is_other_file and !std.mem.startsWith(u8, location_url, "http:") and !std.mem.startsWith(u8, location_url, "https:")) {
         return .{ .response = try internal_response.networkError(allocator) };
     }
 
@@ -956,6 +960,10 @@ pub const HttpNetworkStart = union(enum) {
         /// network's answer: `cache.Transaction.afterNetwork`. OWNED
         /// (`deinit`).
         cache: ?http_cache.Transaction = null,
+        /// The stored response that answers the request once whoever holds
+        /// it has let it go as it is (`HttpFetchOptions.may_be_held`):
+        /// `cache` is null then. OWNED.
+        stored: ?*InternalResponse = null,
     };
 };
 
@@ -1001,16 +1009,16 @@ pub fn httpNetworkOrCacheFetchStart(
 
     // 24-26: the HTTP cache partition, and in it a stored response - the
     // response, or the validators the request carries to the network.
-    const begun = try http_cache.Transaction.beginWith(allocator, request, .{
+    const begun: http_cache.Transaction.Begin = if (request.is_held_file) .bypass else try http_cache.Transaction.beginWith(allocator, request, .{
         .author = request.header_list.iterator(),
         .added = added.items,
     }, http_cache.clockNow(), .{ .may_wait = options.may_wait_for_cache });
     var validators: struct { etag: ?[]const u8 = null, date: ?[]const u8 = null } = .{};
+    var kept: ?*InternalResponse = null;
+    errdefer if (kept) |stored| stored.deinit();
     var transaction: ?http_cache.Transaction = switch (begun) {
         .bypass => null,
-        .response => |stored| {
-            // 26.2.2.3: no request is sent.
-            for (added.items) |header| allocator.free(header.value);
+        .response => |stored| answered: {
             // Local Network Access 3.1.1's step for a stored response: "Let
             // localNetworkAccessCheckResult be the result of running Local
             // Network Access check for request and response's IP address", or
@@ -1021,8 +1029,16 @@ pub fn httpNetworkOrCacheFetchStart(
             };
             if (!reach.has(stored.address_space orelse .public)) {
                 stored.deinit();
-                return .{ .response = try internal_response.networkErrorWith(allocator, .blocked_by_local_network_access_checks) };
+                const failed = try internal_response.networkErrorWith(allocator, .blocked_by_local_network_access_checks);
+                for (added.items) |header| allocator.free(header.value);
+                return .{ .response = failed };
             }
+            if (options.may_be_held) {
+                kept = stored;
+                break :answered null;
+            }
+            // 26.2.2.3: no request is sent.
+            for (added.items) |header| allocator.free(header.value);
             // Stated: no connection was made, so the final connection timing
             // info is one at the fetch's post-redirect start with no TLS
             // time, as Chrome, Firefox and Safari report a cache hit (Fetch
@@ -1076,7 +1092,7 @@ pub fn httpNetworkOrCacheFetchStart(
     // In a page's process the cache is not asked yet: the browser's does both.
     const net_cond = try networkConditionsOf(allocator, request);
     const asks_browser = if (request.network) |context| context.channel != null else false;
-    if (net_cond.offline and !asks_browser) {
+    if (net_cond.offline and !asks_browser and !options.may_be_held) {
         const failed = try internal_response.networkErrorWith(allocator, .internet_disconnected);
         if (transaction) |*t| t.deinit();
         for (added.items) |header| allocator.free(header.value);
@@ -1092,6 +1108,7 @@ pub fn httpNetworkOrCacheFetchStart(
     // "transmit request body": the body's stream errors).
     if (request.body) |body| if (body == .body and body.body.lazy != null) {
         const failed = try internal_response.networkError(allocator);
+        if (kept) |stored| stored.deinit();
         if (transaction) |*t| t.deinit();
         for (added.items) |header| allocator.free(header.value);
         return .{ .response = failed };
@@ -1108,14 +1125,14 @@ pub fn httpNetworkOrCacheFetchStart(
     network_request.emulated_latency_ms = net_cond.latency_ms;
     network_request.max_recv_speed_bps = net_cond.download_bps;
     network_request.max_send_speed_bps = net_cond.upload_bps;
+    network_request.offline = net_cond.offline;
     if (asks_browser) {
         @branchHint(.unlikely);
-        network_request.offline = net_cond.offline;
         network_request.nobodys = isNobodys(request);
         network_request.cache = cacheAskOf(request, options);
         network_request.password_ask = passwordAskOf(request, options, added.items);
     }
-    return .{ .network = .{ .request = network_request, .cache = transaction } };
+    return .{ .network = .{ .request = network_request, .cache = transaction, .stored = kept } };
 }
 
 /// Steps 24-26 as the browser's process runs them for `request` (network/relay_cache.zig).
@@ -1258,6 +1275,17 @@ pub fn forgetRefusedPassword(allocator: Allocator, request: *const InternalReque
     if (std.mem.eql(u8, value, refused)) context.auth_entries.removeMatching(partition, origin, kept.realm, kept.username, kept.password);
 }
 
+/// Whether somebody is asked for a name and a password for `request`: its
+/// traversable for user prompts, as steps 15 and 16 have it, or, of a request
+/// that has none, an observer that answers for one. Deviation, stated: a
+/// worker's request asks no user, for there is no window to ask in, and a
+/// DevTools client that gives passwords needs none. Chrome 160 asks it for a
+/// dedicated, a shared and a service worker's request (GitHub #1736); with no
+/// such client a worker's 401 is handed on, as the text has it.
+fn asksForPassword(request: *const InternalRequest) bool {
+    return request.traversable_for_user_prompts == .traversable or request.observer_answers_prompts;
+}
+
 /// Whether HTTP-network-or-cache fetch will prompt the end user (step
 /// 15.3.2 for a 401, 16.4 for a 407) for a network answer of `status` and
 /// `headers` - asked as the answer arrives, before Fetch reads it, so a host
@@ -1271,13 +1299,13 @@ pub fn wouldPrompt(allocator: Allocator, params: *FetchParams, options: HttpFetc
     const request = params.request;
     if (params.isCanceled()) return null;
     if (status == 407) {
-        if (request.traversable_for_user_prompts != .traversable) return null;
+        if (!asksForPassword(request)) return null;
         const realm = (try basicChallengeRealmIn(allocator, headers, "Proxy-Authenticate")) orelse return null;
         return .{ .source = .proxy, .realm = realm };
     }
     if (status != 401) return null;
     if (request.response_tainting == .cors or !httpNetworkFetchUsesCookies(request) or
-        request.traversable_for_user_prompts != .traversable) return null;
+        !asksForPassword(request)) return null;
     // 15.2: a stream body with no source is a network error, never a prompt.
     if (request.body) |body| if (body == .body and body.body.source == .none) return null;
     // 15.3, as httpNetworkOrCacheFetchFinish reads it (the stated deviation
@@ -1314,7 +1342,7 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
         };
     }
     if (request.response_tainting == .cors or !httpNetworkFetchUsesCookies(request) or
-        request.traversable_for_user_prompts != .traversable) return .{ .response = response };
+        !asksForPassword(request)) return .{ .response = response };
     // Cancellation wins before a challenge can cause another request.
     if (params.isCanceled()) {
         const failed = if (params.controller.isAborted()) try internal_response.abortedNetworkError(allocator) else try internal_response.networkError(allocator);
@@ -1386,7 +1414,7 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
 fn proxyAuthenticationRequired(allocator: Allocator, params: *FetchParams, response: *InternalResponse) HttpFetchError!HttpNetworkFinish {
     const request = params.request;
     // 16.1.
-    if (request.traversable_for_user_prompts != .traversable) {
+    if (!asksForPassword(request)) {
         const failed = try internal_response.networkError(allocator);
         response.deinit();
         return .{ .response = failed };
@@ -2036,6 +2064,8 @@ pub fn userAgentOverrideOf(request: *const InternalRequest) UserAgentOverride {
 /// too (`networkConditionsAt`): these rules are what keeps a browser away from
 /// an address (GitHub #1534).
 pub fn networkConditionsOf(allocator: Allocator, request: *const InternalRequest) Allocator.Error!NetworkConditions {
+    // (A file comes over no network.)
+    if (request.is_held_file) return .{};
     return networkConditionsAt(allocator, request, request.currentUrl());
 }
 

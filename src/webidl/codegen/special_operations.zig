@@ -155,15 +155,11 @@ const browser_exceptions = [_]struct { interface: []const u8, kind: Kind }{
 /// false`, and the binding leaves the names out of the key list only.
 const own_keys_without_names = [_][]const u8{
     // HTML's supported property names of a form (4.10.3) are its controls'
-    // and images' names and ids. WebKit's HTMLFormElement::
-    // supportedPropertyNames() returns {} ("FIXME: Should be implemented
-    // (only needed for enumeration with includeDontEnumProperties mode since
-    // this class is annotated with LegacyUnenumerableNamedProperties)"),
-    // Gecko's HTMLFormElement::GetSupportedNames is empty ("TODO
-    // https://github.com/whatwg/html/issues/1731"), and Blink declares the
-    // named getter [NotEnumerable] (core/html/forms/html_form_element.idl),
-    // for which bind_gen/interface.py installs no named enumerator - all
-    // three keep named lookup. Checked 2026-10-12.
+    // and images' names and ids. Asked of a form with an input and an image
+    // that have names (December 29, 2026): in Chrome 160, Firefox 162 and
+    // Safari 27.3 form[name] finds each, Object.hasOwn(form, name) says yes
+    // of the input's, and Object.getOwnPropertyNames(form) has its indices
+    // alone.
     "HTMLFormElement",
 };
 

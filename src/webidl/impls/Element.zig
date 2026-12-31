@@ -602,10 +602,19 @@ fn runNewAttributeSteps(element: *runtime.Instance, internal: *InternalState, co
     while (internal.data.storedAt(index)) |entry| : (index += 1) {
         const record = tables.name(entry.name);
         const own = if (type_steps) |*steps| steps.takes(.of(entry.name, record)) else false;
-        if (!own and !dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry)) continue;
+        const others = dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry);
+        if (!own and !others) continue;
         // Held: a step can change the list (handleSetAttributes).
         ElementData.retainEntry(scope, entry);
         defer ElementData.releaseEntry(scope, entry);
+        if (!others and internal.bits().customElementState() != .custom) {
+            // The type's own alone. No other step of "handle attribute changes" has anything to do for the element, and nobody has asked
+            // the document anything that it is in: no version moves, and no style is asked about (GitHub #2251). As `attributeChangeSteps`
+            // has it, the steps of an HTML type take no attribute in a namespace.
+            if (record.namespace_uri != null and internal.data.name.namespace != .svg) continue;
+            type_steps.?.run(element, .of(entry.name, record), record.local_name, null, tables.value(entry.value), record.namespace_uri);
+            continue;
+        }
         if (by_cloning) internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer if (by_cloning) {
             internal.bits().appending_clone = false;
@@ -2832,8 +2841,8 @@ fn normalizedOrNull(value: ?f64) ?f64 {
 fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JSValue {
     dom.style.engine.updateStyleForRead(instance);
     // Steps 3-7: not active, no window, or the root element of a quirks-mode
-    // document: "return a promise resolved with a non-interrupted scroll
-    // result" - settled in a DOM manipulation task, as Chrome settles every
+    // document: nothing scrolls, and the promise says that nothing came
+    // between - settled in a DOM manipulation task, as Chrome settles every
     // scroll promise ([ruling codegen1-5], dom.scroll_promises).
     if (viewportWindowOf(instance)) |window| {
         const document = (interfaces.Node.get_ownerDocument(instance) catch null).?;
@@ -2859,11 +2868,8 @@ fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JS
         // options as the only argument".
         return interfaces.Window.call_scroll(window, webidl.Opt(dictionaries.ScrollToOptions).passed(.{ .base = .{}, .left = left, .top = top }));
     }
-    // Step 10: "If the element does not have any associated box, the element
-    // has no associated scrolling box, or the element has no overflow, return
-    // a promise resolved with a non-interrupted scroll result", and 11:
-    // "Scroll the element to x,y, with the scroll behavior being the value of
-    // the behavior dictionary member of options", at once.
+    // Step 10: an element that has no box, or nothing to scroll in it, stays
+    // where it is; and 11: any other goes to that place, at once.
     const zoom = dom.zoom.used(instance);
     _ = @import("html").scrolling.scrollElement(instance, if (left) |x| x * zoom else null, if (top) |y| y * zoom else null);
     return dom.scroll_promises.settled(instance);

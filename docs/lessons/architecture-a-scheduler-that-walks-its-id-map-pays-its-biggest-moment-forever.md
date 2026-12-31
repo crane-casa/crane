@@ -21,7 +21,7 @@ What changed in Crane:
    - `poll` pops due entries. It stops at the first entry that is not due, or that was armed after the poll began.
    - `clearTimeout` removes an entry by its index in O(log n).
    - The ordering is a linear extension of HTML's "run steps after a timeout" step 4.2, as the comment above `firesBefore` explains.
-2. `runtime.native_timer.TimerIdMap(V)` serves the manager, `timer_contexts` and `WorkerHost.timers`. It uses std's names for its operations and combines a TombstoneGuard with a shrink. The shrink rebuilds the map smaller once fewer than a sixth of its slots are in use (WTF HashTable's `minLoad`).
+2. `runtime.native_timer.TimerIdMap(V)` serves the manager, `timer_contexts` and `WorkerHost.timers`. It uses std's names for its operations and combines a TombstoneGuard with a shrink. The shrink rebuilds the map smaller once few of its slots are in use.
    - Both the rehash and the shrink run only before an insert, never on removal, because owners remove entries while they walk the map. WTF shrinks on removal, but its iterators do not survive a mutation.
    - The heap's own array shrinks the same way.
 3. After the change, a turn reads the same few slots before and after the burst, in both the window's loop and the worker's. The maps give their slots back at the next insert. lint-tombstones went from 70 to 69.

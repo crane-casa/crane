@@ -13,13 +13,7 @@
 //! So in containers in one another, however deep, each box is gone over once for
 //! each question: a container that is measured asks 1 and 2 of its items, and one
 //! that is laid out finds 2 answered and asks 3. An algorithm that lays an item
-//! out to measure it and then again costs twice as much with each level. The three
-//! engines have a cache against that, and lay out all of an item to measure it:
-//! Blink's MeasureCache has eight answers for a box (measure_cache.h), Gecko's
-//! CachedBAxisMeasurement one, beside its CachedFinalReflowMetrics
-//! (nsFlexContainerFrame.cpp, "prevents us from doing exponential reflows in cases
-//! of deeply nested flex"), WebKit's FlexLayoutState one content height for an item
-//! (FlexFormattingContext::ensureBlockAxisContentSizeForFlexItemIfNeeded). That a
+//! out to measure it and then again costs twice as much with each level. That a
 //! page is laid out in a fixed number of walks - widths up, widths down, heights
 //! up, places down - is Meyerovich and Bodik's ("Fast and Parallel Webpage
 //! Layout", WWW 2010). The width of an item in a column that wraps is another one
@@ -41,6 +35,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const scratch_arena = @import("scratch_arena.zig");
 const block = @import("block.zig");
 const turn_mod = @import("turn.zig");
 const turned = @import("turned.zig");
@@ -240,10 +235,12 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
 /// The items of `index` are as they were measured for the widths of its contents:
 /// it is laid out again, and what is between it and the box that asks for those with
 /// that box itself, whatever they answered before.
-pub fn layOutAfter(ctx: *block.Context, index: Index) void {
+pub fn layOutAfter(ctx: *block.Context, index: Index) Allocator.Error!void {
     var at = index;
     while (at != box_tree.none) : (at = ctx.tree.get(at).parent) {
-        ctx.tree.get(at).flags.needs_layout = true;
+        const box = ctx.tree.get(at);
+        box.flags.needs_layout = true;
+        if (box.out_of_flow.isPositioned()) if (ctx.fresh) |fresh| try fresh.marks(at);
         if (at == ctx.known.box) return;
     }
 }
@@ -365,6 +362,8 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline) or !box_tree.Item.same(tree.baselineOf(index), baseline)) return false;
     if (tree.itemOf(index).?.lends_line != before.lends_line) return false;
+    // (Something in it has a percentage of its height now, and nothing had: it is offered what its line or its area is, and not what its contents held it to.)
+    if (!before.given.held and !std.math.isNan(before.given.height) and block.isHeldInside(tree, index)) return false;
     // The automatic ones are the container's to say.
     now.margin = box.margin;
     return true;
@@ -488,7 +487,7 @@ const Widths = struct {
     noinline fn finish(self: *Widths) Allocator.Error!block.Intrinsic {
         if (self.highest) |highest| {
             try self.ofColumns(highest);
-            layOutAfter(self.flex.ctx, self.flex.index);
+            try layOutAfter(self.flex.ctx, self.flex.index);
         }
         if (self.flex.axes.across and self.flex.isBalanced()) self.most = self.flex.narrowestOf(self.each.items);
         return .{ .min = @max(0, self.least), .max = @max(0, self.least, self.most) };
@@ -609,7 +608,9 @@ const Flex = struct {
         var count: usize = 0;
         var it = tree.children(index);
         while (it.next()) |child| count += @intFromBool(!tree.get(child).out_of_flow.isApart());
-        self.items = try allocator.alloc(Item, count);
+        // (Each is written below. Nearly every container has one line.)
+        self.items = (try scratch_arena.list(Item, allocator, count)).allocatedSlice()[0..count];
+        self.lines = try scratch_arena.list(Line, allocator, 1);
         var in_order = true;
         var i: usize = 0;
         it = tree.children(index);
@@ -1042,7 +1043,7 @@ const Flex = struct {
         const captions: f64 = above + below;
         item.base = if (self.definiteBase(style, item)) |base| base + captions else switch (basis.kind) {
             .min_content => contents.least,
-            .fit_content => contents.named(.fit_content, room),
+            .fit_content => contents.named(.fit_content, style_mod.roomToFit(style, basis, self.wholeOf(item, &.{basis}), extra, room, room)),
             // (An item of a `-webkit-box` that says nothing begins no wider than there is room for it, and does not shrink where `-webkit-box-flex` does not say so: Chrome 160.)
             else => if (across and tree.get(self.index).style.is_webkit_box) contents.named(.fit_content, room) else contents.most,
         };
@@ -1050,12 +1051,12 @@ const Flex = struct {
         const min = if (across) style.min_width else style.min_height;
         // (Asked how narrow it may be, one that is no wider than its contents is that:
         // Chrome and Firefox.)
-        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) + captions else inf;
+        item.most = if (block.isNamed(max)) contents.named(max.kind, style_mod.roomToFit(style, max, main, extra, if (self.pressed) inf else room, inf)) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) + captions else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
             (if (item.asks) @min((self.specified(box, item) orelse inf) + captions, contents.suggested, item.most) else 0)
-        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) + captions else 0;
+        else if (block.isNamed(min)) contents.named(min.kind, style_mod.roomToFit(style, min, main, extra, room, 0)) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) + captions else 0;
         if (block.isTable(style) or block.holdsTable(tree, item.box)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));
@@ -1170,11 +1171,17 @@ const Flex = struct {
     fn stretchedAcross(self: *const Flex, item: *const Item, room: f64) f64 {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
-        const own = @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
+        const own = self.filledAcross(item, room) - item.crossFrame(self.axes);
         // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
         if ((if (self.axes.across) style.min_height.kind else style.min_width.kind) == .stretch) return own + item.crossFrame(self.axes);
         if (self.axes.across) return item.frame_height + block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, item.main));
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
+    }
+
+    /// The same before anything holds it.
+    fn filledAcross(self: *const Flex, item: *const Item, room: f64) f64 {
+        const frame = item.crossFrame(self.axes);
+        return frame + @max(0, room - self.axes.crossOf(&item.margin) - frame);
     }
 
     /// The border box across its line of an item that is not stretched, where its least or its
@@ -1453,7 +1460,8 @@ const Flex = struct {
             if (!self.wraps and level.ratio_height == null) self.line_cross = self.height;
         } else {
             // A height that its container gives, if no definite one.
-            const given = if (self.ctx.tree.itemOf(self.index)) |record| !std.math.isNan(record.offered.height) else false;
+            // (One that its contents hold asks them for that, once they are on lines.)
+            const given = if (self.ctx.tree.itemOf(self.index)) |record| !std.math.isNan(record.offered.height) and !record.offered.held else false;
             const own = if (given) level.usedHeight(self.ctx, self.index, available, 0) else self.height orelse self.largestHeight(available.height) orelse inf;
             try self.breakLines(own);
             self.main = level.usedHeight(self.ctx, self.index, available, self.longest());
@@ -1818,7 +1826,10 @@ const Flex = struct {
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
     /// was, and where it is of its width (cases 1 and 2); and where it is how long its lines are.
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
-        self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
+        const record = self.ctx.tree.itemOf(item.box).?;
+        const is_held = item.stretches and self.axes.across and block.isHeldInside(self.ctx.tree, item.box);
+        record.offered = self.givenTo(item, if (is_held) self.filledAcross(item, line.cross) else if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
+        record.offered.held = is_held;
         self.offer.baseline = self.baselineAsked(item);
     }
 

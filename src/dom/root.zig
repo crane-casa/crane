@@ -136,6 +136,7 @@ pub const top_layer = @import("top_layer.zig");
 pub const inspector_probes = @import("inspector_probes.zig");
 /// HTML 2.5.7: a Document's lazy load intersection observer.
 pub const lazy_load_observer = @import("lazy_load_observer.zig");
+pub const auto_sizes = @import("auto_sizes.zig");
 /// SVG 2 5.5.1: the use-element shadow tree.
 pub const svg_use_shadow = @import("svg_use_shadow.zig");
 pub const dialog = @import("dialog.zig");
@@ -310,8 +311,7 @@ pub const element_name = @import("element_name.zig");
 pub const attribute_names = @import("attribute_names.zig");
 pub const attribute_values = @import("attribute_values.zig");
 /// A Document's shared attribute blocks: the cache its parsers share
-/// through, gone 10 s after its parse (lane nd2 batch 5; Blink's
-/// Document::element_data_cache_).
+/// through (lane nd2 batch 5).
 pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// A node's rare data - the fields few nodes use, in one sparse block made
 /// on first use that MOVES when it grows (Blink's NodeRareData since
@@ -544,6 +544,7 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+pub const box_paint = @import("box_paint.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.

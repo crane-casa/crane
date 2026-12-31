@@ -37,6 +37,10 @@ fn trims() !void {
         // An inline box, whose line stays as it is.
         \\next.innerHTML = 'one <a id=a>two</a>'; near('an inline box', high(a), over + under); a.style.textBox = 'trim-both cap alphabetic'; near('its letters', high(a), cap); near('its line', high(next), 48);
         \\near('its place', a.getBoundingClientRect().top - next.getBoundingClientRect().top, above); a.style.padding = '3px'; near('its padding', high(a), cap + 6);
+        // Lines that are made more than once, as long as one another or with no word alone at the end (`text-wrap`), are trimmed all the same: the heading of notion.com is one.
+        \\box.innerHTML = '<h1 id=b style="width: 200px">a heading with some words</h1>'; const first = 48 - above, last = 48 - below;
+        \\for (const wrap of ['wrap', 'balance', 'pretty']) { b.style.textWrap = wrap; b.style.textBox = ''; const lines = high(b) / 48; if (lines < 2) wrong.push(`${wrap}: ${lines} lines`);
+        \\  for (const [value, want] of [['trim-start', first], ['trim-end', last], ['trim-both', first + last - 48]]) { b.style.textBox = `${value} cap alphabetic`; near(`${wrap}, ${value}`, high(b), 48 * (lines - 1) + want); } }
         \\globalThis.said = wrong.join('\n') || 'ok';
     );
     const answer = try page.evaluate("said");

@@ -27,6 +27,7 @@
 //! time and has few transformed ones around it.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const foreign = @import("foreign.zig");
@@ -51,6 +52,10 @@ pub const Moves = struct {
     /// By box: what the source said of it. One that is not here is asked for
     /// again - out of memory, each time.
     kept: std.AutoArrayHashMapUnmanaged(Index, platform.BoxTransforms) = .empty,
+    /// Those of them whose matrix hangs on what contains them (`BoxTransforms.of_holder`), kept or not: some box around has an extent that was made with it.
+    placed: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// One of these could not be noted.
+    lost_placed: bool = false,
     /// The source is asked something about one of the boxes right now (`ask`).
     asking: bool = false,
     /// How large the viewport is that the boxes were laid out in.
@@ -62,6 +67,7 @@ pub const Moves = struct {
 
     pub fn deinit(self: *Moves, allocator: Allocator) void {
         self.kept.deinit(allocator);
+        self.placed.deinit(allocator);
     }
 
     /// From here until `asking` is what this answers, the source is asked something about a box that somebody is reading or that a point is looked for in: what
@@ -85,6 +91,31 @@ pub const Moves = struct {
     /// The source says that `index`'s are others now, or the box has another size: in the columns that it stands in (columns.zig).
     pub fn forget(self: *Moves, index: Index) void {
         _ = self.kept.swapRemove(index);
+    }
+
+    /// Boxes of `tree` stand elsewhere, or are to, or another size is one of theirs. Where a path has a box is of its container (Motion Path 1), which may be farther out than its parent: nothing in the
+    /// parent is another then, nor is the box laid out. So the matrices of these are asked for again, and how far the boxes around them reach is looked at again (GitHub #2332).
+    pub fn forgetPlaced(self: *Moves, tree: *Tree) void {
+        if (self.lost_placed) {
+            @branchHint(.cold);
+            self.lost_placed = false;
+            dropping.all(&self.kept);
+            tree.outdateOverflow();
+        }
+        if (self.placed.count() == 0) return;
+        for (self.placed.keys()) |index| {
+            self.forget(index);
+            // (One that is gone took the extents of those around it along.)
+            if (!tree.get(index).flags.free) tree.invalidateOverflow(index);
+        }
+        dropping.all(&self.placed);
+    }
+
+    fn notePlaced(self: *Moves, index: Index) void {
+        const allocator = self.allocator orelse return;
+        self.placed.put(allocator, index, {}) catch {
+            self.lost_placed = true;
+        };
     }
 
     fn keep(self: *Moves, index: Index, both: platform.BoxTransforms) void {
@@ -255,19 +286,8 @@ pub const Matrices = struct {
         }
     };
 
-    /// `Place` of every box, by box, and null in a tree with nothing transformed
-    /// in it.
-    pub fn underAll(self: Matrices, point: Point, allocator: Allocator) Allocator.Error!?[]Place {
-        if (!self.tree.any_moved or self.tree.root == box_tree.none) return null;
-        const out = try allocator.alloc(Place, self.tree.boxes.items.len);
-        self.visit(self.tree.root, point, .{ .point = point, .pixel = pixelAt(point) }, out);
-        return out;
-    }
-
-    const nowhere: Point = .{ .x = std.math.nan(f64), .y = std.math.nan(f64) };
-
-    /// `outer`: what the box that `index` is in has.
-    fn visit(self: Matrices, index: Index, point: Point, outer: Place, out: []Place) void {
+    /// Where a point of the viewport is for box `index`, which is in one for which it is at `outer`.
+    pub fn placeIn(self: Matrices, index: Index, point: Point, outer: *const Place) Place {
         const box = self.tree.get(index);
         const top_layer = box.isTopLayer();
         const in_space = !top_layer and self.isInSpace(index);
@@ -284,10 +304,16 @@ pub const Matrices = struct {
             place.space = outer.space;
             place.depth = outer.depth;
         }
-        out[index] = place;
-        var it = self.tree.children(index);
-        while (it.next()) |child| self.visit(child, point, place, out);
+        return place;
     }
+
+    /// Whether `placeIn` may have another answer for `index` than for the box that it is in, whatever the point is.
+    pub fn hasPlaceOfItsOwn(self: Matrices, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.isTopLayer() or box.isTransformed() or (box.isTransformable() and (box.style.preserves_3d or box.style.hides_back)) or self.isInSpace(index);
+    }
+
+    const nowhere: Point = .{ .x = std.math.nan(f64), .y = std.math.nan(f64) };
 
     const Seen = struct { Point, Rect };
 
@@ -445,6 +471,7 @@ fn ask(tree: *const Tree, index: Index, size: platform.Size) ?platform.BoxTransf
     const outer = moves.ask();
     _ = transform(src.context, box.node, &asked, &out);
     moves.asking = outer;
+    if (out.of_holder) moves.notePlaced(index);
     return out;
 }
 

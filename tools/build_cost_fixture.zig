@@ -6,6 +6,10 @@
 //!   build_cost_fixture hold <bytes>         one of them
 //!   build_cost_fixture beside <bytes> <path>  starts one of them, and the program at <path>, which
 //!                                           is this one, as the parent of two; for as long
+//!   build_cost_fixture after <ms>           starts one of itself that takes <ms> of CPU
+//!                                           time and ends, waits for it, says so, and
+//!                                           stays until its input ends
+//!   build_cost_fixture burn <ms>            that one
 //!   build_cost_fixture exit <status>
 
 const std = @import("std");
@@ -21,6 +25,17 @@ pub fn main(init: std.process.Init) !void {
     const what = args.next().?;
     const number = try std.fmt.parseInt(usize, args.next().?, 10);
     if (std.mem.eql(u8, what, "exit")) std.process.exit(@intCast(number));
+    if (std.mem.eql(u8, what, "burn")) {
+        while (Io.Clock.cpu_process.now(io).nanoseconds < number * std.time.ns_per_ms) std.atomic.spinLoopHint();
+        std.process.exit(0);
+    }
+    if (std.mem.eql(u8, what, "after")) {
+        var child = try std.process.spawn(io, .{ .argv = &.{ own_path, "burn", try std.fmt.allocPrint(arena, "{d}", .{number}) } });
+        _ = try child.wait(io);
+        try Io.File.stdout().writeStreamingAll(io, "h");
+        untilInputEnds(io);
+        std.process.exit(0);
+    }
     if (std.mem.eql(u8, what, "hold")) {
         // A page that is written with zeros can be given back to the system.
         const memory = try std.heap.page_allocator.alloc(u8, number);

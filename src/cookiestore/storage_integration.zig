@@ -8,56 +8,36 @@
 //! The jar's cookies are the truth; the store "cookies" (docs/platform-
 //! protocol.md 6.6: kit/sqlite under the profile) keeps one record per
 //! persistent cookie, keyed by the cookie's identity - partition key,
-//! domain, host-only flag, path and name (Cookie.hasSameIdentity) - as
-//! Chromium's SQLitePersistentCookieStore keeps a row per cookie and
-//! Firefox's cookies.sqlite one per (name, host, path, originAttributes).
-//! What is written when follows Chromium (BSD; reproduced, not copied -
-//! net/extras/sqlite/sqlite_persistent_cookie_store.cc, Copyright 2012 The
-//! Chromium Authors; net/cookies/cookie_monster.cc):
+//! domain, host-only flag, path and name (Cookie.hasSameIdentity).
+//! The queue of changes and their commit follow Chromium's
+//! net/extras/sqlite/sqlite_persistent_cookie_store.cc (BSD-3-Clause,
+//! Copyright 2012 The Chromium Authors; THIRD_PARTY_NOTICES.md).
 //!
-//! - Only persistent cookies are written. CookieMonster tells its store
-//!   about a cookie only when ShouldUpdatePersistentStore - "cc.IsPersistent()
-//!   || persist_session_cookies_", the latter off in a browser - and Firefox
-//!   writes no session cookie to cookies.sqlite either. A session cookie
-//!   that replaces a persistent one deletes its record (Chrome: the old
-//!   cookie's DeleteCookie, then no AddCookie).
-//! - Changes are queued and coalesced per cookie (Backend::BatchOperation:
-//!   "A delete op makes all the previous ones irrelevant", an access-time
-//!   update after another drops the earlier one; here each cookie's last
-//!   state - its record, or its deletion - stands for all of them), and
-//!   committed in one transaction (DoCommit) one second after the batch's
-//!   first operation, and at the Browser's end (the cookie store's Flush;
-//!   Browser.deinit's `flush`, while the platform state lives). Chromium
-//!   waits 30 seconds (kCommitInterval), or for 512 operations, and can: its
-//!   cookies are the network process's, which writes them when the browser
-//!   process dies. Crane is one process, and a crash took a login of the
-//!   last half minute with it (GitHub #1852). Firefox, whose cookies are the
-//!   parent process's, hands each change to its storage thread at once.
-//! - Last access times are written only once a cookie's has moved
-//!   kDefaultAccessUpdateThresholdSeconds, 60 s, past the one last written
-//!   (CookieMonster::InternalUpdateCookieAccessTime: "When a cookie has been
-//!   accessed recently, don't bother updating its access time again"). The
-//!   jar's in-memory access times are unchanged.
-//! - At load, a record whose cookie has expired is deleted and not loaded.
-//!   Chromium loads expired cookies and deletes them, store included, at
-//!   their first lookup or garbage collection (StoreLoadedCookies: "Even if
-//!   a key is expired, insert it so it can be garbage collected, removed,
-//!   and sync'd"); the jar would drop them at its first garbage collection,
-//!   and no page could see them in between, so the sweep is that deletion
-//!   made at once.
+//! - Only persistent cookies are written: a session cookie ends with the
+//!   Browser (RFC 6265bis 5.7). One that replaces a persistent one deletes
+//!   its record.
+//! - Changes are queued by cookie: its last state - its record, or its
+//!   deletion - stands for all that came before. They are
+//!   committed in one transaction one second after the batch's
+//!   first change, and at the Browser's end (Browser.deinit's `flush`,
+//!   while the platform state lives). A second is what a crash takes: with
+//!   half a minute it took a login with it (GitHub #1852).
+//! - When a cookie was used last is written once a day at most
+//!   (`access_step_ms`).
+//! - At load, a record whose cookie has expired is deleted and not loaded:
+//!   no page is shown such a cookie (RFC 6265bis 5.8.3), and nothing else
+//!   would ask for it.
 //! - A cookie for a whole domain that is a public suffix now is loaded and kept,
 //!   and sent to nobody (`Cookie.of_a_suffix`; GitHub #1627).
-//! - A failed commit is logged; its operations are dropped (DoCommit
-//!   records the error and carries on) and the jar keeps its cookies.
+//! - A failed commit is logged; its changes are dropped, and the jar keeps
+//!   its cookies.
 //!
 //! THREADS: the jar serves every thread of its Browser under its lock, and
 //! records into this under that lock (`mutex` nests inside it). A commit
 //! takes the queue on the Browser's window thread - its timer's, its posted
 //! task's, its end's - and hands it to the Browser's storage sequence
-//! (storage.StorageSequence; lane prof2), which writes it: Chromium's
-//! SQLitePersistentCookieStore queues its operations from the network
-//! thread and commits them on its background runner (Backend::Commit runs
-//! there, never on the thread that changed a cookie). The job owns the
+//! (storage.StorageSequence; lane prof2), which writes it, so that no page
+//! waits for the disk. The job owns the
 //! records it writes, and touches neither the jar nor this. The cookies are
 //! read once, at the Browser's start, before anything was written: no read
 //! waits for the sequence.
@@ -88,15 +68,20 @@ pub const commit_interval_ms: u64 = std.time.ms_per_s;
 /// another in its place - is written as the jar itself, so that a page which
 /// sets and deletes a cookie of a new name in each task makes it no larger.
 const batch_limit = 2 * @import("jar.zig").MAX_TOTAL_COOKIES;
-/// cookie_monster.cc kDefaultAccessUpdateThresholdSeconds.
-pub const access_update_threshold_ms: i64 = 60 * std.time.ms_per_s;
+/// How old the time of a cookie's last use on the disk may get. The jar asks
+/// for that time alone when a site has more cookies than it may, or the jar is
+/// full, to let the one go that was used least recently, and there a day is as
+/// good as a second. So each cookie costs one write a day at most, however
+/// often its site is asked, and a crash takes nothing that the next start needs:
+/// what stands there was never more than a day behind.
+pub const access_step_ms: i64 = std.time.ms_per_day;
 
 /// The record format's version, its first byte. Version 2 (lane cookie1,
 /// [ruling cookie1-1]) adds, after version 1's fields, the cookie's
 /// priority, its source scheme and port, and its partition key's ancestor
-/// chain bit; a version 1 record still reads, with what Chromium gives a
-/// cookie stored before it kept them: priority medium, source scheme unset,
-/// port -1 (url::PORT_UNSPECIFIED), and a same-site ancestor chain.
+/// chain bit; a version 1 record still reads, as of a cookie of which none of
+/// them is known: priority medium, source scheme unset,
+/// port -1, and a same-site ancestor chain.
 const record_version: u8 = 2;
 const record_version_1: u8 = 1;
 
@@ -113,7 +98,7 @@ pub const CookiePersistence = struct {
     /// Each changed cookie's last state, by record key: its record (OWNED),
     /// or null for its deletion. OWNED keys.
     pending: std.StringHashMapUnmanaged(?[]u8) = .empty,
-    /// Backend::num_pending_: operations queued since the last commit.
+    /// The changes since the last commit.
     num_pending: usize = 0,
     /// A change that could not be queued for lack of memory, or a jar
     /// cleared whole: the next commit deletes every record and writes every
@@ -252,15 +237,15 @@ pub const CookiePersistence = struct {
     }
 
     /// `cookie` was retrieved and its access time moved: written once it
-    /// is a threshold past the last one written. Under the jar's lock.
+    /// is a step past the last one written. Under the jar's lock.
     pub fn recordAccess(self: *CookiePersistence, cookie: *Cookie) void {
         if (cookie.isSession()) return;
-        if (cookie.last_access_time - cookie.persisted_access_time < access_update_threshold_ms) return;
+        if (cookie.last_access_time - cookie.persisted_access_time < access_step_ms) return;
         cookie.persisted_access_time = cookie.last_access_time;
         self.queue(cookie, true);
     }
 
-    /// Backend::BatchOperation.
+    /// The cookie's last state takes the place of what was queued of it.
     fn queue(self: *CookiePersistence, cookie: *const Cookie, put: bool) void {
         lock(&self.mutex);
         defer unlock(&self.mutex);
@@ -307,7 +292,7 @@ pub const CookiePersistence = struct {
 
     // ------------------------------------------------------------- commits
 
-    /// Backend::Commit: everything queued, taken now and handed to the
+    /// Everything queued, taken now and handed to the
     /// storage sequence, which writes it in one write transaction. On the
     /// window thread, never under the jar's lock.
     pub fn commit(self: *CookiePersistence) void {
@@ -320,9 +305,8 @@ pub const CookiePersistence = struct {
             defer self.jar.unlock();
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            // "Maybe an old timer fired or we are already Close()'ed": the
-            // queue is taken whole, and a commit with nothing queued writes
-            // nothing.
+            // The queue is taken whole. Another commit may have done it
+            // before this timer came: with nothing queued nothing is written.
             job.taken = self.pending;
             self.pending = .empty;
             self.num_pending = 0;
@@ -340,7 +324,7 @@ pub const CookiePersistence = struct {
     }
 
     /// What is queued, handed to the storage sequence now: the Browser's end
-    /// (the cookie store's Flush), before the sequence stops and the loop
+    /// (`Browser.deinit`), before the sequence stops and the loop
     /// and the platform state end.
     pub fn flush(self: *CookiePersistence) void {
         self.commit();
@@ -376,7 +360,7 @@ pub const CookiePersistence = struct {
         }
 
         /// On the storage sequence. A failure is logged and the operations
-        /// are gone (DoCommit records the error and carries on); the jar
+        /// are gone; the jar
         /// keeps its cookies.
         fn run(job: *Job) void {
             const self: *CommitJob = @fieldParentPtr("job", job);
@@ -573,7 +557,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) error{ OutOfMemor
     };
     const has_partition = try reader.byte() != 0;
     const partition = try reader.slice();
-    // Version 1 ends here: Chromium's defaults for what it did not keep.
+    // Version 1 ends here: what it did not keep is not known.
     var priority: Priority = .medium;
     var source_scheme: SourceScheme = .unset;
     var source_port: i32 = -1;

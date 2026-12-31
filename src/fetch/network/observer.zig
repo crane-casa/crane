@@ -188,6 +188,15 @@ pub const Observer = struct {
     /// `interception` with Decision.auth.
     intercept_auth: ?*const fn (context: *anyopaque, request: *const InternalRequest, challenge: *const AuthChallenge, interception: Interception) bool = null,
 
+    /// Whether `intercept_auth` would answer for `request`, one with no
+    /// traversable for user prompts: a worker's, whose 401 is handed on
+    /// without a prompt where nobody would.
+    answers_prompts: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
+    /// Whether somebody holds requests now (`intercept_request`, `intercept_response`), who is then asked for those too that no network
+    /// answers: a file's (`InternalRequest.is_held_file`).
+    may_hold: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
     /// A held request's fetch ended before the observer answered (its client
     /// went): the `Interception` it holds for `request_id` is dead.
     interception_dropped: ?*const fn (context: *anyopaque, request_id: u64) void = null,
@@ -201,8 +210,8 @@ pub const EventSourceMessage = struct { request_id: u64, event_type: []const u8,
 pub const NetworkAnswer = union(enum) {
     /// The head (the blocking driver's: with the whole body). BORROWED.
     response: *const NetworkResponse,
-    /// No response: the transfer failed.
-    failed: backend.NetworkError,
+    /// No response: the transfer failed, or a holder failed it.
+    failed: @import("../internal/response.zig").NetError,
 };
 
 /// Where a request is held.
@@ -365,8 +374,11 @@ pub const Interception = struct {
     /// and `readBody` may be called from any thread, and the decision's
     /// data are copied before `decide` returns.
     any_thread: bool = false,
-    /// How many holders let this request go before this one (chained
-    /// observers' sessions: the next asks with one more).
+    /// How many holders were asked before this one, in a row: 0 at the
+    /// request stage for the first, and at the response stage for the first
+    /// that is asked about what the network answered. Any other is asked
+    /// about what the last one made of it: the next one's request, or - the
+    /// other way, from the network back - the one before's response.
     chain: u32 = 0,
     /// Response stage: read the held response's whole body. On the fetch's
     /// thread (or any, with `any_thread`); `reader.done` once, perhaps

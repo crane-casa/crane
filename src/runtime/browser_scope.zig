@@ -220,6 +220,13 @@ pub const BrowserScope = struct {
     /// realm (Browser.init, Profile.create), and only read after - on every
     /// thread of the Browser, each worker's started after the write.
     test_utils: bool = false,
+    /// Whether a frame of another site has a storage of its own under each site
+    /// that shows it, and does not share its site's own (storage.StorageKey;
+    /// dom.global_settings.sharingKeyOf). Off for a host that asked for it as
+    /// it was before (BrowserConfig.third_party_storage_partitioning, crane's
+    /// --disable-features=ThirdPartyStoragePartitioning). A Profile's Browsers
+    /// have the Profile's. Set once and read as `test_utils`.
+    divides_storage: bool = true,
     /// How many hold up WebDriver's webdriver-active flag for this Browser
     /// (WebDriver 4: "set to true when the user agent is under remote
     /// control"), which `navigator.webdriver` answers: a host that runs the
@@ -372,6 +379,9 @@ pub const BrowserScope = struct {
         /// dom.style.restyle_memo.Kept: the tables of the Browser's documents
         /// that say what came of making a style again, freed as those are.
         restyle_tables,
+        /// dom.attribute_block_cache.Kept: the caches by which the parsers of
+        /// the Browser's documents share attribute blocks, freed as those are.
+        attribute_block_caches,
         /// dom.hyperlink_url.Recent: the urls that the Browser's links were
         /// asked for last, parsed (GitHub #963).
         link_urls,

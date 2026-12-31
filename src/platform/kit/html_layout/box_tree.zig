@@ -54,11 +54,12 @@
 //! WebKit's LayoutBox::location is relative to its containing block; Gecko's
 //! nsIFrame::GetPosition to its parent frame. The boxes are slots in one
 //! list whose freed slots are reused (`free`); a node's box is found by its
-//! id (`by_node`, an array map: no tombstones as nodes come and go); each
+//! id (`by_node`, node_table.zig: no tombstones as nodes come and go); each
 //! distinct computed style is kept once, counted (`styles`); text is read
 //! from the source when laid out, never copied.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const hot = @import("invariant").hot;
 const platform = @import("platform");
 const source_mod = @import("source.zig");
@@ -76,6 +77,7 @@ const columns_mod = @import("columns.zig");
 const sheets_mod = @import("sheets.zig");
 const Sheets = sheets_mod.Sheets;
 const Few = @import("few.zig").Few;
+const NodeTableWith = @import("node_table.zig").NodeTableWith;
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -352,6 +354,36 @@ pub const AskedBaseline = enum(u2) {
     last_line,
 };
 
+/// Which boxes are between a positioned box and its containing block, that one among them: what is laid out or moved there has it placed again (block.layoutPositioned), and
+/// the boxes that a pass comes by are few, where the positioned ones of a page may be thousands. A bit for each box. One may stay that is on no way any more: then nothing is found
+/// where it is followed.
+pub const Ways = struct {
+    absolute: std.DynamicBitSetUnmanaged = .{},
+    /// Of those that are fixed, or in the top layer.
+    fixed: std.DynamicBitSetUnmanaged = .{},
+
+    fn deinit(self: *Ways, allocator: Allocator) void {
+        self.absolute.deinit(allocator);
+        self.fixed.deinit(allocator);
+    }
+
+    fn makeRoom(self: *Ways, allocator: Allocator, count: usize) Allocator.Error!void {
+        if (count <= self.fixed.bit_length) return;
+        const room = @max(256, 2 * self.fixed.bit_length, count);
+        try self.absolute.resize(allocator, room, false);
+        try self.fixed.resize(allocator, room, false);
+    }
+
+    fn forget(self: *Ways, index: Index) void {
+        self.absolute.unset(index);
+        self.fixed.unset(index);
+    }
+
+    pub fn passes(self: *const Ways, index: Index) bool {
+        return self.absolute.isSet(index) or self.fixed.isSet(index);
+    }
+};
+
 pub const Box = struct {
     /// The element, Text node or pseudo-element box this is; `.none` for an
     /// anonymous box and a pseudo-element's generated text. Its element for
@@ -501,6 +533,11 @@ pub const Box = struct {
         return self.style.position != .static or self.style.holds == .absolute or self.holdsFixed();
     }
 
+    /// Whether it is where the way of an absolutely positioned box in it ends (`Tree.ways`): at its containing block, and at the block that one is in the lines of.
+    pub fn endsWay(self: *const Box) bool {
+        return self.kind != .inline_box and self.holdsPositioned();
+    }
+
     /// Whether it is the containing block of the fixed positioned boxes in it: it has layout or paint containment (CSS Contain 2 3.3,
     /// 3.4), as one that skips its contents does (4), or is looked at through a filter, or transformed, which a non-replaced inline box
     /// is not (LayoutStyle.holds).
@@ -570,17 +607,28 @@ pub const Box = struct {
     /// columns, row groups, and column groups cannot have borders" (CSS 2 17.6.1),
     /// and in the other one theirs are the cells' (table_borders.zig).
     pub fn border(self: *const Box) [4]f64 {
+        return self.borderAt().*;
+    }
+
+    fn borderAt(self: *const Box) *const [4]f64 {
         return switch (self.kind) {
-            .text, .line_break => @splat(0),
-            else => if (self.style.display.box == .internal and self.part().isBare()) @splat(0) else self.style.border,
+            .text, .line_break => &nothing,
+            else => if (self.style.display.box == .internal and self.part().isBare()) &nothing else &self.style.border,
         };
     }
+
+    const nothing: [4]f64 = @splat(0);
 
     /// How far in from its border box its padding edge is: its borders, but none for a table, whose box is that of its wrapper, which has none ("the
     /// containing block corresponds to the area around which the table margins are applied, including the area where the table border is drawn and the
     /// margin area of any table-caption", CSS Tables 3 4.1; so are `clientTop` and `clientWidth`, WPT css/cssom-view/table-client-props.html).
     pub fn edges(self: *const Box) [4]f64 {
-        return if (self.part() == .table) @splat(0) else self.border();
+        return self.edgesAt().*;
+    }
+
+    /// The same where they stand, for who asks in a loop.
+    pub fn edgesAt(self: *const Box) *const [4]f64 {
+        return if (self.part() == .table) &nothing else self.borderAt();
     }
 
     pub fn baselineOrNull(self: *const Box) ?f64 {
@@ -889,6 +937,8 @@ pub const Item = struct {
         /// `height` is a definite one: a percentage in the item is of it (CSS Flexbox
         /// 1 9.8), and is as `auto` otherwise.
         definite: bool = false,
+        /// `height` is the one that it would have without its limits, which its contents, laid out in that, hold it to (block.zig `heightWithLegend`).
+        held: bool = false,
         /// It is asked how high its contents are, and has no height of its own for that,
         /// whatever its style says (CSS Sizing 3 5.1).
         by_contents: bool = false,
@@ -901,7 +951,7 @@ pub const Item = struct {
 
         pub fn eql(self: *const Given, other: *const Given) bool {
             return self.tracks == other.tracks and same(self.width, other.width) and same(self.height, other.height) and
-                (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite);
+                (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite and self.held == other.held);
         }
     };
 
@@ -1215,7 +1265,7 @@ pub const Tree = struct {
     /// The document's body element (source.zig `bodyAmong`): of another one that has a box the viewport has nothing.
     body: u64 = 0,
     /// Each node's box.
-    by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
+    by_node: NodeTableWith(Index, .{ .is_kept = true }) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
     /// level holds its children's boxes (`levelNode`). A removal read lazily
     /// finds them through it - by the read, the element may be freed and its
@@ -1242,6 +1292,8 @@ pub const Tree = struct {
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
+    /// The boxes on the way from one of those up to its containing block.
+    ways: Ways = .{},
     /// Whether a box in the flow was as high as there is room for it (block.zig `asksAround`).
     stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
@@ -1279,6 +1331,8 @@ pub const Tree = struct {
     /// Painting order (hit_test.zig), made on the first hit test after the
     /// tree's structure or a box's stacking changed; null until then.
     paint_order: ?[]Index = null,
+    /// The same with where they are (hit_map.zig), for the boxes that it names.
+    hit_map: ?*@import("hit_map.zig").Map = null,
     /// Whether contents that `content-visibility: hidden` skips have boxes too (CSS Contain 2 4). Script asked for the geometry of
     /// some, and is given what they would have: they are laid out with the document from then on, take no room in it, and nothing
     /// but such a read sees them. Of the document, not of one pass: `clear` keeps it.
@@ -1287,6 +1341,8 @@ pub const Tree = struct {
     /// the tree's life: what a test reads to see a change laid out only what
     /// it reached.
     layouts: u64 = 0,
+    /// How many times a positioned box was asked whether it has to be placed (block.layoutPositioned): what a test counts.
+    asked: u64 = 0,
     /// How many times an item got its `Item.reads_height`: an incremental layout asks
     /// whether one did.
     heights_read: u32 = 0,
@@ -1341,6 +1397,7 @@ pub const Tree = struct {
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
+        self.ways.deinit(allocator);
         self.sticky.deinit(allocator);
         self.markers.deinit(allocator);
         self.drawings.deinit(allocator);
@@ -1358,12 +1415,14 @@ pub const Tree = struct {
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
+        self.forgetPlaces(allocator);
         self.* = .{};
     }
 
     /// Empties the tree for a whole-document layout, keeping the lists'
     /// memory.
     pub fn clear(self: *Tree, allocator: Allocator) void {
+        self.forgetPlaces(allocator);
         for (self.boxes.items) |*box| {
             if (box.flags.free) continue;
             self.styles.release(allocator, box.style);
@@ -1473,7 +1532,8 @@ pub const Tree = struct {
             "spans",          "collapsing",   "node_styles", "captions",   "drawings",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
-        for (self.by_node.values()) |index| if (!self.isBox(index)) return "by_node";
+        var nodes = self.by_node.iterator();
+        while (nodes.next()) |entry| if (!self.isBox(entry.value)) return "by_node";
         return null;
     }
 
@@ -1696,6 +1756,7 @@ pub const Tree = struct {
     pub fn add(self: *Tree, allocator: Allocator, box: Box) Allocator.Error!Index {
         if (self.free.pop()) |index| {
             self.boxes.items[index] = box;
+            self.ways.forget(index);
             return index;
         }
         const index: Index = @intCast(self.boxes.items.len);
@@ -1704,7 +1765,9 @@ pub const Tree = struct {
         try self.free.ensureTotalCapacity(allocator, self.boxes.items.len + 1);
         if (self.keeps_lefts) try self.lefts.resize(allocator, self.boxes.items.len + 1);
         if (self.keeps_tops) try self.tops.resize(allocator, self.boxes.items.len + 1);
+        try self.ways.makeRoom(allocator, self.boxes.items.len + 1);
         try self.boxes.append(allocator, box);
+        self.ways.forget(index);
         return index;
     }
 
@@ -1728,12 +1791,22 @@ pub const Tree = struct {
         for (self.boxes.items) |*box| box.flags.overflow_valid = false;
     }
 
+    /// Boxes are elsewhere than `hit_map` has them.
+    pub fn forgetPlaces(self: *Tree, allocator: Allocator) void {
+        if (self.hit_map) |map| {
+            map.deinit(allocator);
+            allocator.destroy(map);
+        }
+        self.hit_map = null;
+    }
+
     pub fn invalidatePaintOrder(self: *Tree, allocator: Allocator) void {
+        self.forgetPlaces(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
-        self.top_order.clearRetainingCapacity();
-        self.animated.clearRetainingCapacity();
-        self.animated_boxes.clearRetainingCapacity();
+        dropping.all(&self.top_order);
+        dropping.all(&self.animated);
+        dropping.all(&self.animated_boxes);
     }
 
     /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.
@@ -1754,6 +1827,23 @@ pub const Tree = struct {
             self.get(p.last_child).next_sibling = child;
         }
         p.last_child = child;
+        if (c.out_of_flow.isPositioned() or self.ways.passes(child)) self.tellWay(parent, child);
+    }
+
+    /// Box `child`, which is positioned or on the way of one that is, is in `parent` now: the boxes further up are on that way too, to the one that holds it.
+    pub noinline fn tellWay(self: *Tree, parent: Index, child: Index) void {
+        const own = self.get(child);
+        var absolute = own.out_of_flow == .absolute or (self.ways.absolute.isSet(child) and !own.endsWay());
+        // (Few are fixed: what holds one is asked of it, and it is looked for in all that it is in.)
+        const fixed = (own.out_of_flow.isPositioned() and own.out_of_flow != .absolute) or self.ways.fixed.isSet(child);
+        var at = parent;
+        while (at != none and (absolute or fixed)) : (at = self.get(at).parent) {
+            // (What is on one already has told those around it.)
+            if ((!absolute or self.ways.absolute.isSet(at)) and (!fixed or self.ways.fixed.isSet(at))) return;
+            if (absolute) self.ways.absolute.set(at);
+            if (fixed) self.ways.fixed.set(at);
+            if (self.get(at).endsWay()) absolute = false;
+        }
     }
 
     /// Link `child` (unlinked) under `parent` right after `anchor`, one of
@@ -1762,6 +1852,7 @@ pub const Tree = struct {
         const p = self.get(parent);
         const c = self.get(child);
         c.parent = parent;
+        defer if (c.out_of_flow.isPositioned() or self.ways.passes(child)) self.tellWay(parent, child);
         if (anchor == none) {
             c.next_sibling = p.first_child;
             p.first_child = child;
@@ -1867,7 +1958,7 @@ pub const Tree = struct {
         self.styles.release(allocator, box.style);
         self.freePart(allocator, index);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
-            if (at == index) _ = self.by_node.swapRemove(box.node.id);
+            if (at == index) _ = self.by_node.remove(box.node.id);
         };
         if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
         if (self.sticky.count() != 0) _ = self.sticky.swapRemove(index);
@@ -3281,9 +3372,9 @@ pub const Builder = struct {
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
-            .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .ticked, .fieldset, .legend => {},
+            .other, .root, .body, .table, .cell, .column, .button, .input_button, .alternative, .ticked, .fieldset, .legend => {},
             .list_box => return true,
-            .column, .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
+            .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
         if (style.base_select) return false;
         return style.display.box != .internal or style.display.internal == .table_cell or style.display.internal == .table_caption;
@@ -4410,7 +4501,7 @@ pub const Builder = struct {
     /// the box it left for its own skipped that box as unchanged, and Debug's
     /// check of the answer panicked (GitHub #671).
     fn noBox(self: *Builder, node: LayoutNode) void {
-        _ = self.tree.by_node.swapRemove(node.id);
+        _ = self.tree.by_node.remove(node.id);
     }
 
     /// Whether element `node` is replaced, a button or a line break: what a table's part is by its `display` is an inline box then (`kindOf`).

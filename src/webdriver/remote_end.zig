@@ -76,6 +76,10 @@ pub const Command = enum {
     get_element_tag_name,
     get_element_rect,
     is_element_enabled,
+    // 17.1-17.2
+    take_screenshot,
+    take_element_screenshot,
+    // 12.4.9-12.4.10
     get_computed_role,
     get_computed_label,
     // 12.5
@@ -195,6 +199,8 @@ pub const RemoteEnd = struct {
     runs: std.ArrayListUnmanaged(*interaction.ActionsRun) = .empty,
     /// Set Permission commands waiting for their change to be delivered.
     permission_waits: std.ArrayListUnmanaged(*state_commands.PermissionWait) = .empty,
+    /// The screenshots that wait for a frame of their page.
+    picture_waits: std.ArrayListUnmanaged(*state_commands.PictureWait) = .empty,
     /// The input state of each top-level browsing context the session's
     /// actions used ("browsing context input state map", 15.3).
     input_states: std.ArrayListUnmanaged(*input.InputState) = .empty,
@@ -230,6 +236,8 @@ pub const RemoteEnd = struct {
         self.runs.deinit(self.allocator);
         while (self.permission_waits.items.len > 0) self.permission_waits.items[self.permission_waits.items.len - 1].cancel();
         self.permission_waits.deinit(self.allocator);
+        while (self.picture_waits.items.len > 0) self.picture_waits.items[self.picture_waits.items.len - 1].cancel();
+        self.picture_waits.deinit(self.allocator);
         for (self.input_states.items) |state| state.destroy();
         self.input_states.deinit(self.allocator);
         for (self.mice.items) |mouse| {
@@ -352,6 +360,14 @@ pub const RemoteEnd = struct {
             .maximize_window => state_commands.window(self, .maximize, .null, completion),
             .minimize_window => state_commands.window(self, .minimize, .null, completion),
             .fullscreen_window => state_commands.window(self, .fullscreen, .null, completion),
+            .take_screenshot => state_commands.screenshot(self, null, completion),
+            .take_element_screenshot => {
+                _ = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
+                state_commands.screenshot(self, switch (self.knownElement(request.id)) {
+                    .node => |node| node,
+                    .failure => |f| return failWith(completion, f),
+                }, completion);
+            },
             .get_computed_role => state_commands.computedAccessibility(self, true, request.id, completion),
             .get_computed_label => state_commands.computedAccessibility(self, false, request.id, completion),
             .is_element_selected => element_state.state(self, .selected, request, completion),

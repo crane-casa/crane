@@ -278,16 +278,20 @@ fn startOf(arena: Allocator, git: Git, branch: []const u8, commit: []const u8, m
 /// The start of a change that is about to be handed in. Null where git knows none.
 pub fn startedAt(arena: Allocator, git: Git, known: []const Record, branch: []const u8, commit: []const u8, main_ref: []const u8) !?Record {
     const change = changeName(branch);
-    const s = (try startOf(arena, git, branch, commit, main_ref, try othersBelow(arena, git, known, change, commit))) orelse return null;
+    const s = (try startOf(arena, git, branch, commit, main_ref, try othersBelow(arena, git, known, change, commit, main_ref))) orelse return null;
     return .{ .change = change, .commit = commit, .event = .started, .at = s.at, .from = s.from };
 }
 
-/// The commits of other changes that are handed in and stand below `commit`.
-fn othersBelow(arena: Allocator, git: Git, known: []const Record, change: []const u8, commit: []const u8) ![]const []const u8 {
+/// The commits of other changes that are handed in, are not in main and stand below `commit`. One question to git
+/// for all of them: with one for each of 292 hand-ins the last step of a proof took minutes on a busy machine.
+fn othersBelow(arena: Allocator, git: Git, known: []const Record, change: []const u8, commit: []const u8, main_ref: []const u8) ![]const []const u8 {
+    var below: std.StringHashMapUnmanaged(void) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, (try git.run(arena, &.{ "rev-list", commit, "--not", main_ref, "--" })) orelse return error.GitFailed, '\n');
+    while (lines.next()) |c| try below.put(arena, c, {});
     var out: std.ArrayList([]const u8) = .empty;
     for (known) |r| {
         if (r.event != .@"handed-in" or std.mem.eql(u8, r.change, change) or std.mem.eql(u8, r.commit, commit)) continue;
-        if (try git.isAncestor(arena, r.commit, commit)) try out.append(arena, r.commit);
+        if (below.contains(r.commit)) try out.append(arena, r.commit);
     }
     return out.items;
 }
@@ -351,7 +355,8 @@ pub fn mergedBranch(subject: []const u8) ?[]const u8 {
     return if (std.mem.eql(u8, first, "branch")) words.next() else first;
 }
 
-fn revertedMerge(body: []const u8) ?[]const u8 {
+/// The commit that a revert's own words name, in git's form: "This reverts commit 849ff474...".
+pub fn revertedMerge(body: []const u8) ?[]const u8 {
     const head = "This reverts commit ";
     const at = std.mem.find(u8, body, head) orelse return null;
     const rest = body[at + head.len ..];
@@ -1204,8 +1209,16 @@ test "main's own history says when each change was begun, joined and landed, and
     const start = (try startOf(arena, r.git, "lane/top", top, "round~4", try othersBelow(arena, r.git, &.{
         .{ .change = "old", .commit = old, .event = .@"handed-in", .at = born },
         .{ .change = "young", .commit = young, .event = .@"handed-in", .at = born },
-    }, "top", top))).?;
+    }, "top", top, "round~4"))).?;
     try testing.expectEqual(1_760_000_000, start.at);
+
+    // A commit that git has thrown away since is below nobody, and stops no hand-in.
+    const below = try startedAt(arena, r.git, &.{
+        .{ .change = "old", .commit = old, .event = .@"handed-in", .at = born },
+        .{ .change = "gone", .commit = &@as([40]u8, @splat('1')), .event = .@"handed-in", .at = born },
+        .{ .change = "young", .commit = young, .event = .@"handed-in", .at = born },
+    }, "lane/top", top, "round~4");
+    try testing.expectEqual(1_760_000_000, below.?.at);
 }
 
 test "a hand-in has its times from the jobs' logs, and a log that says something else is refused" {

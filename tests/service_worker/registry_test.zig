@@ -18,8 +18,8 @@ const Recorder = struct {
     terminated: std.ArrayListUnmanaged(u64) = .empty,
     lifecycle: std.ArrayListUnmanaged(struct { worker: u64, event: reg.LifecycleEvent, op: u64 }) = .empty,
     idled: std.ArrayListUnmanaged(u64) = .empty,
-    /// Each `other` waiter's answer: (worker, waiter, ok).
-    answered: std.ArrayListUnmanaged(struct { worker: u64, waiter: u64, ok: bool }) = .empty,
+    /// Each `other` waiter's answer: (worker, waiter, ok), and how many lines `log` had then.
+    answered: std.ArrayListUnmanaged(struct { worker: u64, waiter: u64, ok: bool, told: usize }) = .empty,
     now: i64 = 1_000_000,
 
     fn deinit(self: *Recorder) void {
@@ -93,7 +93,7 @@ const Recorder = struct {
     }
 
     fn startAnswered(ctx: *anyopaque, worker: *reg.Worker, waiter: u64, ok: bool) void {
-        of(ctx).answered.append(of(ctx).allocator, .{ .worker = worker.id, .waiter = waiter, .ok = ok }) catch {};
+        of(ctx).answered.append(of(ctx).allocator, .{ .worker = worker.id, .waiter = waiter, .ok = ok, .told = of(ctx).log.items.len }) catch {};
     }
     fn freeNothing(_: *anyopaque, _: *anyopaque) void {}
 
@@ -427,9 +427,100 @@ test "a script that cannot be fetched rejects with a TypeError and leaves no reg
     try registerJob(&registry, page, "https://example.com/bad-mime.js", "https://example.com/", 2);
     var plan2 = (try recorder.runQueuedJobs(&registry)).?;
     defer plan2.deinit(testing.allocator);
-    var refused: reg.FetchOutcome = .{ .failure = .security };
+    var refused: reg.FetchOutcome = .{ .failure = .type };
     try registry.updateFetched(plan2.job, &refused);
     try recorder.expectLog(&.{"1: reject security_error"});
+}
+
+/// The job of a register() whose new worker's thread asks for its script itself: the worker.
+fn asksItself(registry: *Registry, recorder: *Recorder, page: *reg.Environment, script: []const u8, promise: u64) !u64 {
+    try registerJob(registry, page, script, "https://example.com/", promise);
+    var plan = (try recorder.runQueuedJobs(registry)).?;
+    defer plan.deinit(testing.allocator);
+    var outcome: reg.FetchOutcome = .{ .ask = .{ .referrer = try testing.allocator.dupe(u8, "https://example.com/page.html"), .bypass_http_cache = true, .referrer_policy = 0, .reach = 0 } };
+    try registry.updateFetched(plan.job, &outcome);
+    return recorder.started.items[recorder.started.items.len - 1];
+}
+
+fn answerOf(url: []const u8, body: []const u8) !reg.FetchOutcome {
+    var outcome: reg.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
+    try outcome.resources.append(testing.allocator, try resourceOf(url, body));
+    return outcome;
+}
+
+fn resourceOf(url: []const u8, body: []const u8) !reg.Resource {
+    return .{ .url = try testing.allocator.dupe(u8, url), .body = try testing.allocator.dupe(u8, body), .content_type = try testing.allocator.dupe(u8, "text/javascript") };
+}
+
+test "a new worker whose thread asks for its script itself has that script and what it imported, whichever is said first" {
+    var recorder: Recorder = .{ .allocator = testing.allocator };
+    defer recorder.deinit();
+    var registry = Registry.init(testing.allocator, recorder.effects(), 40);
+    defer registry.deinit();
+    const page = try addWindow(&registry, "https://example.com/page.html");
+    const id = try asksItself(&registry, &recorder, page, "https://example.com/sw.js", 1);
+    const worker = registry.findWorker(id).?;
+    try testing.expect(worker.ask != null and worker.mainScript() == null);
+    try registry.addImportedScript(id, try resourceOf("https://example.com/more.js", "more"), true);
+    var came = try answerOf("https://example.com/sw.js", "x");
+    try registry.scriptFetched(id, &came);
+    try testing.expectEqual(2, worker.resources.items.len);
+    try testing.expectEqualStrings("x", worker.mainScript().?.body);
+    try testing.expectEqualStrings("more", worker.resource("https://example.com/more.js").?.body);
+    // Said again, by whomever: it has asked for nothing.
+    var again = try answerOf("https://example.com/sw.js", "y");
+    try registry.scriptFetched(id, &again);
+    try testing.expectEqualStrings("x", worker.mainScript().?.body);
+    try registry.workerEvaluated(id, true, true);
+    try registry.lifecycleEventDone(recorder.lifecycle.items[0].op, false);
+    try testing.expect(registry.getRegistration("https://example.com", "https://example.com/") != null);
+}
+
+test "a new worker whose thread finds no script rejects as its fetch says, and leaves no registration" {
+    var recorder: Recorder = .{ .allocator = testing.allocator };
+    defer recorder.deinit();
+    var registry = Registry.init(testing.allocator, recorder.effects(), 40);
+    defer registry.deinit();
+    const page = try addWindow(&registry, "https://example.com/page.html");
+    for ([_]reg.FetchOutcome.Failure{ .network, .moved, .status, .type, .scope }, [_][]const u8{ "1: reject type_error", "1: reject security_error", "1: reject type_error", "1: reject security_error", "1: reject security_error" }, 1..) |failure, told, promise| {
+        const id = try asksItself(&registry, &recorder, page, "https://example.com/sw.js", promise);
+        var none: reg.FetchOutcome = .{ .failure = failure };
+        try registry.scriptFetched(id, &none);
+        try recorder.expectLog(&.{});
+        try registry.workerEvaluated(id, false, false);
+        try recorder.expectLog(&.{told});
+        try testing.expect(registry.getRegistration("https://example.com", "https://example.com/") == null);
+    }
+}
+
+test "update() of a worker whose script is behind a redirect now rejects with a TypeError, and the worker stays" {
+    var recorder: Recorder = .{ .allocator = testing.allocator };
+    defer recorder.deinit();
+    var registry = Registry.init(testing.allocator, recorder.effects(), 40);
+    defer registry.deinit();
+    const page = try addWindow(&registry, "https://example.com/page.html");
+    try registerJob(&registry, page, "https://example.com/sw.js", "https://example.com/", 1);
+    var plan = (try recorder.runQueuedJobs(&registry)).?;
+    try answerFetch(&registry, &plan, "x", true);
+    try registry.workerEvaluated(recorder.started.items[0], true, true);
+    try registry.lifecycleEventDone(recorder.lifecycle.items[0].op, false);
+    try registry.lifecycleEventDone(recorder.lifecycle.items[1].op, false);
+    for (recorder.log.items) |line| testing.allocator.free(line);
+    recorder.log.clearRetainingCapacity();
+    try registry.scheduleJob(try registry.createJob(.{
+        .job_type = .update,
+        .storage_key = "https://example.com",
+        .scope_url = "https://example.com/",
+        .script_url = "https://example.com/sw.js",
+        .client = .{ .environment = page.id, .promise = 2 },
+        .referrer = page.creation_url,
+    }));
+    var again = (try recorder.runQueuedJobs(&registry)).?;
+    defer again.deinit(testing.allocator);
+    var moved: reg.FetchOutcome = .{ .failure = .moved };
+    try registry.updateFetched(again.job, &moved);
+    try recorder.expectLog(&.{"1: reject type_error"});
+    try testing.expect(registry.getRegistration("https://example.com", "https://example.com/").?.active != null);
 }
 
 test "Register's security checks: an untrustworthy origin, a cross-origin script or scope" {
@@ -1393,6 +1484,36 @@ test "a fetch for an activating worker waits until it is activated; one whose wo
     registry.updateWorkerState(second, .redundant);
     try testing.expectEqual(@as(usize, 3), recorder.answered.items.len);
     try testing.expect(!recorder.answered.items[2].ok);
+}
+
+test "every page hears that a worker is activated, or redundant, before a fetch that waited for it goes on (GH #2308)" {
+    for ([_]reg.WorkerState{ .activated, .redundant }) |state| {
+        var recorder: Recorder = .{ .allocator = testing.allocator };
+        defer recorder.deinit();
+        var registry = Registry.init(testing.allocator, recorder.effects(), 35);
+        defer registry.deinit();
+        const page = try addWindow(&registry, "https://example.com/page.html");
+        const other = try addWindow(&registry, "https://example.com/other.html");
+        try registerJob(&registry, page, "https://example.com/sw.js", "https://example.com/", 1);
+        var plan = (try recorder.runQueuedJobs(&registry)).?;
+        try answerFetch(&registry, &plan, "v1", true);
+        const worker_id = recorder.started.items[0];
+        try registry.workerEvaluated(worker_id, true, true);
+        try registry.lifecycleEventDone(recorder.lifecycle.items[0].op, false);
+        const worker = registry.findWorker(worker_id).?;
+        try testing.expectEqual(reg.WorkerState.activating, worker.state);
+
+        // The worker may answer as soon as it has the event, and the page would have that while it knows the worker as activating.
+        try registry.runServiceWorkerForFetch(worker, .{ .other = 43 });
+        dropLog(&recorder);
+        registry.updateWorkerState(worker, state);
+        for ([_]*reg.Environment{ page, other }) |environment| {
+            const line = try std.fmt.allocPrint(testing.allocator, "{d}: worker {d} {s}", .{ environment.id, worker_id, @tagName(state) });
+            defer testing.allocator.free(line);
+            try testing.expect(indexOfLine(&recorder, line).? < recorder.answered.items[0].told);
+        }
+        try testing.expectEqual(state == .activated, recorder.answered.items[0].ok);
+    }
 }
 
 // ----------------------------------------------------------------------

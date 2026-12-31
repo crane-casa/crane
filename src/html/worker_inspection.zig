@@ -186,6 +186,8 @@ pub const Door = struct {
         /// caller's reference), or null - DevTools has gone, or there was no
         /// memory: the worker runs as it would with no DevTools.
         open: *const fn (ptr: *anyopaque, opening: Opening) ?Relay,
+        /// Any thread: whether a client would hear of a service worker of `origin` that starts now.
+        attends: *const fn (ptr: *anyopaque, origin: []const u8) bool,
     };
 };
 
@@ -204,6 +206,14 @@ pub const Relay = struct {
         /// as `name`, the worker's, and `url`, which its script runs at, are.
         /// A session can run script in it from now on.
         realm_made: *const fn (ptr: *anyopaque, realm: runtime.Context, name: []const u8, url: []const u8) void,
+        /// On a service worker's thread, which asks for its main script itself: it is about to. Whether the worker is held, as by `starting`,
+        /// which says no second time that the worker has started.
+        asks: *const fn (ptr: *anyopaque, url: []const u8) bool,
+        /// Whether that hold goes on. It ends too for a command that the worker answers with its realm alone, which is made once the script
+        /// is there: a client that waits for the answer would wait for itself.
+        holding_request: *const fn (ptr: *anyopaque) bool,
+        /// On that thread: what came of the script is known, and its sessions hear of it.
+        answered: *const fn (ptr: *anyopaque, script: Script) void,
         /// On the worker's thread: its script is about to run, or its
         /// response is none that can. Whether the worker is held: a session
         /// asked to wait for the debugger, and the worker runs only its
@@ -235,6 +245,18 @@ pub const Relay = struct {
 
     pub fn realmMade(self: Relay, realm: runtime.Context, name: []const u8, url: []const u8) void {
         self.vtable.realm_made(self.ptr, realm, name, url);
+    }
+
+    pub fn asks(self: Relay, url: []const u8) bool {
+        return self.vtable.asks(self.ptr, url);
+    }
+
+    pub fn holdingRequest(self: Relay) bool {
+        return self.vtable.holding_request(self.ptr);
+    }
+
+    pub fn answered(self: Relay, script: Script) void {
+        self.vtable.answered(self.ptr, script);
     }
 
     pub fn starting(self: Relay, script: Script) bool {
@@ -304,6 +326,16 @@ pub const Slot = struct {
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         const door = self.door orelse return null;
         return door.vtable.asked(door.ptr, asked);
+    }
+
+    /// Any thread: whether a client of DevTools would hear of a service worker of `origin` that starts on `scope` now.
+    pub fn attends(scope: ?*runtime.BrowserScope, origin: []const u8) bool {
+        const s = scope orelse return false;
+        const self = s.existing(Slot) orelse return false;
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const door = self.door orelse return false;
+        return door.vtable.attends(door.ptr, origin);
     }
 
     /// On a worker's thread, as it starts: its relay, if DevTools is

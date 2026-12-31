@@ -85,6 +85,22 @@ pub fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Alloca
     return out;
 }
 
+/// Whether one of `placesOf` meets `area`.
+pub fn standsIn(tree: *const Tree, frame: Frame, index: Index, area: Rect) bool {
+    const box = tree.get(index);
+    const scroll = frame.scrolledBy(tree, index);
+    const is_on_lines = box.kind == .inline_box or box.kind == .text;
+    const pieces: []const Rect = tree.piecesOf(index) orelse if (is_on_lines) tree.fragmentsOf(box) else &.{};
+    if (pieces.len == 0) return meet(scrolled(tree.onPage(index), scroll), area);
+    const origin = if (tree.piecesOf(index) != null) tree.cornerOf(index) else tree.flowOrigin(index);
+    for (pieces) |own| if (meet(scrolled(origin.rect(own), scroll), area)) return true;
+    return false;
+}
+
+pub fn meet(a: Rect, b: Rect) bool {
+    return a.x <= b.x + b.width and b.x <= a.x + a.width and a.y <= b.y + b.height and b.y <= a.y + a.height;
+}
+
 /// `rects`, whose positions are from `origin`, on the page as it is scrolled.
 fn seenAt(origin: box_tree.Origin, rects: []const Rect, scroll: platform.Point, allocator: Allocator) Allocator.Error![]Rect {
     const out = try allocator.alloc(Rect, rects.len);
@@ -211,12 +227,11 @@ pub fn firstOnPage(tree: *const Tree, index: Index) Rect {
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
 /// answers for offset width and height - the border box's - and its client
 /// box, with nothing else `metrics` reads.
-pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+// inline: it has one caller, and whether the optimizer sees that goes by how much else the program has: 2 % of an offsetWidth.
+pub inline fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     // (A script asks for them in loops, and nearly no page has a space that lies otherwise than the page does.)
-    if (tree.has_turned) return turnedSizes(tree, frame, index);
-    const box = tree.get(index);
-    return .{
-        .offset = .{ .width = box.width, .height = box.height },
+    return if (tree.has_turned) turnedSizes(tree, frame, index) else .{
+        .offset = .{ .width = tree.get(index).width, .height = tree.get(index).height },
         .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else ownClientBox(tree, index),
     };
 }
@@ -429,8 +444,8 @@ fn ownClientBox(tree: *const Tree, index: Index) callconv(hot) Rect {
     const box = tree.get(index);
     if (isInline(box)) return .{};
     const size = tree.sizeOf(index);
-    const border = box.edges();
-    if (box.replaced == .text_input) return fieldClientBox(box, border);
+    const border = box.edgesAt();
+    if (box.replaced == .text_input) return fieldClientBox(box, border.*);
     const from = paddingTop(tree, index, box, border[top]);
     return .{
         .x = border[left],
@@ -522,6 +537,17 @@ noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) pla
 
 fn sizeIn(rect: Rect) platform.Size {
     return .{ .width = rect.width, .height = rect.height };
+}
+
+/// The client box of `index`'s box on the page, as the layout has it: what a scroll container shows its contents in.
+pub fn portOnPage(tree: *const Tree, index: Index) Rect {
+    return tree.cornerOf(index).rect(clientBox(tree, index));
+}
+
+/// How far right and down `index`'s box and what it lets out of it reach, from its corner; nowhere for one with no area and nothing in it.
+pub fn reachesTo(tree: *Tree, index: Index) struct { f64, f64 } {
+    const contents = extent(tree, index);
+    return reach(tree, index, contents);
 }
 
 /// Whether `index`'s box has a scroll position of its own: a scroll container, and
@@ -1608,4 +1634,21 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
 
 fn hasArea(box: *const Box) bool {
     return box.width > 0 and box.height > 0;
+}
+
+/// Where the border box of `index` is seen before anything moves it, in the viewport of `frame`, without the captions of a table.
+pub fn placeOf(tree: *const Tree, frame: Frame, index: Index) Rect {
+    const framed = tree.framedIn(index);
+    // (Its captions stand outside of the turned box then, which has the borders.)
+    if (framed != box_tree.none) return placeOf(tree, frame, framed);
+    var at = tree.cornerOf(index).scrolled(frame.scrolledBy(tree, index));
+    const size = tree.sizeOf(index);
+    const above, const below = tree.captionsOf(index);
+    // (A turned box is as large as it is said to be where its own lines run.)
+    if (tree.get(index).html_role == .turned) {
+        const turn = tree.turnOf(index);
+        at = at.into(turn, turn.size(size));
+    }
+    // (One of several columns may be all that is left of a table, less high than its captions are.)
+    return at.rect(.{ .y = above, .width = size.width, .height = @max(0, size.height - above - below) });
 }

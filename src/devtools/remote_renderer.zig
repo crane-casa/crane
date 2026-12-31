@@ -79,8 +79,18 @@ pub const Program = struct {
     /// Firefox's preallocated processes and Safari's prewarmed one are the same.) For a browser
     /// that somebody opens tabs in, not for one that prints a page and ends.
     keeps_one_ready: bool = false,
-    /// The first page's process, which the program has started before all else, so that the two
-    /// processes start beside each other. The server's from its start on, whatever becomes of that.
+    /// How long that one stays, ms, where it is a program that was started and gives no copies, and nobody opens a tab. It has more than 5 MB of its own
+    /// there, on macOS, and saves the next tab 15 ms: a browser that works on in the tabs that it has gains nothing from it (GitHub #2331). The
+    /// next tab starts a process of its own then, and another one waits behind it. One that is copied stays: its copies have their memory from it.
+    /// Null: for good.
+    ///
+    /// The three browsers keep theirs for as long as there is memory. Chrome 160's spare renderer has an end by time where the program around it
+    /// gives one, which Chrome does on Android alone (SpareRenderProcessHostManagerImpl::StartDestroyTimer). Firefox 162 has its preallocated
+    /// processes two minutes after its last new page still (asked on December 30, 2026). WebKit as of that day has no end by time for its
+    /// prewarmed one (WebProcessPool::prewarmProcess); Safari 27.3 itself: not asked.
+    ready_stays_ms: ?u32 = 30_000,
+    /// `startFirst`'s, which the program has started before all else, so that the two processes start
+    /// beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
     /// The file of this very program, where that is started: the server holds it for as long as it runs.
     own: platform.OwnProgram = .{},
@@ -118,6 +128,19 @@ pub const Program = struct {
         return if (self.between) |between| between.stand(between.context, process) else process;
     }
 
+    /// Start the first process that a server with this program needs.
+    ///
+    /// Where one is kept ready and the system copies processes, that is the one which is copied, and the first page has a copy of
+    /// it as every later one has (GitHub #2330): a browser then begins one program for its pages and not two, and what the
+    /// engine and a Browser make at their start is in its memory once. The page waits for the copy, which takes less than what the
+    /// second program took of the machine beside it. Else it is the first page's own.
+    ///
+    /// So no page's process is the one that the system started. What all copies of a browser's life have in common, and what
+    /// not, stands at `Copier`.
+    pub fn startFirst(self: Program) platform.Error!platform.PageProcess {
+        return if (comptime has_copies) (if (self.keeps_one_ready) self.startCopied() else self.startProcess()) else self.startProcess();
+    }
+
     /// End one that no renderer has.
     pub fn endProcess(process: platform.PageProcess) void {
         platform.killPageProcess(process.id);
@@ -132,7 +155,27 @@ pub const Settings = messages.Settings;
 /// Whether this platform copies processes: the one that waits ready is then copied for each page.
 pub const has_copies = platform.capabilities.page_process_copies != .unsupported;
 
-/// The process that is copied for each page, for the threads that ask it.
+/// The process that is copied for each page, for the threads that ask it. It never has a page itself.
+///
+/// What all its copies start with, and so all pages of a browser's life:
+/// - the places of the program, the engine's heap and Crane's in memory, and what is laid out in them;
+/// - the seed of V8's hash tables;
+/// - the browser context's settings, which each page's process is given anyhow.
+///
+/// What none has of it or of another copy: numbers that a page draws (`Math.random()` has a seed from the system in each copy,
+/// `engine.agentCopied`, and all else asks the system at each draw), keys, ids, names of its sessions, the random order of Crane's heap (runtime/heap
+/// `Engine.drawAnew`), and the way to the browser: a copy has the channel that was made for it in the place of the other's, and not the one on
+/// which copies are asked for. It has the standard streams in common, as every process of the browser. (tests/devtools/page_process_test.zig, "pages whose processes are copies of one draw different random
+/// numbers ...", "... has no way to the browser but its own".)
+///
+/// Chrome's zygote copies itself before there is an isolate: its renderers have the program's places in common, and a seed and a
+/// heap of their own each. Firefox 162's fork server copies a process that has loaded the
+/// program and no more, with the same in common. Safari 27.3 has no such thing: its system starts each process, and gives all of them the
+/// places of its libraries. Whoever has taken over one page's process knows more of the next one's here than there, and has still to get in.
+///
+/// An engine made after the copy would give each page a seed and a heap of its own, and costs 1.7 MB for each page - a hundred small ones about 400 MB of
+/// their own and not 232 - and each new tab 0.6 to 0.9 ms, counted on x86-64 Linux on December 30, 2026. So the engine is copied (GitHub
+/// #2337). The sandbox for a page's process is the time to ask again: what one page knows of another is worth most once it is held.
 pub const Copier = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(1),
@@ -144,12 +187,12 @@ pub const Copier = struct {
     given: std.atomic.Value(u32) = .init(0),
     is_over: std.atomic.Value(bool) = .init(false),
 
-    fn retain(self: *Copier) *Copier {
+    pub fn retain(self: *Copier) *Copier {
         _ = self.refs.fetchAdd(1, .monotonic);
         return self;
     }
 
-    fn release(self: *Copier) void {
+    pub fn release(self: *Copier) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         platform.pageChannelClose(self.end);
         self.allocator.destroy(self);
@@ -419,6 +462,7 @@ pub const RemoteRenderer = struct {
         relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .tabs = NetworkTold.tabs, .release = NetworkTold.release };
         errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
+        channel.after_read = profile.pageWatch();
         // (One that has gone already is heard of as at any other time: Server.beginsAgain.)
         _ = channel.tell(.process, messages.ToProcess, .{ .begin = .{ .first_id = started.first_id, .token = side.token, .own_token = side.own_token, .context_id = side.context_id, .tells_log = tells_log } });
         _ = self.retain();
@@ -845,7 +889,7 @@ pub const RemoteRenderer = struct {
     fn noteHeaders(self: *RemoteRenderer, arena: Allocator, raw: []const u8) void {
         const method = N.setExtraHTTPHeaders.method;
         if (std.mem.indexOf(u8, raw, method) == null) return;
-        const command = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return;
+        const command = json_rpc.messageValue(arena, raw) catch return;
         if (command != .object) return;
         const name = command.object.get("method") orelse return;
         const params = command.object.get("params") orelse return;

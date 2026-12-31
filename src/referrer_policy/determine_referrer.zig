@@ -76,8 +76,7 @@ pub fn isPotentiallyTrustworthyOrigin(scheme: []const u8, host: []const u8) bool
     // 3. If origin's scheme is either "https" or "wss", return "Potentially
     //    Trustworthy".
     if (std.mem.eql(u8, scheme, "https") or std.mem.eql(u8, scheme, "wss")) return true;
-    // 4. If origin's host matches one of the CIDR notations 127.0.0.0/8 or
-    //    ::1/128, return "Potentially Trustworthy".
+    // 4. So is a host that is an address of this machine: 127.0.0.0/8, or ::1.
     if (std.mem.startsWith(u8, host, "127.") and isIPv4(host)) return true;
     if (std.mem.eql(u8, host, "[::1]")) return true;
     // 5. If the user agent conforms to the name resolution rules in
