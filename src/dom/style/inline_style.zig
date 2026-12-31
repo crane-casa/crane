@@ -311,6 +311,12 @@ pub fn updatingStyleAttribute(element: *runtime.Instance) bool {
     return state.updating;
 }
 
+/// Whether the inline block of `element` declares `name` with `!important`.
+pub fn isInlineImportant(element: *runtime.Instance, name: []const u8) bool {
+    const block = (declaredOf(element) catch return false) orelse return false;
+    return block.getPropertyPriority(name);
+}
+
 /// The serialized value of property `name` in the element's inline block,
 /// or null when it has none. Owned by `allocator`.
 pub fn inlineValue(element: *runtime.Instance, name: []const u8, allocator: Allocator) Allocator.Error!?[]u8 {

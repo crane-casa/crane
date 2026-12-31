@@ -37,6 +37,10 @@ const side = 15;
 const least = 15;
 
 /// A corner that the primary button is down on, until it is let go of.
+///
+/// A size that the box has already is not written, whatever its style says: one of `50%` goes on with what is around it (GitHub #2425). And where
+/// the corner is brought back to where it was, the style says again what it said, unless the page has written there meanwhile. STATED DEVIATION
+/// (docs/deviations.md): Chrome 160.0.8195.19 and Firefox 162.0.1 write the first size in pixels then, though nothing is another than it was.
 pub const Hold = struct {
     box: user_input.Weak,
     /// Where it went down, of the page.
@@ -49,13 +53,14 @@ pub const Hold = struct {
     height: Length,
 
     /// The pointer is at `point` of the page now.
-    pub fn move(self: Hold, point: ?Point) void {
+    pub fn move(self: *Hold, point: ?Point) void {
         const box = self.box.get() orelse return;
         const now = inside(box, point orelse return) orelse return;
         const then = inside(box, self.from) orelse return;
         const across = if (self.mirrored) then.x - now.x else now.x - then.x;
         const zoom = dom.zoom.used(box);
         if (self.ways.x) self.width.write(box, "width", across, zoom);
+        // (Behind the first, which may have changed how high it is.)
         if (self.ways.y) self.height.write(box, "height", now.y - then.y, zoom);
     }
 };
@@ -66,19 +71,73 @@ const Length = struct {
     whole: f64,
     /// What `width` or `height` counts of it is less by this.
     uncounted: f64,
+    /// What the style said of it before the first of these wrote there, and what the last wrote. Null: none has.
+    before: ?Said = null,
+    written: Said = .{},
 
     fn of(content: f64, padding: f64, border: f64, border_box: bool) Length {
         const around = padding + border;
         return .{ .whole = content + around, .uncounted = if (border_box) 0 else around };
     }
 
-    fn write(self: Length, box: *Instance, comptime name: []const u8, by: f64, zoom: f64) void {
-        const now = @max(self.whole + by, @min(self.whole, least)) - self.uncounted;
-        // One that has not gone this way keeps what its style says.
-        if (by == 0) return;
-        var buffer: [32]u8 = undefined;
-        const text = std.fmt.bufPrint(&buffer, "{d}px", .{@round(@max(now, 0) / zoom)}) catch return;
+    fn write(self: *Length, box: *Instance, comptime name: []const u8, by: f64, zoom: f64) void {
+        // One that has not gone this way keeps what its style says, and one that is back has that again.
+        if (by == 0 and (self.written.length == 0 or self.restore(box, name))) return;
+        const now = pixels(@max(self.whole + by, @min(self.whole, least)) - self.uncounted, zoom);
+        const used = layout_reads.usedBox(box, .none) orelse return;
+        const is = if (comptime std.mem.eql(u8, name, "width"))
+            used.content.width + used.padding[1] + used.padding[3] + used.border[1] + used.border[3]
+        else
+            used.content.height + used.padding[0] + used.padding[2] + used.border[0] + used.border[2];
+        if (now == pixels(is - self.uncounted, zoom)) return;
+        if (self.written.length == 0) self.before = Said.of(box, name);
+        self.written = .{};
+        const text = std.fmt.bufPrint(&self.written.buffer, "{d}px", .{now}) catch return;
+        self.written.length = text.len;
         dom.style.inline_style.setProperty(box, name, text, "") catch {};
+    }
+
+    /// The style says again what it said before. False: nobody has kept that.
+    fn restore(self: *Length, box: *Instance, comptime name: []const u8) bool {
+        const now = Said.of(box, name);
+        // (What the page has said since then stays.)
+        if (now == null or now.?.is_important or !std.mem.eql(u8, now.?.text(), self.written.text())) return true;
+        const before = self.before orelse return false;
+        self.before = null;
+        self.written = .{};
+        if (before.length != 0) {
+            dom.style.inline_style.setProperty(box, name, before.text(), if (before.is_important) "important" else "") catch {};
+        } else {
+            const allocator = box.ctx.allocator;
+            allocator.free(dom.style.inline_style.removeProperty(box, name, allocator) catch return true);
+        }
+        return true;
+    }
+
+    fn pixels(size: f64, zoom: f64) f64 {
+        return @round(@max(size, 0) / zoom);
+    }
+};
+
+/// A declaration of `width` or `height` in a style attribute; no text: there is none.
+const Said = struct {
+    buffer: [64]u8 = undefined,
+    length: usize = 0,
+    is_important: bool = false,
+
+    /// Null for one that is longer than any that is worth keeping.
+    fn of(box: *Instance, name: []const u8) ?Said {
+        const allocator = box.ctx.allocator;
+        const value = (dom.style.inline_style.inlineValue(box, name, allocator) catch return null) orelse return .{};
+        defer allocator.free(value);
+        var said: Said = .{ .length = value.len, .is_important = dom.style.inline_style.isInlineImportant(box, name) };
+        if (value.len > said.buffer.len) return null;
+        @memcpy(said.buffer[0..value.len], value);
+        return said;
+    }
+
+    fn text(self: *const Said) []const u8 {
+        return self.buffer[0..self.length];
     }
 };
 
