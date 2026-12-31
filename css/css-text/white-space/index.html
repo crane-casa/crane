@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-text/"><code>css-<wbr>text/</code></a></li><li aria-current="page"><code>white-<wbr>space/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>text/<wbr>white-<wbr>space/</code></h1>
 <div class="figures" role="group" aria-label="css/css-text/white-space/">
-<p class="figures-main"><span class="fg-pass">271</span><span class="fg-of"> / 291</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>20</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>17</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">269</span><span class="fg-of"> / 291</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>22</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>17</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">17 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-text/white-space/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">17 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="15 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 17 files"><span class="m-clean" style="width:88.235%"></span><span class="m-partial" style="width:11.765%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>15</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="14 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, of 17 files"><span class="m-clean" style="width:82.353%"></span><span class="m-partial" style="width:17.647%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>14</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -139,15 +139,19 @@
 </div>
 </div>
 </details>
-<details class="tf" id="trailing-space-before-block-in-inline-001.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>trailing-<wbr>space-<wbr>before-<wbr>block-<wbr>in-<wbr>inline-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<details class="tf" id="trailing-space-before-block-in-inline-001.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>trailing-<wbr>space-<wbr>before-<wbr>block-<wbr>in-<wbr>inline-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-text/white-space/trailing-space-before-block-in-inline-001.html"><code>css/<wbr>css-<wbr>text/<wbr>white-<wbr>space/<wbr>trailing-<wbr>space-<wbr>before-<wbr>block-<wbr>in-<wbr>inline-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Trailing white space before a block level box collapses (nested)</li><li>Trailing white space before a block level box collapses (sibling)</li><li>White space between two characters on the same line is preserved</li><li>The trailing white space collapses the same whether the block level box is nested in an inline box or a sibling of inline content</li></ol></details>
+<ol class="subtests">
+<li class="sub s-fail" id="s-9d0cb58d1299"><details><summary><span class="mark">FAIL</span><span class="sub-name">Trailing white space before a block level box collapses (nested)</span></summary><pre class="msg">assert_equals: width of the leading text run, in characters expected 1 but got 1.2</pre></details><a class="self" href="#s-9d0cb58d1299" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-612ac008d844"><details><summary><span class="mark">FAIL</span><span class="sub-name">Trailing white space before a block level box collapses (sibling)</span></summary><pre class="msg">assert_equals: width of the leading text run, in characters expected 1 but got 1.2</pre></details><a class="self" href="#s-612ac008d844" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>White space between two characters on the same line is preserved</li><li>The trailing white space collapses the same whether the block level box is nested in an inline box or a sibling of inline content</li></ol></details>
 </div>
 </div>
 </details>

@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>inline/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.29</span><code>css/<wbr>css-<wbr>inline/</code></h1>
 <div class="figures" role="group" aria-label="css/css-inline/">
-<p class="figures-main"><span class="fg-pass">778</span><span class="fg-of"> / 797</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>19</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>61</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">789</span><span class="fg-of"> / 797</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>8</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>61</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>252</b> / 381 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">33 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-inline/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">61 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="59 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 61 files"><span class="m-clean" style="width:96.721%"></span><span class="m-partial" style="width:3.279%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>59</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="60 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 61 files"><span class="m-clean" style="width:98.361%"></span><span class="m-partial" style="width:1.639%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>60</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -50,28 +50,15 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="atomic-inline-intrinsic-size-001.html" data-gate="partial" data-pass="1" data-of="12" data-failed="11"><summary><span class="tf-name"><code>atomic-<wbr>inline-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>1</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">11</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="atomic-inline-intrinsic-size-001.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>atomic-<wbr>inline-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-inline/atomic-inline-intrinsic-size-001.html"><code>css/<wbr>css-<wbr>inline/<wbr>atomic-<wbr>inline-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-73e9a4ee9917"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-block next to text (inlineBlock, min-content)</span></summary><pre class="msg">assert_equals: expected 40 but got 20</pre></details><a class="self" href="#s-73e9a4ee9917" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-42023739199d"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-block next to text (inlineBlock, max-content)</span></summary><pre class="msg">assert_equals: expected 110 but got 50</pre></details><a class="self" href="#s-42023739199d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-238c28871ab7"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-flex box next to text (inlineFlex, min-content)</span></summary><pre class="msg">assert_equals: expected 70 but got 35</pre></details><a class="self" href="#s-238c28871ab7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d1ff69024f32"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-flex box next to text (inlineFlex, max-content)</span></summary><pre class="msg">assert_equals: expected 130 but got 60</pre></details><a class="self" href="#s-d1ff69024f32" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5c83394c5427"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-block with min-width and max-width (inlineBlockWithMinAndMaxWidth, max-content)</span></summary><pre class="msg">assert_equals: expected 105 but got 73</pre></details><a class="self" href="#s-5c83394c5427" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6dd16d6c1938"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-block with width: min-content (inlineBlockWithMinContentWidth, min-content)</span></summary><pre class="msg">assert_equals: expected 40 but got 20</pre></details><a class="self" href="#s-6dd16d6c1938" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-26caf7336afe"><details><summary><span class="mark">FAIL</span><span class="sub-name">An inline-block with width: min-content (inlineBlockWithMinContentWidth, max-content)</span></summary><pre class="msg">assert_equals: expected 80 but got 38</pre></details><a class="self" href="#s-26caf7336afe" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2b0bc7c902bb"><details><summary><span class="mark">FAIL</span><span class="sub-name">A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, min-content)</span></summary><pre class="msg">assert_equals: expected 30 but got 15</pre></details><a class="self" href="#s-2b0bc7c902bb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9c4344d61e27"><details><summary><span class="mark">FAIL</span><span class="sub-name">A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, max-content)</span></summary><pre class="msg">assert_equals: expected 140 but got 118</pre></details><a class="self" href="#s-9c4344d61e27" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-03ce3ec99615"><details><summary><span class="mark">FAIL</span><span class="sub-name">An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, min-content)</span></summary><pre class="msg">assert_equals: expected 26 but got 16</pre></details><a class="self" href="#s-03ce3ec99615" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6f2d0b3818dd"><details><summary><span class="mark">FAIL</span><span class="sub-name">An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, max-content)</span></summary><pre class="msg">assert_equals: expected 56 but got 29</pre></details><a class="self" href="#s-6f2d0b3818dd" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>An inline-block with min-width and max-width (inlineBlockWithMinAndMaxWidth, min-content)</li></ol></details>
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>An inline-block next to text (inlineBlock, min-content)</li><li>An inline-block next to text (inlineBlock, max-content)</li><li>An inline-flex box next to text (inlineFlex, min-content)</li><li>An inline-flex box next to text (inlineFlex, max-content)</li><li>An inline-block with min-width and max-width (inlineBlockWithMinAndMaxWidth, min-content)</li><li>An inline-block with min-width and max-width (inlineBlockWithMinAndMaxWidth, max-content)</li><li>An inline-block with width: min-content (inlineBlockWithMinContentWidth, min-content)</li><li>An inline-block with width: min-content (inlineBlockWithMinContentWidth, max-content)</li><li>A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, min-content)</li><li>A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, max-content)</li><li>An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, min-content)</li><li>An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, max-content)</li></ol></details>
 </div>
 </div>
 </details>
