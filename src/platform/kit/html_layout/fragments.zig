@@ -1632,8 +1632,12 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
     }
 }
 
+/// A length from which on a box has an area: a narrower one is what is left of adding up others, which is 0 in one order and 0.00000000000003 px in another (GitHub #2312). Chrome 159 and Safari 27.3 count in
+/// 64ths of a px and have the same; Firefox 162 counts in 60ths, and a box has one from half of that on.
+const least_seen = 1.0 / 64.0;
+
 fn hasArea(box: *const Box) bool {
-    return box.width > 0 and box.height > 0;
+    return box.width >= least_seen and box.height >= least_seen;
 }
 
 /// Where the border box of `index` is seen before anything moves it, in the viewport of `frame`, without the captions of a table.

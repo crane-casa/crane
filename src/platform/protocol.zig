@@ -1450,6 +1450,10 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Where the connection goes in place of the URL's host (kit/curl
+    /// options.zig's ConnectTo, the network context's). BORROWED until
+    /// releaseWebSocket. Null: to the URL's own.
+    connect_to: ?*const anyopaque = null,
     /// Whether the handshake may go to `address`, at `port` (Local Network
     /// Access 3.3): asked of each address of the server's before there is a
     /// connection to it, and of the one that there is before a byte goes out.

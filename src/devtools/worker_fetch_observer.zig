@@ -848,11 +848,15 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         if (s.network.resources) |*res| res.addData(request.request_id, bytes);
-        if (announce) s.emit(N.dataReceived, .{
+        if (!announce) continue;
+        const told = if (s.network.resources) |*res| res.told(request.request_id, bytes) else null;
+        defer if (told) |text| s.network.resources.?.allocator.free(text);
+        s.emit(N.dataReceived, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
             .dataLength = @intCast(bytes.len),
             .encodedDataLength = 0,
+            .data = told,
         });
     }
 }
@@ -924,6 +928,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     if (refusal) |told| if (told.said) |said| @import("domains/worker_log.zig").refused(relay, arena_state.allocator(), said);
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
+        if (s.network.resources) |*res| res.hasFailed(request.request_id);
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),

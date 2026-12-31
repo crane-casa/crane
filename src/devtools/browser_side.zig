@@ -44,6 +44,7 @@ const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
 const issues = @import("issues.zig");
+const console_stamps = @import("dom").console_stamps;
 const console_messages = @import("dom").console_messages;
 const page_domain = @import("domains/page.zig");
 const downloads_domain = @import("domains/downloads.zig");
@@ -458,6 +459,7 @@ pub const BrowserSide = struct {
         try dom_events.install(self, browser.scope);
         // What the browser itself says in its pages' consoles is a Log entry.
         (try browser.scope.of(console_messages.Slot)).listener = log_domain.listener(self);
+        (try browser.scope.of(console_stamps.Slot)).listener = @import("domains/performance.zig").listener(self);
         // Its workers that start from now on are targets (GH #87).
         if (self.worker_door) |door| (try browser.scope.of(worker_inspection.Slot)).install(door.htmlDoor());
         // The tabs that exist already (the console's first tab, a WebDriver
@@ -499,6 +501,7 @@ pub const BrowserSide = struct {
                 host_bridge.setFetchListener(b, null) catch {};
                 dom_events.uninstall(b.scope);
                 if (b.scope.existing(console_messages.Slot)) |slot| slot.listener = null;
+                if (b.scope.existing(console_stamps.Slot)) |slot| slot.listener = null;
                 if (b.scope.existing(worker_inspection.Slot)) |slot| slot.uninstall();
             }
             self.listening = false;
