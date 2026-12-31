@@ -251,6 +251,11 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     return file.slice();
 }
 
+/// How many pictures have been asked for of `browser`'s pages, for tests.
+pub fn madeIn(browser: *Browser) u64 {
+    return html.page_picture.madeIn(browser.scope);
+}
+
 /// `ofTraversable` into the file `path`. Debug builds: where its name ends with `.cdl` the display list that a picture is drawn from, for whoever repairs or measures what draws it
 /// (src/picture/AGENTS.md).
 pub fn writeTraversable(browser: *Browser, id: u64, path: []const u8, allocator: Allocator, request: Request) anyerror!void {
