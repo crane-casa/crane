@@ -992,6 +992,35 @@ test "a call ends what an earlier one left at another commit of the same checkou
     try testing.expectEqual(2, fake.ended.items.len);
 }
 
+test "a call in a checkout where another one is under way for another commit is refused, and ends none of its jobs" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const first = lane.tip;
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{first} };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    // The first one goes on: it has this until it ends, however it ends.
+    const place = std.fs.path.basename((try lane.repository.git.run(arena, &.{ "rev-parse", "--show-toplevel" })).?);
+    const under_way = try Io.Dir.cwd().createFile(testing.io, try std.fmt.allocPrint(arena, "{s}/last/{s}.lock", .{ lane.settings.runs, place }), .{ .lock = .exclusive });
+    // Whoever asks about the same commit finds its jobs, and needs nothing ended.
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try lane.write("src/csp/a.zig", "// better\n");
+    lane.tip = try lane.repository.commit("better", 1_700_000_400);
+    const started = fake.started.items.len;
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = lane.red }));
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "another proof is under way in this checkout, at {s}", .{first[0..9]}));
+    try testing.expectEqual(0, fake.ended.items.len);
+    try testing.expectEqual(started, fake.started.items.len);
+    under_way.close(testing.io);
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try testing.expectEqualStrings(first, fake.ended.items[0]);
+}
+
 test "a failing test whose machine ended it has not been seen to fail, and is asked again" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
