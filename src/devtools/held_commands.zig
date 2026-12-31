@@ -729,10 +729,9 @@ const crashed_answers = std.StaticStringMap(CrashedAnswer).initComptime(.{
     .{ "Network.canEmulateNetworkConditions", CrashedAnswer{ .result = "{\"result\":true}" } },
     .{ "Page.bringToFront", CrashedAnswer.empty },
     .{ "Page.captureScreenshot", CrashedAnswer{ .failure = .{ .code = -32603, .message = "Internal error" } } },
-    // A screencast needs a renderer Crane has none of, crashed or not
-    // (domains/page.zig startScreencast's answer); stopping or acknowledging
-    // one is {} in Chrome too.
-    .{ "Page.startScreencast", CrashedAnswer{ .failure = .{ .code = -32000, .message = "Screencast is not supported without a renderer" } } },
+    // Nobody is there to draw. (Chrome 160 begins one that waits for the tab's next page. One that went on goes on there here too:
+    // domains/page.zig `Kept`.) Stopping or acknowledging one is {} in Chrome too.
+    .{ "Page.startScreencast", CrashedAnswer{ .failure = .{ .code = -32603, .message = "Internal error" } } },
     .{ "Page.stopScreencast", CrashedAnswer.empty },
     // Nothing of it loads. (Chrome 160 the same.)
     .{ "Page.stopLoading", CrashedAnswer.empty },
