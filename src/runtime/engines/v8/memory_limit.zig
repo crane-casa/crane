@@ -282,6 +282,7 @@ pub fn install(isolate: *ffi.Isolate, state: *State, data: *anyopaque, comptime 
     ffi.v8_Isolate_AddNearHeapLimitCallback(isolate, Callback(agentOf).call, data);
     ffi.v8_Isolate_AddCollectionEpilogue(isolate, Callback(agentOf).afterCollection, data);
     state.installed = true;
+    _ = cage_budget.process().isolates.fetchAdd(1, .monotonic);
 }
 
 /// Take the callback off `isolate` - before its record goes, which is its

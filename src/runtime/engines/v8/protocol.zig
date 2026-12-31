@@ -2153,6 +2153,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // The constructs that the current agent's realms have built so far
         // (isolate_templates.countConstruct).
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
+        // The isolates that the process has made.
+        .{ .name = "engine_agents_made", .value = @intCast(@import("cage_budget.zig").process().isolates.load(.monotonic)) },
         // The contexts that its Window realms have got: a realm that waits for
         // its own has none (waiting_realm.zig).
         .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.contextsMadeOfCurrent().windows) },
