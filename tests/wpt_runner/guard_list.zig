@@ -63,8 +63,36 @@ const Made = struct {
 };
 
 fn make(arena: Allocator, given: Given) !Made {
-    _ = .{ arena, given };
-    return .{ .files = &.{}, .joined = 0, .without_reason = &.{} };
+    var answers: std.StringArrayHashMapUnmanaged(struct { runs: usize = 0, whole: usize = 0 }) = .empty;
+    for (given.runs) |records| for (records) |r| {
+        const e = try answers.getOrPutValue(arena, r.path, .{});
+        e.value_ptr.runs += 1;
+        if (passedWhole(r)) e.value_ptr.whole += 1;
+    };
+    var files: Set = .empty;
+    var without: std.ArrayList([]const u8) = .empty;
+    const before = try setOf(arena, given.before);
+    for (given.before) |p| {
+        if (given.worklist.contains(p) or given.not_there.contains(p) or given.gone.contains(p)) continue;
+        if (answers.get(p)) |a| if (a.whole < a.runs) {
+            try without.append(arena, p);
+            continue;
+        };
+        try files.put(arena, p, {});
+    }
+    var joined: usize = 0;
+    for (answers.keys(), answers.values()) |p, a| {
+        if (before.contains(p) or given.worklist.contains(p) or given.gone.contains(p)) continue;
+        if (a.runs < given.runs.len or a.whole < a.runs) continue;
+        try files.put(arena, p, {});
+        joined += 1;
+    }
+    std.mem.sort([]const u8, files.keys(), {}, struct {
+        fn before_(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.before_);
+    return .{ .files = files.keys(), .joined = joined, .without_reason = without.items };
 }
 
 fn write(w: *std.Io.Writer, files: []const []const u8, commit: []const u8, revision: []const u8, date: []const u8) !void {
