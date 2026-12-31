@@ -974,8 +974,8 @@ pub const DocumentParser = struct {
             DropAhead.queue(self);
         }
         @import("script_parse.zig").Ahead.dropLeft(self.document);
-        // The parse is over: the document's shared attribute blocks start
-        // their 10 s (dom.attribute_block_cache).
+        // The parse is over: the document's shared attribute blocks have
+        // one run less (dom.attribute_block_cache).
         self.adapter.finishedParsing();
         self.on_finished(self.document, self);
     }
