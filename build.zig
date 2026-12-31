@@ -831,6 +831,7 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     // build_compare.zig reads the build-differences table.
     if (std.mem.startsWith(u8, suite_name, "wpt_runner-")) {
         run.addFileInput(b.path("tests/wpt_0_1_worklist.txt"));
+        run.addFileInput(b.path("tests/wpt_guard.txt"));
         run.addFileInput(b.path("tools/wpt_subset.py"));
         run.addFileInput(b.path("tools/wpt_build_differences.txt"));
         run.addFileInput(b.path("tools/wpt_handle_leaks_baseline.txt"));
