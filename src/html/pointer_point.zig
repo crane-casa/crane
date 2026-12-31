@@ -91,6 +91,12 @@ pub fn screenOrigin(document: *Instance) Point {
     };
 }
 
+/// Whether `element` has a box with a size: a point of any other is nowhere in it.
+pub fn hasSize(element: *Instance) bool {
+    const box = borderBox(element) orelse return false;
+    return box.width != 0 and box.height != 0;
+}
+
 /// WebDriver "in-view center point" of `element`, in the page's viewport: the middle of what its document's viewport shows of its first
 /// box that has a size, or of that box when nothing of it is shown. Null when it has no box.
 pub fn centreOf(element: *Instance) ?Point {
