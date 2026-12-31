@@ -1311,13 +1311,15 @@ pub const EventLoop = struct {
         return @intCast(@min(deadline - now, std.time.ns_per_ms));
     }
 
-    /// The first turn behind a collection: what the documents keep to save memory lets go of what that made useless
-    /// (dom.attribute_block_cache). A page that draws something at every frame has no rest in which all of it would go.
+    /// The first turn behind a collection: what the documents keep to save memory or work lets go of what that made useless
+    /// (dom.attribute_block_cache, dom.query_index). A page that draws something at every frame has no rest in which all of it would go.
     fn hearOfCollection(self: *Self) void {
         const queue = self.deferred_teardown orelse return;
         if (queue.dead_objects.over == self.heard_collection) return;
         self.heard_collection = queue.dead_objects.over;
-        if (self.scope) |scope| dom.attribute_block_cache.collectionOver(scope);
+        const scope = self.scope orelse return;
+        dom.attribute_block_cache.collectionOver(scope);
+        dom.query_index.collectionOver(scope);
     }
 
     /// Step 6 of a turn: return the allocator's free memory to the OS once
@@ -2271,6 +2273,21 @@ pub const EventLoop = struct {
     /// `after` (its microtask checkpoint). A rendering task ending is a
     /// frame (`last_frame_end_ns`).
     inline fn runTask(self: *Self, task: Task, after: AfterTask) void {
+        if (self.scope) |scope| if (dom.trace.on(scope, .run_task) != null) return self.runTraced(task, after);
+        self.runPlain(task, after);
+    }
+
+    /// `runTask` where a client records a trace, which has when each task began and ended (GitHub #415).
+    noinline fn runTraced(self: *Self, task: Task, after: AfterTask) void {
+        @branchHint(.cold);
+        const from = self.nowNs();
+        self.runPlain(task, after);
+        // (Asked for again: the task may have taken the recorder away.)
+        if (dom.trace.on(self.scope orelse return, .run_task)) |recorder| recorder.span(.run_task, from, self.nowNs());
+    }
+
+    // inline: `runTask`, as ever.
+    inline fn runPlain(self: *Self, task: Task, after: AfterTask) void {
         self.running_source = task.source;
         defer self.running_source = null;
         // HTML 8.1.7.3 steps 2.2 and 2.4: taskStartTime, and "record task

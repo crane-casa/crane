@@ -739,7 +739,8 @@ pub const SharedWorkerChannel = struct {
         return (self.timers orelse return false).clearTimeout(id);
     }
 
-    fn awayOwner(self: *SharedWorkerChannel, key: AwayOwner) Allocator.Error!*AwayOwner {
+    /// What the manager knows the Document `key` by, made at its first `connect`. The Browser's thread. (Public for tests/html/shared_workers_away_test.zig.)
+    pub fn awayOwner(self: *SharedWorkerChannel, key: AwayOwner) Allocator.Error!*AwayOwner {
         std.Io.Threaded.mutexLockUncancelable(&self.home_mutex);
         defer std.Io.Threaded.mutexUnlock(&self.home_mutex);
         if (self.away_owners.get(key)) |known| return known;

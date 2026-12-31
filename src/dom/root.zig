@@ -115,6 +115,7 @@ pub const scroll_events = @import("scroll_events.zig");
 pub const scroll_promises = @import("scroll_promises.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
+pub const frame_viewers = @import("frame_viewers.zig");
 pub const script_timing = @import("script_timing.zig");
 pub const long_tasks = @import("long_tasks.zig");
 /// Web Animations: the timing model, its objects' models, and update animations and send events (lane rendering2).
@@ -338,6 +339,7 @@ pub const same_object_cache = @import("same_object_cache.zig");
 /// impls boundary rule 3).
 pub const same_object = @import("same_object.zig");
 pub const performance_monitor = @import("performance_monitor.zig");
+pub const trace = @import("trace.zig");
 pub const observer_registrations = @import("observer_registrations.zig");
 /// The realm a callback's sequence or dictionary argument is made in (WebIDL
 /// invoke steps 5 and 10: F's associated realm, and its world).
@@ -567,6 +569,7 @@ pub const canvas_filters = @import("canvas_filters.zig");
 pub const canvas_frames = @import("canvas_frames.zig");
 /// What was drawn on one and is not painted yet.
 pub const canvas_drawing = @import("canvas_drawing.zig");
+pub const kept_drawing = @import("kept_drawing.zig");
 pub const css_parser_records = @import("css_parser_records.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.

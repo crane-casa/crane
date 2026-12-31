@@ -46,6 +46,8 @@ pub const Handlers = struct {
     /// A page's streams, which its Browser's thread makes and this one reads
     /// (domains/io.zig).
     pub const IO = @import("domains/io.zig");
+    /// The browser's trace, of the browser's session or a page's (domains/tracing.zig).
+    pub const Tracing = @import("domains/tracing.zig");
 };
 
 fn serverOf(session: *Session) *Server {

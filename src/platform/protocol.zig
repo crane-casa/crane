@@ -940,6 +940,12 @@ pub inline fn currentThreadToken() usize {
     return impl.currentThreadToken();
 }
 
+/// The number that the system knows this process by, for whoever reads a trace beside
+/// what the system says of its processes. 1 where there are none. Any thread.
+pub inline fn currentProcessNumber() u64 {
+    return impl.currentProcessNumber();
+}
+
 /// Give the calling thread an alternate signal stack: where the process's
 /// fault handler runs when the thread's own stack is what ran out, so a
 /// stack overflow is reported instead of ending the process silently (POSIX
@@ -4206,6 +4212,13 @@ pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, 
 pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8) ?TextInk {
     comptime gate(.layout, "textInk");
     return impl.textInk(browser, style, text);
+}
+
+/// Calls `draw` with a writer of letters for `to`, for as long as that takes: who writes a drawing into a list outside of any page's (`LayoutSource.paint` has its writer of the layout) needs one
+/// for the texts in it (GitHub #1798). `font_file` is as `textGlyphs` has it. False: `draw` said so, or the renderer draws no letters, and then `draw` was not called.
+pub inline fn withLetterWriter(browser: *BrowserPlatform, font_file: @FieldType(LayoutSource, "fontFile"), to: *display_list.Builder, context: *anyopaque, draw: *const fn (context: *anyopaque, writer: *const LetterWriter) callconv(.c) bool) bool {
+    comptime gate(.layout, "withLetterWriter");
+    return impl.withLetterWriter(browser, font_file, to, context, draw);
 }
 
 /// The letters of `text` (UTF-8) in `style`, written into `to` as `GlyphRun`s (GitHub #717): what a canvas's fillText() and strokeText() draw (HTML 4.12.5.1.12). They stand on one line that begins at 0, 0

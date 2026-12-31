@@ -625,6 +625,11 @@ pub fn currentThreadToken() callconv(hot) usize {
     return @intCast(std.Thread.getCurrentId());
 }
 
+/// platform.currentProcessNumber.
+pub fn currentProcessNumber() u64 {
+    return @intCast(std.c.getpid());
+}
+
 /// The calling thread's alternate signal stack, mapped with guard pages
 /// (signal_stack.zig); 0 when the thread keeps one it already has.
 pub fn attachSignalStack() platform.SignalStack {
