@@ -825,7 +825,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
 
 /// The URL of the document that navigable `frame` shows, in `arena`; "" for
 /// none.
-fn pageUrlOf(arena: Allocator, side: *BrowserSide, frame: u64) []const u8 {
+pub fn pageUrlOf(arena: Allocator, side: *BrowserSide, frame: u64) []const u8 {
     const navigables = dom.browser_state.existingNavigablesIn(side.browser.?.scope) orelse return "";
     const document = frames.documentOf(navigables.byId(frame) orelse return "") orelse return "";
     return frames.documentUrl(arena, document) catch "";

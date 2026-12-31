@@ -132,7 +132,7 @@ fn wallMs() f64 {
 /// `entry` is kept for the tab (ConsoleMessageStorage::AddConsoleMessage
 /// tells the agents - probe::ConsoleMessageAdded - and stores it), and
 /// Log.entryAdded goes to every session on `tab` with the domain enabled.
-fn emitToTab(side: *BrowserSide, tab: u64, entry: L.LogEntry) void {
+pub fn emitToTab(side: *BrowserSide, tab: u64, entry: L.LogEntry) void {
     side.log_storage.add(side.allocator, tab, entry) catch {};
     for (side.sessions.items) |s| {
         if (s.tab != tab or !s.states.Log.enabled) continue;
@@ -153,7 +153,16 @@ fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.con
     var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    emitToTab(side, tab, .{
+    // All of it while somebody hears it; an entry that is kept for who
+    // comes later has the place alone (V8InspectorImpl::captureStackTrace).
+    emitToTab(side, tab, entryOf(arena, message, runningStack(side, arena, for (side.sessions.items) |s| {
+        if (s.tab == tab and s.states.Log.enabled) break 200;
+    } else 1)));
+}
+
+/// `message` as the log has it, in `arena`: a page's, or a worker's.
+pub fn entryOf(arena: Allocator, message: *const dom.console_messages.Message, stack: ?protocol.Runtime.StackTrace) L.LogEntry {
+    return .{
         .source = switch (message.source) {
             .security => .security,
             .network => .network,
@@ -170,12 +179,8 @@ fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.con
         // read these two.
         .url = if (message.url.len > 0) printable(arena, message.url) else null,
         .lineNumber = if (message.line > 0) message.line - 1 else null,
-        // All of it while somebody hears it; an entry that is kept for who
-        // comes later has the place alone (V8InspectorImpl::captureStackTrace).
-        .stackTrace = runningStack(side, arena, for (side.sessions.items) |s| {
-            if (s.tab == tab and s.states.Log.enabled) break 200;
-        } else 1),
-    });
+        .stackTrace = stack,
+    };
 }
 
 /// `text` as JSON can carry it: a header that it has words of may have any
@@ -204,14 +209,19 @@ pub fn stackOf(agent: *engine.Agent, arena: Allocator, max: u32) ?protocol.Runti
 /// for the document at `page`: Blink's ResourceLoader::HandleError, which
 /// says so before the request ends.
 pub fn refused(side: *BrowserSide, tab: u64, said: Refused, page: []const u8) void {
-    emitToTab(side, tab, .{
+    emitToTab(side, tab, refusalOf(said, page));
+}
+
+/// What `said` is as the log has it; `page`: the document's URL, "" for a worker.
+pub fn refusalOf(said: Refused, page: []const u8) L.LogEntry {
+    return .{
         .source = said.source,
         .level = .@"error",
         .category = said.category,
         .text = said.text,
         .timestamp = wallMs(),
         .url = if (page.len > 0) page else null,
-    });
+    };
 }
 
 /// A fetch of the tab's failed (the fetch observer's loadingFailed, not for
@@ -445,7 +455,7 @@ pub const Storage = struct {
 };
 
 /// An entry that is kept, with all that it says in memory of its own. No entry
-/// is a worker's or has arguments; none is kept.
+/// has arguments; none is kept.
 const KeptEntry = struct {
     entry: L.LogEntry,
     memory: std.heap.ArenaAllocator.State,
@@ -455,7 +465,7 @@ const KeptEntry = struct {
         errdefer arena_state.deinit();
         const arena = arena_state.allocator();
         var copy = entry;
-        copy.workerId = null;
+        if (entry.workerId) |id| copy.workerId = try arena.dupe(u8, id);
         copy.args = null;
         copy.text = try arena.dupe(u8, entry.text);
         if (entry.url) |url| copy.url = try arena.dupe(u8, url);
@@ -497,15 +507,20 @@ const KeptEntry = struct {
 /// dropped, a warning saying how many ("<n> log entries are not shown.",
 /// source other, timestamp 0), then each kept entry as it was made.
 fn replay(session: *PageSession, storage: *Storage) void {
+    replayTo(session, storage, session.tab);
+}
+
+/// `replay` to a page's or a worker's session of what is kept for `tab`.
+pub fn replayTo(session: anytype, storage: *Storage, tab: u64) void {
     const Visit = struct {
-        fn send(s: *PageSession, expired: u64, entry: ?*const L.LogEntry) void {
+        fn send(s: @TypeOf(session), expired: u64, entry: ?*const L.LogEntry) void {
             if (entry) |e| return s.emit(L.entryAdded, .{ .entry = e.* });
             var buffer: [64]u8 = undefined;
             const text = std.fmt.bufPrint(&buffer, "{d} log entries are not shown.", .{expired}) catch return;
             s.emit(L.entryAdded, .{ .entry = .{ .source = .other, .level = .warning, .text = text, .timestamp = 0 } });
         }
     };
-    storage.each(session.tab, session, Visit.send);
+    storage.each(tab, session, Visit.send);
 }
 
 /// A milestone of the Browser's navigables, whether or not a session
