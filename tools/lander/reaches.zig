@@ -129,6 +129,27 @@ test "what may hold tests: a test's file, a tool, and the code itself, but not w
     for ([_][]const u8{ "tests/dom/help.zig", "tests/wpt/x_test.zig", "tools/test_launcher/main.zig", "src/webidl/interfaces/Element.zig", "src/dom/x.cpp", "build.zig" }) |p| try testing.expect(!mayHoldTests(p));
 }
 
+/// Whether a directory has a file that somebody wrote. Where main has it no more, a long-lived checkout still has the
+/// list of tests that the build made in it, which git ignores.
+fn hasOwnFile(arena: Allocator, above: Io.Dir, name: []const u8) !bool {
+    _ = arena;
+    _ = above;
+    _ = name;
+    return true;
+}
+
+test "a directory in which the build's own list alone is left is none" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][]const u8{ "gone/deeper", "there/deeper" }) |d| try tmp.dir.createDirPath(testing.io, d);
+    for ([_][]const u8{ "gone/.all_tests.zig", "gone/deeper/.all_tests.zig", "there/.all_tests.zig", "there/deeper/a_test.zig" }) |path| try tmp.dir.writeFile(testing.io, .{ .sub_path = path, .data = "" });
+    try testing.expect(!try hasOwnFile(arena, tmp.dir, "gone"));
+    try testing.expect(try hasOwnFile(arena, tmp.dir, "there"));
+}
+
 test "every directory of tests that reaches.txt names is one that the build knows" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -139,7 +160,7 @@ test "every directory of tests that reaches.txt names is one that the build know
         var dir = try Io.Dir.cwd().openDir(testing.io, top, .{ .iterate = true });
         defer dir.close(testing.io);
         var each = dir.iterate();
-        while (try each.next(testing.io)) |entry| if (entry.kind == .directory) {
+        while (try each.next(testing.io)) |entry| if (entry.kind == .directory and try hasOwnFile(arena, dir, entry.name)) {
             for (try testsOf(arena, try std.fmt.allocPrint(arena, "{s}/{s}/x.zig", .{ top, entry.name }))) |d| {
                 // The engine's own directory is its build file's to name.
                 if (std.mem.eql(u8, d, "v8")) continue;

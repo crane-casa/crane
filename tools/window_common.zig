@@ -287,10 +287,10 @@ test "the pool's host rename (the user, 2026-12-15): each old name is its new na
         .{ "server1", "linux-1" },
         .{ "server2", "linux-2" },
         .{ "chat", "macos-1" },
-        .{ "chat2", "macos-3" },
+        .{ "chat2", "macos-4" },
         .{ "chat3", "macos-2" },
         .{ "chat.local", "macos-1.local" },
-        .{ "chat2.local", "macos-3.local" },
+        .{ "chat2.local", "macos-4.local" },
         .{ "chat3.local", "macos-2.local" },
     };
     for (pairs) |p| {
@@ -303,7 +303,9 @@ test "the pool's host rename (the user, 2026-12-15): each old name is its new na
     try testing.expect(!sameHost("chat", "macos-2"));
     try testing.expect(!sameHost("server1", "linux-2"));
     try testing.expect(!sameHost("chat3", "chat3.local"));
-    // Not by number (2:55 PM ET): the Mac minis took the lower numbers - chat3 is macos-2, chat2 macos-3.
+    // Not by number (2:55 PM ET): the Mac minis took the lower numbers - chat3 is macos-2, chat2 was macos-3.
+    // Since December 31, 2026 that machine is macos-4, and another one has its old name.
+    try testing.expect(!sameHost("chat2", "macos-3"));
     try testing.expect(!sameHost("chat2", "macos-2"));
     try testing.expect(!sameHost("chat3", "macos-3"));
     for ([_][]const u8{ "Mac", "server3", "chat33", "chat3x", "" }) |h| try testing.expectEqualStrings(h, canonicalHost(h));
