@@ -92,28 +92,39 @@ test "GH784: a record's byte keeps a large share to within an eighth, never more
 }
 
 test "GH784: dropping large results makes the engine collect" {
+    // The page changes between two searches: each looks for its nodes and has an array of its own.
+    try expectCollected("for (let i = 0; i < 200; i++) { document.body.id = i; document.querySelectorAll('b'); } 'ok'");
+}
+
+test "GH784: dropping the large results of different searches makes the engine collect" {
+    // Nothing changes, and no search is one of the last few hundred: a document keeps the last answer for a text
+    // (selector.answer, GitHub #2354), as many as have room in four words a node, and the rest is the lists' alone.
+    try expectCollected("globalThis.asked ??= 0; for (let i = 0; i < 200; i++) document.querySelectorAll(`b:not(.x${asked++})`); 'ok'");
+}
+
+/// Results of 1,000 nodes, each of a search that no other was like and dropped at once, 200 to a run of `drop`: 8 KB of
+/// addresses and a few hundred bytes of V8's own heap each. V8 collects for
+/// memory that an embedder tells it once its limit is passed by a margin
+/// (heap.cc Heap::UpdateExternalMemory, AllocationLimitOvershotByLargeMargin),
+/// so the page goes on until it has, and no further than the 288 MB that
+/// 12,000 results kept when nobody told it (24 bytes for a node then). It
+/// was told of 98 MB when it did, of 131: the newest 32 MB may wait
+/// (runtime.gc.ExternalMemory.untold_most).
+fn expectCollected(drop: []const u8) !void {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm, make_nodes);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
-    // Results of 1,000 nodes, each dropped at once, 200 to a script: 8 KB of
-    // addresses and a few hundred bytes of V8's own heap each. V8 collects for
-    // memory that an embedder tells it once its limit is passed by a margin
-    // (heap.cc Heap::UpdateExternalMemory, AllocationLimitOvershotByLargeMargin),
-    // so the page goes on until it has, and no further than the 288 MB that
-    // 12,000 results kept when nobody told it (24 bytes for a node then). It
-    // was told of 98 MB when it did, of 131: the newest 32 MB may wait
-    // (runtime.gc.ExternalMemory.untold_most).
-    const most = 288 * 1000 * 1000;
+    const most = 288 * 1000 * 1000 / (nodes * address_bytes);
     const before = fullCollections(isolate);
     var results: usize = 0;
     var live: u64 = 0;
     var told: u64 = 0;
-    while (fullCollections(isolate) == before and live < most) : (results += 200) {
+    while (fullCollections(isolate) == before and results < most) : (results += 200) {
         live = @max(live, ffi.v8_Debug_WrappedInstanceBytes(isolate, false));
         told = @max(told, ffi.v8_Debug_WrappedInstanceBytes(isolate, true));
-        try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
+        try fixture.ok(page.realm, drop);
     }
     const ran = fullCollections(isolate) - before;
     std.debug.print("GH784: {d} dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B were behind live wrappers and {d} B told\n", .{ results, ran, live, told });
