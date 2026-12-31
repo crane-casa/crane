@@ -75,7 +75,7 @@ pub fn get_iterationComposite(instance: *runtime.Instance) anyerror!enums.Iterat
 /// Setter for target: the effect target changes.
 pub fn set_target(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror!void {
     const effect = try modelOf(instance);
-    animations.registry.targetMoves(effect);
+    animations.registry.targetMoves(effect, .given);
     effect.setTarget(value);
     if (effect.animationModel()) |animation| animation.settle();
 }
