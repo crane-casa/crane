@@ -72,6 +72,23 @@ test "GH784: V8 is told what a static list keeps for each of its nodes" {
     try testing.expectEqual(none, wrapper_cache.instanceHeldBytes(live));
 }
 
+test "GH784: V8 is told once of the nodes that the lists of one search share" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, make_nodes);
+    const none = wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "globalThis.kept = document.querySelectorAll('i')"));
+
+    // The same search with nothing changed between: each call has a list of its own, and all have the array of the first.
+    try fixture.ok(page.realm, "globalThis.lists = []; for (let i = 0; i < 50; i++) lists.push(document.querySelectorAll('b')); 'ok'");
+    try fixture.ok(page.realm, "new Set(lists).size === 50 && lists.every((list) => list instanceof NodeList && list.length === 1000) ? 'ok' : 'one list twice'");
+    try testing.expect(wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "lists[0]")) >= none + nodes * address_bytes);
+    inline for (.{ "lists[1]", "lists[49]" }) |other| try testing.expectEqual(none, wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, other)));
+
+    // A list that lets its tree go holds each node by itself, and that is its own.
+    try fixture.ok(page.realm, "document.body.appendChild(document.createElement('u')).remove(); 'ok'");
+    inline for (.{ "lists[0]", "lists[49]" }) |each| try testing.expectEqual(none + nodes * hold_bytes, wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, each)));
+}
+
 test "GH784: a record's byte keeps a large share to within an eighth, never more than the share" {
     // Every share up to 127 units of 8 bytes is kept exactly.
     var bytes: usize = 0;
