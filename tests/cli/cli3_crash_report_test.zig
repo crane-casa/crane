@@ -617,7 +617,37 @@ test "crash report: with the setting off a crash starts no reporter and sends no
     try testing.expectEqual(@as(u32, 0), server.received.load(.acquire));
     const log = try m.read("crashes.log");
     defer testing.allocator.free(log);
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, log, " pid="));
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, log, " pid=") - std.mem.count(u8, log, " trace: "));
+}
+
+test "crash report: a crash whose handler faults while it reads the frames' names is sent all the same" {
+    const server = try capture.Server.start(testing.allocator, .{ .mode = .ok });
+    defer server.deinit();
+    const dsn = try server.dsn(testing.allocator);
+    defer testing.allocator.free(dsn);
+    var m = try Machine.init();
+    defer m.deinit();
+
+    const r = try m.run("panic-fault-in-names", &.{ .{ report.environment_variable, "1" }, .{ report.test_dsn_variable, dsn } });
+    defer freeRun(r);
+    errdefer m.dump(r, server);
+    try testing.expect(crashed(r));
+    // The handler ended there: no banner.
+    try testing.expect(std.mem.indexOf(u8, r.stderr, "Stack trace:") == null);
+    try testing.expect(server.waitReceived(1));
+    try expectPresent(server.request(0).body, &.{ "\"type\":\"panic\"", "\"debug_meta\"", "\"addr_mode\":\"rel:0\"", "\"in_app\":true" });
+    try testing.expect(try m.waitSent());
+}
+
+test "crash report: the newest entry, and the one of a key, are never the names of a crash" {
+    const key = "2026-12-31T12:00:00Z pid=7";
+    const entry = key ++ " crane 9.8.7 (unknown) ReleaseSafe linux-x86_64 panic: p\nContext: entry=cli";
+    const names = key ++ " trace: the names of its frames\none.zig:1:2: 0x1 in one";
+    try testing.expectEqualStrings(entry, report.newestEntry(entry ++ "\n\n" ++ names ++ "\n\n").?);
+    try testing.expectEqualStrings(entry, report.findEntry(entry ++ "\n\n" ++ names ++ "\n\n", key).?);
+    // The start's trim can leave the names alone.
+    try testing.expectEqual(null, report.newestEntry(names ++ "\n\n"));
+    try testing.expectEqual(null, report.findEntry(names ++ "\n\n", key));
 }
 
 test "crash report: the reporter starts even when a fork handler would block (as malloc's does while another thread holds its lock)" {

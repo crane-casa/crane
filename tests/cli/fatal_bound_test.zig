@@ -217,6 +217,29 @@ test "a fault inside the CLI's fatal path ends the process at once, and its cras
     try testing.expect(std.mem.indexOf(u8, log, "signal: SIG") != null);
 }
 
+test "a fault while the names of the frames are read ends the process at once, and the crash's entry is whole" {
+    var s: Scratch = try .init();
+    defer s.deinit();
+    const log_path = try s.path("crashes.log");
+    defer testing.allocator.free(log_path);
+    const out_path = try s.path("out.txt");
+    defer testing.allocator.free(out_path);
+    const flag = try std.fmt.allocPrint(testing.allocator, "--crash-log={s}", .{log_path});
+    defer testing.allocator.free(flag);
+
+    const e = try runBounded("panic-fault-in-names", &.{flag}, out_path);
+    try expectEnded(e, "panic-fault-in-names", out_path);
+    try testing.expect(e.signal != null);
+    try testing.expect(e.signal.? == signalNumber(.SEGV) or e.signal.? == signalNumber(.BUS));
+    const log = try readFile(log_path);
+    defer testing.allocator.free(log);
+    errdefer std.debug.print("\nlog:\n{s}\n", .{log});
+    try testing.expect(std.mem.indexOf(u8, log, "panic: intentional crash fixture panic\n") != null);
+    try testing.expect(std.mem.indexOf(u8, log, "\nFrames:\n  ") != null);
+    // Its blank line is there, and nothing after it.
+    try testing.expectEqual(log.len - 2, std.mem.indexOf(u8, log, "\n\n") orelse return error.NoEnd);
+}
+
 test "a fault inside the pool tools' fatal path (Zig std's handler) ends the process at once" {
     var s: Scratch = try .init();
     defer s.deinit();
