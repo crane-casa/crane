@@ -504,6 +504,9 @@ fn requestAnimationFrameIn(frames: *Frames, realm: runtime.Context, callback: ru
         return 0;
     };
     schedule(frames);
+    if (dom_mod.trace.onIn(realm, .request_animation_frame)) |recorder| {
+        recorder.mark(.{ .request_animation_frame = .{ .frame = dom_mod.trace.frameIn(realm), .id = handle } }, dom_mod.trace.nowNs());
+    }
     return handle;
 }
 
@@ -561,6 +564,9 @@ fn cancelAnimationFrameIn(frames: *Frames, realm: runtime.Context, handle: u32) 
         break :running FrameCallbacks.takeOut(frames.running, handle) orelse return;
     };
     removed.release();
+    if (dom_mod.trace.onIn(realm, .cancel_animation_frame)) |recorder| {
+        recorder.mark(.{ .cancel_animation_frame = .{ .frame = dom_mod.trace.frameIn(realm), .id = handle } }, dom_mod.trace.nowNs());
+    }
 }
 
 /// Let go of the callbacks that the frame in progress took and has not come to,
@@ -1417,7 +1423,10 @@ fn updateTheRendering(frames: *Frames) void {
             // listens.
             const monitor = dom_mod.performance_monitor.active(one.realm);
             const started: ?i64 = if (monitor) |m| m.willCallback(true) else null;
+            const traced: ?i64 = if (monitor) |m| m.traceBegins(.fire_animation_frame) else null;
+            const traced_frame = if (traced != null) dom_mod.trace.frameIn(one.realm) else 0;
             Context.invokeFrameRequestCallback(one.realm, one.callback, timestamp.number);
+            if (traced) |from| monitor.?.traceEnds(.{ .fire_animation_frame = .{ .frame = traced_frame, .id = entry.handle } }, from);
             if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(one.realm, "requestAnimationFrame", true, duration);
             last_realm = one.realm;
         }

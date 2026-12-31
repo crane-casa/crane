@@ -45,6 +45,7 @@ const BrowsingContext = html_core.window.BrowsingContext;
 // requestIdleCallback's idle periods: the event loop's and IdleDeadline's
 // halves (src/dom/idle_periods.zig).
 const idle_periods = @import("dom").idle_periods;
+const trace = @import("dom").trace;
 
 // Web Storage types for localStorage/sessionStorage
 const web_storage = html_core.web_storage;
@@ -3917,6 +3918,9 @@ pub fn call_requestIdleCallback(instance: *runtime.Instance, callback: callbacks
             entry.timeout = IdleTimeout.arm(internal.allocator, instance, timer, handle, timeout_ms);
         }
     }
+    if (trace.onIn(instance.ctx, .request_idle_callback)) |recorder| {
+        recorder.mark(.{ .request_idle_callback = .{ .frame = trace.frameIn(instance.ctx), .id = handle, .timeout_ms = timeout_ms } }, trace.nowNs());
+    }
     return handle;
 }
 
@@ -4099,7 +4103,7 @@ const InvokeIdleCallbacks = struct {
             {
                 const state: @import("dom").scheduling_state.Scope = .enter(realm, null, ._background_);
                 defer state.leave();
-                invokeIdleCallback(realm, entry.callback, .{ .period = self.period });
+                invokeIdleCallback(realm, entry.handle, entry.callback, .{ .period = self.period });
             }
             entry.callback.release();
             // 3.4. "If window's list of runnable idle callbacks is not
@@ -4222,20 +4226,31 @@ const IdleTimeout = struct {
         // associated with deadlineArg to true."
         const now: i64 = @intCast(found.internal.browser_clock.monotonicNow().ns);
         // 2.4. "Invoke callback with « deadlineArg » and "report"."
-        invokeIdleCallback(self.realm, entry.callback, .{ .timed_out = now });
+        invokeIdleCallback(self.realm, entry.handle, entry.callback, .{ .timed_out = now });
         entry.callback.release();
     }
 };
 
 /// WebIDL "invoke" an IdleRequestCallback with a new IdleDeadline in
 /// `realm`, reporting what it throws. `callback` stays the caller's.
-fn invokeIdleCallback(realm: runtime.Context, callback: engine.CallbackFunction, deadline: idle_periods.Deadline) void {
+fn invokeIdleCallback(realm: runtime.Context, handle: u32, callback: engine.CallbackFunction, deadline: idle_periods.Deadline) void {
     // Timed for a host's handler violation (Blink's ScriptedIdleTaskController
     // probe::UserCallback "requestIdleCallback", recurring) - one load while
     // none listens.
     const monitor = @import("dom").performance_monitor.active(realm);
     const started: ?i64 = if (monitor) |m| m.willCallback(true) else null;
     defer if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(realm, "requestIdleCallback", true, duration);
+    const traced: ?i64 = if (monitor) |m| m.traceBegins(.fire_idle_callback) else null;
+    const fired: trace.Event = if (traced) |from| .{ .fire_idle_callback = .{
+        .frame = trace.frameIn(realm),
+        .id = handle,
+        .allotted_ms = switch (deadline) {
+            .period => |period| @as(f64, @floatFromInt(@max(idle_periods.deadline(realm, period) - from, 0))) / std.time.ns_per_ms,
+            .timed_out => 0,
+        },
+        .timed_out = deadline == .timed_out,
+    } } else undefined;
+    defer if (traced) |from| monitor.?.traceEnds(fired, from);
     const deadline_arg = idle_periods.createDeadline(realm, deadline) catch |err| {
         log.debug("an idle callback was not invoked: {}", .{err});
         return;
@@ -5498,6 +5513,9 @@ pub fn call_cancelIdleCallback(instance: *runtime.Instance, handle: u32) anyerro
     // the value handle." "If there is such an entry, remove it from both".
     const entry = internal.idle.remove(handle) orelse return;
     entry.end();
+    if (trace.onIn(instance.ctx, .cancel_idle_callback)) |recorder| {
+        recorder.mark(.{ .cancel_idle_callback = .{ .frame = trace.frameIn(instance.ctx), .id = handle } }, trace.nowNs());
+    }
 }
 
 // spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).

@@ -45,6 +45,7 @@ pub const GeneralMemory = @import("Browser.zig").GeneralMemory;
 /// posted to its loop: the host API's thread-safe surface (lane cdph).
 pub const BrowserHost = @import("BrowserHost.zig").BrowserHost;
 pub const BesideScripts = @import("beside_scripts.zig").BesideScripts;
+pub const EngineTrace = @import("engine_trace.zig").EngineTrace;
 /// The web state several Browsers share (lane conc1 B1b): BrowserConfig.profile.
 pub const Profile = @import("Profile.zig").Profile;
 pub const ProfileThread = @import("profile_thread.zig").ProfileThread;

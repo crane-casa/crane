@@ -3346,8 +3346,76 @@ class ClockRateThread {
 /// that allows so many threads and no more (GitHub #691). So where there are many processes (`limitWorkers`) it is made once there is one
 /// to be had, and V8 goes on without until then: its jobs, the collector's among them, are done by the thread that waits for them; what it
 /// posts besides, by the isolate's own as a task of its loop; and the system is asked again, once a second.
+/// What engine.startTrace hears of an isolate (agent_trace.zig).
+struct CraneTraceHooks {
+    const void* context;
+    void (*collection_begins)(const void* context);
+    void (*collection_over)(const void* context, bool is_young, size_t before, size_t after);
+    void (*samples)(const void* context, uint64_t profile, bool begins, const char* data, size_t length);
+    /// The host's monotonic clock, in microseconds.
+    int64_t (*now)();
+};
+
+/// An isolate's part in a trace that a client records, which its IsolateData has (GitHub #415).
+struct IsolateTrace {
+    /// `hooks` is copied, and read by the thread that samples the isolate too: under the lock. Without `context`: nobody records.
+    std::mutex mutex;
+    CraneTraceHooks hooks{};
+    /// V8's own profiler for traces, one for each isolate from its making to its end (a fact: 16.0.141.32 src/profiler/tracing-cpu-profiler.cc,
+    /// TracingCpuProfilerImpl), as it has made itself known. The isolate's thread alone, like the rest.
+    TracingController::TraceStateObserver* profiler = nullptr;
+    /// The profile whose samples are this trace's. 0: it has not begun. Under the lock.
+    uint64_t profile = 0;
+    /// How much the host's clock is before V8's own, which stands still on a Mac that sleeps.
+    int64_t clock_shift = 0;
+    bool samples = false;
+    bool collections = false;
+    /// A collection's callbacks may begin another one: the outer one is told.
+    int depth = 0;
+    size_t before = 0;
+};
+
+/// What V8 asks of its embedder for traces. V8 is built without Perfetto, so it has kept the older way of the two for the samples of
+/// scripts alone (a fact: src/tracing/trace-event-no-perfetto.h): its profiler for traces says each piece of them as an event of the group
+/// "disabled-by-default-v8.cpu_profiler". Every other group is off for good, as with the platform of V8's own that has no trace.
+///
+/// The group is the process's, and on while anybody records samples; what is said by an isolate that nobody records goes nowhere.
+class CraneTracingController final : public TracingController {
+ public:
+    /// Once for each place that says something, which keeps it: a byte that is not 0 for a group that is on.
+    const uint8_t* GetCategoryGroupEnabled(const char* group) override {
+        const bool has_samples = group && std::strcmp(group, "disabled-by-default-v8.cpu_profiler") == 0;
+        return reinterpret_cast<const uint8_t*>(has_samples ? &samples_ : &none_);
+    }
+    uint64_t AddTraceEvent(char phase, const uint8_t* enabled, const char* name, const char* scope, uint64_t id, uint64_t bind_id, int32_t num_args,
+                           const char** arg_names, const uint8_t* arg_types, const uint64_t* arg_values,
+                           std::unique_ptr<ConvertableToTraceFormat>* arg_convertables, unsigned int flags) override;
+    uint64_t AddTraceEventWithTimestamp(char phase, const uint8_t* enabled, const char* name, const char* scope, uint64_t id, uint64_t bind_id,
+                                        int32_t num_args, const char** arg_names, const uint8_t* arg_types, const uint64_t* arg_values,
+                                        std::unique_ptr<ConvertableToTraceFormat>* arg_convertables, unsigned int flags, int64_t) override {
+        return AddTraceEvent(phase, enabled, name, scope, id, bind_id, num_args, arg_names, arg_types, arg_values, arg_convertables, flags);
+    }
+    /// On the isolate's thread, which has entered it, as it is made and as it ends.
+    void AddTraceStateObserver(TraceStateObserver* observer) override;
+    void RemoveTraceStateObserver(TraceStateObserver* observer) override;
+    /// Another isolate's samples are wanted, or one's are no longer. Any thread.
+    void counts(bool more) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        wanted_ += more ? 1 : -1;
+        // TraceEvent's kEnabledForRecording (a fact: src/tracing/trace-event.h).
+        samples_.store(wanted_ != 0 ? 1 : 0, std::memory_order_relaxed);
+    }
+ private:
+    static_assert(sizeof(std::atomic<uint8_t>) == 1);
+    std::atomic<uint8_t> samples_ = 0;
+    std::atomic<uint8_t> none_ = 0;
+    std::mutex mutex_;
+    int wanted_ = 0;
+};
+
 class CranePlatform final : public Platform {
  public:
+    CraneTracingController* traces() { return &traces_; }
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
     /// on the process's main thread before it made any other thread.
     explicit CranePlatform(bool made_before_threads)
@@ -3456,7 +3524,7 @@ class CranePlatform final : public Platform {
     int64_t CurrentClockTimeMilliseconds() override;
     double CurrentClockTimeMillisecondsHighResolution() override;
     StackTracePrinter GetStackTracePrinter() override { return backend_->GetStackTracePrinter(); }
-    TracingController* GetTracingController() override { return backend_->GetTracingController(); }
+    TracingController* GetTracingController() override { return &traces_; }
     void DumpWithoutCrashing() override { backend_->DumpWithoutCrashing(); }
     HighAllocationThroughputObserver* GetHighAllocationThroughputObserver() override { return backend_->GetHighAllocationThroughputObserver(); }
  protected:
@@ -3537,6 +3605,7 @@ class CranePlatform final : public Platform {
 
     /// All but the worker threads: it has none.
     std::unique_ptr<Platform> backend_;
+    CraneTracingController traces_;
     /// As many as V8's own platform takes by itself (libplatform's default-platform.cc
     /// GetActualThreadPoolSize), or `limitWorkers`.
     int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
@@ -6672,6 +6741,8 @@ struct IsolateData {
     /// installGCPauseRecorder adds after Isolate::Initialize write it, with
     /// this record as their data until the record goes after Dispose.
     GCPauses gc_pauses;
+    /// engine.startTrace.
+    IsolateTrace trace;
     /// Where the full collections' atomic pauses go (GCPhaseStats): written
     /// by the anchors' weak processing and the isolate's metrics recorder
     /// (installGCPauseRecorder).
@@ -32601,6 +32672,134 @@ void v8_Isolate_NudgeMemoryPressure(Isolate* isolate) {
 
 bool v8_Isolate_IsExecutionTerminating(Isolate* isolate) {
     return isolate && isolate->IsExecutionTerminating();
+}
+
+// ---- A TRACE THAT A CLIENT RECORDS (engine.startTrace; agent_trace.zig; GitHub #415)
+
+/// An isolate's collections are told by callbacks that it has while they are wanted, and its samples by V8's profiler for traces. That one
+/// begins and ends by interrupts of its own, and posts a task that runs them where no script does (TracingCpuProfilerImpl::OnTraceDisabled).
+extern "C++" {
+/// Adds `by` to the number that `key` ("...":) has in `data`, a JSON object. (Inside of a text its marks would be escaped.) What it was, or 0.
+static int64_t shiftNumber(std::string& data, const char* key, int64_t by) {
+    const size_t at = data.find(key);
+    if (at == std::string::npos) return 0;
+    const size_t from = at + std::strlen(key);
+    const size_t end = data.find_first_not_of("0123456789", from);
+    const int64_t was = std::strtoll(data.c_str() + from, nullptr, 10);
+    data.replace(from, (end == std::string::npos ? data.size() : end) - from, std::to_string(was + by));
+    return was;
+}
+
+uint64_t CraneTracingController::AddTraceEvent(char phase, const uint8_t*, const char* name, const char*, uint64_t id, uint64_t, int32_t num_args,
+                                               const char**, const uint8_t*, const uint64_t*, std::unique_ptr<ConvertableToTraceFormat>* arg_convertables,
+                                               unsigned int) {
+    // (TRACE_EVENT_PHASE_SAMPLE. The thread that samples an isolate has it for its current one: SamplingEventsProcessor::Run.)
+    if (phase != 'P' || num_args != 1 || !arg_convertables || !arg_convertables[0]) return 0;
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    if (!record) return 0;
+    IsolateTrace& trace = record->trace;
+    std::lock_guard<std::mutex> guard(trace.mutex);
+    if (!trace.hooks.context || !trace.samples) return 0;
+    std::string data;
+    arg_convertables[0]->AppendAsTraceFormat(&data);
+    const bool begins = std::strcmp(name, "Profile") == 0;
+    // A profile of a client's of its own (Profiler.start) says the same, and so may the one of the trace before this.
+    if (begins && trace.profile == 0 && data.find("\"Internal\"") != std::string::npos) trace.profile = id;
+    if (id != trace.profile) return 0;
+    if (begins) {
+        // (V8 has read its clock for this a moment ago, and the thread may have stood since: a tenth of a second is no other clock.)
+        const int64_t shift = trace.hooks.now() - shiftNumber(data, "\"startTime\":", 0);
+        trace.clock_shift = std::abs(shift) > 100'000 ? shift : 0;
+    }
+    if (trace.clock_shift != 0) shiftNumber(data, begins ? "\"startTime\":" : "\"endTime\":", trace.clock_shift);
+    trace.hooks.samples(trace.hooks.context, id, begins, data.data(), data.size());
+    return 0;
+}
+
+void CraneTracingController::AddTraceStateObserver(TraceStateObserver* observer) {
+    if (IsolateData* record = isolateData(Isolate::TryGetCurrent())) record->trace.profiler = observer;
+}
+
+void CraneTracingController::RemoveTraceStateObserver(TraceStateObserver* observer) {
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    if (record && record->trace.profiler == observer) record->trace.profiler = nullptr;
+}
+}
+
+static constexpr GCType kTracedCollections = static_cast<GCType>(kGCTypeScavenge | kGCTypeMinorMarkSweep | kGCTypeMarkSweepCompact);
+
+static size_t bytesInUse(Isolate* isolate) {
+    HeapStatistics statistics;
+    isolate->GetHeapStatistics(&statistics);
+    return statistics.used_heap_size();
+}
+
+static void tracedCollectionBegins(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+    IsolateTrace* trace = static_cast<IsolateTrace*>(data);
+    if (trace->depth++ != 0) return;
+    trace->before = bytesInUse(isolate);
+    trace->hooks.collection_begins(trace->hooks.context);
+}
+
+static void tracedCollectionIsOver(Isolate* isolate, GCType type, GCCallbackFlags, void* data) {
+    IsolateTrace* trace = static_cast<IsolateTrace*>(data);
+    // (Of one that ran when the callbacks were added.)
+    if (trace->depth == 0 || --trace->depth != 0) return;
+    trace->hooks.collection_over(trace->hooks.context, type != kGCTypeMarkSweepCompact, trace->before, bytesInUse(isolate));
+}
+
+static CraneTracingController* tracingController() {
+    return static_cast<CranePlatform*>(g_platform.platform)->traces();
+}
+
+void v8_Isolate_StartTrace(Isolate* isolate, const CraneTraceHooks* hooks, bool collections, bool samples) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !hooks) return;
+    IsolateTrace& trace = record->trace;
+    {
+        std::lock_guard<std::mutex> guard(trace.mutex);
+        trace.hooks = *hooks;
+        trace.profile = 0;
+        trace.samples = samples && trace.profiler;
+    }
+    trace.collections = collections;
+    trace.depth = 0;
+    if (collections) {
+        isolate->AddGCPrologueCallback(tracedCollectionBegins, &trace, kTracedCollections);
+        isolate->AddGCEpilogueCallback(tracedCollectionIsOver, &trace, kTracedCollections);
+    }
+    if (!trace.samples) return;
+    tracingController()->counts(true);
+    trace.profiler->OnTraceEnabled();
+}
+
+void v8_Isolate_StopSamples(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (record && record->trace.samples) record->trace.profiler->OnTraceDisabled();
+}
+
+void v8_Isolate_StopTrace(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    IsolateTrace& trace = record->trace;
+    if (std::exchange(trace.collections, false)) {
+        isolate->RemoveGCPrologueCallback(tracedCollectionBegins, &trace);
+        isolate->RemoveGCEpilogueCallback(tracedCollectionIsOver, &trace);
+    }
+    bool had_samples;
+    {
+        std::lock_guard<std::mutex> guard(trace.mutex);
+        trace.hooks = {};
+        had_samples = std::exchange(trace.samples, false);
+    }
+    if (!had_samples) return;
+    // (It has nothing to end where `v8_Isolate_StopSamples` was said.)
+    trace.profiler->OnTraceDisabled();
+    tracingController()->counts(false);
+}
+
+void v8_Isolate_SetIdle(Isolate* isolate, bool is_idle) {
+    isolate->SetIdle(is_idle);
 }
 
 // engine.requestInterrupt: thread-safe in V8 ("can be invoked from another

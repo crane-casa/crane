@@ -36,6 +36,7 @@ const browser_mod = @import("Browser.zig");
 const Browser = browser_mod.Browser;
 const BlockingWait = @import("fetch").internal.BlockingWait;
 const BesideScripts = @import("beside_scripts.zig").BesideScripts;
+const EngineTrace = @import("engine_trace.zig").EngineTrace;
 const BrowserConfig = browser_mod.BrowserConfig;
 const Signal = runtime.task_sink.Signal;
 
@@ -112,6 +113,8 @@ pub const BrowserHost = struct {
     script_abort: ScriptAbort = .{},
     /// What the clients of the Browser's agent ask beside its scripts and at its breakpoints. Set as the host is made.
     beside: BesideScripts = undefined,
+    /// What the engine says in a trace that a client records. The Browser's thread.
+    engine_trace: EngineTrace = .{},
     /// A test's give-up for this host's calls (GH #616), test builds only:
     /// null, each call's `timeout_ms` is real time, as in every build. Set
     /// before the calls, by the test that made the host.
@@ -1594,6 +1597,7 @@ pub const BrowserHost = struct {
             self.pause = null;
         }
         self.beside.end();
+        self.engine_trace.drop(b);
         self.browser_ptr = null;
         // No abort reaches the agent from now on: it goes with the Browser.
         self.script_abort.retire();
