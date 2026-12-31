@@ -300,7 +300,8 @@ test "a trace goes on without the pages that go, and ends with its client" {
         const other = try page.another();
         _ = try other.ok("Tracing.start", Start{});
         try page.run("performance.mark('for nobody')");
-        try other.detach();
+        // (Its trace's last piece is on its way as the next trace begins.)
+        _ = try browser.tell("Target.detachFromTarget", .{ .sessionId = other.session });
         _ = try page.ok("Tracing.start", Start{});
         try page.run("performance.mark('for the next')");
         const next = try Trace.endBy(page);

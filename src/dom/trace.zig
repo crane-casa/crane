@@ -77,11 +77,12 @@ pub const Kinds = std.EnumSet(Kind);
 /// and what else they name have (src/devtools/ids.zig).
 pub const Whose = struct { process: u64, thread: u64, frames: u64, others: u64 };
 
-/// Who takes the pieces, on the thread that filled one or the one that ends the recording. `bytes`: OWNED by whoever takes them,
-/// of the recorder's allocator. `is_last`: none comes behind it, and it may have none.
+/// Who takes the pieces, on the thread that filled one or the one that ends the recording. `thread`: `Whose.thread`, by which one
+/// recording is told from the next. `bytes`: OWNED by whoever takes them, of the recorder's allocator. `is_last`: none comes behind
+/// it, and it may have none.
 pub const Sink = struct {
     context: *anyopaque,
-    take: *const fn (context: *anyopaque, bytes: []u8, is_last: bool) void,
+    take: *const fn (context: *anyopaque, thread: u64, bytes: []u8, is_last: bool) void,
 };
 
 const piece_size = 32 * 1024;
@@ -216,7 +217,7 @@ pub const Recorder = struct {
         self.empty();
         // (Where there was no memory for the piece, the next one says so.)
         if (bytes.len != 0) self.lost = false;
-        if (bytes.len != 0 or is_last) sink.take(sink.context, bytes, is_last);
+        if (bytes.len != 0 or is_last) sink.take(sink.context, self.whose.thread, bytes, is_last);
     }
 
     fn piece(self: *Recorder) Allocator.Error![]u8 {
@@ -405,7 +406,7 @@ const Kept = struct {
         return .{ .context = self, .take = take };
     }
 
-    fn take(context: *anyopaque, bytes: []u8, is_last: bool) void {
+    fn take(context: *anyopaque, _: u64, bytes: []u8, is_last: bool) void {
         const self: *Kept = @ptrCast(@alignCast(context));
         if (is_last) self.last += 1;
         if (bytes.len == 0) return;

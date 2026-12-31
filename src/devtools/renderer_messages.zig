@@ -345,8 +345,8 @@ pub const ToBrowser = union(enum) {
     /// Lines for the browser's own log: a console message, a navigation. Of a page of `tab`.
     log: struct { tab: TabId, text: []const u8 },
 
-    /// A piece of what its pages did (dom.trace); the last one may have nothing.
-    traced: struct { bytes: []const u8, is_last: bool },
+    /// A piece of what its pages did (dom.trace); the last one may have nothing. `thread`: as `ToPage.trace` had it.
+    traced: struct { thread: u64, bytes: []const u8, is_last: bool },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
     /// `service_worker`: the number that the browser's process has given a service worker; 0 of the others.

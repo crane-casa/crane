@@ -100,8 +100,8 @@ pub const TargetEvent = union(enum) {
     /// shared worker that it made in this one, a process of its own. `params` is OWNED by the event.
     page_hears: struct { page: worker_inspection.PageElsewhere, method: []const u8, params: []u8 },
     /// What its pages did, as a client records it (tracing.zig): a piece of dom.trace's, OWNED by the event. `is_last`: it
-    /// writes no more.
-    traced: struct { bytes: []u8, is_last: bool },
+    /// writes no more. `thread`: for which recording (tracing.Asked).
+    traced: struct { thread: u64, bytes: []u8, is_last: bool },
     /// A page's process has gone, however it went, and the thread that heard it ends:
     /// it is to be joined (Server.joinRenderer). A reference, the event's.
     process_gone: @import("ipc").Only(*RemoteRenderer),
@@ -545,9 +545,9 @@ pub const BrowserSide = struct {
         if (its.names_frames) trace_events.FramesTask.post(self);
     }
 
-    fn traced(context: *anyopaque, bytes: []u8, is_last: bool) void {
+    fn traced(context: *anyopaque, thread: u64, bytes: []u8, is_last: bool) void {
         const self: *BrowserSide = @ptrCast(@alignCast(context));
-        self.sink.post(self.sink.context, self, .{ .traced = .{ .bytes = bytes, .is_last = is_last } });
+        self.sink.post(self.sink.context, self, .{ .traced = .{ .thread = thread, .bytes = bytes, .is_last = is_last } });
     }
 
     fn listener(self: *BrowserSide) host_bridge.Listener {

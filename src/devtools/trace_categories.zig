@@ -7,6 +7,7 @@
 //! THIRD_PARTY_NOTICES.md).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const trace = @import("dom").trace;
 
 const Kind = trace.Kind;
@@ -76,7 +77,7 @@ pub fn all(arena: std.mem.Allocator) std.mem.Allocator.Error![]const []const u8 
     var found: std.ArrayList([]const u8) = .empty;
     for (std.enums.values(Kind)) |kind| try note(arena, &found, named(kind).categories);
     for (std.enums.values(trace.LoadMoment)) |what| try note(arena, &found, momentNamed(what).categories);
-    std.mem.sort([]const u8, found.items, {}, lessThan);
+    sorting.unstable([]const u8, found.items, {}, lessThan);
     return found.items;
 }
 

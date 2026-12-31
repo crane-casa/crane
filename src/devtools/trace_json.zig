@@ -13,6 +13,8 @@ const frames = @import("frames.zig");
 const ids = @import("ids.zig");
 const Compiled = @import("json_rpc.zig").Compiled;
 
+const invariant = @import("invariant");
+
 const Allocator = std.mem.Allocator;
 const Named = categories.Named;
 
@@ -71,7 +73,7 @@ pub const Writer = struct {
             .pair => {
                 self.pairs += 1;
                 var buffer: [24]u8 = undefined;
-                const id = std.fmt.bufPrint(&buffer, "0x{x}", .{self.pairs}) catch unreachable;
+                const id = std.fmt.bufPrint(&buffer, "0x{x}", .{self.pairs}) catch |err| invariant.unexpected(err, @src());
                 try self.json.write(.{ .args = args, .cat = named.categories, .id2 = .{ .local = id }, .name = named.name, .ph = "b", .pid = at.whose.process, .tid = at.whose.thread, .ts = ts });
                 try self.next();
                 try self.json.write(.{ .args = Nothing{}, .cat = named.categories, .id2 = .{ .local = id }, .name = named.name, .ph = "e", .pid = at.whose.process, .tid = at.whose.thread, .ts = @divFloor(at.start_ns + at.duration_ns, std.time.ns_per_us) });

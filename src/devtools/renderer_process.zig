@@ -746,7 +746,7 @@ const RendererProcess = struct {
             .tab_closes => |e| self.tell(.{ .tab_closes = e.tab }),
             .traced => |e| {
                 defer side.allocator.free(e.bytes);
-                self.tell(.{ .traced = .{ .bytes = e.bytes, .is_last = e.is_last } });
+                self.tell(.{ .traced = .{ .thread = e.thread, .bytes = e.bytes, .is_last = e.is_last } });
             },
             // The browser's words to itself (`MakeTab` says the first of them here).
             .tab_made, .log, .page_hears, .process_gone => invariant.fail(@src(), "these are the browser's own"),

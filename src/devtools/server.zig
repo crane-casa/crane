@@ -4782,7 +4782,7 @@ const TargetEventTask = struct {
         if (self.event == .traced) {
             const piece = self.event.traced;
             self.event.traced.bytes = &.{};
-            return tracing.take(server, self.side, piece.bytes, piece.is_last);
+            return tracing.take(server, self.side, piece.thread, piece.bytes, piece.is_last);
         }
         server.handleTargetEvent(self.side, self.event);
     }

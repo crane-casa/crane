@@ -19,6 +19,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const dropping = @import("dropping");
+const invariant = @import("invariant");
 const trace = @import("dom").trace;
 const categories = @import("trace_categories.zig");
 const trace_json = @import("trace_json.zig");
@@ -56,6 +57,8 @@ pub const Wanted = struct {
 /// does (renderer_process.zig).
 const last_piece_ms = 5000;
 
+const Writer = struct { side: *BrowserSide, thread: u64 };
+
 const Trace = struct {
     allocator: Allocator,
     arena: std.heap.ArenaAllocator,
@@ -69,10 +72,8 @@ const Trace = struct {
     started_ns: i64,
     /// Of a page, its frame as the trace begins. The number of its process is the page's to say, with its first piece.
     frames: ?[]trace_json.Frame,
-    /// The next recorder's thread, for the trace. The browser's own is 1.
-    next_thread: u64 = 2,
-    /// The sides that record for it and have not said their last. Compared alone.
-    writers: std.ArrayList(*BrowserSide) = .empty,
+    /// The sides that record for it and have not said their last, each as which thread. Compared alone.
+    writers: std.ArrayList(Writer) = .empty,
     /// OWNED, in the order in which they came.
     pieces: std.ArrayList([]u8) = .empty,
     held: usize = 0,
@@ -91,6 +92,12 @@ const Trace = struct {
         self.link.release();
         self.arena.deinit();
         self.allocator.destroy(self);
+    }
+
+    /// Where `side` is among the writers.
+    fn writerOf(self: *const Trace, side: *const BrowserSide) ?usize {
+        for (self.writers.items, 0..) |*writer, i| if (writer.side == side) return i;
+        return null;
     }
 
     fn isOf(self: *const Trace, context: *const targets.Context) bool {
@@ -200,6 +207,9 @@ const Trace = struct {
 
 pub const State = struct {
     trace: ?*Trace = null,
+    /// The thread that the last recorder writes as: each has its own, of all traces, for what one of an earlier trace says last may
+    /// come when the next has begun. The browser's own is 1.
+    last_thread: u64 = 1,
     /// The traces that are over, for their sessions to read, each its own. Their handles are none that a page's process gives.
     streams: Streams = .{ .last = 1 << 32 },
 
@@ -310,7 +320,7 @@ pub fn sessionEnded(server: *Server, session: *const targets.Session) void {
 /// Every recorder of it is told that it is over. What they had comes behind this.
 fn close(server: *Server, self: *Trace) void {
     self.is_closed = true;
-    for (server.contexts.items) |context| if (std.mem.indexOfScalar(*BrowserSide, self.writers.items, context.side) != null) say(context.side, null);
+    for (server.contexts.items) |context| if (self.writerOf(context.side) != null) say(context.side, null);
 }
 
 // ------------------------------------------------------------------
@@ -325,19 +335,20 @@ pub fn began(server: *Server, side: *BrowserSide) void {
     const self = server.tracing.trace orelse return;
     if (self.is_closed) return;
     const context = server.contextOfSide(side) orelse return;
-    if (!self.isOf(context) or std.mem.indexOfScalar(*BrowserSide, self.writers.items, side) != null) return;
-    self.writers.append(self.allocator, side) catch {
+    if (!self.isOf(context) or self.writerOf(side) != null) return;
+    const thread = server.tracing.last_thread + 1;
+    self.writers.append(self.allocator, .{ .side = side, .thread = thread }) catch {
         self.lost = true;
         return;
     };
-    say(side, .{ .thread = self.next_thread, .kinds = self.kinds, .names_frames = self.of != null });
-    self.next_thread += 1;
+    server.tracing.last_thread = thread;
+    say(side, .{ .thread = thread, .kinds = self.kinds, .names_frames = self.of != null });
 }
 
 /// `side`'s Browser is about to end: what it has written comes first.
 pub fn leaves(server: *Server, side: *BrowserSide) void {
     const self = server.tracing.trace orelse return;
-    if (std.mem.indexOfScalar(*BrowserSide, self.writers.items, side) != null) say(side, null);
+    if (self.writerOf(side) != null) say(side, null);
 }
 
 /// (One whose process has gone hears nothing, and `isGone` says so.)
@@ -346,10 +357,11 @@ fn say(side: *BrowserSide, asked: ?Asked) void {
 }
 
 /// A piece of `side`'s, OWNED from here on.
-pub fn take(server: *Server, side: *BrowserSide, bytes: []u8, is_last: bool) void {
-    // (Of a trace whose client has gone.)
+pub fn take(server: *Server, side: *BrowserSide, thread: u64, bytes: []u8, is_last: bool) void {
+    // (Of a trace whose client has gone, where another one may have begun.)
     const self = server.tracing.trace orelse return server.allocator.free(bytes);
-    const at = std.mem.indexOfScalar(*BrowserSide, self.writers.items, side) orelse return server.allocator.free(bytes);
+    const at = self.writerOf(side) orelse return server.allocator.free(bytes);
+    if (self.writers.items[at].thread != thread) return server.allocator.free(bytes);
     const was_closed = self.is_closed;
     self.take(bytes);
     if (is_last) _ = self.writers.swapRemove(at);
@@ -360,7 +372,7 @@ pub fn take(server: *Server, side: *BrowserSide, bytes: []u8, is_last: bool) voi
 /// `side`'s Browser has gone, whether it has said its last or not.
 pub fn isGone(server: *Server, side: *BrowserSide) void {
     const self = server.tracing.trace orelse return;
-    const at = std.mem.indexOfScalar(*BrowserSide, self.writers.items, side) orelse return;
+    const at = self.writerOf(side) orelse return;
     _ = self.writers.swapRemove(at);
     self.lost = true;
     finishIfOver(server);
@@ -422,7 +434,7 @@ fn deliver(server: *Server, self: *Trace) !void {
     const text = try writer.json.out.toOwnedSlice(self.allocator);
     const handle = try server.tracing.streams.add(self.allocator, @intFromPtr(self.link), text);
     var buffer: [24]u8 = undefined;
-    self.emit(T.tracingComplete, .{ .dataLossOccurred = self.lost, .stream = std.fmt.bufPrint(&buffer, "{d}", .{handle}) catch unreachable, .traceFormat = .json, .streamCompression = .none });
+    self.emit(T.tracingComplete, .{ .dataLossOccurred = self.lost, .stream = std.fmt.bufPrint(&buffer, "{d}", .{handle}) catch |err| invariant.unexpected(err, @src()), .traceFormat = .json, .streamCompression = .none });
 }
 
 fn serverOf(session: *const targets.Session) *Server {
