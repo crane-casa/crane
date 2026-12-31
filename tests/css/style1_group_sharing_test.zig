@@ -2,10 +2,7 @@
 //! group that holds them (computed_style.zig, "Storage"), so an element pays
 //! for a group only when no other style holds the same values.
 //!
-//! - `clone()`: a holder of a style's groups, one more reference on each
-//!   (Blink's MatchedPropertiesCache keeps `CloneStyle()`, WebKit's
-//!   MatchedDeclarationsCache `ComputedStyle::clonePtr`: "the ComputedStyle in
-//!   the cache is really just a holder for the substructures").
+//! - `clone()`: a holder of a style's groups, one more reference on each.
 //! - `adoptEqualGroups(from)`: each group a style holds alone whose values
 //!   are identical (or, since lane style1 b3, Value.eql-equal: a value the
 //!   cascade allocated) to `from`'s is replaced by `from`'s, shared. No value

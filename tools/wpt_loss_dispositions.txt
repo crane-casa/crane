@@ -3123,3 +3123,10 @@ control = crane/sel667-ahem-trailing-space-before-block-in-inline-001.html
 at_once = 2
 subtest.1 = Trailing white space before a block level box collapses (nested)
 subtest.2 = Trailing white space before a block level box collapses (sibling)
+
+[html/webappapis/dynamic-markup-insertion/html-unsafe-methods/Document-parseHTMLUnsafe-url-base.html]
+generation = 291
+kind = user-ruling
+why = 6 -> 0 in generation 291 (main 71a349efa), as Document-parseHTMLUnsafe-url.html in generation 283: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function", which is what this run said; lost in none of three re-runs. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
+date = 2026-12-30
+decision = as for generation 283, main's ruling train-243 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

@@ -372,6 +372,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how a cookie that a client describes is made or refused, and which cookies a command reads and deletes, function by function.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`network_handler.cc`), Copyright 2012 The Chromium Authors (`cookie_util.cc`), Copyright 2021 The Chromium Authors (`cookie_partition_key.cc`).
 
+### `src/cookiestore/storage_integration.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8a642643ed08b19b7070c354b5cad`)
+- Upstream file: `net/extras/sqlite/sqlite_persistent_cookie_store.cc`: `SQLitePersistentCookieStore::Backend`: `BatchOperation`, `Commit`, `DoCommit`, `Flush`
+- What was derived: the design of the queue of changes to the cookies on disk: they are held by cookie, a deletion makes what came before it void, the first change of a batch starts its timer, a commit takes the whole queue, and a failure is logged and forgotten. No line of it was copied.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2012 The Chromium Authors.
+
 ### `src/devtools/domains/permissions.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src

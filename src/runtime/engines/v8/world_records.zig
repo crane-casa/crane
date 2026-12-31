@@ -24,8 +24,7 @@ pub const WorldRecords = struct {
     /// page that makes and drops wrappers puts and removes keys it never sees again: std's map never counts a tombstone
     /// against its load, never grows, and a miss probes until a FREE slot. Without the guard gc_bench's append/remove
     /// ended with no free slot in 10 of 14 runs - each miss walked all 16,384 slots. Every removal is counted here, and
-    /// `reserve` rehashes in place first once they could take half the unused slots - WTF::HashTable's policy (HashTable.h:
-    /// `shouldExpand` counts deleted buckets, `mustRehashInPlace` rebuilds at the same size).
+    /// `reserve` rehashes in place first once they could take half the unused slots.
     guard: tombstones.TombstoneGuard = .{},
 
     /// How many times `shrinkIfSparse` rebuilt the map smaller: a make-and-drop loop must not rebuild it at each young
@@ -95,13 +94,9 @@ pub const WorldRecords = struct {
     ///   slots), dom.event-ctor cost 2.1% more instructions, and with the floor alone the realm kept 65,536 slots -
     ///   1.1 MB, every page of it written - after one row of Events (lane retain1, 2026-12-01).
     ///
-    /// The tables the browsers keep come down as far: WTF::HashTable (Blink's platform/wtf/hash_table.h and WebKit's
-    /// Source/WTF/wtf/HashTable.h, `ShouldShrink` / `shouldShrink`) shrinks a table whose keys take under a sixth of it
-    /// to its minimum of 8 slots, with its grow point at a half as the hysteresis; V8's ObjectHashTable::Remove shrinks
-    /// at a quarter, to a floor of 16 (src/objects/hash-table.h kMinShrinkCapacity). This map's churn follows the young
-    /// collections, so its hysteresis is a collection epoch, not a load. (WebKit's HashTable.h and Blink's
-    /// hash_table.h are both LGPL: the policies were read, no code taken.) Each rebuild at least halves the slots, so a free
-    /// pays a constant share.
+    /// This map's churn follows the young
+    /// collections, so what keeps it from being rebuilt back and forth is a collection epoch, not a load. Each rebuild
+    /// at least halves the slots, so a free pays a constant share.
     pub fn shrinkIfSparse(self: *WorldRecords, allocator: std.mem.Allocator) void {
         const capacity = self.map.capacity();
         const count = self.map.count();

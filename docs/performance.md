@@ -1283,6 +1283,12 @@ dir); a perf_bench not built for the portable model (`tools_cpu=`) to a host wit
 destination closed for a timed window; another dir of the same name there (`--replace` overwrites it).
 Its dry self-test is a section of `crane-pool.sh selftest`.
 
+**A pair in another form: `--both-args`** (GitHub #691). `perf_bench window --both-args=--single-process` runs both
+sides with these flags, so a change is held against its base with every page in one process, as programs that build
+Crane in have it; `--tip-args` changes the tip alone, and its rows are what the flag costs. The verdict says which form
+each side ran in ("forms: ..."), read from how many processes its launches had and not from the flags, and marks a pair
+of two forms: its rows are no change's cost.
+
 **A change that touches no console byte: `--same-console`** ([ruling build435-7]). A diff that changes
 only the harness - tools/perf_bench, or how build.zig builds perf_bench - leaves the console's bytes as
 they were, and `perf_bench window` refuses such a pair ("the tip and the base are one binary: the pair

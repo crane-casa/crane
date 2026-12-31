@@ -904,8 +904,7 @@ pub const Table = struct {
         self.afterRemove();
     }
 
-    /// The map after a removal (dom.element_name.Table's rule: WTF's
-    /// HashTable shrinks below a sixth full).
+    /// The map after a removal (dom.element_name.Table's rule).
     fn afterRemove(self: *Table) void {
         const capacity = self.records.capacity();
         const live = self.records.count();
