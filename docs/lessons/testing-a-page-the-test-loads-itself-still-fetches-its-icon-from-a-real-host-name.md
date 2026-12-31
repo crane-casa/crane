@@ -5,7 +5,7 @@
 
 **Why**: A Browser's virtual clock moves only while no fetch is in flight (EventLoop.fastForwardToNextWakeUp). A lookup normally ends in milliseconds, so the icon's fetch is gone before the test waits for a timer. When the lookup takes longer than the wait, the fetch stays in flight, the clock stands still, and a page timer never comes due. The test then fails on a wait that names neither the fetch nor the network.
 
-**What Happened**: GH #734. In one Linux gate two tests of the documents' 10 s attribute caches ended in error.TimedOut after 13.8 s, and each passed alone. The tree differed from one that had just passed by one assignment, which suggested the assignment.
+**What Happened**: GH #734. In one Linux gate two tests of the documents' attribute caches ended in error.TimedOut after 13.8 s, and each passed alone. The tree differed from one that had just passed by one assignment, which suggested the assignment.
 - Running the tests over and over showed nothing: 11,088 runs of the two files under load and 11 whole runs of the html suite all passed.
 - Printing what the event loop was waiting for, at the timeout, named it: one fetch in flight, the clock at its start value, the timer 10,001 ms ahead.
 - Holding getaddrinfo for that one name for 20 s failed 12 of the two files' 21 tests, both of the gate's among them, after 13.5 s.

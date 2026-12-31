@@ -355,6 +355,9 @@ pub const EventLoop = struct {
     /// 6). In real time (platform.monotonicNow), whatever the Browser's
     /// clock: what a release costs is real.
     memory_idle: memory_release.IdleWatch = .{},
+
+    /// The last collection of the agent's that `hearOfCollection` heard of.
+    heard_collection: u32 = 0,
     /// How long the layout of a page is kept that nobody asks about
     /// (`releaseRestingLayouts`): a test's is as short as it likes.
     layout_rest_ns: u64 = memory_release.layout_rest_ns,
@@ -1287,6 +1290,7 @@ pub const EventLoop = struct {
         // Step 6: a loop with nothing to run for a while asks for the
         // allocator's free memory to go back to the OS - and gives back the
         // heap's spans that have been empty a while.
+        self.hearOfCollection();
         self.releaseMemoryWhenIdle(did_work, turn_now);
         self.decommitWhenIdle(did_work);
         self.releaseRestingLayouts(did_work, turn_now);
@@ -1305,6 +1309,15 @@ pub const EventLoop = struct {
         const now = mgr.nowNs();
         if (deadline <= now) return 0;
         return @intCast(@min(deadline - now, std.time.ns_per_ms));
+    }
+
+    /// The first turn behind a collection: what the documents keep to save memory lets go of what that made useless
+    /// (dom.attribute_block_cache). A page that draws something at every frame has no rest in which all of it would go.
+    fn hearOfCollection(self: *Self) void {
+        const queue = self.deferred_teardown orelse return;
+        if (queue.dead_objects.over == self.heard_collection) return;
+        self.heard_collection = queue.dead_objects.over;
+        if (self.scope) |scope| dom.attribute_block_cache.collectionOver(scope);
     }
 
     /// Step 6 of a turn: return the allocator's free memory to the OS once
@@ -1353,6 +1366,7 @@ pub const EventLoop = struct {
         if (self.scope) |scope| {
             dom.query_index.releaseAll(scope);
             dom.style.restyle_memo.releaseAll(scope);
+            dom.attribute_block_cache.releaseAll(scope);
         }
         if (!self.memory_gate.idleReleaseMayStart()) return;
         self.letGoOfCaches();

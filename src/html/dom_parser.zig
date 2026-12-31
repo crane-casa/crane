@@ -269,7 +269,7 @@ pub fn parseHTML(
     defer associations.deinit(allocator);
     // The document's parse: its elements share attribute blocks through the
     // document's cache (dom.attribute_block_cache).
-    var attribute_run = dom.element_attributes.ParserRun.begin(document, .document);
+    var attribute_run = dom.element_attributes.ParserRun.begin(document);
     defer attribute_run.end();
     try convertTreeNodeToDom(allocator, ctx, tree_builder.document, document, document, .{ .associations = &associations, .attribute_run = &attribute_run });
     associateParsedControls(associations.items) catch return error.OutOfMemory;
@@ -295,7 +295,7 @@ fn parseHTMLThroughSite(allocator: Allocator, ctx: runtime.Context, tree_builder
     document_internals.setAllowDeclarativeShadowRoots(document, options.allow_declarative_shadow_roots);
     // The document's parse: its elements share attribute blocks through the
     // document's cache (dom.attribute_block_cache).
-    var attribute_run = dom.element_attributes.ParserRun.begin(document, .document);
+    var attribute_run = dom.element_attributes.ParserRun.begin(document);
     defer attribute_run.end();
     var site: construction.Site = .{
         .ctx = ctx,
@@ -558,7 +558,7 @@ pub fn parseFragmentWith(
     // - a template's contents and an inert build's nodes, made in that
     // document's template contents owner document, included.
     const context_document: ?*runtime.Instance = if (context_element) |elem| interfaces.Node.get_ownerDocument(elem) catch null else null;
-    var attribute_run = dom.element_attributes.ParserRun.begin(context_document, .fragment);
+    var attribute_run = dom.element_attributes.ParserRun.begin(context_document);
     defer attribute_run.end();
     var conversion = Conversion{ .fragment = true, .registry = registry, .scripting_mode = options.scripting_mode, .attribute_run = &attribute_run };
     // Simple markup takes the fast fragment parser (html_core.parser.fast_fragment, [ruling
@@ -774,7 +774,7 @@ fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, c
     defer parser.deinit();
     if (!(parser.parseIn(html, model) catch return error.OutOfMemory)) return .refused;
     if (!(if (is_shadow) room.births.begin(document, .{ .explicit = interfaces.ShadowRoot.get_customElementRegistry(context) catch return .untried }) else room.births.beginFor(context_base, document))) return .untried;
-    var attribute_run = dom.element_attributes.ParserRun.begin(document, .fragment);
+    var attribute_run = dom.element_attributes.ParserRun.begin(document);
     defer attribute_run.end();
     if (into == .context) if (room.births.linksUnderUnheard(context_base, &parser)) |links| {
         const last = context_base.lastChild();

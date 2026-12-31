@@ -57,16 +57,16 @@
 //! entry holds). Released, entry and all:
 //! 1. every entry when the engine's generation moves: what it was made of
 //!    may say something else then;
-//! 2. the least recently used beyond `room` entries (`prune`);
-//! 3. a full key takes no more entries;
-//! 4. everything, with the Document's style engine (StyleEngine.deinit).
+//! 2. what was used longest ago, when there are more entries than there is room for (`prune`) or than
+//!    a key has places for (`makePlace`);
+//! 3. everything, with the Document's style engine (StyleEngine.deinit).
 //! The entries hold values, never a node, a realm or a live declaration block.
 //!
 //! Room (GitHub #1086). Held to one size at every
-//! `add`, a page of 640 elements that goes back and forth between two states -
+//! `add`, a page of some hundred elements that goes back and forth between two states -
 //! a theme, a menu that opens - had no style of the one left when it came back
-//! to it, and ran each cascade again at each change. So `limit` is where a
-//! cache begins, and a prune that finds that what the ones before it let go of
+//! to it, and ran each cascade again at each change. So `limit` is the room that a
+//! cache begins with, and a prune that finds that what the ones before it let go of
 //! was asked for again (`gone`) doubles the room instead, up to `most`, and one
 //! that finds that nothing was halves it, down to `limit`. A page whose styles
 //! are all new at every frame - a custom property of its root's that they read -
@@ -85,7 +85,7 @@
 //!
 //! The root's own style is kept as any other, and those of its last states (`root_states`)
 //! by every prune: whatever is below it is looked for by the addresses of what it inherits, so
-//! with a new style of the root's all of it was new. A theme that is a class of the root's, over 580
+//! with a new style of the root's all of it was new. A theme that is a class of the root's, over some hundred
 //! styles, had each of them computed at every change, and no more room for it, as none was known
 //! again. (A cascade sets nothing but its style, the root's too: a hit leaves nothing undone.)
 //!
@@ -101,10 +101,9 @@
 //! entry gets one on that key's second sighting (`admits`: the
 //! cache-on-second-hit rule of a bounded cache; TinyLFU's doorkeeper). The
 //! evidence is what the entries did, not how many there are: a rule tied to
-//! the entry count either applied to a page whose cache lives between the
-//! prune target and the limit (the AG Grid page: 7,987 of 1,188,349 hits
-//! lost) or gave the places each prune freed to the next unique blocks.
-//! It decides which
+//! the entry count either applied to a page whose cache is never full (the
+//! AG Grid page: 7,987 of 1,188,349 hits lost) or gave the places each
+//! prune freed to the next unique blocks. It decides which
 //! entries exist, never what a hit holds.
 //!
 //! Trees (GitHub #1086). The instances of a component have the same rules, each
@@ -119,7 +118,6 @@
 //! only, as the groups it holds are (css/computed_style.zig, "Storage").
 
 const std = @import("std");
-const sorting = @import("sorting");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const css = @import("css");
@@ -225,9 +223,8 @@ pub const MatchedPropertiesCache = struct {
     buckets: std.AutoArrayHashMapUnmanaged(u64, Bucket) = .empty,
     /// Entries across every bucket.
     entries: u32 = 0,
-    /// A virtual clock for least-recently-used order: it
-    /// may wrap, which only evicts the wrong entry, never shares a wrong
-    /// value.
+    /// Counts the uses of entries (`tick`): it may wrap, which only lets the
+    /// wrong entry go, never shares a wrong value.
     clock: u32 = 0,
     /// The engine generation the entries were made under.
     generation: u64 = 0,
@@ -276,13 +273,39 @@ pub const MatchedPropertiesCache = struct {
     /// leaves it as it is and lets the entries go.
     custom_reads: css.custom_reads.Sets,
 
-    /// Choices of memory against speed, not facts of a specification: how many
-    /// entries a key has at most, with how many a cache begins and to how many
-    /// of them a prune goes, and how many there are ever (an entry of a real
-    /// page is some 1.5 KB). To be counted on Crane's own pages (GitHub #2343).
+    // The next three are from a count of December 30, 2026 (GitHub #2343), on 47 recorded public pages, each loaded and then used as a
+    // person begins to (2.8 million lookups), on eight saved ones whose root changed its class and whose body was set anew
+    // (0.9 million), and on seven of Speedometer's to-do lists (0.06 million). Lookups of 1,000 that found nothing, and the most
+    // that the caches held for themselves, in MB for all pages together. A count made twice differs by 2 of 1,000 on the recorded
+    // pages, and by less than 1 on the others.
+    //
+    // | room, entries a key, left by a prune | recorded  | saved    | to-do lists |
+    // | 64, eight, half                      | 153, 27.8 | 55, 6.1  | 84, 2.5     |
+    // | 128, eight, half                     | 131, 27.0 | 52, 6.5  | 80, 2.7     |
+    // | 256, eight, half                     | 130, 27.1 | 51, 6.8  | 79, 3.0     |
+    // | 512, eight, half                     | 124, 28.6 | 48, 7.3  | 79, 4.4     |
+    // | 1,024, eight, half                   | 122, 31.8 | 38, 7.6  | 78, 4.3     |
+    // | 512, eight, a quarter                | 130, 26.8 | 49, 7.3  | 78, 4.3     |
+    // | 512, eight, nine tenths              | 124, 32.3 | 45, 7.2  | 79, 4.2     |
+    // | 512, one, half                       | 186, 31.8 | 50, 7.2  | 79, 4.2     |
+    // | 512, two, half                       | 149, 28.7 | 48, 7.3  | 79, 4.3     |
+    // | 512, three, half                     | 141, 30.2 | 48, 7.3  | 79, 4.3     |
+    // | 512, four, half                      | 126, 28.8 | 48, 7.3  | 79, 4.3     |
+    // | 512, four, three quarters            | 129, 29.6 | 47, 7.2  | 79, 4.3     |
+    // | 512, thirty-two, half                | 125, 26.9 | 48, 7.3  | 79, 4.3     |
+
+    /// How many entries a key has at most: the fewest that lose nothing that the count can tell. Each key has the places for all of
+    /// them, 24 bytes each, and of a hundred keys 96 have one entry. The one that was used longest ago makes place for one more
+    /// (`makePlace`): where the new one is not kept instead, four a key lose 6 more lookups of 1,000, and eight none.
     pub const per_key = 4;
-    pub const limit = 500;
-    pub const prune_target = 300;
+    /// The room that a cache begins with, in entries: with half of it the recorded pages and the saved ones lose more, and with twice as much
+    /// the recorded ones gain nothing that the count can tell, for a tenth more memory. A page that goes to and fro between two
+    /// states gets more by itself (`fitRoom`).
+    pub const limit = 512;
+    /// How many of `limit` entries a prune leaves: half of them, for more are worth nothing on the recorded pages, and a prune passes over all
+    /// entries some seven times. So it looks at fourteen for each style that was made since the last one, beside that one's cascade.
+    pub const prune_target = 256;
+    /// The most room that there is ever, in entries.
     pub const most = 8000;
     /// Keys remembered of released entries. One that another key overwrote is
     /// not recognised.
@@ -340,8 +363,8 @@ pub const MatchedPropertiesCache = struct {
         /// stand for (null: none yet), compared before every other check:
         /// a lookup whose parent holds another value there is rejected in a
         /// few instructions instead of a full correspondence (lane style1
-        /// b4: a lookup that missed a full key ran four, down to the
-        /// parent's non-inherited values). The compare is one the
+        /// b4: a lookup that missed ran one for each entry of its key, down
+        /// to the parent's non-inherited values). The compare is one the
         /// correspondence makes, so it orders the checks and never decides
         /// one: no hit is hidden.
         rejected_at: ?css.computed_style.Place = null,
@@ -607,18 +630,14 @@ pub const MatchedPropertiesCache = struct {
             gop.value_ptr.* = .{};
             break :made gop.value_ptr;
         };
-        // A full key keeps the entries it has. The key carries the parent's record and
-        // inherited groups, so a key fills only with four parents that share
-        // those and differ in what explicit inheritance or the adjustments
-        // read (no grid page key filled: census b3); replacing the least
-        // recently used there cost every such miss a clone and a release
-        // (+1,657 instructions per resolution on the all-miss full-key bench)
-        // and bought no hit on any measured page.
-        if (bucket.len == per_key) return;
+        // The key carries the parent's record and inherited groups, so a key
+        // fills only with parents that share those and differ in what explicit
+        // inheritance or the adjustments read.
         const entry = self.makeEntry(lookup, if (cacheable) dependencies else null, style) catch {
             if (bucket.len == 0) _ = self.buckets.swapRemove(lookup.key);
             return;
         };
+        if (bucket.len == per_key) self.makePlace(lookup.key, bucket);
         bucket.items[bucket.len] = entry;
         bucket.len += 1;
         self.entries += 1;
@@ -664,10 +683,22 @@ pub const MatchedPropertiesCache = struct {
         return scan.pending.mask != 0 or custom_alone;
     }
 
+    /// The entry of a full key that was used longest ago goes, and those behind it move up: the newest stay last.
+    noinline fn makePlace(self: *MatchedPropertiesCache, key: u64, bucket: *Bucket) void {
+        var oldest: usize = 0;
+        for (bucket.items[0..bucket.len], 0..) |entry, at| {
+            if (self.restOf(entry) > self.restOf(bucket.items[oldest])) oldest = at;
+        }
+        const goes = bucket.items[oldest];
+        bucket.len -= 1;
+        for (oldest..bucket.len) |at| bucket.items[at] = bucket.items[at + 1];
+        self.letGo(key, goes);
+    }
+
     /// `style` was made over the one that the rules of `lookup` make
     /// (`rulesStyle`): it takes the groups of one made so before that has the same
     /// in them, as where a style attribute says the same for many, and the first
-    /// two are kept for that.
+    /// ones, up to half of the key, are kept for that.
     pub fn addOver(self: *MatchedPropertiesCache, lookup: Lookup, style: *ComputedStyle) void {
         self.over +%= 1;
         const bucket = self.buckets.getPtr(lookup.key) orelse return;
@@ -718,8 +749,10 @@ pub const MatchedPropertiesCache = struct {
         return .{ .style = style, .last_used = self.tick(), .hit = hit };
     }
 
+    /// How many entries a prune leaves in a cache of `room`: the share that
+    /// `prune_target` is of `limit`.
     fn targetOf(room: u32) u32 {
-        return room / (limit / 100) * (prune_target / 100);
+        return @intCast(@as(u64, room) * prune_target / limit);
     }
 
     /// What a miss is known by when its entry is gone: `rules`, and a number of the
@@ -776,8 +809,9 @@ pub const MatchedPropertiesCache = struct {
         return @max(1, std.mem.min(u32, &latest));
     }
 
-    /// Keep the most recently used entries, a share of the room (`targetOf`), or make more room.
-    fn prune(self: *MatchedPropertiesCache) void {
+    /// More room instead of a prune, where what the prunes before let go of was asked
+    /// for again (true: nothing is to go); less, where nothing was.
+    fn fitRoom(self: *MatchedPropertiesCache) bool {
         const again = self.asked_again;
         self.asked_again = 0;
         const wide = @max(self.widest[0], self.asked);
@@ -785,56 +819,97 @@ pub const MatchedPropertiesCache = struct {
         self.widest = .{ 0, wide };
         if (self.room < useful and again * again_share >= self.room - targetOf(self.room)) {
             self.room = @min(self.room * 2, useful);
-            return;
+            return true;
         }
         if (self.room > limit and (again == 0 or self.room > useful)) self.room = @max(limit, self.room / 2);
-        const target = targetOf(self.room);
-        var stamps: std.ArrayList(u32) = .empty;
-        defer stamps.deinit(self.allocator);
+        return false;
+    }
+
+    /// `weigh` with what the entries made for an own block did.
+    fn weighEntries(self: *MatchedPropertiesCache) void {
         var own: u32 = 0;
         var served: u32 = 0;
         for (self.buckets.values()) |*bucket| for (bucket.items[0..bucket.len]) |entry| {
-            stamps.append(self.allocator, entry.last_used) catch {
-                // No room to rank them: release everything instead.
-                self.clear();
-                return;
-            };
             if (entry.hit) |hit| if (hit.own.len != 0) {
                 own += 1;
                 served += @intFromBool(hit.served);
             };
         };
         self.weigh(own, served);
-        if (stamps.items.len <= target) return;
-        sorting.unstable(u32, stamps.items, {}, std.sort.asc(u32));
-        const cutoff = stamps.items[stamps.items.len - target - 1];
-        const root_cutoff = self.oldestRoot();
+    }
+
+    /// The end of one entry of `key`, which is recognised when it is asked for again
+    /// (`gone`). The caller takes it out of its bucket, and an empty bucket out of the map.
+    fn letGo(self: *MatchedPropertiesCache, key: u64, entry: Entry) void {
         if (self.gone == null) if (self.allocator.create([gone_slots]u32)) |table| {
             table.* = @splat(0);
             self.gone = table;
         } else |_| {};
-        var keys: std.ArrayList(u64) = .empty;
-        defer keys.deinit(self.allocator);
-        for (self.buckets.keys(), self.buckets.values()) |key, *bucket| {
+        if (entry.hit) |hit| if (self.gone) |gone| {
+            const trace = self.traceOf(key, hit.rules, hit.parent);
+            gone[@as(usize, @truncate(trace % gone_slots))] = tagOf(trace);
+        };
+        self.release(entry);
+        self.entries -= 1;
+    }
+
+    /// How many uses of entries ago one was last used (`tick`), right where the count has gone round too.
+    fn restOf(self: *const MatchedPropertiesCache, entry: Entry) u32 {
+        return self.clock -% entry.last_used;
+    }
+
+    /// The rest (`restOf`) that is too long for an entry to be one of the `stay` used last: they have shorter ones, and all others
+    /// have this or a longer one. No two entries have the same, so it is found as a number is, a digit of eight bits after the
+    /// other: the entries are counted by the digit, the first one whose entries do not all fit any more is the bound's, and
+    /// those with that digit are counted by the next. A pass over the entries for each digit that the longest rest has, and no
+    /// memory, so that a prune cannot fail.
+    fn restTooLong(self: *const MatchedPropertiesCache, stay: u32) u32 {
+        var longest: u32 = 0;
+        for (self.buckets.values()) |*bucket| for (bucket.items[0..bucket.len]) |entry| {
+            longest = @max(longest, self.restOf(entry));
+        };
+        var bound: u32 = 0;
+        var left = stay;
+        var digits: u5 = @intCast((32 - @clz(longest | 1) + 7) / 8);
+        while (digits > 0) {
+            digits -= 1;
+            const shift = digits * 8;
+            var have: [256]u32 = @splat(0);
+            for (self.buckets.values()) |*bucket| for (bucket.items[0..bucket.len]) |entry| {
+                const rest = self.restOf(entry);
+                if ((rest ^ bound) >> shift < have.len) have[(rest >> shift) & 0xff] += 1;
+            };
+            var digit: u32 = 0;
+            while (digit < have.len - 1 and have[digit] <= left) : (digit += 1) left -= have[digit];
+            bound |= digit << shift;
+        }
+        return bound;
+    }
+
+    /// There are more entries than `room`: where what went before was not asked for again (`fitRoom`), those go that have been
+    /// used for no lookup, and to share no value, for longest, until `targetOf` the room is left, and the next additions find room.
+    /// The last styles of the root stay beside them, however long ago they were used (`root_states`).
+    fn prune(self: *MatchedPropertiesCache) void {
+        if (self.fitRoom()) return;
+        self.weighEntries();
+        const root = self.oldestRoot();
+        const bound = self.restTooLong(targetOf(self.room));
+        // From the last bucket on: one that goes has its place taken by the last, which has been seen.
+        var at = self.buckets.count();
+        while (at > 0) {
+            at -= 1;
+            const key = self.buckets.keys()[at];
+            const bucket = &self.buckets.values()[at];
             var kept: u8 = 0;
             for (bucket.items[0..bucket.len]) |entry| {
-                if (entry.last_used <= cutoff and !(isRoot(entry) and entry.last_used >= root_cutoff)) {
-                    if (entry.hit) |hit| if (self.gone) |gone| {
-                        const trace = self.traceOf(key, hit.rules, hit.parent);
-                        gone[@as(usize, @truncate(trace % gone_slots))] = tagOf(trace);
-                    };
-                    self.release(entry);
-                    self.entries -= 1;
-                } else {
+                if (self.restOf(entry) < bound or (isRoot(entry) and entry.last_used >= root)) {
                     bucket.items[kept] = entry;
                     kept += 1;
-                }
+                } else self.letGo(key, entry);
             }
             bucket.len = kept;
-            if (kept == 0) keys.append(self.allocator, key) catch {};
+            if (kept == 0) self.buckets.swapRemoveAt(at);
         }
-        // An empty bucket that could not be listed stays, empty: harmless.
-        for (keys.items) |k| _ = self.buckets.swapRemove(k);
     }
 };
 
@@ -1082,6 +1157,69 @@ test "a key keeps at most per_key entries and the cache at most limit" {
 
 const per_key_test_styles = MatchedPropertiesCache.per_key + 3;
 
+test "a prune lets go of what was used longest ago, and knows it when it is asked for again" {
+    const allocator = testing.allocator;
+    const root = try styleOf(allocator, null, "");
+    defer root.release();
+    const style = try styleOf(allocator, root, "margin-left: 3px");
+    defer style.release();
+    const limit = MatchedPropertiesCache.limit;
+    const stay = MatchedPropertiesCache.prune_target;
+    // The uses are counted in thirty-two bits: the second time the count goes round in the middle.
+    for ([_]u32{ 0, std.math.maxInt(u32) - limit }) |clock| {
+        const cache = try MatchedPropertiesCache.create(allocator);
+        defer cache.destroy();
+        cache.clock = clock;
+        // As many as there is room for, and then every fourth one is found, from the last to the first.
+        for (0..limit) |kind| cache.add(.{ .key = mix(1 << 32, kind), .generation = 1, .parent = root }, .{}, style);
+        try testing.expectEqual(@as(u32, limit), cache.entries);
+        var kind: usize = limit;
+        while (kind >= 4) {
+            kind -= 4;
+            try testing.expect(cache.find(.{ .key = mix(1 << 32, kind), .generation = 1, .parent = root }) != null);
+        }
+        cache.add(.{ .key = mix(1 << 32, limit), .generation = 1, .parent = root }, .{}, style);
+        try testing.expectEqual(@as(u32, stay), cache.entries);
+        try testing.expectEqual(cache.buckets.count(), cache.entries);
+        // Which are there, without a use: the new one, those that were found, and of the others the last ones added.
+        var others: usize = stay - 1 - limit / 4;
+        kind = limit;
+        while (kind > 0) {
+            kind -= 1;
+            const found = kind % 4 == 0;
+            try testing.expectEqual(found or others > 0, cache.buckets.contains(mix(1 << 32, kind)));
+            if (!found) others -|= 1;
+        }
+        try testing.expect(cache.buckets.contains(mix(1 << 32, limit)));
+        // Found again: each that went is known when it comes back, and one that was never there is not.
+        const before = cache.asked_again;
+        cache.add(.{ .key = mix(1 << 32, 1), .generation = 1, .parent = root }, .{}, style);
+        try testing.expectEqual(before + 1, cache.asked_again);
+        cache.add(.{ .key = mix(2 << 32, 1), .generation = 1, .parent = root }, .{}, style);
+        try testing.expectEqual(before + 1, cache.asked_again);
+        // The next prune comes after as many additions as the last one made room for.
+        for (2..limit - stay) |more| cache.add(.{ .key = mix(3 << 32, more), .generation = 1, .parent = root }, .{}, style);
+        try testing.expectEqual(@as(u32, limit), cache.entries);
+        cache.add(.{ .key = mix(4 << 32, 0), .generation = 1, .parent = root }, .{}, style);
+        try testing.expectEqual(@as(u32, stay), cache.entries);
+    }
+}
+
+test "the root's last styles stay, however long ago they were used" {
+    const allocator = testing.allocator;
+    const cache = try MatchedPropertiesCache.create(allocator);
+    defer cache.destroy();
+    const root = try styleOf(allocator, null, "");
+    defer root.release();
+    const style = try styleOf(allocator, root, "margin-left: 3px");
+    defer style.release();
+    // More states of the root than are kept, and then nothing but styles below it.
+    const states = MatchedPropertiesCache.root_states + 2;
+    for (0..states) |state| cache.add(.{ .key = mix(9 << 32, state), .generation = 1 }, .{}, root);
+    for (0..3 * MatchedPropertiesCache.limit) |kind| cache.add(.{ .key = mix(1 << 32, kind), .generation = 1, .parent = root }, .{}, style);
+    for (0..states) |state| try testing.expectEqual(state >= 2, cache.find(.{ .key = mix(9 << 32, state), .generation = 1 }) != null);
+}
+
 test "a cache that is asked for what it let go of makes room for it; one that is not keeps to its limit" {
     const allocator = testing.allocator;
     const cache = try MatchedPropertiesCache.create(allocator);
@@ -1090,18 +1228,19 @@ test "a cache that is asked for what it let go of makes room for it; one that is
     defer root.release();
     const style = try styleOf(allocator, root, "margin-left: 3px");
     defer style.release();
-    // A page that goes back and forth between two states, each with 400 kinds of styles.
-    for (0..8) |round| for (0..400) |kind| {
+    // A page that goes back and forth between two states: one's kinds of styles fit in the first room, both's do not.
+    const kinds = MatchedPropertiesCache.limit * 4 / 5;
+    for (0..8) |round| for (0..kinds) |kind| {
         const lookup: Lookup = .{ .key = mix((round & 1) << 32, kind), .generation = 1, .parent = root };
         if (cache.find(lookup) == null) cache.add(lookup, .{}, style);
     };
     const misses = cache.misses;
-    for (0..2) |state| for (0..400) |kind| try testing.expect(cache.find(.{ .key = mix(state << 32, kind), .generation = 1, .parent = root }) != null);
+    for (0..2) |state| for (0..kinds) |kind| try testing.expect(cache.find(.{ .key = mix(state << 32, kind), .generation = 1, .parent = root }) != null);
     try testing.expectEqual(misses, cache.misses);
-    try testing.expectEqual(@as(u32, 800), cache.entries);
+    try testing.expectEqual(@as(u32, 2 * kinds), cache.entries);
     try testing.expectEqual(@as(u32, 2 * MatchedPropertiesCache.limit), cache.room);
     // One whose styles are new each time: the room goes again.
-    for (0..5000) |kind| cache.add(.{ .key = mix(2 << 32, kind), .generation = 1, .parent = root }, .{}, style);
+    for (0..10 * MatchedPropertiesCache.limit) |kind| cache.add(.{ .key = mix(2 << 32, kind), .generation = 1, .parent = root }, .{}, style);
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.limit), cache.room);
     try testing.expect(cache.entries <= MatchedPropertiesCache.limit);
 }
@@ -1115,12 +1254,12 @@ test "a key that comes again below other values was not asked for before" {
     const style = try styleOf(allocator, root, "margin-left: 3px");
     defer style.release();
     var buffer: [64]u8 = undefined;
-    // 600 elements below one whose custom property, and then whose font, is another at every turn. Their keys are the ones of the turn before,
+    // More elements than there is room for at first, below one whose custom property, and then whose font, is another at every turn. Their keys are the ones of the turn before,
     // as where the page's allocator gives each turn's record the address that the last one's had.
     inline for (.{ "--i: {d}px", "font-size: {d}px" }, 0..) |text, kind| for (1..13) |turn| {
         const parent = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, text, .{turn}));
         defer parent.release();
-        for (0..600) |i| {
+        for (0..MatchedPropertiesCache.limit * 6 / 5) |i| {
             const lookup: Lookup = .{ .key = mix(kind, i), .generation = 1, .version = 100 * kind + turn, .parent = parent };
             if (cache.find(lookup) == null) cache.add(lookup, .{}, style);
         }
@@ -1137,10 +1276,13 @@ test "there is room for a few times what the page asks for at once, and no more"
     defer root.release();
     const style = try styleOf(allocator, root, "margin-left: 3px");
     defer style.release();
-    // 2,000 kinds of style, round after round: `wide` of them at once. Four times 100 are fewer than the room that every page has.
-    for ([_]struct { usize, u32 }{ .{ 400, 1600 }, .{ 100, MatchedPropertiesCache.limit } }, 1..) |case, generation| {
-        for (0..12) |round| for (0..2000) |kind| {
-            const lookup: Lookup = .{ .key = mix(1, kind), .generation = generation, .version = round * 2000 + kind / case[0], .parent = root };
+    // Many kinds of style, round after round, some of them at once: so many that a few times as many are more than the first room, and
+    // so few that they are not.
+    const first = MatchedPropertiesCache.limit;
+    const kinds = 4 * first;
+    for ([_]struct { usize, u32 }{ .{ first * 4 / 5, MatchedPropertiesCache.states * (first * 4 / 5) }, .{ first / 5, first } }, 1..) |case, generation| {
+        for (0..12) |round| for (0..kinds) |kind| {
+            const lookup: Lookup = .{ .key = mix(1, kind), .generation = generation, .version = round * kinds + kind / case[0], .parent = root };
             if (cache.find(lookup) == null) cache.add(lookup, .{}, style);
         };
         try testing.expectEqual(case[1], cache.room);
@@ -1148,35 +1290,29 @@ test "there is room for a few times what the page asks for at once, and no more"
     }
 }
 
-test "a full key takes no style kept only for adoption" {
+test "a style kept only for adoption gives its groups to an equal one, however many its key was asked to keep" {
     const allocator = testing.allocator;
     const cache = try MatchedPropertiesCache.create(allocator);
     defer cache.destroy();
     const root = try styleOf(allocator, null, "");
     defer root.release();
     var buffer: [64]u8 = undefined;
-    // The first per_key styles fill the key; the next ones (each with a value
-    // of its own) find no entry to share with and are not kept.
+    // More styles than the key has room for, each with a value of its own.
     for (0..per_key_test_styles) |k| {
         const s = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{k + 1}));
         defer s.release();
         cache.add(.{ .key = 1, .generation = 1 }, null, s);
     }
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), cache.entries);
-    // The entries are the first per_key styles' (1px to 4px), in order.
+    // The values of one that is kept are there to share.
     const bucket = cache.buckets.getPtr(1).?;
-    for (bucket.items[0..bucket.len], 1..) |entry, px| {
-        try testing.expectEqual(@as(f64, @floatFromInt(px)), entry.style.get(.margin_left).length.value);
-    }
-    // So the first style's values are still there to share, and sharing them
-    // replaces no entry.
-    const again = try styleOf(allocator, root, "margin-left: 1px");
+    const held = bucket.items[0].style;
+    const again = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{held.get(.margin_left).length.value}));
     defer again.release();
-    const first = bucket.items[0].style;
-    cache.add(.{ .key = 1, .generation = 1 }, null, again);
-    try testing.expect(cache.buckets.getPtr(1).?.items[0].style == first);
     const g = css.computed_style.groups.location[@backingInt(css.properties.Longhand.margin_left)].group;
-    try testing.expect(again.slots[g] == first.slots[g]);
+    const shared = held.slots[g];
+    cache.add(.{ .key = 1, .generation = 1 }, null, again);
+    try testing.expect(again.slots[g] == shared);
 }
 
 test "sharing under allocation failure leaves the style's own groups" {
@@ -1453,7 +1589,7 @@ test "an entry that serves hits is kept whole under allocation failure, or not a
 }
 
 // ---------------------------------------------------------------------------
-// Lane style1 b3: the parent in the key, a full key's replacement, and
+// Lane style1 b3: the parent in the key, what a key keeps, and
 // adoption of equal records.
 // ---------------------------------------------------------------------------
 
@@ -1505,7 +1641,7 @@ test "a style stands for the same rules in another tree, unless a name in it is 
     }
 }
 
-test "a full key keeps its entries, for styles that can serve hits too: parents that share the key differ only in what explicit inheritance reads" {
+test "a key with more styles than it has room for answers with the right ones: parents that share the key differ only in what explicit inheritance reads" {
     const cache = try MatchedPropertiesCache.create(testing.allocator);
     defer cache.destroy();
     // Parents that differ only in a non-inherited value, read by explicit
@@ -1533,13 +1669,15 @@ test "a full key keeps its entries, for styles that can serve hits too: parents 
         try testing.expect(deps.parent_non_inherited);
         cache.add(lookup, deps, style);
     }
-    // Four entries, the first four parents': the fifth is not kept.
+    // Whichever of them are kept, each stands for its own parent's children only.
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), cache.entries);
-    const last: Lookup = .{ .key = key, .generation = 1, .matched = &matched, .parent = parents[MatchedPropertiesCache.per_key].style };
-    try testing.expect(cache.find(last) == null);
-    const first: Lookup = .{ .key = key, .generation = 1, .matched = &matched, .parent = parents[0].style };
-    const held = cache.find(first) orelse return error.ExpectedHit;
-    try testing.expectEqual(@as(f64, 1), held.get(.margin_left).length.value);
+    var kept: u32 = 0;
+    for (parents, 1..) |p, px| {
+        const held = cache.find(.{ .key = key, .generation = 1, .matched = &matched, .parent = p.style }) orelse continue;
+        kept += 1;
+        try testing.expectEqual(@as(f64, @floatFromInt(px)), held.get(.margin_left).length.value);
+    }
+    try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), kept);
 }
 
 test "a miss holds the record an entry made when its values are equal, and the groups whose values are equal" {
@@ -1564,12 +1702,12 @@ test "a miss holds the record an entry made when its values are equal, and the g
 
 // ---------------------------------------------------------------------------
 // Lane style1 b4: the miss path's two costs that bought nothing. A lookup
-// that missed a full key ran every entry's full correspondence, down to the
+// that missed ran every entry's full correspondence, down to the
 // parent's non-inherited values, every time; an adoption scan compared a
 // group no entry holds equal with every entry's from its first value.
 // ---------------------------------------------------------------------------
 
-test "a lookup that misses a full key runs each entry's full correspondence once, then compares the parent value that rejected it first" {
+test "a lookup that misses a key runs each entry's full correspondence once, then compares the parent value that rejected it first" {
     const cache = try MatchedPropertiesCache.create(testing.allocator);
     defer cache.destroy();
     // Parents that differ only in margin-left (non-inherited) and a child
@@ -1817,12 +1955,12 @@ test "a prune that finds the own-block entries served no hit: from then an own b
     // Before any prune an own block's content is kept at its first sighting.
     try testing.expect(try firstSightingKept(cache, root, "padding-left: 1px"));
     // Own blocks no other element holds, until the cache prunes for one:
-    // the prune finds hundreds of own-block entries and one that served.
+    // the prune finds many own-block entries and one that served.
     _ = try uniqueUntilPrune(cache, root, 1);
     const after_prune = cache.entries;
     // From here such a block gets no entry (its shape key keeps its
     // adoption-only entries, as before lane style1 b5): no further prune.
-    for (0..1000) |i| {
+    for (0..2 * MatchedPropertiesCache.limit) |i| {
         var block = try parse(.{ .allocator = allocator }, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{100000 + i}));
         defer block.deinit();
         const matched = [1]Matched{.{ .block = &block, .source = own_source }};

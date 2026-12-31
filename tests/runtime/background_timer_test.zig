@@ -1,6 +1,5 @@
-//! Background timers (lane nd2 batch 5): the engine's own housekeeping - a
-//! Document dropping its shared attribute blocks 10 s after its parse
-//! (dom.attribute_block_cache) - fires as any timer does, when a poll finds
+//! Background timers (lane nd2 batch 5): the engine's own housekeeping
+//! fires as any timer does, when a poll finds
 //! it due, but an armed one is not pending work. An event loop decides that
 //! it is idle from `getActiveTimerCount`, how long to wait from
 //! `getNextTimerDeadline`, and where a virtual clock moves from

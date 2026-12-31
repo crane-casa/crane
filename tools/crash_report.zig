@@ -385,6 +385,12 @@ pub fn entryKey(line: []const u8) ?[]const u8 {
     return line[0..end];
 }
 
+/// Whether `entry` is the names of the frames of the crash `key`, for a person
+/// (crash_handler.zig `appendNames`), and none that is sent.
+fn isNames(entry: []const u8, key: []const u8) bool {
+    return std.mem.startsWith(u8, entry[key.len..], crash_handler.names_mark);
+}
+
 /// The entry recorded under `key` in `log`: from its header line to the
 /// blank line that ends it. A slice of `log`.
 pub fn findEntry(log: []const u8, key: []const u8) ?[]const u8 {
@@ -393,6 +399,7 @@ pub fn findEntry(log: []const u8, key: []const u8) ?[]const u8 {
         start = i + 1;
         if (i != 0 and log[i - 1] != '\n') continue;
         if (log.len > i + key.len and log[i + key.len] != ' ') continue;
+        if (isNames(log[i..], key)) continue;
         const end = std.mem.indexOfPos(u8, log, i, "\n\n") orelse log.len;
         return log[i..end];
     }
@@ -407,7 +414,7 @@ pub fn newestEntry(log: []const u8) ?[]const u8 {
         i -= 1;
         if (i != 0 and log[i - 1] != '\n') continue;
         const line_end = std.mem.indexOfScalarPos(u8, log, i, '\n') orelse log.len;
-        if (entryKey(log[i..line_end]) == null) continue;
+        if (isNames(log[i..], entryKey(log[i..line_end]) orelse continue)) continue;
         const end = std.mem.indexOfPos(u8, log, i, "\n\n") orelse log.len;
         return log[i..end];
     }
@@ -415,7 +422,7 @@ pub fn newestEntry(log: []const u8) ?[]const u8 {
 }
 
 /// Parse an entry (crash_handler.writeLogHeader's header line, then the
-/// trace). Lines it does not know are ignored, so they can never be sent.
+/// frames, and in one of an older build the trace). Lines it does not know are ignored, so they can never be sent.
 pub fn parseEntry(allocator: std.mem.Allocator, text: []const u8) !Entry {
     const header_end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
     const header = text[0..header_end];

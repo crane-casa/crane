@@ -2,15 +2,14 @@
 //! hands a parser one block per distinct attribute set is its DOCUMENT's,
 //! not one parser run's - every run of the document shares through it (the
 //! page's own parse, document.write, innerHTML and the other fragment
-//! parsers, an XML parse) - and it goes a while (`keep_ms`) after the run that left it
-//! last, by a one-shot timer that is not pending work. A
+//! parsers, an XML parse) - and its end is not pending work. A
 //! parse after the cache has gone makes a new one (see
 //! dom.attribute_block_cache).
 //!
 //! Which elements share is not web-observable, so each test reads it from
 //! the elements script kept: they hold ONE block, and its holder count is
-//! the number of elements plus one while the document's cache lives. The
-//! 10 s pass on a Browser with the testing platform's virtual clock, which a
+//! the number of elements plus one while the document's cache lives. Time
+//! passes on a Browser with the testing platform's virtual clock, which a
 //! page's own setTimeout moves. Every Browser is on std.testing.allocator: a
 //! cache, a table or a block left behind fails its test as a leak.
 //!
@@ -63,10 +62,9 @@ fn startRealTimeBrowser() !*browser_mod.Browser {
     return browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
 }
 
-/// The caches of the Browser's documents whose 10 s are running: its event
-/// loop's armed background timers (nothing else arms one).
-fn armedCaches(browser: *browser_mod.Browser) usize {
-    return browser.event_loop.?.timer_manager.?.getBackgroundTimerCount();
+/// How many documents of the Browser have a cache.
+fn cachesOf(browser: *browser_mod.Browser) usize {
+    return dom.attribute_block_cache.count(runtime.BrowserScope.ofInstance(browser.current_context.?.document_instance.?));
 }
 
 fn run(browser: *browser_mod.Browser, source: []const u8) !void {
@@ -104,11 +102,20 @@ fn runUntilIdle(browser: *browser_mod.Browser) !void {
     try testing.expect(!browser.event_loop.?.hasPendingWork());
 }
 
-/// Let `ms` of the Browser's virtual time pass: a page timer of that delay
-/// is what moves the clock.
-fn pass(browser: *browser_mod.Browser, comptime ms: []const u8) !void {
-    try run(browser, "globalThis.nd2Passed = false; setTimeout(() => { globalThis.nd2Passed = true; }, " ++ ms ++ ");");
-    try waitFor(browser, "globalThis.nd2Passed === true");
+/// Let what ends the documents' caches happen (dom.attribute_block_cache):
+/// the page comes to rest. Its loop turns until it finds nothing to do, and is
+/// told that it has had nothing to do for long.
+fn untilCachesEnd(browser: *browser_mod.Browser) !void {
+    const loop = browser.event_loop orelse return error.NoEventLoop;
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the page to rest")) {
+        loop.memory_idle = .{ .idle_since_ns = 0 };
+        _ = loop.runOnceBlocking(5);
+        // (Work ends a rest, and it begins anew.)
+        if (loop.memory_idle.idle_since_ns != null) break;
+    } else return error.TimedOut;
+    // (And it does not rest by itself, however slow the machine is.)
+    loop.memory_idle = .{ .armed = false };
 }
 
 /// Collect, then let the event loop free what the collection released
@@ -269,37 +276,32 @@ test "document cache: template contents and declarative shadow roots share throu
 }
 
 // ---------------------------------------------------------------------------
-// The cache's end: 10 s after the run that left it last
+// The cache's end
 
-fn droppedTenSecondsAfterTheParse() !void {
+fn goneAndMadeAnew() !void {
     const browser = try startBrowser();
     defer browser.deinit();
     try loadPage(browser, "<!doctype html><body>" ++ p ++ p ++ "</body>");
     try run(browser, "globalThis.kept = [...document.querySelectorAll('p')];");
     const first = try expectOneBlock(browser, "kept", 2, 3);
-    // 9 s after the parse ended the cache is still there, and an innerHTML
-    // shares through it - without giving it more time.
-    try pass(browser, "9000");
-    try run(browser, "const host = document.body.appendChild(document.createElement('div')); host.innerHTML = '" ++ p ++ "'; kept.push(host.firstChild);");
-    try testing.expect(try expectOneBlock(browser, "kept", 3, 4) == first);
-    // 10 s after: gone. The block is its three elements' alone.
-    try pass(browser, "1001");
-    try testing.expect(try expectOneBlock(browser, "kept", 3, 3) == first);
+    // Gone: the block is its two elements' alone.
+    try untilCachesEnd(browser);
+    try testing.expect(try expectOneBlock(browser, "kept", 2, 2) == first);
     try testing.expectEqual(@as(u32, 1), try referencesOn(browser, "nd2t"));
     // The next parse makes a new cache: its elements share with each other,
     // not with the earlier ones.
     try run(browser, "const later = document.body.appendChild(document.createElement('div')); later.innerHTML = '" ++ p ++ p ++ "'; globalThis.next = [...later.querySelectorAll('p')];");
     const second = try expectOneBlock(browser, "next", 2, 3);
     try testing.expect(second != first);
-    // And that one goes 10 s after the run that made it.
-    try pass(browser, "10001");
+    // And that one goes too.
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "next", 2, 2) == second);
-    try testing.expect(try expectOneBlock(browser, "kept", 3, 3) == first);
+    try testing.expect(try expectOneBlock(browser, "kept", 2, 2) == first);
 }
 
-test "document cache: gone 10 s after the parse, no access restarts the wait, and the next parse makes a new one" {
+test "document cache: it ends after the parse, and the next parse makes a new one" {
     if (comptime !is_testing) return error.SkipZigTest;
-    try onFreshThread(droppedTenSecondsAfterTheParse);
+    try onFreshThread(goneAndMadeAnew);
 }
 
 fn timerIsNotPendingWork() !void {
@@ -309,19 +311,15 @@ fn timerIsNotPendingWork() !void {
     try runUntilIdle(browser);
     try run(browser, "globalThis.kept = [...document.querySelectorAll('p')]; globalThis.before = performance.now();");
     _ = try expectOneBlock(browser, "kept", 2, 3);
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
-    // The loop goes idle with the cache's timer armed: an armed drop is not
+    // The loop goes idle while the cache has still to end: that is not
     // pending work, and an idle loop does not move its virtual clock to it -
     // not by a millisecond.
     try runUntilIdle(browser);
     try runUntilIdle(browser);
     try testing.expect(try truthy(browser, "performance.now() === before"));
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
-    _ = try expectOneBlock(browser, "kept", 2, 3);
-    // It fires when the loop's own work takes the clock past it.
-    try pass(browser, "10001");
+    try untilCachesEnd(browser);
     _ = try expectOneBlock(browser, "kept", 2, 2);
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
+    try testing.expectEqual(@as(usize, 0), cachesOf(browser));
     try runUntilIdle(browser);
 }
 
@@ -331,27 +329,21 @@ fn realTimeLoopGoesIdle() !void {
     try loadPage(browser, "<!doctype html><body>" ++ p ++ p ++ "</body>");
     try run(browser, "globalThis.kept = [...document.querySelectorAll('p')];");
     _ = try expectOneBlock(browser, "kept", 2, 3);
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
     // A host runs a page until its loop has nothing left to do
-    // (Browser.runEventLoopBlocking): with the cache's 10 s still running
-    // that is at once, not when they are over - the loop reports no pending
-    // work while the cache's timer is armed (below), which is what lets the
-    // call return before the 10 s. No bound on the time (lane count1): a
-    // loop that counted the timer as work would wait the 60 s out, and the
-    // armed cache's count says it had not run.
+    // (Browser.runEventLoopBlocking): with the cache still to end that is at
+    // once, not when it is gone - the loop reports no pending work (below).
+    // No bound on the time (lane count1).
     _ = try browser.runEventLoopBlocking(60_000);
     _ = try browser.runEventLoopBlocking(60_000);
     try testing.expect(!browser.event_loop.?.hasPendingWork());
-    // The cache is still there, its timer armed: the Browser's end frees it.
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
-    _ = try expectOneBlock(browser, "kept", 2, 3);
+    // Whether the cache is still there or not, the Browser's end frees it.
 }
 
-test "document cache: on the real clock a host's run-until-idle returns at once with the cache's timer armed" {
+test "document cache: on the real clock a host's run-until-idle does not wait for the cache's end" {
     try onFreshThread(realTimeLoopGoesIdle);
 }
 
-test "document cache: its timer keeps no event loop busy and moves no virtual clock" {
+test "document cache: its end keeps no event loop busy and moves no virtual clock" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(timerIsNotPendingWork);
 }
@@ -360,21 +352,21 @@ fn runningParserKeepsItsCache() !void {
     const browser = try startBrowser();
     defer browser.deinit();
     try loadPage(browser, "<!doctype html><body>" ++ p ++ "</body>");
-    // A script-created parser starts 1 s into the 10 s the page's parse left
-    // the cache, and is still running when they are over.
-    try pass(browser, "1000");
+    // A script-created parser is still running when what would end the cache
+    // happens.
     try run(browser, "globalThis.old = document.querySelector('p'); document.open(); document.write('<!doctype html><body>" ++ p ++ p ++ "<div>'); globalThis.kept = [old, ...document.querySelectorAll('p')];");
     const block = try expectOneBlock(browser, "kept", 3, 4);
-    try pass(browser, "9500");
+    try untilCachesEnd(browser);
     // The running parser still shares through it...
     try run(browser, "document.write('" ++ p ++ "'); kept.push(document.querySelectorAll('p')[2]);");
     try testing.expect(try expectOneBlock(browser, "kept", 4, 5) == block);
-    // ...and it goes when that run ends: its time was over.
+    // ...and it goes once that run has ended.
     try run(browser, "document.close();");
+    try untilCachesEnd(browser);
     try testing.expect(try expectOneBlock(browser, "kept", 4, 4) == block);
 }
 
-test "document cache: a parser still running when the 10 s are over keeps sharing; the cache goes when it ends" {
+test "document cache: a parser still running when the cache's time is over keeps sharing; the cache goes after it ends" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(runningParserKeepsItsCache);
 }
@@ -390,22 +382,18 @@ fn collectedDocumentEndsItsCache() !void {
     defer browser.deinit();
     // A page with no attribute has no cache.
     try loadPage(browser, "<!doctype html><body></body>");
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
-    // A DOMParser document nothing keeps: its cache is alive, its 10 s
-    // running, when the collector takes the document.
+    try testing.expectEqual(@as(usize, 0), cachesOf(browser));
+    // A DOMParser document nothing keeps: its cache is alive when the collector takes the document.
     try run(browser, "{ const parsed = new DOMParser().parseFromString('" ++ gone ++ gone ++ "', 'text/html'); if (parsed.querySelectorAll('p').length !== 2) throw new Error('not parsed'); }");
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
     try testing.expectEqual(@as(u32, 1), try referencesOn(browser, "nd2gone"));
     try settle(browser);
     // The document's end ended the cache - its block went with the
-    // elements - and cleared the timer: nothing is left to fire.
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
+    // elements: nothing is left to fire.
+    try testing.expectEqual(@as(usize, 0), cachesOf(browser));
     try testing.expectEqual(@as(u32, 0), try referencesOn(browser, "nd2gone"));
-    try pass(browser, "10001");
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
 }
 
-test "document cache: a collected document's teardown ends its cache and clears its timer" {
+test "document cache: a collected document's teardown ends its cache, and nothing of it is left to run" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(collectedDocumentEndsItsCache);
 }
@@ -414,21 +402,17 @@ fn destroyedFrameEndsItsCache() !void {
     const browser = try startBrowser();
     defer browser.deinit();
     try loadPage(browser, "<!doctype html><body></body>");
-    // A frame's document, written by a script-created parser: its cache's
-    // 10 s start when that parse ends.
+    // A frame's document, written by a script-created parser.
     try run(browser, "{ const f = document.body.appendChild(document.createElement('iframe')); const d = f.contentDocument; d.open(); d.write('<!doctype html><body>" ++ gone ++ gone ++ "'); d.close(); }");
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
     try testing.expectEqual(@as(u32, 1), try referencesOn(browser, "nd2gone"));
     // The frame is removed: its document is destroyed with its realm.
     try run(browser, "document.querySelector('iframe').remove();");
     try settle(browser);
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
+    try testing.expectEqual(@as(usize, 0), cachesOf(browser));
     try testing.expectEqual(@as(u32, 0), try referencesOn(browser, "nd2gone"));
-    try pass(browser, "10001");
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
 }
 
-test "document cache: a removed frame's document ends its cache and clears its timer" {
+test "document cache: a removed frame's document ends its cache, and nothing of it is left to run" {
     if (comptime !is_testing) return error.SkipZigTest;
     try onFreshThread(destroyedFrameEndsItsCache);
 }
@@ -437,13 +421,12 @@ fn navigationEndsTheOldDocumentsCache() !void {
     const browser = try startBrowser();
     defer browser.deinit();
     try loadPage(browser, "<!doctype html><body>" ++ gone ++ gone ++ "</body>");
-    try testing.expectEqual(@as(usize, 1), armedCaches(browser));
     try testing.expectEqual(@as(u32, 1), try referencesOn(browser, "nd2gone"));
-    // The page is navigated away from with its cache's 10 s running: the
+    // The page is navigated away from with its cache alive: the
     // old document's realm ends, and its cache with it.
     try browser.navigate("about:blank", .window);
     try settle(browser);
-    try testing.expectEqual(@as(usize, 0), armedCaches(browser));
+    try testing.expectEqual(@as(usize, 0), cachesOf(browser));
     try testing.expectEqual(@as(u32, 0), try referencesOn(browser, "nd2gone"));
 }
 
@@ -454,7 +437,7 @@ test "document cache: a navigation away ends the old document's cache with its r
 fn browserEndsWithCachesAlive() !void {
     const browser = try startBrowser();
     defer browser.deinit();
-    // Caches alive - timers armed - on the page's document, a frame's, a
+    // Caches alive on the page's document, a frame's, a
     // DOMParser document and an XML one when the Browser ends: its end
     // frees them all (std.testing.allocator).
     try loadPage(browser, "<!doctype html><body>" ++ p ++ p ++ "<iframe srcdoc='" ++ p ++ p ++ "'></iframe></body>");
@@ -462,7 +445,6 @@ fn browserEndsWithCachesAlive() !void {
         "globalThis.xml = new DOMParser().parseFromString('<r>" ++ xp ++ xp ++ "</r>', 'application/xml');" ++
         "globalThis.kept = [...document.querySelectorAll('p')];");
     _ = try expectOneBlock(browser, "kept", 2, 3);
-    try testing.expect(armedCaches(browser) >= 3);
 }
 
 test "document cache: a Browser that ends with caches alive frees them" {

@@ -486,9 +486,6 @@ pub const Table = struct {
 
     const Records = PlaceTable(Place);
 
-    /// Up to this many places an emptied table keeps its storage.
-    const kept_places = 64;
-
     /// Where a record whose count reached zero waits, bounded, before it is
     /// freed (the integrator's ruling, 2026-11-10 21:41 UTC). A value an
     /// attribute cycles through - `el.id = i & 1 ? 'x' : 'y'`, a classList
@@ -1154,15 +1151,16 @@ pub const Table = struct {
         return id;
     }
 
+    noinline fn shorten(self: *Table) void {
+        const live = self.records.count;
+        if (live == 0) return self.records.deinit(self.allocator);
+        // (With no memory for it, it stays as it is.)
+        self.records.resize(self.allocator, @intCast(infra.spare_slots.slotsFor(live))) catch {};
+    }
+
     /// The table after a removal (dom.element_name.Table's rule).
     fn afterRemove(self: *Table) void {
-        const live = self.records.count;
-        if (self.records.len <= kept_places) return;
-        if (live == 0) return self.records.deinit(self.allocator);
-        if (live * 6 < self.records.len) {
-            // Half full; with no memory for it, it stays as it is.
-            self.records.resize(self.allocator, std.math.ceilPowerOfTwoAssert(u32, @max(live * 2, Records.least))) catch {};
-        }
+        if (infra.spare_slots.isTooLong(self.records.count, self.records.len)) self.shorten();
     }
 };
 
