@@ -2608,6 +2608,11 @@ const Pass = struct {
                 x = container;
                 continue;
             }
+            // A subgrid whose lines run in another way than those around it, by its turned box: its tracks are those of the grid that it is in, which hands them to it.
+            if (box.html_role == .turned and tree.subgridNumber(x) != 0) {
+                x = try self.upTo(x, box.parent);
+                continue;
+            }
             const bfc = block.establishesBfc(tree, box);
             // A float, or a box in a formatting context with floats - one
             // that establishes its own too, whose room is the band beside
