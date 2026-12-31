@@ -150,22 +150,28 @@ fn searchIn(first_finds: *FirstFinds, node: *const NodeBase, selectors: *dom.Cal
     // more than the search of a small part of a page.
     room.fixed_buffer_allocator.end_index = @sizeOf(FirstFinds);
     var found: std.ArrayList(*NodeBase) = .initBuffer(first_finds);
+    first_finds[0] = no_find;
+    found.items.len = 1;
     defer if (!inFirst(first_finds, &found)) found.deinit(room.allocator());
-    if (!try dom.selector_matching.querySelectorAllText(node, selectors, room.allocator(), &found)) return error.AskGeneric;
-    return listOf(searched, @constCast(node), &found, inFirst(first_finds, &found));
+    const every = dom.selector_matching.querySelectorAllText(node, selectors, room.allocator(), &found);
+    if (every == .ask) return error.AskGeneric;
+    const list = try interfaces.NodeList.init(runtime.allocatorOf(searched), searched.ctx);
+    errdefer runtime.Instance.deinit(list);
+    if (every.again()) |answer| {
+        try dom.node_lists.setAgain(list, @constCast(node), answer);
+        return list;
+    }
+    try dom.node_lists.setFound(list, @constCast(node), &found, inFirst(first_finds, &found));
+    if (every.worth()) |entry| if (dom.node_lists.lend(list)) |answer| dom.selector_matching.rememberEvery(node, entry, &answer);
+    return list;
 }
+
+/// What an array of finds begins with (dom.node_holds.ListNodes.take).
+const no_find = dom.node_holds.ListNodes.no_find;
 
 /// Whether the finds are in the call's own buffer still.
 inline fn inFirst(first_finds: *const FirstFinds, found: *const std.ArrayList(*NodeBase)) bool {
     return found.items.ptr == @as([*]const *NodeBase, first_finds);
-}
-
-/// The static NodeList of `found`, the elements below `searched`; `borrowed` as dom.node_lists.setFound has it.
-fn listOf(searched: *runtime.Instance, node: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) !*runtime.Instance {
-    const list = try interfaces.NodeList.init(runtime.allocatorOf(searched), searched.ctx);
-    errdefer runtime.Instance.deinit(list);
-    try dom.node_lists.setFound(list, node, found, borrowed);
-    return list;
 }
 
 // ... and writers of the tree (lane ins653, GitHub #653, #856): what a call is given - nodes, strings that become Texts, eight at
@@ -226,8 +232,12 @@ pub fn call_querySelectorAll(instance: *runtime.Instance, selectors: runtime.DOM
     var found: std.ArrayList(*NodeBase) = .empty;
     defer found.deinit(allocator);
     const node = dom.instance_bridge.getNodeBase(@ptrCast(instance)) orelse return error.InvalidStateError;
+    try found.append(allocator, no_find);
     try dom.selector_matching.querySelectorAll(allocator, instance, selectors.asSlice(), &found);
-    return listOf(instance, node, &found, false);
+    const list = try interfaces.NodeList.init(allocator, instance.ctx);
+    errdefer runtime.Instance.deinit(list);
+    try dom.node_lists.setFound(list, node, &found, false);
+    return list;
 }
 
 // =============================================================================

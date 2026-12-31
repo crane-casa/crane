@@ -228,6 +228,19 @@ pub const Policy = struct {
         return target;
     }
 
+    /// McpContext.saveTemporaryFile: `data` as `name` with its extension, in a
+    /// directory of its own among the system's temporary ones. Its path.
+    pub fn saveTemporaryFile(self: *Policy, arena: Allocator, data: []const u8, name: []const u8, extension: []const u8) (Denied || Allocator.Error)![]const u8 {
+        var number: [8]u8 = undefined;
+        platform.fillRandom(&number);
+        const temp = self.fs.temp(arena) catch "/tmp";
+        const directory = try std.fmt.allocPrint(arena, "{s}/crane-mcp-{x}", .{ std.mem.trimEnd(u8, temp, "/"), &number });
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}{s}", .{ directory, name, extension });
+        self.fs.makeDirectoryPath(self.fs.context, directory) catch return self.deny(arena, "Could not write {s}", .{try escapeForLog(arena, path)});
+        self.fs.writeFilePrivate(self.fs.context, path, data) catch return self.deny(arena, "Could not write {s}", .{try escapeForLog(arena, path)});
+        return path;
+    }
+
     /// evaluate_script's source from `source_path` (the value validateToolFiles
     /// left): resolveScriptSource's resource URL, then loadResource's read
     /// (chrome-devtools-mcp v1.13.0 src/tools/script.ts resolveScriptSource,

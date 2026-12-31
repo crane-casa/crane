@@ -23,6 +23,8 @@ pub const Route = struct {
     hang: bool = false,
     /// The body is how many requests the route of this path has had: a page waits for one of them.
     count_of: ?[]const u8 = null,
+    /// The answer comes when the route of this path has had a request, or the site stops.
+    after: ?[]const u8 = null,
 };
 
 pub const max_routes = 16;
@@ -143,6 +145,7 @@ pub const Site = struct {
             while (!self.listener.isStopping()) std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
             return;
         }
+        if (route.after) |its| while (self.count(its) == 0 and !self.listener.isStopping()) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
         try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n", .{ route.status, reason(route.status), route.content_type, route.body.len });
         for (route.headers) |header| try out.print("{s}: {s}\r\n", .{ header[0], header[1] });
         try out.writeAll("\r\n");

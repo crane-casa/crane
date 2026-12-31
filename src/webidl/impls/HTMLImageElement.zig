@@ -726,7 +726,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource, shownFile);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -779,6 +779,14 @@ fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, w
     // "Not origin-clean if image's current request's image data is
     // CORS-cross-origin."
     return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
+}
+
+/// The file of the image that the element shows (dom.image_sources `imageFile`).
+fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.current.state != .completely_available) return null;
+    const image = internal.current.image orelse return null;
+    return .{ .encoded = image.encoded orelse return null, .url = internal.current.url, .is_drawing = image.vector, .size = .{ image.width, image.height } };
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next
@@ -1046,7 +1054,7 @@ fn updateTheImageData(instance: *runtime.Instance) void {
     // not fully active (an inactive history entry's, a removed iframe's)
     // still loads, as before - nothing here resumes an update when its
     // document becomes fully active again.
-    if (!hasBrowsingContext(instance)) return waitForFullyActive(instance);
+    if (!hasBrowsingContext(instance)) return if (!showBroughtImage(instance)) waitForFullyActive(instance);
     dimensionSourceMoved(instance);
 
     // Steps 3–7: only a plain src can reuse the document's list before
@@ -1145,6 +1153,26 @@ fn reuseAvailableImage(instance: *runtime.Instance) bool {
     // owns task_url from here, including failure and cancellation paths.
     owned_url = false;
     queueImageTask(instance, internal.load_generation, .{ .cached = task_url }, allocator);
+    return true;
+}
+
+/// An img of a drawing in a picture that has HTML in it (dom.box_paint), whose document no window shows and nothing is fetched for: the picture that its `data:` address brings is there at
+/// once, and nobody hears of it. False for any other img and any other address.
+fn showBroughtImage(instance: *runtime.Instance) bool {
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;
+    if (dom.style.paperOf(document) == null) return false;
+    const allocator = instance.ctx.allocator;
+    const image = available_images.ofData(allocator, attributeValue(instance, "src") orelse return false) orelse return false;
+    const internal = getOrCreateInternal(instance) catch {
+        image.release();
+        return false;
+    };
+    waitForFullyActive(instance);
+    internal.abortPending();
+    internal.current.deinit(allocator);
+    internal.current = .{ .state = .completely_available, .image = image, .generation = internal.load_generation };
+    dimensionSourceMoved(instance);
+    naturalSizeChanged(instance);
     return true;
 }
 

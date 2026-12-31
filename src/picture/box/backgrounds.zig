@@ -22,12 +22,16 @@ const layers = css.image_layers;
 
 /// Under the border, but for what is seen through the letters alone (`throughLetters`).
 pub fn box(asked: *const Asked, own: *const Shapes) Error!void {
-    return paint(asked, own, null);
+    return paint(asked, own, asked.box.cells);
 }
 
 /// Whether a layer is seen through the letters of the box alone (Backgrounds 4 2.8, `background-clip: text`).
 pub fn hasLetters(asked: *const Asked) bool {
-    const given = asked.style.get(.background_clip);
+    return cutsBackground(asked.style);
+}
+
+pub fn cutsBackground(style: *const css.computed_style.ComputedStyle) bool {
+    const given = style.get(.background_clip);
     for (0..layers.count(given)) |i| if (isText(layers.at(given, i))) return true;
     return false;
 }
@@ -61,7 +65,18 @@ pub fn canvas(asked: *const Asked, all: dl.Rect) Error!void {
     return paint(asked, &own, all);
 }
 
+/// Compositing 1 4.4.1: "Background layers must not blend with the content that is behind the element, instead they must act as if they are rendered into an isolated group."
 fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
+    const modes = asked.style.get(.background_blend_mode);
+    const blends = for (0..layers.count(modes)) |i| {
+        if (effectModeOf(layers.at(modes, i)) != .normal) break true;
+    } else false;
+    if (blends) try asked.to.add(.layer, .{ .bounds = all orelse own.border.rect });
+    try paintLayers(asked, own, all);
+    if (blends) try asked.to.pop();
+}
+
+fn paintLayers(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
     const style = asked.style;
     const given = style.get(.background_image);
     const count = layers.count(given);
@@ -71,7 +86,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
         const clip = layers.atUsed(style.get(.background_clip), count - 1);
         const by_borders = all == null and isBorderArea(clip);
         if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
-        if (clipOfLocal(asked, own, count - 1, clip, clipOf(own, clip, all))) |shape| try shapes.fill(asked.to, shape, .of(color));
+        if (clipOfLocal(asked, own, count - 1, clip, clipOf(asked, own, clip, all))) |shape| try shapes.fill(asked.to, shape, .of(color));
         if (by_borders) try cutByBorders(asked, own);
     }
     if (given == .keyword) return;
@@ -85,7 +100,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
         const clip = layers.atUsed(style.get(.background_clip), i);
         const by_borders = all == null and isBorderArea(clip);
         if (by_borders) try asked.to.add(.layer, .{ .bounds = own.border.rect });
-        if (clipOfLocal(asked, own, i, clip, clipOf(own, clip, all))) |shape| try layer(asked, own, &image, i, all, shape, &background);
+        if (clipOfLocal(asked, own, i, clip, clipOf(asked, own, clip, all))) |shape| try layer(asked, own, &image, i, all, shape, &background);
         if (by_borders) try cutByBorders(asked, own);
         if (mode != .normal) try asked.to.pop();
     }
@@ -93,7 +108,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
 
 /// Backgrounds 4 2.7: "The background is painted within (clipped to) the area painted by the border, taking border-width and border-style into account but ignoring any transparency introduced by
 /// border-color."
-pub fn isBorderArea(value: Value) bool {
+fn isBorderArea(value: Value) bool {
     return value == .image_keyword and value.image_keyword == .border_area;
 }
 
@@ -110,16 +125,29 @@ fn effectModeOf(value: Value) dl.Mode {
 }
 
 /// Where a layer is seen; null: nowhere.
-fn clipOf(own: *const Shapes, value: Value, all: ?dl.Rect) ?shapes.Edge {
+fn clipOf(asked: *const Asked, own: *const Shapes, value: Value, all: ?dl.Rect) ?shapes.Edge {
     if (all) |rect| return .{ .rect = rect };
-    if (value != .image_keyword) return own.border;
+    // (The borders cut it, at their own outer edge.)
+    if (isBorderArea(value)) return .{ .rect = own.border.rect };
+    if (value != .image_keyword) return under(asked, own);
     return switch (value.image_keyword) {
         .padding_box => own.padding,
         .content_box => own.content,
         // (Seen through the letters alone, which is to come: nothing is better than a box that hides them.)
         .text => null,
-        else => own.border,
+        else => under(asked, own),
     };
+}
+
+/// The border box, for what is painted under the borders. Its round corners end within the borders where these hide it: a pixel that is half in the corner would show the background beside the border's color
+/// otherwise, as a thin line around the box. (As far inside as in Blink, a fact of its core/paint/box_decoration_data.cc, BSD-3-Clause.)
+fn under(asked: *const Asked, own: *const Shapes) shapes.Edge {
+    if (!own.border.isRound()) return own.border;
+    var by: [4]f64 = @splat(0);
+    for (&by, border_lines.hiddenEdges(asked)) |*side, is_hidden| if (is_hidden) {
+        side.* = 1 / asked.zoom;
+    };
+    return shapes.within(own.border, by);
 }
 
 /// The longhands that say where a layer is: a background's, or a mask's.
@@ -133,19 +161,21 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
     if (shape.rect.width <= 0 or shape.rect.height <= 0) return;
     // 2.5, 2.6: what it is placed in.
     const attachment: Value = if (where.attachment) |longhand| layers.atUsed(style.get(longhand), i) else .{ .image_keyword = .scroll };
-    const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed;
+    // (Without a window: under a transform.)
+    const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed and asked.box.window.width > 0;
     const origin = layers.atUsed(style.get(where.origin), i);
     const scrolled = if (isLocal(attachment)) asked.box.scrolled else null;
-    const area = onPixels(if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
-        .border_box, .stroke_box, .view_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
+    const exact = if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
+        .view_box => asked.view_box orelse own.border.rect,
+        .border_box, .stroke_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
         .content_box, .fill_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, asked.box.paddings) else own.content.rect,
         else => scrolled orelse own.padding.rect,
-    });
+    };
     const placed = try Placed.of(asked, image, .{
         .size = layers.atUsed(style.get(where.size), i),
         .repeat = layers.atUsed(style.get(where.repeat), i),
         .position = if (where.y) |y| .{ layers.atUsed(style.get(where.x), i), layers.atUsed(style.get(y), i) } else @splat(layers.atUsed(style.get(where.x), i)),
-    }, area) orelse return;
+    }, shapes.onPixels(exact, asked.zoom), exact) orelse return;
     return placed.paint(asked, image, shape);
 }
 
@@ -173,7 +203,12 @@ fn clipOfLocal(asked: *const Asked, own: *const Shapes, i: usize, clip: Value, s
 
 /// Whether the box has a mask (Masking 1 7) that this can draw.
 pub fn hasMask(asked: *const Asked) bool {
-    return asked.style.get(.mask_image) != .keyword;
+    const given = asked.style.get(.mask_image);
+    if (given == .keyword) return false;
+    // Of an element in a drawing a reference to nothing is no mask, where it is the one there is (SVG 2 14.5; Chrome 160, Firefox 162 and Safari 27.3).
+    if (!asked.is_drawn or layers.count(given) != 1) return true;
+    const value = layers.at(given, 0);
+    return elementOf(asked, value) != null or (Image.of(asked, value) catch return true) != null;
 }
 
 /// The layers of its mask, each where it is, on the sheet that is open: what is on it then is what stays of the box.
@@ -219,6 +254,7 @@ pub fn mask(asked: *const Asked) Error!void {
             const shape: shapes.Edge = if (clip == .image_keyword) switch (clip.image_keyword) {
                 .padding_box => own.padding,
                 .content_box, .fill_box => own.content,
+                .view_box => if (asked.view_box) |rect| .{ .rect = rect } else own.border,
                 .no_clip => .{ .rect = everywhere },
                 else => own.border,
             } else own.border;
@@ -236,13 +272,6 @@ fn elementOf(asked: *const Asked, value: Value) ?root.Masks.Mask {
     return if (seen == .url) asked.masks.find(asked.masks.context, &seen.url) else null;
 }
 
-/// The sides of a box are on whole pixels, and what is placed in it is with them.
-fn onPixels(rect: dl.Rect) dl.Rect {
-    const x = @floor(rect.x + 0.5);
-    const y = @floor(rect.y + 0.5);
-    return .{ .x = x, .y = y, .width = @floor(rect.x + rect.width + 0.5) - x, .height = @floor(rect.y + rect.height + 0.5) - y };
-}
-
 pub const Placed = struct {
     /// One of them.
     tile: dl.Rect,
@@ -251,8 +280,9 @@ pub const Placed = struct {
 
     const Says = struct { size: Value, repeat: Value, position: [2]Value };
 
-    /// 2.4 to 2.9: how large an image is in `area`, where, and how often. Null: it has no size.
-    pub fn of(asked: *const Asked, image: *const Image, says: Says, area: dl.Rect) Error!?Placed {
+    /// 2.4 to 2.9: how large an image is in `area`, where, and how often. Null: it has no size. `exact`: the area before it was on whole pixels, which an image goes by that is there once: two boxes with
+    /// one middle have such an image in one place (Chrome, Firefox and Safari: WPT css/css-backgrounds/background-position/subpixel-position-center.tentative.html).
+    pub fn of(asked: *const Asked, image: *const Image, says: Says, area: dl.Rect, exact: dl.Rect) Error!?Placed {
         const own = [2]f64{ area.width, area.height };
         const natural = image.natural();
         var size: [2]f64 = undefined;
@@ -268,6 +298,10 @@ pub const Placed = struct {
             };
             is_auto = .{ wanted[0] == null, wanted[1] == null };
             size = images.sizeOf(natural, wanted[0], wanted[1], own);
+            // (One that is as large as its area is on the pixels of that, whichever way its size is written.)
+            for (&size, own, [2]f64{ exact.width, exact.height }) |*n, whole, its| if (@abs(n.* - its) < 1.0 / 64.0) {
+                n.* = whole;
+            };
         }
         // "A value of zero ... results in the image not being displayed."
         if (size[0] <= 0 or size[1] <= 0) return null;
@@ -284,14 +318,23 @@ pub const Placed = struct {
         };
         var at: [2]f64 = undefined;
         var step: [2]f64 = undefined;
+        const from = [2]f64{ area.x, area.y };
         for (&at, &step, repeats, says.position, 0..) |*to, *between, how, position, axis| {
+            // (One that fills its area is on the pixels of that.)
+            const goes_by_exact = how == .no_repeat and size[axis] < own[axis] - 1;
+            const rest = (if (goes_by_exact) @as(f64, if (axis == 0) exact.width else exact.height) else own[axis]) - size[axis];
             to.* = if (position == .image_axis) switch (position.image_axis.data) {
-                .computed => |*offset| try gradients.offsetOf(asked, offset, own[axis] - size[axis]),
+                .computed => |*offset| try gradients.offsetOf(asked, offset, rest),
                 .specified => 0,
             } else if (position == .image_position) switch (position.image_position.data) {
-                .computed => |*both| try gradients.offsetOf(asked, &both[axis], own[axis] - size[axis]),
+                .computed => |*both| try gradients.offsetOf(asked, &both[axis], rest),
                 .specified => 0,
-            } else try lengths.of(asked.scratch, position, own[axis] - size[axis]) orelse 0;
+            } else try lengths.of(asked.scratch, position, rest) orelse 0;
+            if (goes_by_exact) {
+                to.* += @as(f64, if (axis == 0) exact.x else exact.y) - from[axis];
+                // (Then a picture begins on a whole pixel itself; a drawing is put there as a whole: `paint`.)
+                if (image.* == .picture and image.picture.what != .drawing) to.* = @floor((from[axis] + to.*) * asked.zoom + 0.5) / asked.zoom - from[axis];
+            }
             between.* = if (how == .no_repeat) 0 else size[axis];
             if (how == .space) {
                 // "The image is repeated as often as will fit within the background positioning area without being clipped and then the images are spaced out to fill the area."
@@ -308,11 +351,14 @@ pub const Placed = struct {
     /// `image`, so placed, where `shape` is.
     pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: shapes.Edge) Error!void {
         const to = asked.to;
-        const t = &self.tile;
+        // (A drawing that is there once is on whole pixels, as that of an `<img>` in the same place is.)
+        const is_one_drawing = self.step[0] == 0 and self.step[1] == 0 and image.* == .picture and image.picture.what == .drawing;
+        const tile = if (is_one_drawing) shapes.onPixels(self.tile, asked.zoom) else self.tile;
+        const t = &tile;
         const s = &shape.rect;
         const covers = t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
         // (One that covers all is there once, however often it would be repeated; one colour is the same everywhere.)
-        const repeats = !covers and image.* != .color and (self.step[0] != 0 or self.step[1] != 0);
+        const repeats = !covers and (self.step[0] != 0 or self.step[1] != 0) and (image.* != .color or self.step[0] == 0 or self.step[1] == 0);
         if (repeats) {
             try to.beginPattern();
             try image.draw(asked, t.*);
@@ -325,7 +371,10 @@ pub const Placed = struct {
         }
         const is_in = t.x >= s.x and t.y >= s.y and t.x + t.width <= s.x + s.width and t.y + t.height <= s.y + s.height and !shape.isRound();
         if (!is_in) try shape.clip(to);
-        try image.draw(asked, t.*);
+        const snap = if (is_one_drawing) shapes.toPixels(self.tile, asked.zoom) else null;
+        if (snap) |matrix| try to.add(.transform, matrix);
+        try image.draw(asked, if (is_one_drawing) self.tile else t.*);
+        if (snap != null) try to.pop();
         if (!is_in) try to.pop();
     }
 };
@@ -339,7 +388,7 @@ pub fn borderImage(asked: *const Asked, own: *const Shapes) Error!bool {
     const borders = asked.box.borders;
     // 6.4: how far it is beyond the border box; a number is of the border's width.
     const outsets = try quadOf(asked, style.get(.border_image_outset), borders, .{ 0, 0 });
-    const area = onPixels(shapes.inset(own.border.rect, .{ -outsets[0], -outsets[1], -outsets[2], -outsets[3] }));
+    const area = shapes.onPixels(shapes.inset(own.border.rect, .{ -outsets[0], -outsets[1], -outsets[2], -outsets[3] }), asked.zoom);
     if (area.width <= 0 or area.height <= 0) return true;
     const size = images.sizeOf(image.natural(), null, null, .{ area.width, area.height });
     if (size[0] <= 0 or size[1] <= 0) return true;

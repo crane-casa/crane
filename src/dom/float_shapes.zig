@@ -5,12 +5,16 @@
 //! others, with a rule for each to find a line's room among them. Here there is one way for a circle, a polygon and a picture. (Read for the design; no code taken.)
 
 const std = @import("std");
+const box_picture = @import("box_picture");
 const css = @import("css");
 const platform = @import("platform");
+const raster = @import("raster");
 const runtime = @import("runtime");
+const box_paint = @import("box_paint.zig");
 const canvas_path = @import("canvas_path.zig");
 const clip_shapes = @import("clip_shapes.zig");
 const layout_source = @import("layout_source.zig");
+const svg_geometry = @import("svg_geometry.zig");
 
 const Allocator = std.mem.Allocator;
 const ComputedStyle = css.computed_style.ComputedStyle;
@@ -20,14 +24,21 @@ const Row = platform.ShapeRow;
 /// The number of `style`'s shape for the layout (LayoutStyle.float_shape), of what it says; 0 for one that lines go around as they do around any box.
 pub fn numberOf(allocator: Allocator, style: *const ComputedStyle) Allocator.Error!u32 {
     const value = style.get(.shape_outside);
-    // (A picture is none yet: what makes its pixels comes with the picture of a page, GitHub #717.)
-    if (value != .shape) return 0;
+    if (value != .shape and !isImage(value)) return 0;
     var said: std.ArrayList(u8) = .empty;
     defer said.deinit(allocator);
     try css.properties.serializeValue(.shape_outside, value, &said, allocator);
     try said.append(allocator, ' ');
     try css.properties.serializeValue(.shape_margin, style.get(.shape_margin), &said, allocator);
+    if (value != .shape) try css.properties.serializeValue(.shape_image_threshold, style.get(.shape_image_threshold), &said, allocator);
     return @truncate(std.hash.Wyhash.hash(0, said.items) | 1);
+}
+
+fn isImage(value: css.style_values.Value) bool {
+    return switch (css.image_values.view(value) orelse return false) {
+        .none, .other => false,
+        else => true,
+    };
 }
 
 /// The address of the picture that `style` has as a shape; null for one that is none, or a gradient.
@@ -65,13 +76,19 @@ pub const Lines = struct {
 };
 
 /// The rows of `style`'s shape into `out`, from the top of the margin box down, or as `turn` has them: how many. Null: it has none.
-pub fn rowsOf(_: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, turn: platform.ShapeLines, out: []Row) Allocator.Error!?usize {
+pub fn rowsOf(of: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, turn: platform.ShapeLines, out: []Row) Allocator.Error!?usize {
     const value = style.get(.shape_outside);
-    if (value != .shape) return null;
+    const is_image = value != .shape;
+    if (is_image and !isImage(value)) return null;
     const lines: Lines = .{ .turn = turn, .width = boxes.margin.width, .height = boxes.margin.height };
     const count = @min(out.len, @as(usize, @intFromFloat(@ceil(@max(0, lines.down())))));
     const rows = out[0..count];
     @memset(rows, nothing);
+    if (is_image) {
+        try markImage(of, allocator, style, boxes, &lines, rows);
+        try cut(allocator, &lines, marginOf(allocator, style, width), rows);
+        return count;
+    }
     const shape = value.shape;
     // "margin-box: the default for <basic-shape>" (5.1), which a CSS box alone has.
     const reference: Rect = switch (shape.box orelse .margin_box) {
@@ -116,6 +133,66 @@ fn cut(allocator: Allocator, lines: *const Lines, margin: f64, rows: []Row) Allo
     for (rows) |*row| if (row.right > row.left) {
         row.* = .{ .left = std.math.clamp(row.left, 0, right), .right = std.math.clamp(row.right, 0, right) };
     };
+}
+
+/// No picture as a shape is larger: beyond that a float is as wide as its box.
+const most_pixels = 1 << 24;
+
+/// 4.2: "the path or paths that enclose the area(s) where the opacity of the specified image is greater than the shape-image-threshold value", of an image that is "sized and positioned as if
+/// it were a replaced element whose specified width and height are the same as the element's used content box size".
+fn markImage(of: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, lines: *const Lines, rows: []Row) Allocator.Error!void {
+    const content = boxes.content;
+    if (!(content.width > 0 and content.height > 0 and content.width * content.height < most_pixels)) return;
+    var keep: std.heap.ArenaAllocator = .init(allocator);
+    defer keep.deinit();
+    const nobody: svg_geometry.Host = .{ .measureText = noText };
+    var picturing: box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &nobody, .documentIn = noDocument, .only_pixels = true };
+    defer picturing.deinit();
+    var to: platform.display_list.Builder = .init(allocator);
+    defer to.deinit();
+    const box: Rect = .{ .width = content.width, .height = content.height };
+    const what: platform.BoxToPaint = .{ .part = .contents, .box = box, .whole = box, .viewport = box };
+    box_paint.shapeImage(&.{ .source = of.source, .picturing = &picturing, .node = of.node, .pseudo = of.pseudo, .what = &what, .to = &to, .scratch = keep.allocator() }, style) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
+    var list = to.finish(.{ .x = @floatCast(box.width), .y = @floatCast(box.height) }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
+    defer list.deinit();
+    const wide: u32 = @intFromFloat(@ceil(box.width));
+    const high: u32 = @intFromFloat(@ceil(box.height));
+    const pixels = try raster.draw(allocator, &list.list, .{ .width = wide, .height = high, .background = null });
+    defer allocator.free(pixels);
+    const threshold = style.get(.shape_image_threshold);
+    const least = std.math.clamp(if (threshold == .number) threshold.number else 0, 0, 1) * 255;
+    // A row of the lines is one of the picture's, or a column of it.
+    const crosses = lines.turn.crosses;
+    const long, const many = if (crosses) .{ high, wide } else .{ wide, high };
+    const at: canvas_path.Point = .{ .x = content.x - boxes.margin.x, .y = content.y - boxes.margin.y };
+    for (0..many) |i| {
+        const first_byte, const step = if (crosses) .{ i * 4 + 3, wide * 4 } else .{ i * wide * 4 + 3, 4 };
+        var first: usize = 0;
+        while (first < long and @as(f64, @floatFromInt(pixels[first_byte + first * step])) <= least) first += 1;
+        if (first == long) continue;
+        var end: usize = long;
+        while (@as(f64, @floatFromInt(pixels[first_byte + (end - 1) * step])) <= least) end -= 1;
+        const n: f64 = @floatFromInt(i);
+        const begins: f64 = @floatFromInt(first);
+        const ends = @min(if (crosses) box.height else box.width, @as(f64, @floatFromInt(end)));
+        const a = lines.point(if (crosses) .{ .x = at.x + n, .y = at.y + begins } else .{ .x = at.x + begins, .y = at.y + n });
+        const b = lines.point(if (crosses) .{ .x = at.x + n + 1, .y = at.y + ends } else .{ .x = at.x + ends, .y = at.y + n + 1 });
+        const from = @min(a.y, b.y);
+        if (from <= -1) continue;
+        var row: usize = @intFromFloat(@max(0, @floor(from + 1.0 / 64.0)));
+        while (row < rows.len and @as(f64, @floatFromInt(row)) < from + 1 - 1.0 / 64.0) : (row += 1) {
+            rows[row].left = @min(rows[row].left, @as(f32, @floatCast(@min(a.x, b.x))));
+            rows[row].right = @max(rows[row].right, @as(f32, @floatCast(@max(a.x, b.x))));
+        }
+    }
+}
+
+fn noText(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []const u8, _: []f64) ?platform.TextMeasure {
+    return null;
+}
+
+fn noDocument(_: *runtime.Instance) ?*runtime.Instance {
+    return null;
 }
 
 pub const nothing: Row = .{ .left = std.math.inf(f32), .right = -std.math.inf(f32) };

@@ -643,6 +643,10 @@ pub const Session = struct {
     /// `--screenshotFormat` (take_screenshot's listed default). Borrowed
     /// from the server's options.
     screenshot_format: ?[]const u8 = null,
+    /// `--screenshotQuality`, `--screenshotMaxWidth`, `--screenshotMaxHeight`.
+    screenshot_quality: ?u32 = null,
+    screenshot_max_width: ?u32 = null,
+    screenshot_max_height: ?u32 = null,
     /// `--experimentalStructuredContent`: results carry structuredContent.
     experimental_structured_content: bool = false,
     /// The server's clock (server.Options.clock): what the input tools'
