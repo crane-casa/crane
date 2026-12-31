@@ -627,7 +627,8 @@ const Small = struct {
 
 /// The picture of `list` drawn with no more memory at any moment than `most` bytes.
 fn expectWithin(most: usize, list: *const dl.List, area: raster.Area) !void {
-    var limited: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .{ .requested_memory_limit = most };
+    var limited: @import("root").poisoning.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
+    limited.debug.requested_memory_limit = most;
     defer testing.expect(limited.deinit() == .ok) catch @panic("something of it is left");
     limited.allocator().free(try raster.draw(limited.allocator(), list, area));
 }
