@@ -94,6 +94,16 @@
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).
     .{ .name = "one-process", .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build check-tests -Dplatform-without=page_processes -Dstrip-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     .{
+        // The library and a C program that is linked with it, for both kinds of Mac, as the nightly makes them (GitHub #2313).
+        .name = "library-mac",
+        .command = "zig build release-tool -j2 && ./zig-out/bin/crane_release library-check --targets=macos-arm64,macos-x86_64",
+        .system = .macos,
+        .stands = .behind,
+        .within = 24,
+        .daily = true,
+        .minutes = 180,
+    },
+    .{
         .name = "one-process-mac",
         .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line",
         .retry = "zig build check-tests -Dplatform-without=page_processes -Dstrip-tests -j4 --summary line",
