@@ -133,7 +133,17 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
-    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents) "zig build lints -j4 --summary line" else "zig build crane-check lints -j4 --summary line" });
+    // The tests of tests/infra read all sources, as the lints do, and take seconds. On December 31, 2026 one of
+    // them sent a change back from a landing, 23 minutes after a proof that had not run it.
+    const has_infra = for (directories.items) |d| {
+        if (std.mem.eql(u8, d, "infra")) break true;
+    } else false;
+    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents)
+        "zig build lints -j4 --summary line"
+    else if (has_infra)
+        "zig build crane-check lints -j4 --summary line"
+    else
+        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line" });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
     // A test that never ends is no reason to wait for it fifteen times.
     if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });
@@ -672,6 +682,11 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("zig build test-browser -j4 --summary line", engine[0].command);
     try testing.expectEqualStrings("zig build test-launch -Dspec=dom -j4 --summary line", engine[1].command);
     try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig,tests/v8/a_test.zig -j4 --summary line", engine[5].command);
+    // The tests that read all sources are part of the check, as the lints are; where they have a job of their own, once is enough.
+    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line", engine[4].command);
+    const infra = try plan(arena, .{ .paths = &.{"tests/infra/a_test.zig"} });
+    try testing.expectEqualStrings("tests-infra check", try listOf(arena, infra));
+    try testing.expectEqualStrings("zig build crane-check lints -j4 --summary line", infra[1].command);
     const text = try plan(arena, .{ .paths = &.{ "docs/x.md", "README.md" } });
     try testing.expectEqualStrings("check", try listOf(arena, text));
     try testing.expectEqualStrings("zig build lints -j4 --summary line", text[0].command);
