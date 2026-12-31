@@ -222,6 +222,20 @@ test "a Crane that has every page in its one process is tested behind main" {
     try testing.expectEqual(1, on_macos);
 }
 
+test "every landing that changes the browser is given extreme numbers behind main" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "numbers")) break c;
+    } else return error.NoCheck;
+    try testing.expect(c.stands == .behind and !c.daily);
+    // The program that ships has its checks: that is what a number ends.
+    for ([_][]const u8{ "zig build crane-release number-hunt -Dcpu=baseline ", "number_hunt --crane=zig-out/bin/crane ", "client,mcp" }) |part| try testing.expect(std.mem.find(u8, c.command, part) != null);
+    try testing.expect(try commandOf(arena, c, &.{}, .{ .paths = &.{"src/dom/node.zig"}, .tests = &.{}, .commit = "a", .base = "b" }) != null);
+    try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{"tools/lander/land.zig"}, .tests = &.{}, .commit = "a", .base = "b" }));
+}
+
 test "what is repeated in front of a landing is told which tests the change adds or changes; behind main all of them count as such" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
