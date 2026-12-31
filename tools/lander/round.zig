@@ -829,7 +829,7 @@ const Trial = struct {
 
 /// What the launcher says of one failing test of a suite.
 fn failing(comptime suite: []const u8, comptime name: []const u8, comptime how: []const u8) []const u8 {
-    return "test\n+- test " ++ suite ++ " 3 pass, 1 fail (4 total)\nerror: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: " ++ how ++ ", batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x";
+    return "test\n+- test " ++ suite ++ " 3 pass, 1 fail (4 total)\nerror: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: " ++ how ++ ", batch 0 position 0, seed 0x1; alone: pass fail)\nfailed command: x";
 }
 
 fn aloneName(arena: Allocator, name: []const u8) ![]const u8 {
@@ -981,6 +981,26 @@ test "a test that came to no end is asked again with a limit from what it takes 
     // One that fails in another way has its three runs.
     _ = try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "fail")), try t.end(arena, "tests", "main", 0, ran) });
     try testing.expect(std.mem.find(u8, t.fake.started.items[2].command, "$((300 + ") != null);
+}
+
+test "a test that failed alone too, each time that its own run asked it again, is not asked a third time" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    const now_and_then = failing("tests-fetch", name, "fail");
+    const each_time = try std.mem.replaceOwned(u8, arena, now_and_then, "alone: pass fail", "alone: fail fail");
+    const network_fails = try t.end(arena, try aloneName(arena, name), "network", 1, now_and_then);
+    const red = (try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, each_time), network_fails })).red;
+    try testing.expectEqual(1, red.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
+    // So does one that was repeated.
+    const verified = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x";
+    try testing.expectEqual(1, (try t.verdict(arena, &.{ try t.end(arena, "repeated", "words", 1, verified), network_fails })).red.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
 }
 
 test "a failure is main's own only where main's commit says so in plain words" {
