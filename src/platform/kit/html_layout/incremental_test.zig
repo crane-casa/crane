@@ -7383,3 +7383,7 @@ test "fuzz: transformed boxes whose place is one in what contains them, in colum
         for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
     }
 }
+
+test "a fuzz round that once differed (version 32): `max-height: stretch` was the room of the container for an item in which something had had a percentage of its height, and else its line" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xbc8ae49760f4677e, 32, .{ .marks = marks, .changes = 3 });
+}
