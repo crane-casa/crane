@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-shadow/"><code>css-<wbr>shadow/</code></a></li><li aria-current="page"><code>part/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>shadow/<wbr>part/</code></h1>
 <div class="figures" role="group" aria-label="css/css-shadow/part/">
-<p class="figures-main"><span class="fg-pass">12</span><span class="fg-of"> / 12</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>41</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">178</span><span class="fg-of"> / 180</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>41</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>12</b> / 12 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">31 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-shadow/part/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">41 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="10 clean, 0 with failures, 0 blocking, 0 with no subtests, 31 not run, of 41 files"><span class="m-clean" style="width:24.390%"></span><span class="m-unrun" style="width:75.610%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>10</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-unrun"></span>Not run</dt><dd>31</dd></div></dl>
+<div class="meter" role="img" aria-label="39 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 41 files"><span class="m-clean" style="width:95.122%"></span><span class="m-partial" style="width:4.878%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>39</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,14 +39,16 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="all-hosts.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>all-<wbr>hosts.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="all-hosts.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>all-<wbr>hosts.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/all-hosts.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>all-<wbr>hosts.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>::part with host selector styles in first host</li><li>::part with host selector styles in second host</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="both-part-and-exportparts.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>both-<wbr>part-<wbr>and-<wbr>exportparts.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -61,44 +63,52 @@
 </div>
 </div>
 </details>
-<details class="tf" id="chaining-invalid-selector.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>chaining-<wbr>invalid-<wbr>selector.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="chaining-invalid-selector.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>chaining-<wbr>invalid-<wbr>selector.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/chaining-invalid-selector.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>chaining-<wbr>invalid-<wbr>selector.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>::part cannot be chained to reach elements in the inner host</li><li>Chained ::part selectors are dropped</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="complex-matching.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>complex-<wbr>matching.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="complex-matching.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>complex-<wbr>matching.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/complex-matching.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>complex-<wbr>matching.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Complex selector for host works</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="complex-non-matching.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>complex-<wbr>non-<wbr>matching.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="complex-non-matching.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>complex-<wbr>non-<wbr>matching.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/complex-non-matching.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>complex-<wbr>non-<wbr>matching.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Non-matching complex selector for host does not style</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="different-host.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>different-<wbr>host.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="different-host.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>different-<wbr>host.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/different-host.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>different-<wbr>host.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part is not styled when host is not selected</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="double-forward.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>double-<wbr>forward.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -125,94 +135,112 @@
 </div>
 </div>
 </details>
-<details class="tf" id="grouping-with-checked.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>grouping-<wbr>with-<wbr>checked.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="grouping-with-checked.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>grouping-<wbr>with-<wbr>checked.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/grouping-with-checked.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>grouping-<wbr>with-<wbr>checked.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Styles applied to ::part(...)</li><li>Styles applied to ::part(...):checked</li><li>Styles applied via grouped selector including matched ::part(...):checked</li><li>Styles applied via grouped selector including unmatched ::part(...):checked</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="grouping-with-disabled.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>grouping-<wbr>with-<wbr>disabled.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="grouping-with-disabled.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>grouping-<wbr>with-<wbr>disabled.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/grouping-with-disabled.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>grouping-<wbr>with-<wbr>disabled.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Styles applied to ::part(...)</li><li>Styles applied to ::part(...):disabled</li><li>Styles applied via grouped selector including matched ::part(...):disabled</li><li>Styles applied via grouped selector including unmatched ::part(...):disabled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="host-part-001.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>001.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="host-part-001.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/host-part-001.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>host-<wbr>part-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>:host::part works</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="host-part-002.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>002.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="host-part-002.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/host-part-002.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>host-<wbr>part-<wbr>002.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>:host::part has correct cascading behavior</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="host-part-003.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>003.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="host-part-003.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>003.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/host-part-003.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>host-<wbr>part-<wbr>003.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>:host::part() should only match when the part is in the same tree as the rule</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="host-part-nesting.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>nesting.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="host-part-nesting.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>part-<wbr>nesting.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/host-part-nesting.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>host-<wbr>part-<wbr>nesting.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>:host::part works in nesting</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="host-stylesheet.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>stylesheet.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="host-stylesheet.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>host-<wbr>stylesheet.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/host-stylesheet.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>host-<wbr>stylesheet.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host is not styled by ::part in a stylesheet inside the host</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="inner-host.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>inner-<wbr>host.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="inner-host.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>inner-<wbr>host.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/inner-host.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>inner-<wbr>host.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Part in outer host is styled by document style sheet</li><li>Part in inner host is not styled by document style sheet</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="interaction-with-pseudo-elements.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>interaction-<wbr>with-<wbr>pseudo-<wbr>elements.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="interaction-with-pseudo-elements.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>interaction-<wbr>with-<wbr>pseudo-<wbr>elements.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/interaction-with-pseudo-elements.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>interaction-<wbr>with-<wbr>pseudo-<wbr>elements.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>::before in selected host is styled</li><li>::after in selected host is styled</li><li>::placeholder in selected host is styled</li><li>::selection in selected host is styled</li><li>::first-line in selected host is styled</li><li>::first-letter in selected host is styled</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="invalidation-change-exportparts-forward.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>exportparts-<wbr>forward.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -239,34 +267,40 @@
 </div>
 </div>
 </details>
-<details class="tf" id="invalidation-change-part-name-idl-domtokenlist.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>part-<wbr>name-<wbr>idl-<wbr>domtokenlist.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="invalidation-change-part-name-idl-domtokenlist.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>part-<wbr>name-<wbr>idl-<wbr>domtokenlist.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/invalidation-change-part-name-idl-domtokenlist.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>invalidation-<wbr>change-<wbr>part-<wbr>name-<wbr>idl-<wbr>domtokenlist.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host changed color via part IDL DOMTokenList attribute.</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="invalidation-change-part-name-idl-setter.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>part-<wbr>name-<wbr>idl-<wbr>setter.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="invalidation-change-part-name-idl-setter.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>part-<wbr>name-<wbr>idl-<wbr>setter.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/invalidation-change-part-name-idl-setter.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>invalidation-<wbr>change-<wbr>part-<wbr>name-<wbr>idl-<wbr>setter.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host changed color via part IDL attribute setter.</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="invalidation-change-part-name.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>part-<wbr>name.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="invalidation-change-part-name.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>change-<wbr>part-<wbr>name.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/invalidation-change-part-name.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>invalidation-<wbr>change-<wbr>part-<wbr>name.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host changed color</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="invalidation-complex-selector-forward.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>invalidation-<wbr>complex-<wbr>selector-<wbr>forward.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -281,64 +315,76 @@
 </div>
 </div>
 </details>
-<details class="tf" id="invalidation-complex-selector.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>complex-<wbr>selector.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="invalidation-complex-selector.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>complex-<wbr>selector.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/invalidation-complex-selector.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>invalidation-<wbr>complex-<wbr>selector.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host changed color</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="invalidation-part-pseudo.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>part-<wbr>pseudo.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="invalidation-part-pseudo.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>invalidation-<wbr>part-<wbr>pseudo.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/invalidation-part-pseudo.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>invalidation-<wbr>part-<wbr>pseudo.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Invalidation of nested part on hover</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="multiple-parts.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>multiple-<wbr>parts.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="multiple-parts.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>multiple-<wbr>parts.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/multiple-parts.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>multiple-<wbr>parts.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Double-part in selected host is styled</li><li>Single-part-1 in selected host is not styled</li><li>Single-part-2 in selected host is not styled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="multiple-scopes.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>multiple-<wbr>scopes.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="multiple-scopes.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>multiple-<wbr>scopes.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/multiple-scopes.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>multiple-<wbr>scopes.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>successful test setup</li><li>exported part selector matches from outer scope</li><li>non-exported part selector does not match from outer scope</li><li>pseudo-element selector alone does not match from outer scope</li><li>exported part selector (for outer scope) does not match from middle scope</li><li>correct part selector matches from middle scope</li><li>pseudo-element selector alone does not match from middle scope</li><li>selector with ::part(exported name) does not match from inner scope that exports the part</li><li>selector with ::part(original name) does not match from inner scope that exports the part</li><li>pseudo-element selector alone matches from inner scope</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="part-mutation-pseudo.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>part-<wbr>mutation-<wbr>pseudo.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="part-mutation-pseudo.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>part-<wbr>mutation-<wbr>pseudo.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/part-mutation-pseudo.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>part-<wbr>mutation-<wbr>pseudo.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host changed color</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="part-name-idl.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>part-<wbr>name-<wbr>idl.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="part-name-idl.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>part-<wbr>name-<wbr>idl.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/part-name-idl.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>part-<wbr>name-<wbr>idl.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Access to .part returns an empty DOMTokenList.</li><li>Multiple names give a DOMTokenList with multiple entries.</li><li>DOMTokenList created by access is persisted.</li><li>Changes in DOMTokenList are refected in attribute.</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="precedence-part-vs-part.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0" data-ref-pass="1" data-ref-of="1"><summary><span class="tf-name"><code>precedence-<wbr>part-<wbr>vs-<wbr>part.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 1</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -353,24 +399,63 @@
 </div>
 </div>
 </details>
-<details class="tf" id="pseudo-classes-after-part.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>pseudo-<wbr>classes-<wbr>after-<wbr>part.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="pseudo-classes-after-part.html" data-gate="partial" data-pass="66" data-of="67" data-failed="1"><summary><span class="tf-name"><code>pseudo-<wbr>classes-<wbr>after-<wbr>part.<wbr>html</code></span><span class="tf-n"><b>66</b> / 67<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/pseudo-classes-after-part.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>pseudo-<wbr>classes-<wbr>after-<wbr>part.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-8915512ce06a"><details><summary><span class="mark">FAIL</span><span class="sub-name">&quot;::part(mypart):xr-overlay&quot; should be a valid selector</span></summary><pre class="msg">Failed to execute &#39;querySelector&#39; on &#39;Document&#39;: &#39;::part(mypart):xr-overlay&#39; is not a valid selector.</pre></details><a class="self" href="#s-8915512ce06a" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>66 passing subtests</summary><ol class="pass-list"><li>&quot;::part(mypart):active&quot; should be a valid selector</li><li>&quot;::part(mypart):active-view-transition&quot; should be a valid selector</li><li>&quot;::part(mypart):active-view-transition-type(mytype)&quot; should be a valid selector</li><li>&quot;::part(mypart):any-link&quot; should be a valid selector</li><li>&quot;::part(mypart):autofill&quot; should be a valid selector</li><li>&quot;::part(mypart):checked&quot; should be a valid selector</li><li>&quot;::part(mypart):default&quot; should be a valid selector</li><li>&quot;::part(mypart):defined&quot; should be a valid selector</li><li>&quot;::part(mypart):dir(ltr)&quot; should be a valid selector</li><li>&quot;::part(mypart):disabled&quot; should be a valid selector</li><li>&quot;::part(mypart):enabled&quot; should be a valid selector</li><li>&quot;::part(mypart):focus&quot; should be a valid selector</li><li>&quot;::part(mypart):focus-visible&quot; should be a valid selector</li><li>&quot;::part(mypart):focus-within&quot; should be a valid selector</li><li>&quot;::part(mypart):fullscreen&quot; should be a valid selector</li><li>&quot;::part(mypart):future&quot; should be a valid selector</li><li>&quot;::part(mypart):hover&quot; should be a valid selector</li><li>&quot;::part(mypart):indeterminate&quot; should be a valid selector</li><li>&quot;::part(mypart):in-range&quot; should be a valid selector</li><li>&quot;::part(mypart):invalid&quot; should be a valid selector</li><li>&quot;::part(mypart):lang(en)&quot; should be a valid selector</li><li>&quot;::part(mypart):link&quot; should be a valid selector</li><li>&quot;::part(mypart):modal&quot; should be a valid selector</li><li>&quot;::part(mypart):open&quot; should be a valid selector</li><li>&quot;::part(mypart):optional&quot; should be a valid selector</li><li>&quot;::part(mypart):out-of-range&quot; should be a valid selector</li><li>&quot;::part(mypart):past&quot; should be a valid selector</li><li>&quot;::part(mypart):paused&quot; should be a valid selector</li><li>&quot;::part(mypart):picture-in-picture&quot; should be a valid selector</li><li>&quot;::part(mypart):placeholder-shown&quot; should be a valid selector</li><li>&quot;::part(mypart):playing&quot; should be a valid selector</li><li>&quot;::part(mypart):popover-open&quot; should be a valid selector</li><li>&quot;::part(mypart):read-only&quot; should be a valid selector</li><li>&quot;::part(mypart):read-write&quot; should be a valid selector</li><li>&quot;::part(mypart):required&quot; should be a valid selector</li><li>&quot;::part(mypart):state(mystate)&quot; should be a valid selector</li><li>&quot;::part(mypart):target&quot; should be a valid selector</li><li>&quot;::part(mypart):user-invalid&quot; should be a valid selector</li><li>&quot;::part(mypart):user-valid&quot; should be a valid selector</li><li>&quot;::part(mypart):valid&quot; should be a valid selector</li><li>&quot;::part(mypart):visited&quot; should be a valid selector</li><li>&quot;::part(mypart):left&quot; should be an invalid selector</li><li>&quot;::part(mypart):right&quot; should be an invalid selector</li><li>&quot;::part(mypart):first&quot; should be an invalid selector</li><li>&quot;::part(mypart):empty&quot; should be an invalid selector</li><li>&quot;::part(mypart):first-child&quot; should be an invalid selector</li><li>&quot;::part(mypart):first-of-type&quot; should be an invalid selector</li><li>&quot;::part(mypart):last-child&quot; should be an invalid selector</li><li>&quot;::part(mypart):last-of-type&quot; should be an invalid selector</li><li>&quot;::part(mypart):nth-child(1)&quot; should be an invalid selector</li><li>&quot;::part(mypart):nth-last-child(1)&quot; should be an invalid selector</li><li>&quot;::part(mypart):nth-last-of-type(1)&quot; should be an invalid selector</li><li>&quot;::part(mypart):nth-of-type(1)&quot; should be an invalid selector</li><li>&quot;::part(mypart):only-child&quot; should be an invalid selector</li><li>&quot;::part(mypart):only-of-type&quot; should be an invalid selector</li><li>&quot;::part(mypart):host&quot; should be an invalid selector</li><li>&quot;::part(mypart):host-context(:hover)&quot; should be an invalid selector</li><li>&quot;::part(mypart):has(p)&quot; should be an invalid selector</li><li>&quot;::part(mypart):has(:hover)&quot; should be an invalid selector</li><li>&quot;::part(mypart):scope&quot; should be an invalid selector</li><li>&quot;::part(mypart):not(:hover)&quot; should be a valid selector</li><li>&quot;::part(mypart):is(:hover)&quot; should be a valid selector</li><li>&quot;::part(mypart):where(:hover)&quot; should be a valid selector</li><li>&quot;::part(mypart):not(:first-child)&quot; should be an invalid selector</li><li>&quot;::part(mypart):is(:first-child)&quot; should be a valid selector</li><li>&quot;::part(mypart):where(:first-child)&quot; should be a valid selector</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="pseudo-elements-after-part.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>pseudo-<wbr>elements-<wbr>after-<wbr>part.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="pseudo-elements-after-part.html" data-gate="partial" data-pass="43" data-of="44" data-failed="1"><summary><span class="tf-name"><code>pseudo-<wbr>elements-<wbr>after-<wbr>part.<wbr>html</code></span><span class="tf-n"><b>43</b> / 44<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/pseudo-elements-after-part.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>pseudo-<wbr>elements-<wbr>after-<wbr>part.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-bcfce57d38fd"><details><summary><span class="mark">FAIL</span><span class="sub-name">::part styles with ::part(mypart)::file-selector-button {
+                  height: 94px;
+                  padding: 0;
+                  margin: 0;
+                  border: none;
+                  appearance: none;
+                } and &lt;input type=file part=mypart&gt;</span></summary><pre class="msg">assert_equals: expected 94 but got 21</pre></details><a class="self" href="#s-bcfce57d38fd" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>43 passing subtests</summary><ol class="pass-list"><li>&quot;::part(mypart)::part(anotherpart)&quot; should be an invalid selector</li><li>&quot;::part(mypart)::notarealpseudoelement&quot; should be an invalid selector</li><li>&quot;::part(mypart)::after&quot; should be a valid selector</li><li>&quot;::part(mypart)::backdrop&quot; should be a valid selector</li><li>&quot;::part(mypart)::before&quot; should be a valid selector</li><li>&quot;::part(mypart)::cue&quot; should be a valid selector</li><li>&quot;::part(mypart)::details-content&quot; should be a valid selector</li><li>&quot;::part(mypart)::file-selector-button&quot; should be a valid selector</li><li>&quot;::part(mypart)::first-letter&quot; should be a valid selector</li><li>&quot;::part(mypart)::first-line&quot; should be a valid selector</li><li>&quot;::part(mypart)::grammar-error&quot; should be a valid selector</li><li>&quot;::part(mypart)::highlight(myhighlight)&quot; should be a valid selector</li><li>&quot;::part(mypart)::marker&quot; should be a valid selector</li><li>&quot;::part(mypart)::placeholder&quot; should be a valid selector</li><li>&quot;::part(mypart)::search-text&quot; should be a valid selector</li><li>&quot;::part(mypart)::selection&quot; should be a valid selector</li><li>&quot;::part(mypart)::spelling-error&quot; should be a valid selector</li><li>&quot;::part(mypart)::target-text&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-group(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-image-pair(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-new(*)&quot; should be a valid selector</li><li>&quot;::part(mypart)::view-transition-old(*)&quot; should be a valid selector</li><li>computed style for ::part()::after</li><li>computed style for ::part()::backdrop</li><li>computed style for ::part()::before</li><li>computed style for ::part()::details-content</li><li>computed style for ::part()::file-selector-button</li><li>computed style for ::part()::first-letter</li><li>computed style for ::part()::first-line</li><li>computed style for ::part()::grammar-error</li><li>computed style for ::part()::highlight(myhighlight)</li><li>computed style for ::part()::placeholder</li><li>computed style for ::part()::search-text</li><li>computed style for ::part()::selection</li><li>computed style for ::part()::spelling-error</li><li>computed style for ::part()::target-text</li><li>::part styles with ::part(mypart)::after {
+                  display: block;
+                  content: &quot;&quot;;
+                  height: 77px;
+                } and &lt;div part=&#39;mypart&#39;&gt;&lt;/div&gt;</li><li>::part styles with ::part(mypart)::before {
+                  display: block;
+                  content: &quot;&quot;;
+                  height: 46px;
+                } and &lt;div part=&#39;mypart&#39;&gt;&lt;/div&gt;</li><li>::part styles with ::part(mypart)::details-content {
+                  height: 371px;
+                } and &lt;details part=&#39;mypart&#39;&gt;&lt;summary style=&quot;height:47px&quot;&gt;summary&lt;/summary&gt;details&lt;/details&gt;</li><li>::part styles with ::part(mypart) {
+                  font: 20px/1 Ahem;
+                }
+                ::part(mypart)::first-letter {
+                  font-size: 86px;
+                } and &lt;div part=mypart&gt;X&lt;br&gt;X&lt;/div&gt;</li><li>::part styles with ::part(mypart) {
+                  font: 20px/1 Ahem;
+                }
+                ::part(mypart)::first-line {
+                  font-size: 86px;
+                } and &lt;div part=mypart&gt;X&lt;br&gt;X&lt;/div&gt;</li><li>::part styles with ::part(mypart)::marker {
+                  font: 63px/1.0 Ahem;
+                  content: &quot;X&quot;;
+                } and &lt;li style=&quot;list-style-position: inside&quot; part=&quot;mypart&quot;&gt;&lt;/li&gt;</li></ol></details>
+</div>
 </div>
 </details>
 <details class="tf" id="serialization.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0" data-ref-pass="3" data-ref-of="3"><summary><span class="tf-name"><code>serialization.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 3</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
@@ -409,64 +494,76 @@
 </div>
 </div>
 </details>
-<details class="tf" id="simple-important-important.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>important-<wbr>important.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="simple-important-important.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>important-<wbr>important.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/simple-important-important.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>simple-<wbr>important-<wbr>important.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host is styled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="simple-important-inline.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>important-<wbr>inline.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="simple-important-inline.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>important-<wbr>inline.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/simple-important-inline.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>simple-<wbr>important-<wbr>inline.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host is not styled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="simple-important.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>important.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="simple-important.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>important.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/simple-important.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>simple-<wbr>important.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host is styled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="simple-inline.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>inline.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="simple-inline.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>simple-<wbr>inline.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/simple-inline.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>simple-<wbr>inline.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host is styled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="simple.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>simple.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="simple.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>simple.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/simple.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>simple.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host is styled</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="style-sharing.html" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>style-<wbr>sharing.<wbr>html</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="style-sharing.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>style-<wbr>sharing.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shadow/part/style-sharing.html"><code>css/<wbr>css-<wbr>shadow/<wbr>part/<wbr>style-<wbr>sharing.<wbr>html</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Part in selected host does not incorrectly share style with non-part</li></ol></details>
+</div>
 </div>
 </details>
 </div>
