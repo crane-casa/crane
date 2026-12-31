@@ -2,7 +2,7 @@
 //! say `1e300` in the right place (GitHub #2316, #2321).
 //!
 //!     zig build number-hunt
-//!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
+//!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
 //!                               [--memory=<MB>] [--idl=<dir>,<dir>] [--only=<set>:<task>]
 //!
 //! What is asked:
@@ -11,12 +11,13 @@
 //!   They are read from the IDL when it runs (number_hunt/model.zig), so a new member is asked with no line written for it.
 //! - `attributes`: each content attribute that has a number in it on each element, laid out and read back.
 //! - `steps`: what takes more than one call (number_hunt/steps.js, by hand).
+//! - `worker` and `worker_steps`: the calls and the steps in a dedicated worker, where the same names have code of their own (timers, fetch, streams, canvases off the screen). By `--sets` alone.
 //! - `--cases=<file>`: a line a case, a kind, a tab and a text with NUMBER in it (`Kind`; lines that begin with `#` say something). number_hunt/drawn.txt has styles, drawings and canvases.
 //!
 //! What the numbers bring is not looked at: a page that gives nonsense may have nonsense. A run asks that the crane goes on: that it does not end, that it has an answer within the limit, and that it does not take more
 //! memory than one (on Linux). A page says each task before it does it, so the last one said is what ended it; another crane goes on behind it, and that task is asked again alone.
 //!
-//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of workers, of what only a client of the
+//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of shared and service workers, of what only a client of the
 //! DevTools Protocol sends, or of two extreme numbers at once that no case has. The exit status is 1 where anything did not come back.
 const std = @import("std");
 const codegen = @import("codegen");
@@ -26,7 +27,24 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
 
-const Set = enum { calls, attributes, steps, cases };
+const Set = enum {
+    calls,
+    attributes,
+    steps,
+    cases,
+    /// `calls` in a dedicated worker, with the interfaces that are there.
+    worker,
+    /// `steps` there.
+    worker_steps,
+
+    fn hasCalls(self: Set) bool {
+        return self == .calls or self == .worker;
+    }
+
+    fn hasSteps(self: Set) bool {
+        return self == .steps or self == .worker_steps;
+    }
+};
 
 /// What the text of a line in a file of cases is, and so what the page does with it.
 const Kind = enum {
@@ -73,7 +91,7 @@ const Options = struct {
 };
 
 const usage =
-    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--only=<set>:<task>]
+    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--only=<set>:<task>]
     \\
 ;
 
@@ -122,7 +140,18 @@ const scripts = std.EnumArray(Set, []const u8).init(.{
     .attributes = @embedFile("number_hunt/attributes.js"),
     .steps = @embedFile("number_hunt/steps.js"),
     .cases = @embedFile("number_hunt/cases.js"),
+    .worker = @embedFile("number_hunt/calls.js"),
+    .worker_steps = @embedFile("number_hunt/steps.js"),
 });
+
+/// The page of set `set`.
+fn pageOf(set: Set) []const u8 {
+    return switch (set) {
+        .calls, .attributes, .steps, .cases => "<!doctype html><meta charset=utf-8><title>number_hunt</title><body><script src=/hunt.js></script>",
+        // (What the worker throws at its start is said, as a page's own is on its console.)
+        .worker, .worker_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>const w = new Worker('/hunt.js' + location.search); w.onerror = (e) => console.log(e.message);</script>",
+    };
+}
 
 /// The script of set `set`; `model` is the IDL's, `cases` those of the files.
 fn scriptOf(arena: Allocator, set: Set, model: []const u8, cases: []const Case) Allocator.Error![]const u8 {
@@ -134,13 +163,13 @@ fn scriptOf(arena: Allocator, set: Set, model: []const u8, cases: []const Case) 
 fn writeScript(w: *Io.Writer, set: Set, model: []const u8, cases: []const Case) Io.Writer.Error!void {
     try w.writeAll(common);
     switch (set) {
-        .calls => try w.writeAll(model),
+        .calls, .worker => try w.writeAll(model),
         .cases => {
             try w.writeAll("const CASES = [");
             for (cases) |case| try w.print("[\"{t}\", {f}],\n", .{ case.kind, std.json.fmt(case.text, .{}) });
             try w.writeAll("];\n");
         },
-        .attributes, .steps => {},
+        .attributes, .steps, .worker_steps => {},
     }
     try w.writeAll(scripts.get(set));
 }
@@ -149,6 +178,7 @@ fn writeScript(w: *Io.Writer, set: Set, model: []const u8, cases: []const Case) 
 const Site = struct {
     gpa: Allocator,
     io: Io,
+    page: []const u8,
     script: []const u8,
     listener: Io.net.Server,
     thread: ?std.Thread = null,
@@ -158,11 +188,11 @@ const Site = struct {
     /// Each a line or a few, in their order. OWNED.
     said: std.ArrayList([]const u8) = .empty,
 
-    fn start(gpa: Allocator, io: Io, script: []const u8) !*Site {
+    fn start(gpa: Allocator, io: Io, page: []const u8, script: []const u8) !*Site {
         const self = try gpa.create(Site);
         errdefer gpa.destroy(self);
         const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(0) };
-        self.* = .{ .gpa = gpa, .io = io, .script = script, .listener = try address.listen(io, .{ .reuse_address = true }) };
+        self.* = .{ .gpa = gpa, .io = io, .page = page, .script = script, .listener = try address.listen(io, .{ .reuse_address = true }) };
         errdefer self.listener.deinit(io);
         self.thread = try .spawn(.{}, accept, .{self});
         return self;
@@ -231,8 +261,10 @@ const Site = struct {
             }
             return request.respond("", .{});
         }
-        const kind: []const u8, const bytes: []const u8 = if (std.mem.eql(u8, path, "/hunt")) .{ "text/html; charset=utf-8", "<!doctype html><meta charset=utf-8><title>number_hunt</title><body><script src=/hunt.js></script>" } //
+        const kind: []const u8, const bytes: []const u8 = if (std.mem.eql(u8, path, "/hunt")) .{ "text/html; charset=utf-8", self.page } //
             else if (std.mem.eql(u8, path, "/hunt.js")) .{ "text/javascript; charset=utf-8", self.script } //
+            // (A service worker that does nothing.)
+            else if (std.mem.eql(u8, path, "/sw.js")) .{ "text/javascript; charset=utf-8", "" } //
             else return request.respond("", .{ .status = .not_found });
         return request.respond(bytes, .{ .extra_headers = &.{.{ .name = "content-type", .value = kind }} });
     }
@@ -347,14 +379,14 @@ const Hunt = struct {
     /// One crane, until it has done its share or does not go on.
     fn turnOf(self: *Hunt, arena: Allocator, share: u32, shares: u32, first: u32, only: ?u32) !Turn {
         const io = self.io;
-        const site = try Site.start(self.gpa, io, self.script);
+        const site = try Site.start(self.gpa, io, pageOf(self.set), self.script);
         defer site.stop();
         const log_path = try std.fmt.allocPrint(arena, "{s}/crane-{d}.log", .{ self.options.out, share });
         const profile = try std.fmt.allocPrint(arena, "{s}/profile-{d}", .{ self.options.out, share });
         Io.Dir.cwd().deleteTree(io, profile) catch {};
         defer Io.Dir.cwd().deleteTree(io, profile) catch {};
         var url: Io.Writer.Allocating = .init(arena);
-        try url.writer.print("http://127.0.0.1:{d}/hunt?first={d}&share={d}&shares={d}&patience={d}", .{ site.port(), first, share, shares, @as(u32, if (self.set == .steps) 250 else 30) });
+        try url.writer.print("http://127.0.0.1:{d}/hunt?first={d}&share={d}&shares={d}&patience={d}", .{ site.port(), first, share, shares, @as(u32, if (self.set.hasSteps()) 250 else 30) });
         if (only) |task| try url.writer.print("&only={d}", .{task});
         const argv = [_][]const u8{ self.options.crane, "--remote-debugging-port=0", "--mcp-port=off", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}), url.written() };
         const file = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true });
@@ -520,7 +552,7 @@ pub fn main(init: std.process.Init) !void {
     defer hunt.kept.deinit();
     for (options.sets) |set| {
         hunt.set = set;
-        hunt.script = try scriptOf(arena, set, if (set == .calls) try readModel(arena, io, options.idl) else "", cases.items);
+        hunt.script = try scriptOf(arena, set, if (set.hasCalls()) try readModel(arena, io, options.idl) else "", cases.items);
         hunt.asked = 0;
         hunt.count = null;
         hunt.open = "";
