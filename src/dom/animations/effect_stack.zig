@@ -104,6 +104,41 @@ pub const TargetIndex = struct {
         since: u64 = 0,
         /// The part of `made_from` that the time does not move from one frame of an effect to the next.
         set: u64 = 0,
+        kept: Kept = .{},
+
+        fn deinit(self: *Stack, allocator: Allocator) void {
+            self.effects.deinit(allocator);
+            self.kept.deinit(allocator);
+        }
+    };
+
+    /// The computed keyframes (5.3.3) of the effects on an element, as long as nothing but their time moves: a style is made again of them
+    /// and of the one that the element has without its effects (`moved`), and no rule of it is looked at (GitHub #1269). Blink keeps both
+    /// so (ElementAnimations::BaseComputedStyle, and the interpolations of an InvalidatableInterpolation).
+    pub const Kept = struct {
+        /// The style without effects that they were computed over, which the element's own keeps (element_style.Cached.base): never read by this.
+        base: ?*const ComputedStyle = null,
+        /// `component` of the element's last style that was made of them.
+        at: u64 = 0,
+        /// `Stack.set` of the effects that they are of.
+        set: u64 = 0,
+        values: std.ArrayListUnmanaged(Of) = .empty,
+        /// They are being computed (`resolveAnimated`).
+        open: bool = false,
+
+        const Of = struct { effect: *runtime.Instance, value: ComputedValue };
+
+        fn clear(self: *Kept) void {
+            for (self.values.items) |one| one.value.value.release();
+            dropping.all(&self.values);
+            self.base = null;
+            self.open = false;
+        }
+
+        fn deinit(self: *Kept, allocator: Allocator) void {
+            self.clear();
+            self.values.deinit(allocator);
+        }
     };
 
     const scan_max = 8;
@@ -111,7 +146,7 @@ pub const TargetIndex = struct {
 
     pub fn deinit(self: *TargetIndex, allocator: Allocator) void {
         var it = self.map.valueIterator();
-        while (it.next()) |stack| stack.effects.deinit(allocator);
+        while (it.next()) |stack| stack.deinit(allocator);
         self.map.deinit(allocator);
         self.addresses.deinit(allocator);
         self.given.deinit(allocator);
@@ -172,7 +207,7 @@ pub const TargetIndex = struct {
     /// `key`'s target has no effect any more, and leaves with its storage.
     fn drop(self: *TargetIndex, allocator: Allocator, key: Key) void {
         const stack = self.map.getPtr(key) orelse return;
-        stack.effects.deinit(allocator);
+        stack.deinit(allocator);
         _ = self.map.remove(key);
         self.guard.noteRemoval(&self.map);
         if (std.mem.indexOfScalar(usize, self.addresses.items, key.address)) |at| _ = self.addresses.swapRemove(at);
@@ -189,7 +224,7 @@ pub const TargetIndex = struct {
                 try self.addresses.append(allocator, entry.key_ptr.address);
                 continue;
             }
-            effects.deinit(allocator);
+            entry.value_ptr.deinit(allocator);
             // Removal leaves a tombstone and never rehashes: the iterator
             // goes on over the same slots.
             self.map.removeByPtr(entry.key_ptr);
@@ -917,6 +952,117 @@ fn sameCustoms(a: *const Customs, b: *const Customs) bool {
     return true;
 }
 
+/// The longhands whose value an effect gives a style by itself: no other one's computed value hangs on it, and what its keyframes compute to is
+/// what the cascade of that comes to (`TargetIndex.Kept`).
+const stands_alone: std.EnumSet(Longhand) = alone: {
+    @setEvalBranchQuota(20_000);
+    var out: std.EnumSet(Longhand) = .initMany(&.{
+        .opacity,                    .filter,          .backdrop_filter,   .clip_path,              .background_color,        .background_position_x,
+        .background_position_y,      .background_size, .border_top_color,  .border_right_color,     .border_bottom_color,     .border_left_color,
+        .outline_color,              .outline_offset,  .width,             .height,                 .min_width,               .min_height,
+        .max_width,                  .max_height,      .margin_top,        .margin_right,           .margin_bottom,           .margin_left,
+        .padding_top,                .padding_right,   .padding_bottom,    .padding_left,           .top,                     .right,
+        .bottom,                     .left,            .z_index,           .flex_grow,              .flex_shrink,             .flex_basis,
+        .row_gap,                    .column_gap,      .stroke_dashoffset, .border_top_left_radius, .border_top_right_radius, .border_bottom_left_radius,
+        .border_bottom_right_radius,
+    });
+    for (layout_source.transform_longhands) |l| out.insert(l);
+    break :alone out;
+};
+
+/// Whether an effect of `l` may be kept (`keep`).
+pub fn standsAlone(l: Longhand) bool {
+    return stands_alone.contains(l);
+}
+
+/// The computed keyframes of `element`'s effects are about to be computed over `base`, its style without them, and are kept from there on
+/// where a style may be made of them again. `has_important`: a rule of the element has an important declaration, which goes before them.
+pub fn keep(element: *runtime.Instance, base: *const ComputedStyle, has_important: bool) void {
+    const registry = registry_mod.of(element.ctx) orelse return;
+    const stack = (current(registry) orelse return).map.getPtr(keyOf(element)) orelse return;
+    stack.kept.clear();
+    if (registry.commit != null or has_important) return;
+    for (stack.effects.items) |link| {
+        const effect = liveEffect(link) orelse return;
+        if (effect.pseudo != null) return;
+        for (effect.keyframes.frames.items) |*frame| {
+            // (Its place says where it is in a timeline that may have another size.)
+            if (frame.range != null) return;
+            for (frame.properties.items) |property| switch (css.properties.lookup(property.name) orelse return) {
+                .longhand => |l| if (!stands_alone.contains(base.physical(l))) return,
+                .shorthand => |s| for (s.longhands()) |l| if (!stands_alone.contains(base.physical(l)) and interpolation.animationType(base.physical(l)) != .not_animatable) return,
+            };
+        }
+    }
+    stack.kept.base = base;
+    stack.kept.set = stack.set;
+    stack.kept.open = true;
+}
+
+/// The style of `element` that was made with them is kept, `component` its number, and `base` with it.
+pub fn endKeep(element: *runtime.Instance, number: u64, base: *const ComputedStyle) void {
+    const registry = registry_mod.of(element.ctx) orelse return;
+    const stack = registry.targets.map.getPtr(keyOf(element)) orelse return;
+    if (!stack.kept.open) return;
+    stack.kept.open = false;
+    stack.kept.at = number;
+    stack.kept.base = base;
+}
+
+/// Where the keyframes of `effect` are kept, which are being computed.
+fn openKept(found: ?*registry_mod.Registry, effect: *const model.Effect) ?*TargetIndex.Kept {
+    const registry = found orelse return null;
+    const stack = registry.targets.map.getPtr(keyOf(effect.targetElement() orelse return null)) orelse return null;
+    return if (stack.kept.open) &stack.kept else null;
+}
+
+/// The style that `element`'s effects make now over `base`, where nothing but their time has moved since its last style, whose number was
+/// `at`, was made: null where that is not known, and the cascade says it. OWNED.
+pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const ComputedStyle, at: u64) Allocator.Error!?*ComputedStyle {
+    const registry = registry_mod.of(element.ctx) orelse return null;
+    if (registry.commit != null) return null;
+    const stack = (current(registry) orelse return null).map.getPtr(keyOf(element)) orelse return null;
+    const kept = &stack.kept;
+    if (kept.open or kept.base != base or kept.at != at or kept.set != stack.set or at == 0) return null;
+    const style = try base.clone(base.allocator);
+    errdefer style.destroy();
+    for ([_]Level{ .animations, .transitions }) |level| {
+        var composited: Composited = .empty;
+        defer releaseAll(allocator, &composited);
+        for (stack.effects.items) |link| {
+            const effect = liveEffect(link) orelse return dropped(style);
+            if (levelOf(effect) != level) continue;
+            const timing = effect.computed();
+            if (timing.progress == null) continue;
+            const place: Place = .{ .effect = effect, .timing = timing, .commit = null };
+            if (effect.keyframes.frames.items.len == 2) if (effect.animationModel()) |animation| if (@import("css_transitions.zig").ownLonghandValues(animation, effect)) |own| {
+                try applyOwnTransition(allocator, place, base, base.physical(own.longhand), own.start, own.end, .late, &composited);
+                continue;
+            };
+            var values: std.ArrayListUnmanaged(ComputedValue) = .empty;
+            defer values.deinit(allocator);
+            for (kept.values.items) |one| if (one.effect == effect.instance) try values.append(allocator, one.value);
+            try applyComputed(allocator, &place, base, values.items, &composited);
+        }
+        if (level == .transitions and composited.count() != 0) {
+            var customs: Customs = .empty;
+            dropUnderCssAnimations(allocator, stack.effects.items, null, base, &composited, &customs);
+        }
+        for (composited.keys(), composited.values()) |l, v| {
+            v.retain();
+            try style.set(l, interpolation.clampFinal(l, v));
+        }
+    }
+    kept.at = component(element, null);
+    work_counts.add(.styles_moved);
+    return style;
+}
+
+fn dropped(style: *ComputedStyle) ?*ComputedStyle {
+    style.destroy();
+    return null;
+}
+
 /// Whether an owned CSS animation in effect on (the element, `pseudo`) has
 /// the longhand `l` or the custom property `custom` among its target
 /// properties.
@@ -1076,6 +1222,63 @@ fn applyOwnTransition(allocator: Allocator, place: Place, base: *const ComputedS
     try place.composite(allocator, longhand, &keyframes, composited.get(longhand) orelse base.get(longhand), composited);
 }
 
+/// The effect value of each longhand that `computed_values`, the computed keyframes of `place`'s effect, have.
+fn applyComputed(allocator: Allocator, place: *const Place, base: *const ComputedStyle, computed_values: []const ComputedValue, composited: *Composited) Allocator.Error!void {
+    if (computed_values.len == 0) return;
+    // Those at a place in a named range of the timeline are where that is, and some may be nowhere.
+    const frames = place.effect.keyframes.frames.items;
+    const order = try place.effect.keyframes.order(allocator);
+    defer if (order) |places| allocator.free(places);
+    const count = if (order) |places| places.len else frames.len;
+    // Each target property in turn (5.3.4).
+    var keyframe_list: std.ArrayListUnmanaged(PK) = .empty;
+    defer keyframe_list.deinit(allocator);
+    var done: std.AutoHashMapUnmanaged(Longhand, void) = .empty;
+    defer done.deinit(allocator);
+    for (computed_values) |seed| {
+        if (done.contains(seed.longhand)) continue;
+        try done.put(allocator, seed.longhand, {});
+        dropping.all(&keyframe_list);
+        const underlying = composited.get(seed.longhand) orelse base.get(seed.longhand);
+        // The keyframes in order; a CSS animation's generated keyframe
+        // holding an implicit value samples the underlying value with its
+        // own easing (CSS Animations 2 3.2 step 3; Blink's neutral
+        // keyframes).
+        for (0..count) |i| {
+            const frame_index = if (order) |places| places[i] else i;
+            const frame = &frames[frame_index];
+            const declared = for (computed_values) |c| {
+                if (c.longhand == seed.longhand and c.frame == frame_index) break true;
+            } else false;
+            if (!declared and implicitIn(frame, base, seed.longhand, null)) {
+                if (order) |places| if (hasBeyond(frames, places, frame.computed_offset, computed_values, seed.longhand)) continue;
+                try keyframe_list.append(allocator, .{
+                    .offset = frame.computed_offset,
+                    .easing = if (frame.easing.value != null) &frame.easing else null,
+                    .composite = .replace,
+                    .value = underlying,
+                });
+                continue;
+            }
+            for (computed_values) |c| {
+                if (c.longhand != seed.longhand or c.frame != frame_index) continue;
+                try keyframe_list.append(allocator, .{
+                    .offset = frame.computed_offset,
+                    .easing = if (frame.easing.value != null) &frame.easing else null,
+                    .composite = switch (frame.composite) {
+                        .auto => null,
+                        .replace => .replace,
+                        .add => .add,
+                        .accumulate => .accumulate,
+                    },
+                    .value = c.value,
+                });
+            }
+        }
+        try place.composite(allocator, seed.longhand, keyframe_list.items, underlying, composited);
+    }
+}
+
 /// One effect of the stack (5.4.3): each target property's effect value over
 /// the underlying value so far, which it replaces.
 fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const ComputedStyle, cascader: Cascader, under: ?*const DeclarationBlock, round: Round, composited: *Composited, composited_customs: *Customs, typed: *TypedCustoms) Allocator.Error!void {
@@ -1132,60 +1335,21 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
                 v.release();
                 return err;
             };
+            if (round == .late) if (openKept(registry, effect)) |kept| {
+                v.retain();
+                kept.values.append(registry.?.allocator, .{ .effect = effect.instance, .value = .{ .frame = frame_index, .longhand = l, .value = v } }) catch {
+                    v.release();
+                    kept.clear();
+                };
+            };
         }
     }
+    try applyComputed(allocator, &place, base, computed_values.items, composited);
     // Those at a place in a named range of the timeline are where that is, and some may be nowhere.
     const frames = effect.keyframes.frames.items;
     const order = try effect.keyframes.order(allocator);
     defer if (order) |places| allocator.free(places);
     const count = if (order) |places| places.len else frames.len;
-    // Each target property in turn (5.3.4).
-    var keyframe_list: std.ArrayListUnmanaged(PK) = .empty;
-    defer keyframe_list.deinit(allocator);
-    var done: std.AutoHashMapUnmanaged(Longhand, void) = .empty;
-    defer done.deinit(allocator);
-    for (computed_values.items) |seed| {
-        if (done.contains(seed.longhand)) continue;
-        try done.put(allocator, seed.longhand, {});
-        dropping.all(&keyframe_list);
-        const underlying = composited.get(seed.longhand) orelse base.get(seed.longhand);
-        // The keyframes in order; a CSS animation's generated keyframe
-        // holding an implicit value samples the underlying value with its
-        // own easing (CSS Animations 2 3.2 step 3; Blink's neutral
-        // keyframes).
-        for (0..count) |i| {
-            const frame_index = if (order) |places| places[i] else i;
-            const frame = &frames[frame_index];
-            const declared = for (computed_values.items) |c| {
-                if (c.longhand == seed.longhand and c.frame == frame_index) break true;
-            } else false;
-            if (!declared and implicitIn(frame, base, seed.longhand, null)) {
-                if (order) |places| if (hasBeyond(frames, places, frame.computed_offset, computed_values.items, seed.longhand)) continue;
-                try keyframe_list.append(allocator, .{
-                    .offset = frame.computed_offset,
-                    .easing = if (frame.easing.value != null) &frame.easing else null,
-                    .composite = .replace,
-                    .value = underlying,
-                });
-                continue;
-            }
-            for (computed_values.items) |c| {
-                if (c.longhand != seed.longhand or c.frame != frame_index) continue;
-                try keyframe_list.append(allocator, .{
-                    .offset = frame.computed_offset,
-                    .easing = if (frame.easing.value != null) &frame.easing else null,
-                    .composite = switch (frame.composite) {
-                        .auto => null,
-                        .replace => .replace,
-                        .add => .add,
-                        .accumulate => .accumulate,
-                    },
-                    .value = c.value,
-                });
-            }
-        }
-        try place.composite(allocator, seed.longhand, keyframe_list.items, underlying, composited);
-    }
     // A CSS transition's custom property keyframes are its start and end
     // values themselves, as Blink's TransitionKeyframes hold their values:
     // the computed text with its attr() taint (CSS Values 5 8.7.2), which
