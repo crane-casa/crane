@@ -2263,33 +2263,60 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
 }
 
 fn isFileControl(resolved: Resolved) bool {
-    const data = element_data.ofNode(resolved.nodeBase() orelse return false) orelse return false;
+    return resolved.pseudo == .none and isFile(resolved.node);
+}
+
+fn isFile(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
     if (!data.name.is(.html, "input")) return false;
     const its_type = data.findAttribute(null, "type") orelse return false;
     return std.ascii.eqlIgnoreCase(its_type.value, "file");
 }
 
-/// What the button of a file's control has around its letters, for how high the control's line is (LayoutStyle.file_button).
+/// How large the button of a file's control is (LayoutStyle.file_button).
 fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle) style_engine.Error!void {
     const held = (try source.readStyleOf(resolved.node, "file-selector-button")) orelse return;
     defer held.release();
     const read: Read = .{ .style = held.style };
     if (held.style.display().box == .none) {
-        out.file_button = .{ 0, 0, 0 };
+        out.file_button = .none;
         return;
     }
+    // By the page's sides: its margin, and its border and padding.
+    var margin: [4]f64 = @splat(0);
     var edges: [4]f64 = @splat(0);
     inline for (.{ .{ .margin_top, .border_top_width, .padding_top }, .{ .margin_right, .border_right_width, .padding_right }, .{ .margin_bottom, .border_bottom_width, .padding_bottom }, .{ .margin_left, .border_left_width, .padding_left } }, 0..) |side, i| {
-        inline for (side) |part| edges[i] += px(read.get(part));
+        margin[i] = px(read.get(side[0]));
+        edges[i] = px(read.get(side[1])) + px(read.get(side[2]));
     }
     // (By the sides of its lines: what is above them is at the right of lines that run down.)
-    const above: usize, const below: usize = switch (out.writing_mode) {
-        .horizontal_tb, .horizontal_bt, .mirrored_tb, .mirrored_bt => .{ 0, 2 },
-        .sideways_lr => .{ 3, 1 },
-        else => .{ 1, 3 },
+    const is_across, const above: usize, const below: usize = switch (out.writing_mode) {
+        .horizontal_tb, .horizontal_bt, .mirrored_tb, .mirrored_bt => .{ true, 0, 2 },
+        .sideways_lr => .{ false, 3, 1 },
+        else => .{ false, 1, 3 },
     };
+    const beside: [2]usize = if (is_across) .{ 1, 3 } else .{ 0, 2 };
     const size = bounded(px(read.get(.font_size)) * zoom);
-    out.file_button = .{ @floatCast(bounded(edges[above] * zoom)), @floatCast(bounded(edges[below] * zoom)), if (size == out.font_size) 0 else @floatCast(size) };
+    const lines = edges[above] + edges[below];
+    const sides = edges[beside[0]] + edges[beside[1]];
+    const in_border = read.keyword(.box_sizing) == .border_box;
+    const inside = struct {
+        /// The content box of what `value` says, in a box with `around` around that; null where it says no length. (A percentage is of nothing here.)
+        fn inside(value: Value, around: f64, zoomed: f64) ?f32 {
+            if (value != .length or value.length.unit != .px) return null;
+            return @floatCast(bounded(@max(0, value.length.value - around) * zoomed));
+        }
+    }.inside;
+    const as_letters = platform.FileButton.as_letters;
+    out.file_button = .{
+        .above = @floatCast(bounded((margin[above] + edges[above]) * zoom)),
+        .below = @floatCast(bounded((margin[below] + edges[below]) * zoom)),
+        .beside = @floatCast(bounded((margin[beside[0]] + margin[beside[1]] + sides) * zoom)),
+        .letters = if (size == out.font_size) 0 else @floatCast(size),
+        .height = inside(if (is_across) read.get(.height) else read.get(.width), if (in_border) lines else 0, zoom) orelse as_letters,
+        .width = inside(if (is_across) read.get(.width) else read.get(.height), if (in_border) sides else 0, zoom) orelse as_letters,
+        .least_height = inside(if (is_across) read.get(.min_height) else read.get(.min_width), if (in_border) lines else 0, zoom) orelse 0,
+    };
 }
 
 /// Protocol 6.9 LayoutSource.wordsIn: the engine has dictionaries.
@@ -2440,7 +2467,8 @@ const OwnBox = enum {
             .its_styles => false,
             .foreign, .fieldset, .list_box => true,
             .button => isPartOfTable(displayOf(computed.display())),
-            .input => isPartOfTable(displayOf(computed.display())) or showsItsText(element),
+            // (A file's is as large as its button, whose style is no part of its own: GitHub #2414.)
+            .input => isPartOfTable(displayOf(computed.display())) or isFile(element) or showsItsText(element),
             .img => showsItsText(element),
             .embed => representsNothing(element),
         };
@@ -2690,6 +2718,12 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
+            // And that of a file's control how large its button is.
+            if (state.pseudoCached("file-selector-button") != null and isFile(element)) {
+                const button = (source.readStyleOf(element, "file-selector-button") catch return true) orelse return true;
+                defer button.release();
+                if (state.layout.own) return true;
+            }
             // (Its layout asks of ::details-content where it asks of the element.)
             if (resolved.nodeBase()) |base| if (hasContentStyle(element, base)) return true;
             return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
