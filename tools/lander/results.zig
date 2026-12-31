@@ -178,6 +178,15 @@ pub fn isNeverChance(failure: Failure) bool {
     return false;
 }
 
+/// Whether one of the integrator's programs says that the browser ended or that its checked build
+/// found a fault of memory: "lander: web <file> crashed", "...; the fault-finding build: ...".
+pub fn isCrash(failure: Failure) bool {
+    for (failure.lines) |line| for ([_][]const u8{ " crashed", "the fault-finding build" }) |word| {
+        if (std.mem.find(u8, line, word) != null) return true;
+    };
+    return false;
+}
+
 /// How often a program of tests ran, by the launcher's own line for each run, with at least
 /// `tests` of them neither left out nor skipped. What the build answers from its cache has no
 /// such line. Of several programs the one that ran most often.
