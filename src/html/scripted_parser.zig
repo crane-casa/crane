@@ -778,9 +778,31 @@ pub const DocumentParser = struct {
         if (self.xml) |page| return self.readXml(page);
         // A page may arrive whole, and no turn of the event loop comes while its nodes are made.
         dom.refcount_teardown.makeRoomFor(self.ctx, self.input_stream.unread());
+        const traced = self.traceBegins();
         try self.tree_builder.parse();
+        if (traced) |from| self.traceEnds(&from);
         if (self.trace_failure) |err| return err;
         if (self.pump_depth == 1) self.speculateWhileWaiting();
+    }
+
+    /// Where a client's trace has the parser's work from, and when it began; null: nobody records it, as a rule.
+    const Traced = struct { line: u32, ns: i64 };
+
+    fn traceBegins(self: *DocumentParser) ?Traced {
+        if (dom.trace.on(runtime.BrowserScope.ofInstance(self.document), .parse_html) == null) return null;
+        return .{ .line = self.traceLine(), .ns = dom.frame_timing.nowNs(self.document) };
+    }
+
+    fn traceEnds(self: *DocumentParser, from: *const Traced) void {
+        const recorder = dom.trace.on(runtime.BrowserScope.ofInstance(self.document), .parse_html) orelse return;
+        const url = interfaces.Document.get_URL(self.document) catch return;
+        defer self.document.ctx.allocator.free(url);
+        recorder.span(.{ .parse_html = .{ .frame = dom.trace.frameOf(self.document), .url = url, .start_line = from.line, .end_line = self.traceLine() } }, from.ns, dom.frame_timing.nowNs(self.document));
+    }
+
+    /// The line that the parser is at, from 0.
+    fn traceLine(self: *DocumentParser) u32 {
+        return @intCast(self.tokenizer.input.location().line -| 1);
     }
 
     /// The XML document's next stretch: to a script that it has to wait for,

@@ -338,6 +338,7 @@ pub const same_object_cache = @import("same_object_cache.zig");
 /// impls boundary rule 3).
 pub const same_object = @import("same_object.zig");
 pub const performance_monitor = @import("performance_monitor.zig");
+pub const trace = @import("trace.zig");
 pub const observer_registrations = @import("observer_registrations.zig");
 /// The realm a callback's sequence or dictionary argument is made in (WebIDL
 /// invoke steps 5 and 10: F's associated realm, and its world).

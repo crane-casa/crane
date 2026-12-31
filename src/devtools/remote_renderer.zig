@@ -360,6 +360,8 @@ pub const RemoteRenderer = struct {
     is_home: bool = false,
     /// The home (html.worker_processes) that it is as soon as its process says something. Under `lines_lock`.
     home_to_be: ?u64 = null,
+    /// A client records what its pages do, and it has not said the last of that (tracing.zig).
+    is_traced: std.atomic.Value(bool) = .init(false),
     /// Set once the process has gone and was waited for.
     gone: runtime.task_sink.Signal = .{},
     /// How it went, for whoever saw `gone`.
@@ -609,8 +611,10 @@ pub const RemoteRenderer = struct {
     /// As long as a page has in one process for coming out of its script (browser.BrowserHost.stuck_after_ms). All are asked at once.
     const leave_ms = 2000;
 
-    /// Whether it has a page or a worker, or is to have one: a process whose last tab was closed has done all that a tab's end does.
+    /// Whether it has a page or a worker, or is to have one: a process whose last tab was closed has done all that a tab's end does. But
+    /// for what a client's trace is still to have of it.
     fn hasSomebody(self: *RemoteRenderer) bool {
+        if (self.is_traced.load(.acquire)) return true;
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         return self.is_home or self.held.count() != 0;
@@ -736,6 +740,7 @@ pub const RemoteRenderer = struct {
     // ------------------------------------------------------------------
 
     pub fn tell(self: *RemoteRenderer, what: messages.ToPage) error{BrowserGone}!void {
+        if (what == .trace and what.trace != null) self.is_traced.store(true, .release);
         const kept = self.keepTold(what);
         if (self.channel.tell(.devtools, messages.ToPage, what)) return;
         // It went before it had begun, and the next one hears it.
@@ -1135,6 +1140,10 @@ pub const RemoteRenderer = struct {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
                 if (self.lines.getPtr(h.line)) |waiting| waiting.hears_network = h.hears;
+            },
+            .traced => |t| {
+                if (t.is_last) self.is_traced.store(false, .release);
+                self.post(.{ .traced = .{ .bytes = try self.allocator.dupe(u8, t.bytes), .is_last = t.is_last } });
             },
             .log => |l| self.post(.{ .log = .{ .tab = l.tab, .text = try self.allocator.dupe(u8, l.text) } }),
             .paused => |*its| try self.passPaused(arena_state.allocator(), its),
