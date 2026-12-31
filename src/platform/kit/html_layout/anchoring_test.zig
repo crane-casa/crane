@@ -305,3 +305,108 @@ test "without the memory for an anchor a container stays where it was scrolled t
     }
     try testing.expect(stayed != 0 and stayed < at);
 }
+
+test "a container that gets another size keeps what is seen by the side where its blocks begin, the right one with `writing-mode: vertical-rl` (GitHub #2360; Chrome 159, Firefox 162 and Safari 27.3)" {
+    const Row = struct { style: []const u8, from: f64, to: f64, was: platform.Point, now: platform.Point };
+    for ([_]Row{
+        .{ .style = "writing-mode: vertical-lr", .from = 300, .to = 100, .was = .{ .x = 100, .y = 0 }, .now = .{ .x = 100, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 100, .to = 300, .was = .{ .x = 100, .y = 0 }, .now = .{ .x = 100, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 300, .to = 240, .was = .{ .x = 100, .y = 0 }, .now = .{ .x = 100, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 300, .to = 100, .was = .{ .x = 130, .y = 0 }, .now = .{ .x = 130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 100, .to = 300, .was = .{ .x = 130, .y = 0 }, .now = .{ .x = 130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 300, .to = 240, .was = .{ .x = 130, .y = 0 }, .now = .{ .x = 130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 300, .to = 100, .was = .{ .x = 330, .y = 0 }, .now = .{ .x = 330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 100, .to = 300, .was = .{ .x = 330, .y = 0 }, .now = .{ .x = 330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr", .from = 300, .to = 240, .was = .{ .x = 330, .y = 0 }, .now = .{ .x = 330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 300, .to = 100, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -100, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 100, .to = 300, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -100, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 300, .to = 240, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -100, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 300, .to = 100, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 100, .to = 300, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 300, .to = 240, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 300, .to = 100, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 100, .to = 300, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl", .from = 300, .to = 240, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 300, .to = 100, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -100, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 100, .to = 300, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -100, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 300, .to = 240, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -100, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 300, .to = 100, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 100, .to = 300, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 300, .to = 240, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 300, .to = 100, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 100, .to = 300, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "writing-mode: sideways-rl", .from = 300, .to = 240, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "", .from = 300, .to = 100, .was = .{ .x = 0, .y = 100 }, .now = .{ .x = 0, .y = 100 } },
+        .{ .style = "", .from = 100, .to = 300, .was = .{ .x = 0, .y = 100 }, .now = .{ .x = 0, .y = 100 } },
+        .{ .style = "", .from = 300, .to = 240, .was = .{ .x = 0, .y = 100 }, .now = .{ .x = 0, .y = 100 } },
+        .{ .style = "", .from = 300, .to = 100, .was = .{ .x = 0, .y = 130 }, .now = .{ .x = 0, .y = 130 } },
+        .{ .style = "", .from = 100, .to = 300, .was = .{ .x = 0, .y = 130 }, .now = .{ .x = 0, .y = 130 } },
+        .{ .style = "", .from = 300, .to = 240, .was = .{ .x = 0, .y = 130 }, .now = .{ .x = 0, .y = 130 } },
+        .{ .style = "", .from = 300, .to = 100, .was = .{ .x = 0, .y = 330 }, .now = .{ .x = 0, .y = 330 } },
+        .{ .style = "", .from = 100, .to = 300, .was = .{ .x = 0, .y = 330 }, .now = .{ .x = 0, .y = 330 } },
+        .{ .style = "", .from = 300, .to = 240, .was = .{ .x = 0, .y = 330 }, .now = .{ .x = 0, .y = 330 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = 0, .y = -100 }, .now = .{ .x = 0, .y = -300 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = 0, .y = -100 }, .now = .{ .x = 0, .y = 0 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = 0, .y = -100 }, .now = .{ .x = 0, .y = -160 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = 0, .y = -130 }, .now = .{ .x = 0, .y = -330 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = 0, .y = -130 }, .now = .{ .x = 0, .y = 0 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = 0, .y = -130 }, .now = .{ .x = 0, .y = -190 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = 0, .y = -330 }, .now = .{ .x = 0, .y = -530 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = 0, .y = -330 }, .now = .{ .x = 0, .y = -130 } },
+        .{ .style = "display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = 0, .y = -330 }, .now = .{ .x = 0, .y = -390 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = 100, .y = 0 }, .now = .{ .x = 300, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = 100, .y = 0 }, .now = .{ .x = 0, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = 100, .y = 0 }, .now = .{ .x = 160, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = 130, .y = 0 }, .now = .{ .x = 330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = 130, .y = 0 }, .now = .{ .x = 0, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = 130, .y = 0 }, .now = .{ .x = 190, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = 330, .y = 0 }, .now = .{ .x = 530, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = 330, .y = 0 }, .now = .{ .x = 130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-rl; display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = 330, .y = 0 }, .now = .{ .x = 390, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -300, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = 0, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = -100, .y = 0 }, .now = .{ .x = -160, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -330, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = 0, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = -130, .y = 0 }, .now = .{ .x = -190, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 300, .to = 100, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -530, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 100, .to = 300, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -130, .y = 0 } },
+        .{ .style = "writing-mode: vertical-lr; display: flex; flex-direction: column-reverse", .from = 300, .to = 240, .was = .{ .x = -330, .y = 0 }, .now = .{ .x = -390, .y = 0 } },
+    }) |row| {
+        errdefer std.debug.print("{s}: {d} px wide and high, and then {d}, scrolled to {d}, {d}\n", .{ row.style, row.from, row.to, row.was.x, row.was.y });
+        const one = "<div style=\"flex: none; width: 100px; height: 100px\"></div>";
+        const html = try std.mem.concat(testing.allocator, u8, &.{ "<div t=w style=\"width: 0; height: 0\"><div t=s style=\"overflow: auto; width: 100%; height: 100%; ", row.style, "\">", one ++ one ++ one ++ one ++ one, "<div style=\"flex: none; width: 900px; height: 900px\"></div></div></div>" });
+        defer testing.allocator.free(html);
+        var page = try Page.init(html, "");
+        defer page.deinit();
+        const w = page.tree.at(page.node("w"));
+        w.style.width = .fixed(row.from);
+        w.style.height = .fixed(row.from);
+        const s: LayoutNode = .{ .id = page.node("s") };
+        _ = try page.bounds(s.id);
+        page.layout.setScrollPosition(TestTree.document, s, row.was, .instant);
+        w.style.width = .fixed(row.to);
+        w.style.height = .fixed(row.to);
+        _ = page.layout.invalidate(TestTree.document, .{ .id = page.node("w") }, .style, .none);
+        try testing.expectEqual(row.now, page.layout.scrollPosition(TestTree.document, s));
+    }
+}
+
+test "a page whose blocks go from right to left shows the same in a narrower window (GitHub #2360, WPT css-scroll-anchoring/vertical-rl-viewport-size-change)" {
+    for ([_]platform.LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr }) |mode| {
+        var page = try Page.init("<div style=\"width: 100px\"></div><div t=b style=\"width: 100px\"></div><div style=\"width: 1000px\"></div>", "position: static; width: auto");
+        defer page.deinit();
+        const document = TestTree.document;
+        const html = page.tree.at(document.id).children.items[0];
+        page.tree.viewport = .{ .width = 300, .height = 100 };
+        for ([_]u64{ html, page.tree.at(page.host).parent, page.host, page.node("b") }) |node| page.tree.at(node).style.writing_mode = mode;
+        _ = try page.bounds(page.node("b"));
+        const at: platform.Point = .{ .x = if (mode == .vertical_rl) -100 else 100 };
+        page.layout.setScrollPosition(document, document, at, .instant);
+        try testing.expectEqual(@as(f64, if (mode == .vertical_rl) 200 else 0), (try page.bounds(page.node("b"))).x);
+        page.tree.viewport.width = 100;
+        page.tree.document_revision += 1;
+        try testing.expectEqual(at, page.layout.scrollPosition(document, document));
+        try testing.expectEqual(@as(f64, 0), (try page.bounds(page.node("b"))).x);
+    }
+}
