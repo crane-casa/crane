@@ -343,6 +343,7 @@ const RendererProcess = struct {
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
             .hold_popups => |hold| browser_side.HoldPopupsTask.post(side, hold),
             .privacy_control => |asked| _ = host_bridge.setGlobalPrivacyControl(host, asked),
+            .screens => |list| @import("domains/screens.zig").Task.post(side, list),
             .trace => |asked| side.record(asked),
 
             .attach => |a| try self.attach(side, a.line, a.session_id, a.tab, .{ .text = a.target_id }, a.is_local, a.kept),

@@ -1049,6 +1049,7 @@ picker is dismissed with `cancel`). kit/headless, and so a platform built withou
 
 | Operation | Signature | Notes |
 |---|---|---|
+| `primaryScreen` | `() ScreenInfo` | sync, any thread: the screen that a window stands on unless somebody has put it elsewhere, asked beside all Browsers (CDP's Emulation.getScreenInfos; GitHub #2377). Default: as `screenInfo`. |
 | `screenInfo` | `(browser) ScreenInfo` | sync, the platform's current snapshot: width, height, availWidth/Height, colorDepth, pixelDepth, devicePixelRatio, orientation type and angle (CSSOM View 2.3 and 4.3; Screen Orientation). Darwin reads UIScreen/NSScreen on the main queue and caches; changes arrive as events (section 7). Default: 1920x1080 (src/webidl/impls/Screen.zig:42-46). |
 | `isOnline` | `(browser) bool` | HTML 8.10.1.3. Default true. |
 | `userPreferences` | `(browser) UserPreferences` | prefers-color-scheme, -reduced-motion, -contrast, -reduced-transparency, forced-colors (Media Queries 5 section 12). The built-in platforms answer the Browser's `BrowserOptions.preferences` (3.1, kit/browser_state): the embedder's, never the OS appearance. Default: light, no-preference, no forced colors. |

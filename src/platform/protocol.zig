@@ -4657,6 +4657,12 @@ pub const ScreenList = extern struct {
     len: usize,
 };
 
+/// The screen that a window stands on unless somebody has put it elsewhere, whichever Browser's: for who asks before there is one, or beside all of them (CDP's
+/// Emulation.getScreenInfos; GitHub #2377). `screenInfo` is what it is to a Browser.
+pub inline fn primaryScreen() ScreenInfo {
+    return impl.primaryScreen();
+}
+
 /// The platform's current screen snapshot; changes arrive as events.
 pub inline fn screenInfo(browser: *BrowserPlatform) ScreenInfo {
     return impl.screenInfo(browser);

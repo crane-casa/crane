@@ -48,6 +48,8 @@ pub const Handlers = struct {
     pub const IO = @import("domains/io.zig");
     /// The browser's trace, of the browser's session or a page's (domains/tracing.zig).
     pub const Tracing = @import("domains/tracing.zig");
+    /// The browser's screens, of either session too.
+    pub const Emulation = @import("domains/screens.zig");
 };
 
 fn serverOf(session: *Session) *Server {

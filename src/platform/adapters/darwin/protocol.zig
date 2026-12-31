@@ -441,6 +441,7 @@ pub const protocol = struct {
     pub const releasePickedFile = releaseUserFile;
     pub const userFile = openUserFile;
     pub const userDirectory = openUserDirectory;
+    pub const primaryScreen = headless.primaryScreen;
     pub const screenInfo = headless.screenInfo;
     pub const isOnline = headless.isOnline;
     pub const userPreferences = State.userPreferences;
