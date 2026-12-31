@@ -6,6 +6,7 @@
 //! teardown cancels every outstanding fetch before freeing its entries.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
@@ -560,6 +561,11 @@ pub const State = struct {
     /// found: what the next one looks at (`touch`; GitHub #314). An element may
     /// be in it more than once.
     touched: std.ArrayList(Touched) = .empty,
+    /// The elements and texts that would show a letter where a line of theirs ends for which nobody has asked for the font (font_loading.selectLineEnds): asked about at each new layout.
+    /// By their generations.
+    line_ends: std.AutoArrayHashMapUnmanaged(*runtime.Instance, u64) = .empty,
+    /// The layout that was asked last.
+    lines_asked: u32 = 0,
     /// The next selection looks at every element for its images: the first one,
     /// after a change of sheets that may give any element another style, after a
     /// step that did not complete, and where more were touched than a list is
@@ -605,6 +611,7 @@ pub const State = struct {
 
     pub fn destroy(self: *State) void {
         self.touched.deinit(self.allocator);
+        self.line_ends.deinit(self.allocator);
         self.animated.deinit(self.allocator);
         if (self.fonts) |fonts| {
             fonts.deinit();
@@ -643,6 +650,13 @@ pub const State = struct {
         }
         self.css_interested = true;
         self.invalidate();
+    }
+
+    /// `node`, an element or a text, is one of `line_ends`.
+    pub fn keepLineEnds(self: *State, node: *runtime.Instance) Allocator.Error!void {
+        try self.line_ends.put(self.allocator, node, runtime.SlabAllocator.generationOf(node));
+        // The next change is looked at, whoever waited until now (update_the_rendering.look).
+        @import("../refcount.zig").watchRendering(self.document, true);
     }
 
     /// Whether what the document's styles use is looked for at all.
@@ -779,6 +793,9 @@ pub const State = struct {
 const read_longhands = [_]css.properties.Longhand{
     .background_image, .shape_outside, .border_image_source, .list_style_image, .cursor,      .content,    .fill,       .stroke,  .marker_start,       .marker_mid, .marker_end,
     .clip_path,        .filter,        .mask_image,          .font_family,      .font_weight, .font_style, .font_width, .display, .content_visibility, .contain,
+    // What stands where a line ends (font_loading.selectLineEnds).
+       .text_overflow,
+    .block_ellipsis,   .max_lines,     .hyphenate_character,
 };
 
 /// The first of `read_longhands` that choose no picture: what chooses a face, and what says whether there is a box.
@@ -1323,6 +1340,19 @@ pub fn waits(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether the lines of something in `document` may end with a letter for which nobody has asked for the font: who has it so hears of each new layout.
+pub fn waitsForLines(document: *runtime.Instance) bool {
+    const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
+    return state.line_ends.count() != 0 and !state.unshown;
+}
+
+/// And there is one that they were not asked about.
+pub fn linesMayEndElsewhere(document: *runtime.Instance) bool {
+    if (!waitsForLines(document)) return false;
+    const number = hooks.layoutNumber(document);
+    return number == 0 or number != hooks.engineOf(document).?.resourceState().?.lines_asked;
+}
+
 /// Whether what the styles of `document` use is asked for when its frame has a box, and it had none (dom.update_the_rendering `watch`).
 pub fn waitsForBox(document: *runtime.Instance) bool {
     const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
@@ -1333,7 +1363,7 @@ pub fn waitsForBox(document: *runtime.Instance) bool {
 /// values for connected boxes. runStepsOf only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
-    if (!hasPending(document) and !animated_resources.isDue(document) and !(waitsForBox(document) and @import("engine.zig").documentHasBoxes(document))) return;
+    if (!hasPending(document) and !animated_resources.isDue(document) and !(waitsForBox(document) and @import("engine.zig").documentHasBoxes(document)) and !linesMayEndElsewhere(document)) return;
     @import("engine").runStepsOf(document.ctx, renderingSteps, document) catch {};
 }
 
@@ -1486,7 +1516,10 @@ fn select(state: *State, selection: *ResourceSelection) !void {
             };
         } else try selectResourcesIn(state, selection, root);
     }
-    if (faces) |set| try font_loading.selectUsedFonts(set, selection, .{ .touched = texts });
+    if (faces) |set| {
+        try font_loading.selectUsedFonts(set, selection, .{ .touched = texts });
+        if (state.line_ends.count() != 0) try font_loading.selectLineEnds(set, selection, state);
+    } else dropping.all(&state.line_ends);
     if (audits) if (images != null or texts != null) try auditSelection(state);
 }
 

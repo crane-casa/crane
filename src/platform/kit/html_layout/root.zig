@@ -1280,6 +1280,19 @@ pub const Layout = struct {
         return boxes;
     }
 
+    /// Protocol 6.9 lineEnds.
+    pub fn lineEnds(self: *Layout, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+        const doc, const index = self.boxOf(document, node) orelse return .{};
+        const src = self.sourceNow() orelse return .{};
+        if (control_text.isControl(doc.tree.get(index))) {
+            const field: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
+            return .{ .cut = field.isLonger() catch false };
+        }
+        defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+        const page: page_text.Asked = .{ .tree = &doc.tree, .frame = self.frameOf(document, doc), .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
+        return page.lineEnds(index) catch .{};
+    }
+
     /// Protocol 6.9 displayList (paint.zig).
     pub fn displayList(self: *Layout, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
         const doc = self.ensure(document) orelse return false;
@@ -1804,6 +1817,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
             return layoutOf(browser).textBoxes(document, node, allocator);
+        }
+
+        pub fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+            return layoutOf(browser).lineEnds(document, node);
         }
 
         pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
