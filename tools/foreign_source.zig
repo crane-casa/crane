@@ -182,12 +182,24 @@ pub fn verdictOf(arena: Allocator, repository: []const u8, text: []const u8) !Ve
         return .{ .closed = "its licence is none that MIT can carry" };
     }
     for (opening) |one| if (std.mem.find(u8, head, one[0]) != null) return .{ .open = one[1] };
+    if (isGivenAway(words)) return .{ .open = "CC0-1.0" };
     if (std.mem.find(u8, head, "redistribution and use in source and binary forms") != null) {
         if (std.mem.find(u8, head, "advertising materials") != null) return .{ .closed = "a BSD licence that asks for a line in every advertisement" };
         return .{ .open = if (std.mem.find(u8, head, "neither the name") != null) "BSD-3-Clause" else "BSD-2-Clause" };
     }
     for (whole) |one| if (std.mem.eql(u8, one[0], repository)) return .{ .open = one[1] };
     return .{ .closed = "its head has no licence that this program knows" };
+}
+
+/// Whether a file with these words begins with the short form of CC0 1.0, which Mozilla's people write: the dedication, and at once the address of the deed
+/// that says what it means ([ruling sources-6]). Words of the public domain anywhere else may be of a part of the file, or of another one.
+fn isGivenAway(words: []const u8) bool {
+    const dedication = "any copyright is dedicated to the public domain. ";
+    if (!std.mem.startsWith(u8, words, dedication)) return false;
+    const deed = words[dedication.len..];
+    return for ([_][]const u8{ "https://", "http://" }) |scheme| {
+        if (std.mem.startsWith(u8, deed, scheme) and std.mem.startsWith(u8, deed[scheme.len..], "creativecommons.org/publicdomain/zero/1.0/")) break true;
+    } else false;
 }
 
 /// As far as an SPDX expression goes: the names, "and", "or", "with" and brackets.
