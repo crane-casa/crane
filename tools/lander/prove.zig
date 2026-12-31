@@ -672,6 +672,11 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("zig build test-browser -j4 --summary line", engine[0].command);
     try testing.expectEqualStrings("zig build test-launch -Dspec=dom -j4 --summary line", engine[1].command);
     try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig,tests/v8/a_test.zig -j4 --summary line", engine[5].command);
+    // The tests that read all sources are part of the check, as the lints are; where they have a job of their own, once is enough.
+    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line", engine[4].command);
+    const infra = try plan(arena, .{ .paths = &.{"tests/infra/a_test.zig"} });
+    try testing.expectEqualStrings("tests-infra check", try listOf(arena, infra));
+    try testing.expectEqualStrings("zig build crane-check lints -j4 --summary line", infra[1].command);
     const text = try plan(arena, .{ .paths = &.{ "docs/x.md", "README.md" } });
     try testing.expectEqualStrings("check", try listOf(arena, text));
     try testing.expectEqualStrings("zig build lints -j4 --summary line", text[0].command);
