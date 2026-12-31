@@ -1504,11 +1504,16 @@ fn updateTheRendering(frames: *Frames) void {
         if (dispatchState(frames, &token) == null) break;
         if (document.current()) dom_mod.event_timing.dispatchPendingEntries(document.document);
     }
-    // 22. Update the rendering or user interface (the host's: Crane draws nothing).
     // 23. CSS Position 4 "process top layer removals".
     for (documents.items) |document| {
         if (dispatchState(frames, &token) == null) break;
         if (document.current()) dom_mod.top_layer.processTopLayerRemovals(document.document, frame);
+    }
+    // 22. Update the rendering or user interface: nobody has one, but who sees the tab's frames (dom.frame_viewers). (Behind 23, so that what went is
+    // not seen for one frame more.)
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current() and html_mod.focus.topLevelDocumentOf(document.document) == document.document) dom_mod.frame_viewers.show(document.document);
     }
 }
 

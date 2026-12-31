@@ -28,6 +28,8 @@ pub fn Queue(comptime Payload: type) type {
         /// What came after `first`, from `next` on.
         rest: std.ArrayListUnmanaged(Payload) = .empty,
         next: usize = 0,
+        /// How deep the scope was, in whose element queue the element was put last; 0: the backup one.
+        depth: usize = 0,
 
         pub fn isEmpty(self: *const Self) bool {
             return self.first == null and self.next == self.rest.items.len;
@@ -176,6 +178,7 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
             const start = self.frames.pop().?.start;
             defer self.queued.shrinkRetainingCapacity(start);
             const elements = self.queued.items[start..];
+            for (elements) |element| element.reactions.depth = 0;
             self.backup.appendSlice(self.allocator, elements) catch |err| {
                 // No queue has these elements now: what waits for them goes.
                 for (elements) |element| element.reactions.clear();
@@ -198,6 +201,7 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
                 try self.queued.ensureUnusedCapacity(self.allocator, 1);
                 if (self.newestDepth() != depth) try self.frames.append(self.allocator, .{ .depth = depth, .start = self.queued.items.len });
                 element.reactions.push(payload);
+                element.reactions.depth = depth;
                 self.append(&self.queued, self.frames.items[self.frames.items.len - 1].start, element);
                 return false;
             }
@@ -206,10 +210,17 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
             // microtask and its invocation, including reentrant enqueues.
             try self.backup.ensureUnusedCapacity(self.allocator, 1);
             element.reactions.push(payload);
+            element.reactions.depth = 0;
             self.append(&self.backup, 0, element);
             if (self.processing_backup) return false;
             self.processing_backup = true;
             return true;
+        }
+
+        /// Whether reactions of `element` wait for the turn that it has in the current element queue already: a place more, for one that does
+        /// nothing after them, changes nothing. (A queue is over when all its elements' reactions have run.)
+        pub fn waitsHere(self: *const Self, element: Element) bool {
+            return !element.reactions.isEmpty() and element.reactions.depth == self.scopes.depth;
         }
 
         /// `element` at the end of the element queue that is `list` from

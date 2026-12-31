@@ -927,6 +927,7 @@ pub const protocol = struct {
     pub const measureText = layout_ops.measureText;
     pub const textInk = layout_ops.textInk;
     pub const textGlyphs = layout_ops.textGlyphs;
+    pub const withLetterWriter = layout_ops.withLetterWriter;
     pub const clientRects = layout_ops.clientRects;
     pub const mapRect = layout_ops.mapRect;
     pub const stickyBoxes = layout_ops.stickyBoxes;
