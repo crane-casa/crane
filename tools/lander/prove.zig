@@ -92,6 +92,8 @@ pub const Change = struct {
     red_touched: ?[]const u8 = null,
     /// Directories below tests/ that were asked for.
     also: []const []const u8 = &.{},
+    /// Whether it has to do with what a Crane without processes for its pages leaves out.
+    in_both_forms: bool = false,
 };
 
 pub const Check = struct {
@@ -696,6 +698,8 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig,tests/v8/a_test.zig -j4 --summary line", engine[5].command);
     // The tests that read all sources are part of the check, as the lints are; where they have a job of their own, once is enough.
     try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line", engine[4].command);
+    // What the switch takes out has to compile in both forms before it is handed in.
+    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line && zig build crane-check -Dplatform-without=page_processes -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/dom/node.zig"}, .in_both_forms = true }))[2].command);
     const infra = try plan(arena, .{ .paths = &.{"tests/infra/a_test.zig"} });
     try testing.expectEqualStrings("tests-infra check", try listOf(arena, infra));
     try testing.expectEqualStrings("zig build crane-check lints -j4 --summary line", infra[1].command);
@@ -1046,6 +1050,27 @@ test "a call in a checkout where another one is under way for another commit is 
     under_way.close(testing.io);
     _ = try lane.prove_(&fake, .{ .red = lane.red });
     try testing.expectEqualStrings(first, fake.ended.items[0]);
+}
+
+test "a change of a file that names the pages' processes is compiled without them too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    for ([_]struct { []const u8, bool }{ .{ "// repaired once more\n", false }, .{ "const has = platform.page_processes;\n", true } }, 0..) |c, i| {
+        try lane.write("src/csp/a.zig", c[0]);
+        lane.tip = try lane.repository.commit("another", 1_700_000_400 + @as(i64, @intCast(i)));
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        const check = for (fake.started.items) |a| {
+            if (std.mem.eql(u8, a.name, "check")) break a;
+        } else return error.NoCheck;
+        try testing.expectEqual(c[1], std.mem.find(u8, check.command, "crane-check -Dplatform-without=page_processes") != null);
+    }
 }
 
 test "a failing test whose machine ended it has not been seen to fail, and is asked again" {
