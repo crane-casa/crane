@@ -177,8 +177,8 @@ fn parsedDefaultModeInputsShare() !void {
     // attribute copies the element's block; none may.
     // The control (class k): two equal sets on elements with no change step
     // that writes - what the helper and the holder count read when nothing
-    // is wrong: the two elements, and their document's cache while its 10 s
-    // run (dom.attribute_block_cache; batch 4's cache per parser run had
+    // is wrong: the two elements, and their document's cache while it
+    // lives (dom.attribute_block_cache; batch 4's cache per parser run had
     // gone by here).
     try loadPage(browser, "<!doctype html><body>" ++
         "<p class=k title=tok></p><p class=k title=tok></p>" ++

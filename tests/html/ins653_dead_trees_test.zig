@@ -28,8 +28,8 @@ fn settle(fixture: *Fixture) !void {
     }
 }
 
-/// The page's document has each attribute list that a parser made for it for ten seconds from the first of them (dom.attribute_block_cache),
-/// which pass in the middle on a slow host: they are over.
+/// The page's document has each attribute list that a parser made for it while its cache lives (dom.attribute_block_cache),
+/// which may end in the middle: it is over.
 fn endSharedLists(fixture: *Fixture) !void {
     const state = dom.document_state.Registry.get(fixture.browser.current_context.?.document_instance.?) orelse return error.NoDocument;
     const shared = state.interaction_state orelse return;

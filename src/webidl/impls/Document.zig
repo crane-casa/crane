@@ -3145,7 +3145,7 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     internal.load_aborted = internal.in_load_event or internal.iframe_load_in_progress;
 
     // Step 15: "Set document to no-quirks mode."
-    internal.mode = .no_quirks;
+    try @import("dom").document_internals.setMode(instance, .no_quirks);
 
     // Steps 16-17: create a parser that waits for document.close()'s EOF,
     // with its insertion point just before its empty stream's end.

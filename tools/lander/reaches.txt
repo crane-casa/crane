@@ -25,7 +25,11 @@ src/runtime/engines/v8/**	v8,runtime
 src/runtime/**	runtime,v8
 src/webidl/codegen/**	codegen,webidl
 src/webidl/parser/**	webidl,codegen
+src/webidl/impls/NodeList.zig	dom,html,v8
 src/webidl/**	dom,html
+src/dom/node_holds.zig	dom,html,v8
+src/dom/node_lists.zig	dom,html,v8
+src/dom/query_index.zig	dom,html,v8
 src/dom/**	dom,html
 src/css/**	css,html
 src/selector/**	selector,dom

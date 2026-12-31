@@ -13,7 +13,7 @@
 //! no arena.
 //!
 //! One difference a real page makes: its realm has timers, so the document's
-//! cache of shared blocks lives 10 s past the parse (dom.attribute_block_cache;
+//! cache of shared blocks can live past the parse (dom.attribute_block_cache;
 //! nd2_document_attribute_cache_test.zig) and holds the block too. The test
 //! therefore reads the holder count before the write and expects the write
 //! to take exactly one holder away - the writer - where the engine-less page
