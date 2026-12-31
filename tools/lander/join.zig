@@ -201,7 +201,7 @@ fn joinTests(arena: Allocator, git: Git, tests: Git) !bool {
 
 /// The message with the branch and the whole commit in its first line, whatever stood there
 /// for them: "Merge lane/x 1234abc (Fixes #1): ...", "Merge lane/x @TIP@ (Fixes #1): ...".
-fn withCommit(arena: Allocator, message: []const u8, branch: []const u8, commit: []const u8) ![]const u8 {
+pub fn withCommit(arena: Allocator, message: []const u8, branch: []const u8, commit: []const u8) ![]const u8 {
     const first, const rest = std.mem.cutScalar(u8, message, '\n') orelse .{ message, "" };
     var said = std.mem.trim(u8, first, " ");
     if (std.mem.cutPrefix(u8, said, "Merge ")) |behind| {

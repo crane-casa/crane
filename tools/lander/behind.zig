@@ -569,7 +569,10 @@ fn comeAgain(l: *Lander, arena: Allocator, m: join.Member, onto: []const u8) !vo
         return l.sendBack(arena, 0, m.change, m.commit, "main went back to a commit from before it, and it does not come again by itself: hand it in anew on main\n");
     }
     const message = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse "";
-    try l.handIn(arena, try std.fmt.allocPrint(arena, "again-{s}", .{m.change}), (try checkout.commit(arena, "HEAD")).?, message, false);
+    // It has a name of its own now, and the first line of its message says it.
+    const name = try std.fmt.allocPrint(arena, "again-{s}", .{m.change});
+    const commit = (try checkout.commit(arena, "HEAD")).?;
+    try l.handIn(arena, name, commit, try join.withCommit(arena, message, name, commit), false);
 }
 
 const testing = std.testing;
