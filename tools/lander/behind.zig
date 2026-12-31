@@ -138,15 +138,16 @@ fn minuteOfDay(now: i64) i64 {
     return @mod(@divFloor(now, 60) + change_times.common.easternOffsetHours(now) * 60, 24 * 60);
 }
 
-/// The commit that this evening chose, from eight o'clock until the nightly has begun.
+/// The commit that this evening chose, from eight o'clock until the nightly has begun. The integrator may write
+/// one of main's into night.json with the day before that: where the slow checks need more than an evening, they take it earlier.
 fn nightOf(l: *Lander, arena: Allocator, chain: []const []const u8) !?[]const u8 {
     if (l.settings.proven.len == 0) return null;
     const minute = minuteOfDay(l.now);
     const known = try l.read(arena, Night, "night.json");
     if (minute < its_begin) return if (known) |n| n.commit else null;
-    if (minute < evening) return null;
     const day = try land.dayOf(arena, l.now);
     if (known) |n| if (std.mem.eql(u8, n.day, day)) return n.commit;
+    if (minute < evening) return null;
     try l.write(arena, "night.json", Night{ .day = day, .commit = chain[0], .had = if (known) |n| n.had else "", .asked = if (known) |n| n.asked else "" });
     return chain[0];
 }
