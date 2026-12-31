@@ -26,14 +26,15 @@ pub const TabRegions = struct {
 
     /// The end of the agent begins, with its isolate entered: its tabs' scopes
     /// may outlive it, and what it made for them does not.
-    pub fn end(self: *TabRegions, isolate: *ffi.Isolate) void {
+    /// (`isolate` null: it never got one.)
+    pub fn end(self: *TabRegions, isolate: ?*ffi.Isolate) void {
         const asked = self.any();
         while (self.tabs.popFirst()) |node| {
             const tab = TabRegion.of(node);
             tab.agent = null;
             tab.region = .{};
         }
-        if (asked) ffi.v8_Isolate_SetRegionOfRealm(isolate, null);
+        if (asked) if (isolate) |iso| ffi.v8_Isolate_SetRegionOfRealm(iso, null);
     }
 };
 
@@ -65,9 +66,10 @@ pub const TabRegion = struct {
 
 /// A tab of `agent`, whose isolate is entered or not, has another zone or locale.
 fn changed(agent: *protocol_agents.AgentRecord) void {
-    const entered = protocol_agents.EnteredIsolate.of(@ptrCast(agent.isolate));
+    const isolate = agent.isolate orelse return;
+    const entered = protocol_agents.EnteredIsolate.of(isolate);
     defer entered.leave();
-    ffi.v8_Isolate_SetRegionOfRealm(agent.isolate, if (agent.tab_regions.any()) regionOfRealm else null);
+    ffi.v8_Isolate_SetRegionOfRealm(isolate, if (agent.tab_regions.any()) regionOfRealm else null);
 }
 
 /// V8 is about to call into the realm of `entry`: what its tab has. False for a
@@ -95,7 +97,10 @@ fn regionOf(scope: *runtime.TabScope, isolate: *ffi.Isolate, given: bool) error{
 }
 
 pub fn setSystemTimeZone(agent: *engine.Agent, tab: ?*runtime.TabScope, identifier: ?[]const u8) engine.SystemTimeZoneError!void {
-    const entered = protocol_agents.EnteredIsolate.of(agent);
+    // The machine's is what an agent that waits for its isolate has, and which another is
+    // V8 knows.
+    if (identifier == null and @import("waiting_agent.zig").existingIsolate(agent) == null) return;
+    const entered = protocol_agents.EnteredIsolate.ofAgent(agent) orelse return error.OutOfMemory;
     defer entered.leave();
     const isolate = entered.isolate;
     const zone: ?*const ffi.TimeZone = if (identifier) |name|
@@ -121,7 +126,10 @@ pub fn setSystemTimeZone(agent: *engine.Agent, tab: ?*runtime.TabScope, identifi
 }
 
 pub fn setDefaultLocale(agent: *engine.Agent, tab: ?*runtime.TabScope, identifier: ?[]const u8) engine.DefaultLocaleError!void {
-    const entered = protocol_agents.EnteredIsolate.of(agent);
+    // The machine's is what an agent that waits for its isolate has, and which another is
+    // V8 knows.
+    if (identifier == null and @import("waiting_agent.zig").existingIsolate(agent) == null) return;
+    const entered = protocol_agents.EnteredIsolate.ofAgent(agent) orelse return error.OutOfMemory;
     defer entered.leave();
     const isolate = entered.isolate;
     const locale: ?*const ffi.LocaleTag = if (identifier) |name|

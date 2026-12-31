@@ -206,8 +206,7 @@ pub const AgentWorlds = struct {
 /// what a client asks for, or a page's end. What is asked for each object is
 /// `worldsAround`'s to answer.
 fn worldsOfRealm(realm: Context) ?*AgentWorlds {
-    const isolate = isolateOf(realm) orelse return null;
-    return protocol_agents.worldsOf(isolate);
+    return protocol_agents.worldsOf(realm.agent orelse return null);
 }
 
 /// The worlds of `realm`'s agent while `realm` is one of a page that has a
@@ -224,8 +223,7 @@ fn worldsAround(realm: Context) ?*AgentWorlds {
 }
 
 fn isolateOf(realm: Context) ?*ffi.Isolate {
-    const agent = realm.agent orelse return null;
-    return @ptrCast(@alignCast(agent));
+    return @import("waiting_agent.zig").existingIsolate(realm.agent orelse return null);
 }
 
 fn find(worlds: *const AgentWorlds, main: Context, world: WorldId) ?*WorldRealm {
@@ -411,7 +409,7 @@ pub fn worldRealmsOf(main: Context, out: []Context) usize {
 
 /// engine.installWorldObserver.
 pub fn installWorldObserver(agent: *engine.Agent, observer: ?*const engine.WorldObserver, host: ?*anyopaque) void {
-    const worlds = protocol_agents.worldsOf(@ptrCast(@alignCast(agent))) orelse return;
+    const worlds = protocol_agents.worldsOf(agent) orelse return;
     worlds.observer = observer;
     worlds.observer_host = if (observer != null) host else null;
 }
@@ -854,9 +852,10 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
 /// The agent ends: its world realms ended with their main realms (or with
 /// the agent's realms, context_manager.endAgentRealms -> `endAllOfAgent`);
 /// what is left of the record goes.
-pub fn endAgent(isolate: *ffi.Isolate, worlds: *AgentWorlds) void {
+/// `isolate` null: the agent never got one.
+pub fn endAgent(isolate: ?*ffi.Isolate, worlds: *AgentWorlds) void {
     const alloc = worlds.alloc();
-    node_wrappers.noteWorlds(isolate, null);
+    if (isolate) |iso| node_wrappers.noteWorlds(iso, null);
     if (worlds.realms.count() != 0) log.err("the agent ended with {d} world realm(s) still alive", .{worlds.realms.count()});
     var lists = worlds.by_main.valueIterator();
     while (lists.next()) |list| list.deinit(alloc);

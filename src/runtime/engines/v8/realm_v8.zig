@@ -106,12 +106,12 @@ pub fn createTypeErrorInRealm(realm: *const Realm, message: []const u8) ?*v8.Val
 /// @param message - Error message
 pub fn throwTypeErrorFromRealm(realm: *const Realm, message: []const u8) void {
     const context: *v8.Context = @ptrCast(@alignCast(realm.engine_realm orelse return));
-    const isolate: *v8.Isolate = @ptrCast(@alignCast(realm.agent orelse {
+    const isolate = getV8Isolate(realm) orelse {
         // Fallback to current isolate if realm doesn't have one
         const current_isolate = v8.v8_Isolate_GetCurrent() orelse return;
         conv.throwTypeErrorFromContext(current_isolate, context, message);
         return;
-    }));
+    };
 
     conv.throwTypeErrorFromContext(isolate, context, message);
 }
@@ -258,5 +258,5 @@ pub fn getV8Context(realm: *const Realm) ?*v8.Context {
 
 /// Get a V8 isolate from an opaque pointer stored in a Realm.
 pub fn getV8Isolate(realm: *const Realm) ?*v8.Isolate {
-    return @ptrCast(@alignCast(realm.agent));
+    return @import("waiting_agent.zig").existingIsolate(realm.agent orelse return null);
 }

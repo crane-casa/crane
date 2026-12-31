@@ -69,6 +69,19 @@ fn shown(mixed: spaces.Components) Color {
     return .{ .red = @floatCast(channels[0]), .green = @floatCast(channels[1]), .blue = @floatCast(channels[2]), .alpha = @floatCast(mixed.channel(3)) };
 }
 
+/// `value`, an integer or how it is worked out. (A length in it is by the initial values, as in any rule that is on no element: CSS Values 4 6.1.1.)
+fn integerOf(arena: Allocator, value: css.style_values.Value) Allocator.Error!?i64 {
+    switch (value) {
+        .integer => |number| return number,
+        .calculation => |expression| {
+            const known = try expression.compute(arena, .{});
+            defer known.unref();
+            return std.math.lossyCast(i64, (known.computedNumber() orelse return null).value);
+        },
+        else => return null,
+    }
+}
+
 const Find = struct {
     arena: Allocator,
     name: []const u8,
@@ -94,7 +107,9 @@ const Find = struct {
         var palette: Palette = .{};
         const base = data.valuesOf(.base_palette);
         if (base.len == 1) switch (base[0]) {
-            .integer => |number| palette.number = std.math.lossyCast(u16, number),
+            .integer, .calculation => if (try integerOf(self.arena, base[0])) |number| {
+                palette.number = std.math.lossyCast(u16, number);
+            },
             .keyword => |keyword| palette.base = if (keyword == .dark) .dark else .light,
             else => {},
         };
@@ -104,11 +119,11 @@ const Find = struct {
         for (0..all.len) |i| {
             const number = colours[2 * i];
             const colour = colours[2 * i + 1];
-            if (number != .integer or colour != .color) continue;
+            if (colour != .color) continue;
             // ("override-colors ... only accepts absolute color values", 9.2.3: also one that is made of another.)
             const computed = try colour.color.resolveComputed(self.arena, .{});
             defer computed.release();
-            all[count] = .{ .number = std.math.cast(u16, number.integer) orelse continue, .color = box_picture.color.of(computed.absolute() orelse continue) };
+            all[count] = .{ .number = std.math.cast(u16, (try integerOf(self.arena, number)) orelse continue) orelse continue, .color = box_picture.color.of(computed.absolute() orelse continue) };
             count += 1;
         }
         palette.colours = all.ptr;

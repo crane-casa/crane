@@ -162,7 +162,7 @@ pub const Process = struct {
             process_start.end();
             return error.PlatformStartFailed;
         };
-        var start: EngineStart = .{ .options = .{ .agents_end_together = options.agents_end_together, .most_threads = options.most_engine_threads } };
+        var start: EngineStart = .{ .options = .{ .waits = true, .agents_end_together = options.agents_end_together, .most_threads = options.most_engine_threads } };
         if (options.runs_pages) {
             startEngine(&start, options.snapshot_path) catch |err| {
                 process_start.end();

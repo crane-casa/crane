@@ -475,7 +475,7 @@ The nightly of 2026-12-26 was published after 49 minutes, and held the Linux hos
 
 ### Which commit a nightly is made from
 
-The one that the branch `proven` of the repository names: the newest commit of main that has passed every check, those that run behind main too (`tools/lander/behind.zig`, GitHub #2180). `lander run` moves the branch. As long as there is none, a nightly is made from main (`sourceRef` in `tools/release/phases.zig`), and the log's first lines say which of the two it was.
+The one that the branch `proven` of the repository names: the newest commit of main that has passed every check, those that run behind main too (`tools/lander/behind.zig`, GitHub #2180). `lander run` moves the branch. At 8 PM ET it chooses main's newest commit for the night, and every check that has not passed it takes it next. Where no commit has passed everything since the last nightly by 1:30 AM ET, the branch goes to the newest one that passed what stands in front of main and the web tests, and the program says so: a nightly is never left out for that. As long as there is none, a nightly is made from main (`sourceRef` in `tools/release/phases.zig`), and the log's first lines say which of the two it was.
 
 ### The tags of a nightly
 

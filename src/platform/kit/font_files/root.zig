@@ -124,7 +124,8 @@ pub const Library = struct {
     /// Where the machine's fonts are.
     pub const Source = struct {
         directories: []const []const u8,
-        /// What the system says of it, which is asked before the directories are gone through (`Library.opened`); null where that has no usable font.
+        /// What the system says of it, which is asked before the directories are gone through (`Library.opened`); null where that has no usable font. One for another country is taken where the directories have none
+        /// for the text's own.
         first: ?*const fn (library: *Library, asked: *const Asked) Allocator.Error!?*const Face = null,
     };
 
@@ -134,7 +135,11 @@ pub const Library = struct {
         defer unlock(&self.mutex);
         const asked: Asked = .of(request);
         if (self.answers.get(asked.number())) |known| return known;
-        const found = (if (source.first) |first| try first(self, &asked) else null) orelse try self.amongAll(&asked, source.directories);
+        var found = if (source.first) |first| try first(self, &asked) else null;
+        // (An ideograph in a font for another country is not what the system has shown itself, whose own font for this one nobody else may be able to read: another one for the country goes before it.)
+        if (found == null or asked.farFrom(found.?) != .home) if (try self.amongAll(&asked, source.directories)) |other| {
+            if (found == null or @backingInt(asked.farFrom(other)) < @backingInt(asked.farFrom(found.?))) found = other;
+        };
         try self.answers.put(self.arena.allocator(), asked.number(), found);
         return found;
     }
@@ -229,6 +234,11 @@ pub const Asked = struct {
         };
     }
 
+    /// How far the shapes of `face` are from those of the text's country.
+    pub fn farFrom(self: *const Asked, face: *const Face) Country.Far {
+        return self.written.from(face.facts.written);
+    }
+
     fn number(self: *const Asked) u32 {
         return @as(u32, self.character) | @as(u32, @intFromBool(self.is_bold)) << 21 | @as(u32, @intFromBool(self.has_serifs)) << 22 | @as(u32, @intFromBool(self.leans)) << 23 | @as(u32, @backingInt(self.written)) << 24 |
             @as(u32, @intFromBool(self.in_colours)) << 27 | @as(u32, @intFromBool(self.is_fixed)) << 28;
@@ -242,6 +252,7 @@ pub const Country = enum(u3) {
     china,
     korea,
     taiwan,
+    hongkong,
 
     /// Of a language as BCP 47 has it: by its script where it says one, then by its region.
     pub fn of(language: []const u8) Country {
@@ -254,26 +265,36 @@ pub const Country = enum(u3) {
             if (std.ascii.eqlIgnoreCase(first, one)) break true;
         } else false;
         if (!is_chinese) return .none;
-        var found: Country = if (std.ascii.eqlIgnoreCase(first, "yue") or std.ascii.eqlIgnoreCase(first, "lzh")) .taiwan else .china;
+        var found: Country = if (std.ascii.eqlIgnoreCase(first, "yue")) .hongkong else if (std.ascii.eqlIgnoreCase(first, "lzh")) .taiwan else .china;
         while (parts.next()) |part| {
             if (std.ascii.eqlIgnoreCase(part, "Hans")) return .china;
-            if (std.ascii.eqlIgnoreCase(part, "Hant")) return .taiwan;
-            for ([_][]const u8{ "TW", "HK", "MO" }) |region| if (std.ascii.eqlIgnoreCase(part, region)) {
-                found = .taiwan;
+            if (std.ascii.eqlIgnoreCase(part, "Hant") and found == .china) found = .taiwan;
+            if (std.ascii.eqlIgnoreCase(part, "TW")) found = .taiwan;
+            for ([_][]const u8{ "HK", "MO" }) |region| if (std.ascii.eqlIgnoreCase(part, region)) {
+                found = .hongkong;
             };
         }
         return found;
     }
 
-    fn isIn(self: Country, written: Facts.Written) bool {
-        return switch (self) {
-            .none => true,
+    /// How far a font whose ideographs are of `written` is from this country.
+    fn from(self: Country, written: Facts.Written) Far {
+        const is_for_one = @popCount(@as(u5, @bitCast(written))) == 1;
+        const is_in = switch (self) {
+            .none => return .home,
             .japan => written.japan,
             .china => written.china,
             .korea => written.korea,
             .taiwan => written.taiwan,
+            // (`OS/2` has no bit for Hong Kong. Its shapes are near those of Taiwan.)
+            .hongkong => if (written.hongkong) return .home else written.taiwan,
         };
+        if (!is_in) return .abroad;
+        return if (!is_for_one) .several else if (self == .hongkong) .near else .home;
     }
+
+    /// Made for this country alone, for the one that writes most like it, for it and others, and for others.
+    pub const Far = enum(u2) { home, near, several, abroad };
 };
 
 /// Whether the shape of `character` goes by the country: Han, and the signs beside it.
@@ -288,7 +309,6 @@ pub fn isIdeographic(character: u21) bool {
 const Rank = struct {
     /// Of a text that is no emoji: a font for those comes behind all others.
     colours: u1,
-    /// 0: made for this country alone; 1: for others too.
     country: u2,
     tier: u2,
     feet: u1,
@@ -301,7 +321,7 @@ const Rank = struct {
         const wanted: u16 = if (asked.is_bold) 700 else 400;
         return .{
             .colours = @intFromBool(facts.has_colours != asked.in_colours),
-            .country = if (asked.written == .none) 0 else if (!asked.written.isIn(facts.written)) 2 else if (@popCount(@as(u4, @bitCast(facts.written))) == 1) 0 else 1,
+            .country = @backingInt(asked.farFrom(face)),
             .tier = if (asked.is_fixed and face.is_for_fixed) 0 else 1 + @as(u2, @backingInt(face.tier)),
             .feet = @intFromBool(facts.has_serifs != asked.has_serifs),
             .slope = @intFromBool(facts.leans != asked.leans),
@@ -428,4 +448,50 @@ test "the files below a directory are found once, mapped, and stay" {
     // It is not looked for again.
     try directory.dir.deleteTree(io, "deeper");
     try testing.expectEqual(found, (try library.find(&.{ .character = 'A' }, &source)).?);
+}
+
+test "an ideograph is of the font for its country, by the name of that where it says to be for several (GitHub #2048)" {
+    const testing = std.testing;
+    const io = host.io();
+    var directory = testing.tmpDir(.{});
+    defer directory.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // As the faces of Noto Sans CJK have them: the first three say the same, Japan, China and Korea, and the other two Japan, Korea and Taiwan.
+    const three = 1 << 17 | 1 << 18 | 1 << 19;
+    const others = 1 << 17 | 1 << 19 | 1 << 20;
+    const names = [_]struct { []const u8, u32 }{ .{ "Noto Sans CJK JP", three }, .{ "Noto Sans CJK KR Black", three }, .{ "Noto Sans CJK SC", three }, .{ "Noto Sans CJK TC", others }, .{ "Noto Sans CJK HK", others } };
+    var files: [names.len][]const u8 = undefined;
+    for (names, &files, 0..) |name, *file, i| {
+        file.* = try glyphs.made_fonts.han(arena.allocator(), name[0], name[1]);
+        try directory.dir.writeFile(io, .{ .sub_path = &.{ 'n', 'o', 't', 'o', 'a' + @as(u8, @intCast(i)), '.', 't', 't', 'f' }, .data = file.* });
+    }
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const source: Library.Source = .{ .directories = &.{buffer[0..try directory.dir.realPath(io, &buffer)]} };
+    var library: Library = .init(testing.allocator);
+    defer library.deinit();
+    for ([_]struct { []const u8, usize }{ .{ "ja", 0 }, .{ "ko", 1 }, .{ "ko-KR", 1 }, .{ "zh", 2 }, .{ "zh-Hans", 2 }, .{ "zh-CN", 2 }, .{ "zh-Hant", 3 }, .{ "zh-TW", 3 }, .{ "zh-HK", 4 }, .{ "zh-Hant-HK", 4 }, .{ "yue", 4 }, .{ "zh-Hans-HK", 2 }, .{ "", 0 } }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        const found = (try library.find(&.{ .character = 0x6F22, .language = .from(row[0]) }, &source)).?;
+        try testing.expectEqualStrings(names[row[1]][0], for (files, names) |file, name| {
+            if (std.mem.eql(u8, file, found.data)) break name[0];
+        } else "none");
+    }
+    // The system names the one for Japan, whatever the language is, as macOS does where nobody but itself can draw its font for China.
+    const System = struct {
+        var japans: []const u8 = "";
+
+        fn first(own: *Library, _: *const Asked) Allocator.Error!?*const Face {
+            const faces = try own.opened(japans);
+            return if (faces.len == 0) null else &faces[0];
+        }
+    };
+    System.japans = try std.fs.path.join(arena.allocator(), &.{ source.directories[0], "notoa.ttf" });
+    for ([_]struct { []const u8, []const []const u8, usize }{ .{ "zh-Hans", source.directories, 2 }, .{ "ja", source.directories, 0 }, .{ "", source.directories, 0 }, .{ "zh-Hans", &.{}, 0 } }) |row| {
+        errdefer std.debug.print("{s}, the system's first\n", .{row[0]});
+        var own: Library = .init(testing.allocator);
+        defer own.deinit();
+        const found = (try own.find(&.{ .character = 0x6F22, .language = .from(row[0]) }, &.{ .directories = row[1], .first = System.first })).?;
+        try testing.expectEqualStrings(files[row[2]], found.data);
+    }
 }

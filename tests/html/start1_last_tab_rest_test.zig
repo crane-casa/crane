@@ -17,6 +17,7 @@ const BrowserHost = browser_mod.BrowserHost;
 const Asked = struct {
     close: bool = false,
     open: bool = false,
+    script: bool = false,
     collections: i64 = 0,
     failed: ?anyerror = null,
 
@@ -29,6 +30,7 @@ const Asked = struct {
 
     fn steps(self: *Asked, b: *Browser) !void {
         var tab: [1]u64 = undefined;
+        if (self.script) testing.allocator.free(try b.current_context.?.evaluateScriptToString("document.URL", testing.allocator));
         if (self.close) {
             try testing.expectEqual(1, b.traversableIds(&tab));
             try b.closeTab(tab[0], .{});
@@ -52,7 +54,8 @@ const Asked = struct {
 test "a tab opened right after the last one closed has no full collection between them, and a Browser left without a tab has one" {
     const host = try BrowserHost.start(testing.allocator, .{});
     defer host.stop();
-    const before = try Asked.of(host, .{});
+    // A page that has run a script: without one there is no heap of the engine's to collect (GitHub #1981).
+    const before = try Asked.of(host, .{ .script = true });
     for (0..3) |_| _ = try Asked.of(host, .{ .close = true, .open = true });
     // Each asked for by a task of its own, behind what the last one left queued.
     for (0..5) |_| try testing.expectEqual(before, try Asked.of(host, .{}));

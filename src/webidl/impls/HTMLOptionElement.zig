@@ -518,13 +518,44 @@ fn insertedInto(select: *runtime.Instance, option: *runtime.Instance) !bool {
     // Blink HTMLSelectElement::OptionInserted likewise avoids a reset for
     // an ordinary append when a selection already exists (row61 Q14).
     if (!selected and controls.hasSelectedOption(select)) return false;
+    if (!selected) return selectFirst(select, option);
     var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
     defer options.deinit(select.ctx.allocator);
     try collectOptions(select, select.ctx.allocator, &options);
     // HTML 4.10.7: adding a selected option to a single select deselects
     // its other options, in DOM insertion order (row61 Q25).
-    if (selected) try deselectOthersForInsertion(options.items, option, true);
+    try deselectOthersForInsertion(options.items, option, true);
     return try setSelectednessForInsertion(select, options.items, option);
+}
+
+/// The selectedness setting algorithm for a `select` without `multiple` that has no option selected: "if ... display size is 1, and no option elements in the
+/// select element's list of options have their selectedness set to true, set the selectedness of the first option element in the list of options in tree order that
+/// is not disabled, if any, to true". Whether one is selected now. It goes no further than to that one, and a list box asks none: a page that fills or empties a
+/// list does this for each of its options (GitHub #2405). `inserted`: those behind it that came with it, and are selected, have their own steps still.
+fn selectFirst(select: *runtime.Instance, inserted: ?*runtime.Instance) !bool {
+    if (displaySize(select) == 1) {
+        var options: option_list.Options = .of(dom.instance_bridge.getNodeBase(select) orelse return false);
+        var after_inserted = false;
+        while (options.next()) |node| {
+            const option = node.instance();
+            if (option == inserted) {
+                after_inserted = true;
+            } else if (after_inserted and ownSelectedness(option) and !isSettled(option)) continue;
+            if (optionIsDisabled(option)) continue;
+            try writeSelection(option, true, null, true);
+            try controls.setHasSelectedOption(select, true);
+            return true;
+        }
+    }
+    try controls.setHasSelectedOption(select, false);
+    return false;
+}
+
+fn hasSelected(select: *runtime.Instance) bool {
+    var options: option_list.Options = .of(dom.instance_bridge.getNodeBase(select) orelse return false);
+    return while (options.next()) |node| {
+        if (ownSelectedness(node.instance())) break true;
+    } else false;
 }
 
 /// HTML option insertion steps, given insertedOption.
@@ -582,11 +613,11 @@ fn changedOwner(option: *runtime.Instance, old_select: ?*runtime.Instance) void 
     if (isSettled(option)) writeSelection(option, ownSelectedness(option), null, false) catch return;
     if (old_select) |select| {
         var changed = false;
-        if (ownSelectedness(option) or !controls.hasSelectedOption(select)) {
-            var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
-            defer options.deinit(select.ctx.allocator);
-            collectOptions(select, select.ctx.allocator, &options) catch return;
-            changed = setSelectednessForList(select, options.items) catch return;
+        if (hasAttr(select, "multiple")) {
+            if (ownSelectedness(option)) controls.setHasSelectedOption(select, hasSelected(select)) catch return;
+        } else if (ownSelectedness(option) or !controls.hasSelectedOption(select)) {
+            // (The one that goes was the only one that was selected.)
+            changed = selectFirst(select, null) catch return;
         }
         if (ownSelectedness(option) or changed) selected_content.queueUpdate(select.ctx.allocator, select) catch {};
     }

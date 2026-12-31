@@ -262,7 +262,12 @@ const Judging = struct {
             left = still;
         }
 
-        if (kind == .@"test") {
+        // A test that its own run asked again twice, alone, and that failed each time, has failed three times. On December
+        // 31, 2026 a round waited 20 minutes to hear that a second time.
+        const is_sure = for (left.items) |f| {
+            if (!results.failedEachTime(f)) break false;
+        } else true;
+        if (kind == .@"test" and !is_sure) {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
@@ -583,7 +588,8 @@ fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, 
 fn stepOf(arena: Allocator, specs: []const []const u8, suite: []const u8) ![]const u8 {
     if (std.mem.eql(u8, suite, "tests-browser")) return "test-browser";
     if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) return "test-tools";
-    const directory = if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
+    // On December 31, 2026 such a question took twelve minutes at each tree: it had every test program of the browser made.
+    const directory = if (std.mem.startsWith(u8, suite, "kit_")) "platform" else if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
     for (specs) |s| if (std.mem.eql(u8, s, directory)) return std.fmt.allocPrint(arena, "test-launch -Dspec={s}", .{directory});
     return "test-launch";
 }
@@ -829,7 +835,7 @@ const Trial = struct {
 
 /// What the launcher says of one failing test of a suite.
 fn failing(comptime suite: []const u8, comptime name: []const u8, comptime how: []const u8) []const u8 {
-    return "test\n+- test " ++ suite ++ " 3 pass, 1 fail (4 total)\nerror: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: " ++ how ++ ", batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x";
+    return "test\n+- test " ++ suite ++ " 3 pass, 1 fail (4 total)\nerror: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: " ++ how ++ ", batch 0 position 0, seed 0x1; alone: pass fail)\nfailed command: x";
 }
 
 fn aloneName(arena: Allocator, name: []const u8) ![]const u8 {
@@ -983,6 +989,26 @@ test "a test that came to no end is asked again with a limit from what it takes 
     try testing.expect(std.mem.find(u8, t.fake.started.items[2].command, "$((300 + ") != null);
 }
 
+test "a test that failed alone too, each time that its own run asked it again, is not asked a third time" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    const now_and_then = failing("tests-fetch", name, "fail");
+    const each_time = try std.mem.replaceOwned(u8, arena, now_and_then, "alone: pass fail", "alone: fail fail");
+    const network_fails = try t.end(arena, try aloneName(arena, name), "network", 1, now_and_then);
+    const red = (try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, each_time), network_fails })).red;
+    try testing.expectEqual(1, red.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
+    // So does one that was repeated.
+    const verified = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x";
+    try testing.expectEqual(1, (try t.verdict(arena, &.{ try t.end(arena, "repeated", "words", 1, verified), network_fails })).red.out[0].member);
+    try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
+}
+
 test "a failure is main's own only where main's commit says so in plain words" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1055,6 +1081,8 @@ test "a question asks the step of the build that has the suite, and the build kn
         // The build knows no such directory by itself, and would refuse to begin.
         .{ "tests-eventsource", "do zig build test-launch -Dtest-filter=" },
         .{ "src-raster", "do zig build test-launch -Dtest-filter=" },
+        // What a platform is made of has a suite for each part, and the build has them all by one name.
+        .{ blame_.suiteOf("test kit_html_layout 860 pass, 1 fail (861 total)"), "do zig build test-launch -Dspec=platform -Dtest-filter=" },
         .{ "", "do zig build test-launch -Dtest-filter=" },
         // `test-launch` has none of these.
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },

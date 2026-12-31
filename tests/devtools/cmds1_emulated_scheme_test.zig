@@ -17,8 +17,9 @@ const pages = [_]events.Page{
         "/page",
         "<!doctype html><title>page</title><iframe src=/outer></iframe><iframe id=other style='color-scheme: dark'></iframe><script>" ++ heard ++
             "let changed = 0, enough = () => {}; onmessage = (e) => { if (e.data === 'changed') { changed++; enough(); } };" ++
-            // Once `n` of the documents have heard of a change.
-            "const heardBy = (n) => new Promise((done) => { enough = () => { if (changed >= n) { changed -= n; done(); } }; enough(); });" ++
+            // Once `n` of the documents have heard of a change. Nobody counts for the last change when that is over: it took from the next one what came before
+            // the client asked for that, and the client waited for good (GitHub #2400).
+            "const heardBy = (n) => new Promise((done) => { enough = () => { if (changed >= n) { changed -= n; enough = () => {}; done(); } }; enough(); });" ++
             "const ask = (frame) => new Promise((done) => { const hear = (e) => { if (e.data === 'changed') return; removeEventListener('message', hear); done(e.data); }; addEventListener('message', hear); frame.postMessage(0, '*'); });" ++
             "const all = async () => [String(dark.matches), await ask(frames[0]), await ask(frames[0].frames[0]), await ask(frames[1]), await ask(frames[1].frames[0])].join(' ');" ++
             "document.querySelector('#other').src = 'http://other.localhost:' + location.port + '/outer';</script>",
