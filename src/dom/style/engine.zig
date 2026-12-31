@@ -7071,10 +7071,12 @@ fn isWithoutHints(kinds: match_sharing.HintKinds, data: element_data.View) bool 
     return true;
 }
 
-/// How many outcomes there may be: two for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// How many outcomes there may be: some for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// (Three, so that a table for a cache that is nearly full has four places for each, a power of two: with two of them one in sixteen found the four of
+/// its row taken.)
 fn outcomeRoom(engine: *const StyleEngine) usize {
     const cache = engine.matched_properties orelse return 0;
-    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 2 * @as(usize, cache.room) else 0;
+    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 3 * @as(usize, cache.room) else 0;
 }
 
 /// What the rules are kept by, with the values of their conditions (`cascadeOrHit`'s generation).

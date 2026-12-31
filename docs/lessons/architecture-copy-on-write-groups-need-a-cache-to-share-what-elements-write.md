@@ -10,7 +10,7 @@
 **Fix**:
 1. Before designing sharing, census the live objects twice: distinct by address, and in classes of identical values. The second number is what sharing can reach; a group whose classes equal its count holds per-element allocations or per-element values.
 2. Key the cache as the browsers do (the matched declarations, a style attribute's by content) and verify by value when the engine's computed values read inputs the browsers' cacheability conditions do not list; skip the cascade on a hit only once those conditions exist.
-3. Give the cache's holds their releases: generation change, an LRU cap, a per-key cap, the owner's teardown (lesson architecture-a-browsers-strong-hold-comes-with-the-step-that-ends-it).
+3. Give the cache's holds their releases: generation change, a cap, the owner's teardown (lesson architecture-a-browsers-strong-hold-comes-with-the-step-that-ends-it).
 4. A cache nearly every document makes is not Rare state (lesson architecture-count-which-fields-objects-set-before-choosing-rare-data): it needs a word of its own.
 
 **Takeaway**: **Copy-on-write groups need a cache keyed by what matched before elements that write the same values share them: count identical-value classes first, they are the saving.**
