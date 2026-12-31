@@ -6033,6 +6033,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             false;
         // What came of the last one that was as it is, which an update asks for itself (`UpdateWalk.update`).
         var known: if (builtin.mode == .debug) ?Known else void = if (builtin.mode == .debug) null else {};
+        defer if (builtin.mode == .debug) if (known) |*it| Known.compared(&it.outcome);
         var is_taken = false;
         const is_candidate = must_resolve and Known.isCandidate(state);
         if (is_candidate) if (reader) |r| if (i != 0 or !(res.in_walk or known_asked)) {
@@ -6318,6 +6319,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     var known: ?restyle_memo.Outcome = null;
+    defer if (known) |*outcome| Known.compared(outcome);
     if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
         if (try Known.readPseudo(&res, r, prepared, node, element, state, part, &forced, &known)) |style| return style;
     };
@@ -6560,6 +6562,17 @@ const Known = struct {
         return if (builtin.mode == .debug) engine.rare.?.takes_known else true;
     }
 
+    /// Debug builds: `outcome` is compared (`checkKnown`) once the element was made the full way, and that writes its outcome down anew, in the
+    /// place of this one, whose style may have no other holder than the table: it is held until then (`compared`).
+    fn toCompare(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.retain();
+    }
+
+    /// `toCompare`'s end, on every path.
+    fn compared(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.release();
+    }
+
     /// Debug: something is asked, or written down, that only an element can have use of which had a style before.
     fn noteAsked(engine: *StyleEngine) callconv(hot) void {
         if (builtin.mode == .debug) if (engine.rare) |rare| {
@@ -6614,7 +6627,10 @@ const Known = struct {
     /// hand out what is known, to be compared.
     noinline fn takeOnTheWay(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, forced: *?script_timing.StyleWork, place: *Place, out: if (builtin.mode == .debug) *?Known else void) Error!bool {
         const known = try below(reader, prepared, node, element) orelse return false;
-        if (builtin.mode == .debug) out.* = known;
+        if (builtin.mode == .debug) {
+            toCompare(&known.outcome);
+            out.* = known;
+        }
         if (!isTaken(prepared.engine)) return false;
         beginForced(prepared.document, reader, forced);
         try known.takeByRead(reader, prepared, node, element);
@@ -6633,6 +6649,7 @@ const Known = struct {
         res.pseudo_path = at.path;
         out.* = ofPseudo(prepared, element, state, part, at.path);
         const outcome = if (out.*) |*known| known else return null;
+        toCompare(outcome);
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
         try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
@@ -12525,6 +12542,8 @@ const UpdateWalk = struct {
             reader.at = null;
         };
         const known: ?Known = if (self.reader) |reader| try Known.of(reader, node, element) else null;
+        if (known) |*it| Known.toCompare(&it.outcome);
+        defer if (known) |*it| Known.compared(&it.outcome);
         if (known) |*it| if (Known.isTaken(self.reader.?.prepared.?.engine)) {
             const reader = self.reader.?;
             it.take(reader, &reader.prepared.?, node, element, .update);
@@ -12592,6 +12611,8 @@ const UpdateWalk = struct {
                 if (!Known.isEntered(reader, reader.prepared.?.engine.rare.?)) break :known null;
                 break :known Known.ofPseudo(&reader.prepared.?, element, state, restyle_memo.Key.Part.of(n) orelse break :known null, reader.of_pseudos.path);
             } else null;
+            if (known) |*outcome| Known.toCompare(outcome);
+            defer if (known) |*outcome| Known.compared(outcome);
             _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
                 if (err == error.Unsized) return err;
                 continue;
