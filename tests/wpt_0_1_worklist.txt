@@ -7925,7 +7925,9 @@ css/css-pseudo/highlight-cascade/highlight-pseudos-computed.html
 css/css-pseudo/highlight-cascade/highlight-pseudos-inheritance-computed-001.html
 css/css-pseudo/highlight-cascade/highlight-pseudos-visited-computed-001.html
 css/css-pseudo/marker-computed-content.html
+css/css-pseudo/marker-computed-size.html
 css/css-pseudo/marker-display-computed.html
+css/css-pseudo/marker-hit-testing.html
 css/css-pseudo/marker-variable-computed-style.html
 css/css-pseudo/parsing/highlight-pseudos.html
 css/css-pseudo/parsing/marker-supported-properties-in-animation.html
