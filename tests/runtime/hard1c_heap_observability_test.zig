@@ -153,3 +153,34 @@ test "item 5: BrowserHeap reserves non-overlapping labeled regions for all 4 par
     try testing.expect(eng.satellite.hi <= eng.objects.lo);
     try testing.expect(eng.objects.hi <= eng.bytes.lo);
 }
+
+/// Whether another thread's watch begins while the calling one has its own.
+const SecondWatch = struct {
+    engine: *heap.Engine,
+    began: bool = true,
+
+    fn run(self: *SecondWatch) void {
+        self.began = self.engine.watchFrees();
+        if (self.began) _ = self.engine.endFreeWatch();
+    }
+};
+
+test "a Debug build's look at what one thread frees is not another thread's (GitHub #2422)" {
+    if (Heap.profile == .pointer32) return error.SkipZigTest;
+    if (comptime @typeInfo(@TypeOf(heap.Engine.watchFrees)).@"fn".return_type.? == void) return error.TwoWatchesAtOnce else {
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const eng = try scope.heapEngine();
+        try testing.expect(eng.watchFrees());
+        eng.freeSatellite(try eng.allocSatellite(64, 8, @returnAddress()), 64, 8);
+        // A page and its worker each end an object at once, both of one heap.
+        var second: SecondWatch = .{ .engine = eng };
+        const thread = try std.Thread.spawn(.{}, SecondWatch.run, .{&second});
+        thread.join();
+        try testing.expect(!second.began);
+        eng.freeSatellite(try eng.allocSatellite(64, 8, @returnAddress()), 64, 8);
+        try testing.expectEqual(@as(usize, 2), eng.endFreeWatch());
+        second.run();
+        try testing.expect(second.began);
+    }
+}

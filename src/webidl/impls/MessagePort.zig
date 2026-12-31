@@ -94,6 +94,41 @@ pub const InternalState = struct {
     /// a block of the port's allocator: hardly any port has one.
     native: ?*message_ports.NativeReceiver = null,
 
+    /// Its place in its realm's list of ports.
+    place: u32 = no_place,
+
+    const no_place = std.math.maxInt(u32);
+
+    /// runtime.VTable.ends_plainly: a port that hears nothing any more, or never did, and whose end can go with nobody told of
+    /// it: its channel never left this thread, and the other port was not started.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "end", "has_been_shipped", "kept_alive", "delivering", "ask_again", "detached", "native", "place" });
+        }
+        const self: *const InternalState = &state._embedded;
+        if (self.kept_alive or self.delivering or self.native != null) return false;
+        return if (self.end) |end| end.endsQuietly() else true;
+    }
+
+    /// Its place in the list, and its end with the channel's memory if that was the last one.
+    pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
+        const self: *InternalState = &state._embedded;
+        self.leaveList(instance);
+        if (self.end) |end| end.discard();
+        self.end = null;
+    }
+
+    fn leaveList(self: *InternalState, instance: *runtime.Instance) void {
+        if (self.place == no_place) return;
+        instance.ctx.forgetObjectAt(.message_ports, self.place, movedTo);
+        self.place = no_place;
+    }
+
+    fn movedTo(port: *anyopaque, place: u32) void {
+        getInternal(@ptrCast(@alignCast(port))).?.place = place;
+    }
+
     pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         // The port goes, and its end with it: disentangled (its peer, if it
         // was started, hears so), its queue dropped.
@@ -116,6 +151,8 @@ pub const InternalState = struct {
         self.has_been_shipped = true;
         self.detached = true;
         const end = self.end orelse return null;
+        // Wherever it goes: the other thread takes the channel's lock, and this one from here on.
+        end.channel.leaveHome();
         end.unbind();
         self.end = null;
         return end;
@@ -162,8 +199,8 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime State
     // Its document's destruction disentangles it (`disentangleIn`): its realm
     // keeps it on its list of ports. First, and a port that has no place there
     // is not made: its channel would outlive its document.
-    try ctx.addObject(.message_ports, instance);
-    errdefer forgetPort(instance);
+    const place = try ctx.addObjectWithPlace(.message_ports, instance);
+    errdefer ctx.forgetObjectAt(.message_ports, place, InternalState.movedTo);
     const end: *End = if (@hasField(@TypeOf(args), "end")) args.end else alone: {
         // In the memory of this realm's channels (port_channels.allocatorFor):
         // the end may be transferred, and outlive this Browser.
@@ -173,7 +210,7 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime State
         break :alone channel.end(0);
     };
     // From here on nothing fails.
-    Own.createFor(StateType, instance).* = .{ .end = end };
+    Own.createFor(StateType, instance).* = .{ .end = end, .place = place };
 
     // The receiver: this port, on its realm's event loop. A realm with no
     // loop to post to (none made it) leaves the end unbound: its messages
@@ -193,12 +230,6 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime State
 // document" reaches (`disentangleIn`) - "MessagePorts whose relevant global
 // object's associated Document is document", a realm's. It was one list per
 // thread, every realm's ports in it, filtered by realm at each walk.
-
-/// `instance` is gone from its realm's list. The list's memory goes with its
-/// last port.
-fn forgetPort(instance: *runtime.Instance) void {
-    instance.ctx.forgetObject(.message_ports, instance);
-}
 
 /// HTML "destroy a document" steps 4 and 5: every port of the document is
 /// disentangled - those of
@@ -246,7 +277,7 @@ fn disentangle(instance: *runtime.Instance) void {
 
 /// A port's own teardown.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    forgetPort(instance);
+    if (getInternal(instance)) |internal| internal.leaveList(instance);
     // Whatever pending-activity hold is left on it goes with it.
     releasePendingActivity(instance);
     if (getInternal(instance)) |internal| internal.deinit(runtime.allocatorOf(instance));
