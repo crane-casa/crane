@@ -140,12 +140,14 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     const has_infra = for (directories.items) |d| {
         if (std.mem.eql(u8, d, "infra")) break true;
     } else false;
-    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents)
+    const whole = if (only_documents)
         "zig build lints -j4 --summary line"
     else if (has_infra)
         "zig build crane-check lints -j4 --summary line"
     else
-        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line" });
+        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line";
+    // On December 31, 2026 a change (GitHub #2383) was handed in that did not compile for a program with every page in its one process.
+    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (change.in_both_forms) try std.mem.concat(arena, u8, &.{ whole, " && zig build crane-check -Dplatform-without=page_processes -j4 --summary line" }) else whole });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
     // A test that never ends is no reason to wait for it fifteen times.
     if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });
@@ -470,6 +472,11 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
 
     change.touched = try touchedAt(r, base, tip, change.tests);
     if (red) |commit| change.red_touched = try touchedAt(r, base, commit, change.red_tests);
+    for (change.paths) |path| if (std.mem.endsWith(u8, path, ".zig")) {
+        if (!std.mem.startsWith(u8, path, "src/process/") and std.mem.find(u8, (try reaches.textAt(arena, git, tip, path)) orelse "", "page_processes") == null) continue;
+        change.in_both_forms = true;
+        break;
+    };
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
