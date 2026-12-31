@@ -7424,3 +7424,7 @@ test "fuzz rounds that once differed (versions 28, 32 and 37): something with a 
         try fuzzRoundWith(0xa60194d1a428338b, 37, .{ .marks = marks, .changes = 40 });
     }
 }
+
+test "a fuzz round that once differed (version 32): `max-height: stretch` was the room of the container for an item in which something had had a percentage of its height, and else its line" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xbc8ae49760f4677e, 32, .{ .marks = marks, .changes = 3 });
+}
