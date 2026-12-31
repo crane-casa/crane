@@ -2043,6 +2043,17 @@ pub const TextPlace = extern struct {
     last: usize,
 };
 
+/// What the lines of a node end with (`lineEnds`).
+pub const LineEnds = packed struct(u8) {
+    /// One is cut off where it has no more room (CSS Overflow 4 4.1), in a box that shows nothing beside itself.
+    cut: bool = false,
+    /// The last one that is shown has others behind it that are not (5.1, `max-lines`).
+    last: bool = false,
+    /// One ends within a word.
+    hyphen: bool = false,
+    _: u5 = 0,
+};
+
 /// A piece of a text on a line (`textBoxes`; GitHub #1191).
 pub const TextBox = extern struct {
     /// Where its letters are, as high as they are, in viewport coordinates.
@@ -4069,6 +4080,15 @@ pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: L
     return impl.textBoxes(browser, document, node, allocator);
 }
 
+/// What the lines of `node` end with that is in no text of the page (GitHub #2370): of an element, whether one of its own lines
+/// is longer than its room, and whether the last one that it shows has more behind it; of a Text node, whether a line ends
+/// within one of its words. So the fonts of what stands there then - the strings of `text-overflow`, `block-ellipsis` and
+/// `hyphenate-character` - are asked for where it is shown and nowhere else. None with no box.
+pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) LineEnds {
+    comptime gate(.layout, "lineEnds");
+    return impl.lineEnds(browser, document, node);
+}
+
 /// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the
 /// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that. True from a renderer that wrote it; false: it has no layout to say
 /// anything of, or nothing is written. The caller says how large the list is, and what is under it.
@@ -5102,6 +5122,8 @@ pub const DecodedFont = extern struct {
 pub const FontLetters = struct {
     context: *anyopaque,
     functions: *const Functions,
+    /// It is a variable font: its advances go by where a style puts its axes.
+    has_axes: bool = false,
     /// It has an axis of the optical size (`opsz`): its advances go by the font
     /// size too.
     has_sizes: bool = false,
@@ -5228,7 +5250,7 @@ pub const FontAdvances = struct {
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
     joins: FontJoins = .{},
-    /// Of a face that has rules for the letters of a script of India.
+    /// Of a face that has rules for the letters of a script of India, or of one whose letters are joined.
     syllables: ?FontSyllables = null,
 
     /// In a page: the face does not have the character.
@@ -5243,7 +5265,7 @@ pub const FontAdvances = struct {
     }
 };
 
-/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig).
+/// How wide the syllables of a script of India are in a face, whose letters become others beside one another (src/picture/glyphs/syllables.zig), and the letters of a word of Arabic or its kin (arabic.zig there).
 pub const FontSyllables = struct {
     context: *anyopaque,
     /// How far each syllable of `characters`, a word of one script, takes the line on, in 1/2048 em, into `each`, which has room for as many as there are characters: how many they are; 0 where the face has no

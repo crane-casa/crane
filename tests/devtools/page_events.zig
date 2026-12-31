@@ -454,7 +454,7 @@ pub const Fixture = struct {
         errdefer self.arena_state.deinit();
         self.site = try Site.start(allocator, pages);
         errdefer self.site.stop();
-        self.profile = try browser_mod.Profile.create(allocator, .{});
+        self.profile = try browser_mod.Profile.create(allocator, .{ .third_party_storage_partitioning = config.third_party_storage_partitioning });
         errdefer self.profile.release();
         var own = config;
         if (self.shares) own.profile = self.profile;

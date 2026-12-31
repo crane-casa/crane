@@ -61,6 +61,7 @@ const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
+const size_corner = @import("size_corner.zig");
 const number_arrows = @import("forms/number_arrows.zig");
 const select_keys = @import("forms/select_keys.zig");
 const select_picker = @import("forms/select_picker.zig");
@@ -759,6 +760,8 @@ pub const Pointer = struct {
     slider: ?range_control.Hold = null,
     /// ... or the arrow of a number field (forms/number_arrows.zig): the pointer's events go where they go.
     arrow: ?number_arrows.Hold = null,
+    /// ... or the corner by which a box is made larger or smaller (size_corner.zig): so do they here.
+    corner: ?size_corner.Hold = null,
     /// What the primary button went down on, while it is down: the text of a field or of the page, or a
     /// row of a list box. The selection follows the pointer, whose events go where they go.
     selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold, rows: list_press.Hold } = null,
@@ -788,6 +791,9 @@ pub const Pointer = struct {
     standing: ?*still_pointer.Standing = null,
     /// Which layouts and scroll positions `hit` was found in.
     found_in: u64 = 0,
+    /// What lay over the element that a driver put it on (`hitTest`: "whatever lies over it"): while
+    /// that is what is at the point, the pointer is over its element still (still_pointer.zig).
+    lies_over: ?Weak = null,
     /// Pointer Events 4, 3.1.3 "needsOverEvent": the element that it was over
     /// has left the page, and `hit` is what was around that.
     needs_over: bool = false,
@@ -1410,6 +1416,30 @@ pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
     pointerMoveSteps(pointer, hit, modifiers, .found);
 }
 
+/// `pointer`, no button of which is down, has left the tab's page: each page that it was in
+/// hears of it, from the inside out, and it is over nothing until its next move there.
+pub fn pointerLeft(pointer: *Pointer, modifiers: Modifiers) void {
+    var buffer: [frame_depth]*Instance = undefined;
+    const old = pointer.elementsOver(&buffer);
+    if (old.len == 0) return;
+    const task = beginInputTask(old[old.len - 1]);
+    defer dom.script_timing.endDocumentTask(task);
+    still_pointer.gone(pointer);
+    for (old) |element| if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, null);
+    const resumes = pointer.stream_ended;
+    const lost = pointer.needs_over;
+    pointer.needs_over = false;
+    pointer.hit = null;
+    pointer.hit_document = null;
+    pointer.around_count = 0;
+    var i = old.len;
+    while (i > 0) {
+        i -= 1;
+        const is_innermost = i + 1 == old.len;
+        fireBoundaries(pointer, old[i], null, modifiers, resumes and is_innermost, lost and is_innermost);
+    }
+}
+
 /// `hit` is under `pointer`, which did not move: the page did
 /// (still_pointer.zig).
 pub fn pointerIsOver(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
@@ -1448,6 +1478,7 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
+    pointer.lies_over = if (target == hit) still_pointer.coverOf(pointer, hit) else null;
     moveOver(pointer, target, modifiers);
     if (how == .found) return;
     const current = pointer.currentTarget() orelse return;
@@ -1458,6 +1489,7 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
     if (pointer.arrow) |held| return held.move(pointer.point);
+    if (pointer.corner) |held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
         .rows => |*own| own.move(there.get(), pointer.point),
@@ -1604,7 +1636,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (!goes_on) return;
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
-    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null and pointer.arrow == null) drag_and_drop.pressed(pointer, drag_candidate);
+    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null and pointer.arrow == null and pointer.corner == null) drag_and_drop.pressed(pointer, drag_candidate);
 }
 
 /// Whether a press of `button` asks for a context menu: of the second button, and on a Mac
@@ -1711,6 +1743,13 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // focus trigger set to click"; pressing anything else moves the focus to
     // the viewport, as in every browser.
     const focus_target = mouseTargetNow(pointer, target) orelse return;
+    // The corner that a box is resized by is the browser's own, and no place in the
+    // page: nothing gets the focus and nothing is selected. (A tap is over when it
+    // comes here.)
+    if (button == 0) if (size_corner.pressed(focus_target, device.point)) |held| {
+        if (pointer) |p| p.corner = held;
+        return;
+    };
     // HTML 6.6.5: "the user agent could set" the sequential focus navigation
     // starting point "to the position of the user's click". Tab goes on from
     // there, and a key scrolls what is around it, in each browser (Blink's
@@ -1996,7 +2035,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
 }
 
-/// Of the slider or the arrow that the primary button was down on.
+/// Of the slider, the arrow or the corner that the primary button was down on.
 fn letGoOfControl(pointer: *Pointer) void {
     if (pointer.slider) |held| {
         pointer.slider = null;
@@ -2006,6 +2045,7 @@ fn letGoOfControl(pointer: *Pointer) void {
         pointer.arrow = null;
         held.end();
     }
+    pointer.corner = null;
 }
 
 // ============================================================================
@@ -2210,6 +2250,7 @@ pub fn pointerGone(pointer: *Pointer) void {
     pointer.slider = null;
     if (pointer.arrow) |held| held.drop();
     pointer.arrow = null;
+    pointer.corner = null;
     pointer.selecting = null;
     pointer.opening = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;

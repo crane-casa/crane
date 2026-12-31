@@ -167,6 +167,30 @@ pub fn seedOf(failure: Failure) ?[]const u8 {
     return null;
 }
 
+/// Whether a test of it came to no end in the time that it had.
+pub fn hasNoEnd(failure: Failure) bool {
+    for (failure.lines) |line| if (std.mem.find(u8, line, "(first run: timeout") != null) return true;
+    return false;
+}
+
+/// The seconds that a test took at the most, by the log of a run of its whole program: the launcher
+/// names the ten slowest of those that took over ten seconds. Null where the program did not run.
+pub fn mostSeconds(log: []const u8, step: []const u8, name: []const u8) ?u64 {
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| if (ranIn(line, step)) {
+        var most: u64 = 10;
+        while (lines.next()) |after| {
+            const said = std.mem.cutPrefix(u8, after, "  slow: ") orelse if (std.mem.startsWith(u8, after, "  ")) continue else return 10;
+            if (std.mem.startsWith(u8, said, "and ")) return most;
+            const seconds, const slow = std.mem.cut(u8, said, " s: ") orelse continue;
+            most = @intFromFloat(@ceil(std.fmt.parseFloat(f64, seconds) catch continue));
+            if (std.mem.eql(u8, slow, name)) return most;
+        }
+        return 10;
+    };
+    return null;
+}
+
 /// Whether a test ended its process or left memory behind. Such a fault is never one of
 /// the machine's, however seldom it comes.
 pub fn isNeverChance(failure: Failure) bool {

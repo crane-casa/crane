@@ -49,26 +49,6 @@
 //! The id map stays for clearTimeout and remainingMs, which look a timer up
 //! by the id script holds (`TimerIdMap`).
 //!
-//! ## Background timers
-//!
-//! A background timer (`setBackgroundTimeout`, runtime.TimerVTable) is the
-//! engine's own housekeeping: a Document dropping its shared attribute
-//! blocks a while after its parse
-//! (dom.attribute_block_cache). It fires as any timer does - in firing
-//! order with the others, when a poll finds it due - but an armed one is not
-//! pending work. So it is kept in a heap of its own (`background`), which the
-//! questions an event loop asks to decide whether it is idle and how long to
-//! wait never read: `getActiveTimerCount`, `getNextTimerDeadline`,
-//! `nextDeadlineNs`. A loop with only background timers armed is idle, does
-//! not wake for them, and does not move a virtual clock to them; when the
-//! loop turns for its own reasons after one's deadline, the poll fires it.
-//! There is no spec for this. It goes further than libuv's unreferenced
-//! handle (uv_unref) and Node's `timeout.unref()`, which a loop that polls
-//! anyway still waits for (an unreferenced timer, below). A browser's task
-//! scheduler needs neither: a browser never ends because its loop went
-//! idle, where Crane's hosts run a page until it has
-//! (Browser.runEventLoopBlocking).
-//!
 //! ## Unreferenced timers
 //!
 //! An unreferenced timer (`setUnreferencedTimeout`) is engine work a host
@@ -85,7 +65,9 @@
 //! (uv_backend_timeout reads every armed timer). `nextReferencedDeadlineNs`
 //! leaves it out, for a loop that moves a virtual clock only as far as a
 //! real one would wait: a turn that worked waits for no unreferenced timer
-//! (EventLoop.runOnceBlocking step 3a).
+//! (EventLoop.runOnceBlocking step 3a). A browser's task scheduler has no use
+//! for it: a browser never ends because its loop went idle, where Crane's
+//! hosts run a page until it has (Browser.runEventLoopBlocking).
 //!
 //! ## Re-entrancy
 //!
@@ -112,6 +94,7 @@ const TimerMemory = runtime.TimerMemory;
 
 const log = std.log.scoped(.native_timer);
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
+const spare_slots = @import("infra").spare_slots;
 
 // ============================================================================
 // HTML §8.6 timer initialisation: nesting and the 4ms clamp
@@ -135,18 +118,8 @@ pub const nesting_threshold = runtime.timer.nesting_threshold;
 pub const clampTimeout = runtime.timer.clampTimeout;
 
 // ============================================================================
-// Giving back what a burst took
+// Giving back what a burst took (infra.spare_slots)
 // ============================================================================
-
-/// The load below which a table is rebuilt smaller. std's map grows at 80%
-/// full, and there is a wide band between the two where neither happens, so a
-/// table is not rebuilt back and forth. To be counted on Crane's own timers
-/// (GitHub #2343).
-const min_load = 6;
-/// No table is shrunk to fewer slots than this, nor shrunk at all at this
-/// size or below: small tables cost little, and a page arming and clearing a
-/// few timers should not rebuild one every time.
-const shrink_floor = 64;
 
 /// A map keyed by timer id that keeps itself fast and small while timers
 /// come and go: the manager's map of armed timers, a window's map of active
@@ -161,7 +134,7 @@ const shrink_floor = 64;
 /// - It keeps the capacity its biggest moment needed: after a burst of
 ///   5,000 timers, 8,192 slots that every walk reads (a window's end, unload,
 ///   the back/forward cache) and that stay allocated. It is rebuilt smaller
-///   once fewer than a sixth of its slots are in use (`min_load`).
+///   once few of its slots are in use (infra.spare_slots).
 ///
 /// Both act only BEFORE AN INSERT - in `ensureUnusedCapacity` and `put`, the
 /// points where std's map may grow - never on removal: owners remove entries
@@ -191,8 +164,8 @@ pub fn TimerIdMap(comptime V: type) type {
         }
 
         /// Room for `additional` more entries, as std's: the inserts that
-        /// follow (`putAssumeCapacityNoClobber`) cannot fail. A table at
-        /// less than a sixth of its slots is rebuilt smaller first; a removal
+        /// follow (`putAssumeCapacityNoClobber`) cannot fail. A table with
+        /// few of its slots in use is rebuilt smaller first; a removal
         /// between this and the insert keeps the room (removals never shrink).
         pub fn ensureUnusedCapacity(self: *Self, allocator: Allocator, additional: Size) Allocator.Error!void {
             self.shrinkIfSparse(allocator);
@@ -256,23 +229,10 @@ pub fn TimerIdMap(comptime V: type) type {
             self.guard.reset();
         }
 
-        /// Rebuild the table for twice its entries (at least `shrink_floor`
-        /// slots) once fewer than a sixth of its slots are in use. Each one
-        /// at least halves the table, so a burst's slots come back in a few
-        /// steps whose cost the burst's own inserts paid for.
+        /// A shorter table where few of its slots are in use (infra.spare_slots).
         fn shrinkIfSparse(self: *Self, allocator: Allocator) void {
-            const slots = self.map.capacity();
-            const live = self.map.count();
-            if (slots <= shrink_floor or @as(usize, live) * min_load >= slots) return;
-            var smaller: Map = .empty;
-            // 32 entries fit std's smallest table of `shrink_floor` slots.
-            smaller.ensureTotalCapacity(allocator, @max(live * 2, shrink_floor / 2)) catch return;
-            var entries = self.map.iterator();
-            while (entries.next()) |kv| smaller.putAssumeCapacityNoClobber(kv.key_ptr.*, kv.value_ptr.*);
-            self.map.deinit(allocator);
-            self.map = smaller;
             // A fresh table: no tombstones.
-            self.guard = .{};
+            if (spare_slots.giveBack(&self.map, allocator)) self.guard = .{};
         }
     };
 }
@@ -348,10 +308,6 @@ pub const NativeTimerManager = struct {
     /// is its place. Given back after a burst as the id map is
     /// (`reserveHeapSlot`).
     heap: Heap = .empty,
-    /// Every armed BACKGROUND timer, a heap of the same kind (the file's
-    /// comment): fired by a poll in firing order with `heap`'s, and read by
-    /// nothing that decides whether the loop is idle or how long it waits.
-    background: Heap = .empty,
     /// Every armed UNREFERENCED timer, a heap of the same kind (the file's
     /// comment): fired by a poll in firing order with `heap`'s and waited
     /// for with them, and read by nothing that decides whether the loop is
@@ -390,10 +346,9 @@ pub const NativeTimerManager = struct {
         // Take the timers first: a drop may free something whose own
         // teardown reaches this manager (a clearTimeout of a sibling timer),
         // which then finds nothing.
-        var heaps = [3]Heap{ self.heap, self.background, self.unreferenced };
+        var heaps = [2]Heap{ self.heap, self.unreferenced };
         var timers = self.timers;
         self.heap = .empty;
-        self.background = .empty;
         self.unreferenced = .empty;
         self.timers = .empty;
         self.initialized = false;
@@ -412,14 +367,14 @@ pub const NativeTimerManager = struct {
 
     /// Schedule a one-shot timer. Returns 0 on failure.
     pub fn setTimeout(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque) TimerId {
-        return self.arm(ms, callback, user_data, null, false);
+        return self.arm(ms, callback, user_data, null, .referenced);
     }
 
     /// Schedule a one-shot timer that owns `user_data`: `drop(user_data)`
     /// runs if this manager ends with the timer unfired (`deinit`). Returns
     /// 0 on failure, and the caller still owns `user_data`.
     pub fn setTimeoutOwned(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
-        return self.arm(ms, callback, user_data, drop, false);
+        return self.arm(ms, callback, user_data, drop, .referenced);
     }
 
     /// `setTimeoutOwned`, with the timer in the caller's `memory`
@@ -433,22 +388,11 @@ pub const NativeTimerManager = struct {
         return memory.name();
     }
 
-    /// Schedule a one-shot background timer (the file's comment) that owns
-    /// `user_data` as `setTimeoutOwned`'s does. Returns 0 on failure, and
-    /// the caller still owns `user_data`.
-    pub fn setBackgroundTimeout(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
-        return self.arm(ms, callback, user_data, drop, true);
-    }
-
     /// Schedule a one-shot unreferenced timer (the file's comment) that
     /// owns `user_data` as `setTimeoutOwned`'s does. Returns 0 on failure,
     /// and the caller still owns `user_data`.
     pub fn setUnreferencedTimeout(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
-        return self.armKind(ms, callback, user_data, drop, .unreferenced);
-    }
-
-    fn arm(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: ?TimerDrop, background: bool) TimerId {
-        return self.armKind(ms, callback, user_data, drop, if (background) .background else .referenced);
+        return self.arm(ms, callback, user_data, drop, .unreferenced);
     }
 
     /// What keeps a loop waiting for a timer and busy with it.
@@ -457,24 +401,20 @@ pub const NativeTimerManager = struct {
         referenced,
         /// Waited for, no pending work (the file's comment).
         unreferenced,
-        /// Neither (the file's comment).
-        background,
     };
 
-    fn armKind(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: ?TimerDrop, kind: Kind) TimerId {
+    fn arm(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: ?TimerDrop, kind: Kind) TimerId {
         if (!self.initialized) return 0;
 
         // Room in both first: a timer is in both or in neither.
         const heap = switch (kind) {
             .referenced => &self.heap,
-            .background => &self.background,
             .unreferenced => &self.unreferenced,
         };
         self.timers.ensureUnusedCapacity(self.allocator, 1) catch return 0;
         self.reserveHeapSlot(heap) catch return 0;
         const entry = self.allocator.create(Entry) catch return 0;
         self.armIn(entry, heap, ms, callback, user_data, drop);
-        entry.background = kind == .background;
         entry.unreferenced = kind == .unreferenced;
         self.timers.putAssumeCapacityNoClobber(entry.id, entry);
         return entry.id;
@@ -656,7 +596,6 @@ pub const NativeTimerManager = struct {
         .setTimeout = setTimeoutVTable,
         .setTimeoutOwned = setTimeoutOwnedVTable,
         .setTimeoutIn = setTimeoutInVTable,
-        .setBackgroundTimeout = setBackgroundTimeoutVTable,
         .setUnreferencedTimeout = setUnreferencedTimeoutVTable,
         .clearTimeout = clearTimeoutVTable,
         .remainingMs = remainingMsVTable,
@@ -713,11 +652,6 @@ pub const NativeTimerManager = struct {
         return self.setTimeoutIn(memory, ms, callback, user_data, drop);
     }
 
-    fn setBackgroundTimeoutVTable(ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-        return self.setBackgroundTimeout(ms, callback, user_data, drop);
-    }
-
     fn setUnreferencedTimeoutVTable(ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
         const self: *Self = @ptrCast(@alignCast(ctx));
         return self.setUnreferencedTimeout(ms, callback, user_data, drop);
@@ -734,8 +668,7 @@ pub const NativeTimerManager = struct {
 
     /// Milliseconds until the next live timer is due, or null if none. 0 means one
     /// is already due. The heaps' first top - an unreferenced timer's
-    /// included; a background timer is nothing a loop waits for (the file's
-    /// comment).
+    /// included (the file's comment).
     pub fn getNextTimerDeadline(self: *Self) ?u64 {
         if (!self.initialized) return null;
         const first = self.firstWaitedFor(true) orelse return null;
@@ -748,7 +681,7 @@ pub const NativeTimerManager = struct {
     /// manager's clock (ns), or null if none. What an event loop
     /// fast-forwards a virtual clock to - `getNextTimerDeadline`'s whole
     /// milliseconds, rounded down, would land short of it. An unreferenced
-    /// timer's too; never a background timer's: no clock moves to one.
+    /// timer's too.
     pub fn nextDeadlineNs(self: *Self) ?i128 {
         if (!self.initialized) return null;
         const first = self.firstWaitedFor(true) orelse return null;
@@ -794,9 +727,8 @@ pub const NativeTimerManager = struct {
         return std.math.cast(c_int, due_in) orelse std.math.maxInt(c_int);
     }
 
-    /// The armed timers a loop is busy for: every one but the background
-    /// and the unreferenced timers, which are not pending work (the file's
-    /// comment).
+    /// The armed timers a loop is busy for: every one but the
+    /// unreferenced, which are not pending work (the file's comment).
     pub fn getActiveTimerCount(self: *Self) usize {
         if (!self.initialized) return 0;
         return self.heap.items.len;
@@ -806,12 +738,6 @@ pub const NativeTimerManager = struct {
     pub fn getUnreferencedTimerCount(self: *Self) usize {
         if (!self.initialized) return 0;
         return self.unreferenced.items.len;
-    }
-
-    /// The armed background timers.
-    pub fn getBackgroundTimerCount(self: *Self) usize {
-        if (!self.initialized) return 0;
-        return self.background.items.len;
     }
 
     /// Present for API compatibility. libuv needed extra loop turns to run close
@@ -826,11 +752,10 @@ pub const NativeTimerManager = struct {
     /// its parent. For tests.
     pub fn isConsistent(self: *const Self) bool {
         var numbered: usize = 0;
-        for ([3]*const Heap{ &self.heap, &self.background, &self.unreferenced }) |heap| {
+        for ([2]*const Heap{ &self.heap, &self.unreferenced }) |heap| {
             const items = heap.items;
             for (items, 0..) |entry, i| {
                 if (entry.heap_index != i) return false;
-                if (entry.background != (heap == &self.background)) return false;
                 if (entry.unreferenced != (heap == &self.unreferenced)) return false;
                 if (!entry.callers) {
                     numbered += 1;
@@ -852,18 +777,17 @@ pub const NativeTimerManager = struct {
 
     /// The heap `entry` is in.
     fn heapOf(self: *Self, entry: *const Entry) *Heap {
-        if (entry.background) return &self.background;
         if (entry.unreferenced) return &self.unreferenced;
         return &self.heap;
     }
 
     /// The timer a poll fires next: the first in firing order, of the
-    /// three heaps, that was due at `now` and armed before `armed_before`;
+    /// two heaps, that was due at `now` and armed before `armed_before`;
     /// null when no top is. Nothing due can sit behind a top that is not: a
     /// top armed since has a deadline of at least `now`.
     fn nextDue(self: *Self, now: i128, armed_before: TimerId) ?*Entry {
         var due: ?*Entry = null;
-        for ([3]*const Heap{ &self.heap, &self.background, &self.unreferenced }) |heap| {
+        for ([2]*const Heap{ &self.heap, &self.unreferenced }) |heap| {
             if (heap.items.len == 0) continue;
             const top = heap.items[0];
             self.noteSlots(1);
@@ -874,13 +798,13 @@ pub const NativeTimerManager = struct {
         return due;
     }
 
-    /// Room for one more timer in `heap`. An array at less than a sixth of
-    /// its capacity is copied into a smaller one first, as `TimerIdMap`
+    /// Room for one more timer in `heap`. An array with little of
+    /// its capacity in use is copied into a smaller one first, as `TimerIdMap`
     /// rebuilds its table: positions, and so `heap_index`es, stay.
     fn reserveHeapSlot(self: *Self, heap: *Heap) Allocator.Error!void {
         const len = heap.items.len;
-        if (heap.capacity > shrink_floor and len * min_load < heap.capacity) {
-            if (self.allocator.alloc(*Entry, @max(len * 2, shrink_floor))) |smaller| {
+        if (spare_slots.isTooLong(len, heap.capacity)) {
+            if (self.allocator.alloc(*Entry, spare_slots.slotsFor(len))) |smaller| {
                 @memcpy(smaller[0..len], heap.items);
                 heap.deinit(self.allocator);
                 heap.* = .{ .items = smaller[0..len], .capacity = smaller.len, .pointer_stability = .{} };

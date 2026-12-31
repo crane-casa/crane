@@ -213,6 +213,9 @@ pub const usage =
     \\  --disable-features=LocalNetworkAccessChecks
     \\                                   Let public pages reach the local network and
     \\                                   this machine without a permission
+    \\  --disable-features=ThirdPartyStoragePartitioning
+    \\                                   Give a frame of another site the storage that
+    \\                                   its site has in a tab of its own
     \\  --ip-address-space-overrides=<list>
     \\                                   Say whether addresses are loopback, local or
     \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>

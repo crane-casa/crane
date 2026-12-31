@@ -305,6 +305,15 @@ pub const BrowserConfig = struct {
     /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
+    /// Off: a frame of another site has the storage that its site has in a tab
+    /// of its own (localStorage and sessionStorage, IndexedDB, caches,
+    /// BroadcastChannel, shared and service workers), as all browsers had it
+    /// once, and as Chrome has it with
+    /// --disable-features=ThirdPartyStoragePartitioning, which Playwright
+    /// passes to every browser that it starts (GitHub #2373). Cookies that a
+    /// site asked to have apart (`Partitioned`), blob URLs and the network's
+    /// cache stay apart. A Browser of a Profile has the Profile's.
+    third_party_storage_partitioning: bool = true,
     /// The host's folder for what the pages download, and how much it may have
     /// (html.downloads.Store.Own): crane's `--download-path`. What a client
     /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
@@ -648,6 +657,7 @@ pub const Browser = struct {
         // namespaces are installed (runtime.ContextData.exposesTestUtils).
         scope.test_utils = config.enable_test_utils;
         scope.automation_holds = @intFromBool(config.enable_automation);
+        scope.divides_storage = if (config.profile) |profile| profile.scope.divides_storage else config.third_party_storage_partitioning;
         // The config turns the poison on, never off: a Debug build's scope
         // poisons already (runtime.BrowserScope.poisonsFreedStateByDefault).
         // And with it the heap's bug-finding detection, which no default

@@ -240,6 +240,8 @@ pub const InternalState = struct {
     /// use, for the environment the Window's document is
     /// (`settingsStorageKey`), and dropped when its document changes. OWNED.
     storage_key: ?[]u8 = null,
+    /// `settingsUndividedKey`'s, kept as long.
+    undivided_storage_key: ?[]u8 = null,
 
     /// IndexedDB factory (lazily created)
     /// IndexedDB spec: window.indexedDB getter
@@ -349,6 +351,8 @@ pub const InternalState = struct {
 
         if (self.storage_key) |key| self.allocator.free(key);
         self.storage_key = null;
+        if (self.undivided_storage_key) |key| self.allocator.free(key);
+        self.undivided_storage_key = null;
 
         // Clean up storage backends
         if (self.local_storage_backend) |storage_backend| {
@@ -491,6 +495,7 @@ pub fn installHooks() void {
         .top_level_site = &settingsTopLevelSite,
         .top_level_origin = &settingsTopLevelOrigin,
         .storage_key = &settingsStorageKey,
+        .undivided_storage_key = &settingsUndividedKey,
     });
 }
 
@@ -925,6 +930,16 @@ fn settingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u
     }
     internal.storage_key = try key.serialize(allocator);
     return internal.storage_key;
+}
+
+/// The key that a tab of this window's own origin has
+/// (dom.global_settings.undividedKey), kept as `settingsStorageKey`'s.
+fn settingsUndividedKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u8 {
+    const internal = getInternal(instance) orelse return null;
+    if (internal.undivided_storage_key) |key| return key;
+    const own = storage.StorageKey.parse((try settingsStorageKey(instance)) orelse return null) orelse return null;
+    internal.undivided_storage_key = try @import("dom").global_settings.undividedKey(internal.allocator, own);
+    return internal.undivided_storage_key;
 }
 
 fn topLevelWindowForStorage(instance: *runtime.Instance) ?*runtime.Instance {
@@ -1520,6 +1535,8 @@ pub fn setDocument(instance: *runtime.Instance, document: *runtime.Instance) voi
     // A new document is a new environment: its storage key is computed anew.
     if (internal.storage_key) |key| internal.allocator.free(key);
     internal.storage_key = null;
+    if (internal.undivided_storage_key) |key| internal.allocator.free(key);
+    internal.undivided_storage_key = null;
     _ = @import("dom").custom_elements.ensureGlobalRegistry(document) catch {};
     // A Window's associated Document is its browsing context's active
     // document while the Window is that context's active window.

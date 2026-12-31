@@ -427,10 +427,11 @@ fn expectEntry(entry: []const u8, kind: []const u8) !void {
     try testing.expect(std.mem.indexOf(u8, header, " cli_crash_fixture 9.8.7-test (deadbeef0) ReleaseSafe ") != null or
         std.mem.indexOf(u8, header, " crane 9.8.7-test (deadbeef0) ReleaseSafe ") != null);
     try testing.expect(std.mem.indexOf(u8, header, kind) != null);
-    // The trace follows: it names the fixture's frames.
+    // The frames follow, as offsets in their modules, and no name of one: those are read when the entry is whole.
     const body = entry[header_end + 1 ..];
-    try testing.expect(body.len > 0);
-    try testing.expect(std.mem.indexOf(u8, body, "crash_fixture.zig") != null or std.mem.indexOf(u8, body, "cli_crash_fixture") != null);
+    try testing.expect(std.mem.indexOf(u8, body, "\nImages:\n  0 ") != null);
+    try testing.expect(std.mem.indexOf(u8, body, "\nFrames:\n  ") != null);
+    try testing.expect(std.mem.indexOf(u8, body, "crash_fixture") == null);
     // No empty line inside an entry: a blank line only ever ends one.
     try testing.expect(std.mem.indexOf(u8, body, "\n\n") == null);
     // No banner and no issue-reporting text.
@@ -438,6 +439,24 @@ fn expectEntry(entry: []const u8, kind: []const u8) !void {
     try testing.expect(std.mem.indexOf(u8, entry, "=====") == null);
     try testing.expect(std.mem.indexOf(u8, entry, "github.com") == null);
     try testing.expect(std.mem.indexOf(u8, entry, "Command:") == null);
+}
+
+/// `names` is the second entry of the crash of `entry`: the names of its frames.
+fn expectNames(names: []const u8, entry: []const u8) !void {
+    try testing.expectEqualStrings(keyOf(entry), keyOf(names));
+    try testing.expect(isNames(names));
+    try testing.expect(std.mem.indexOf(u8, names, "crash_fixture.zig") != null or std.mem.indexOf(u8, names, "cli_crash_fixture") != null);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, names, " pid="));
+}
+
+/// An entry's time and process.
+fn keyOf(entry: []const u8) []const u8 {
+    const pid = std.mem.indexOf(u8, entry, " pid=") orelse return "";
+    return std.mem.sliceTo(entry, '\n')[0 .. std.mem.indexOfAnyPos(u8, entry, pid + 1, " \n") orelse entry.len];
+}
+
+fn isNames(entry: []const u8) bool {
+    return std.mem.startsWith(u8, entry[keyOf(entry).len..], " trace: ");
 }
 
 /// The log's entries: split at the blank lines that end them.
@@ -476,9 +495,11 @@ test "crash log: a real panic and a real SIGABRT each append one entry, and the 
     errdefer std.debug.print("\nlog:\n{s}\n", .{log});
     const entries = try entriesOf(testing.allocator, log);
     defer testing.allocator.free(entries);
-    try testing.expectEqual(@as(usize, 2), entries.len);
+    try testing.expectEqual(@as(usize, 4), entries.len);
     try expectEntry(entries[0], "panic: intentional crash fixture panic");
-    try expectEntry(entries[1], "signal: SIGABRT (Aborted)");
+    try expectNames(entries[1], entries[0]);
+    try expectEntry(entries[2], "signal: SIGABRT (Aborted)");
+    try expectNames(entries[3], entries[2]);
 
     // The file is its owner's alone.
     const st = try std.Io.Dir.cwd().statFile(testing.io, log_path, .{});
@@ -506,8 +527,9 @@ test "crash log: a crash with stderr closed still writes its entry" {
     errdefer std.debug.print("\nlog:\n{s}\n", .{log});
     const entries = try entriesOf(testing.allocator, log);
     defer testing.allocator.free(entries);
-    try testing.expectEqual(@as(usize, 1), entries.len);
+    try testing.expectEqual(@as(usize, 2), entries.len);
     try expectEntry(entries[0], "panic: intentional crash fixture panic");
+    try expectNames(entries[1], entries[0]);
 }
 
 test "crash log: a crash whose stderr pipe's reader has gone (an MCP client that exited) still writes its entry" {
@@ -539,8 +561,9 @@ test "crash log: a crash whose stderr pipe's reader has gone (an MCP client that
     errdefer std.debug.print("\nlog:\n{s}\n", .{log});
     const entries = try entriesOf(testing.allocator, log);
     defer testing.allocator.free(entries);
-    try testing.expectEqual(@as(usize, 1), entries.len);
+    try testing.expectEqual(@as(usize, 2), entries.len);
     try expectEntry(entries[0], "panic: intentional crash fixture panic");
+    try expectNames(entries[1], entries[0]);
 }
 
 // ============================================================================
@@ -975,9 +998,9 @@ test "crash log (270): an entry's Context line names how the process started, it
     errdefer std.debug.print("\nlog:\n{s}\n", .{log});
     const entries = try entriesOf(testing.allocator, log);
     defer testing.allocator.free(entries);
-    try testing.expectEqual(@as(usize, 2), entries.len);
+    try testing.expectEqual(@as(usize, 4), entries.len);
     try testing.expect(std.mem.indexOf(u8, entries[0], "\nContext: entry=cli thread=main uptime=lt10s tabs=2-4\n") != null);
-    try testing.expect(std.mem.indexOf(u8, entries[1], "\nContext: entry=cli thread=network uptime=lt10s tabs=0\n") != null);
+    try testing.expect(std.mem.indexOf(u8, entries[2], "\nContext: entry=cli thread=network uptime=lt10s tabs=0\n") != null);
 }
 
 test "crash log (270): eight crashes at once leave eight whole entries, none inside another" {
@@ -999,15 +1022,97 @@ test "crash log (270): eight crashes at once leave eight whole entries, none ins
     errdefer std.debug.print("\nlog:\n{s}\n", .{log});
     const entries = try entriesOf(testing.allocator, log);
     defer testing.allocator.free(entries);
-    try testing.expectEqual(@as(usize, 8), entries.len);
-    for (entries) |entry| {
-        try expectEntry(entry, "panic: intentional crash fixture panic");
+    // Each has its names somewhere behind it.
+    try testing.expectEqual(@as(usize, 16), entries.len);
+    var crashes: usize = 0;
+    for (entries, 1..) |entry, after| {
         // One header per entry: another crash's never lands inside it.
         try testing.expectEqual(@as(usize, 1), std.mem.count(u8, entry, " pid="));
+        if (isNames(entry)) continue;
+        crashes += 1;
+        try expectEntry(entry, "panic: intentional crash fixture panic");
+        for (entries[after..]) |names| {
+            if (!std.mem.eql(u8, keyOf(names), keyOf(entry))) continue;
+            try expectNames(names, entry);
+            break;
+        } else return error.NoNames;
     }
+    try testing.expectEqual(@as(usize, 8), crashes);
 }
 
-test "crash log (270): a crash waits about 5 s for a crashes.log another process holds locked, never 30, then writes its entry" {
+test "crash log (270): the wait for a locked log ends after 5 s in which it did not grow, and after 30 s whatever it does" {
+    const pause = crash_handler.log_lock_retry_ms;
+    // One that stands still with the lock, stopped in a debugger.
+    var idle: crash_handler.LogWait = .{};
+    var pauses: u32 = 0;
+    while (!idle.isOver(1000)) pauses += 1;
+    try testing.expectEqual(@as(u32, 5000 / pause), pauses);
+    // One that writes now and then has 5 s more each time.
+    var slow: crash_handler.LogWait = .{};
+    pauses = 0;
+    while (!slow.isOver(if (pauses < 4000 / pause) 1000 else 1001)) pauses += 1;
+    try testing.expectEqual(@as(u32, 9000 / pause), pauses);
+    // And one that never ends is not waited for without a bound.
+    var busy: crash_handler.LogWait = .{};
+    pauses = 0;
+    while (!busy.isOver(pauses)) pauses += 1;
+    try testing.expectEqual(@as(u32, 30_000 / pause), pauses);
+}
+
+test "crash log (270): a crash waits for another that is still writing its entry, however long that one has to share its processor" {
+    // The entry's symbols are read under the lock: a tenth of a second of work, and a second or more of the clock on a
+    // busy machine. Behind seven others the wait was over before its turn, and the entry went into another's middle.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try scratchPath(&tmp);
+    defer testing.allocator.free(dir);
+    const log_path = try std.fs.path.joinZ(testing.allocator, &.{ dir, "crashes.log" });
+    defer testing.allocator.free(log_path);
+    const flag = try std.fmt.allocPrint(testing.allocator, "--crash-log={s}", .{log_path});
+    defer testing.allocator.free(flag);
+    const fd = std.c.open(log_path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true }, @as(c_uint, 0o600));
+    try testing.expect(fd >= 0);
+    var lock = std.mem.zeroes(std.c.Flock);
+    lock.type = std.c.F.WRLCK;
+    lock.whence = std.c.SEEK.SET;
+    try testing.expectEqual(@as(c_int, 0), std.c.fcntl(fd, std.c.F.SETLK, &lock));
+
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ cli_fixtures.crash_fixture, "panic", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    // This process is the other crash: a byte at a time, for more pauses than a crash waits for one that writes nothing.
+    const pauses = 3 * crash_handler.log_lock_wait_ms / 2 / 100;
+    for (0..pauses) |_| {
+        try testing.expectEqual(@as(isize, 1), std.c.write(fd, "x", 1));
+        const pause: std.c.timespec = .{ .sec = 0, .nsec = 100 * std.time.ns_per_ms };
+        _ = std.c.nanosleep(&pause, null);
+    }
+    try testing.expectEqual(@as(isize, 2), std.c.write(fd, "\n\n", 2));
+    _ = std.c.close(fd);
+    _ = try child.wait(testing.io);
+
+    const log = try readLog(log_path);
+    defer testing.allocator.free(log);
+    errdefer std.debug.print("\nlog:\n{s}\n", .{log});
+    const entries = try entriesOf(testing.allocator, log);
+    defer testing.allocator.free(entries);
+    try testing.expectEqual(@as(usize, 3), entries.len);
+    try testing.expectEqual(@as(usize, pauses), std.mem.count(u8, entries[0], "x"));
+    try testing.expectEqual(@as(usize, pauses), entries[0].len);
+    try expectEntry(entries[1], "panic: intentional crash fixture panic");
+    try expectNames(entries[2], entries[1]);
+}
+
+test "crash log (2155): a trace that is longer than its room is cut at a line, and says so" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const key = "2026-12-31T12:00:00Z pid=7";
+    try crash_handler.writeNames(&out.writer, key, "one.zig:1:2: 0x1 in one\n\ntwo.zig:3:4: 0x2 in t", true);
+    try testing.expectEqualStrings(key ++ " trace: the names of its frames\none.zig:1:2: 0x1 in one\n(the trace is longer, and is cut here: the entry has all frames)\n", out.written());
+    out.clearRetainingCapacity();
+    try crash_handler.writeNames(&out.writer, key, "one.zig:1:2: 0x1 in one\n", false);
+    try testing.expectEqualStrings(key ++ " trace: the names of its frames\none.zig:1:2: 0x1 in one\n", out.written());
+}
+
+test "crash log (270): a crash waits about 5 s for a crashes.log that another process holds locked and writes nothing to, never 30, then writes its entry" {
     // The bound is the handler's count of 50 ms tries (lockLog: `waited`
     // counts the tries, not the host's time), pinned here; the run below
     // shows the wait happened (a lower bound, which load cannot break) and
@@ -1038,6 +1143,7 @@ test "crash log (270): a crash waits about 5 s for a crashes.log another process
     defer testing.allocator.free(log);
     const entries = try entriesOf(testing.allocator, log);
     defer testing.allocator.free(entries);
-    try testing.expectEqual(@as(usize, 1), entries.len);
+    try testing.expectEqual(@as(usize, 2), entries.len);
     try expectEntry(entries[0], "panic: intentional crash fixture panic");
+    try expectNames(entries[1], entries[0]);
 }

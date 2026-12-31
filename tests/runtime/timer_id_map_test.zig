@@ -107,7 +107,7 @@ test "a burst of 5,000 gives its slots back at the next inserts, at least halvin
     try testing.expectEqual(@as(?u64, valueOf(resident)), map.get(resident));
 }
 
-test "a map whose size sits at the shrink threshold is rebuilt once, not on every insert" {
+test "a map is rebuilt at most once at any size, not on every insert" {
     var map: Map = .empty;
     defer map.deinit(testing.allocator);
     var next: TimerId = 1;
@@ -115,21 +115,23 @@ test "a map whose size sits at the shrink threshold is rebuilt once, not on ever
     defer live.deinit(testing.allocator);
     while (live.items.len < 300) try live.append(testing.allocator, try armNew(&map, &next));
     try testing.expectEqual(@as(Map.Size, 512), map.capacity());
-    // 85 of 512 is below a sixth.
-    while (live.items.len > 85) try testing.expect(map.remove(live.pop().?));
-    var changes: usize = 0;
-    var last = map.capacity();
-    for (0..1_000) |_| {
-        try live.append(testing.allocator, try armNew(&map, &next));
+    // Down to a handful, one at a time, with a timer that comes and goes at each size.
+    while (live.items.len > 5) {
         try testing.expect(map.remove(live.pop().?));
-        if (map.capacity() != last) changes += 1;
-        last = map.capacity();
+        var changes: usize = 0;
+        var last = map.capacity();
+        for (0..16) |_| {
+            try live.append(testing.allocator, try armNew(&map, &next));
+            try testing.expect(map.remove(live.pop().?));
+            if (map.capacity() != last) {
+                try testing.expect(map.capacity() * 2 <= last);
+                changes += 1;
+            }
+            last = map.capacity();
+        }
+        try testing.expect(changes <= 1);
     }
-    // Rebuilt for twice its entries, it is far from both edges: the next
-    // shrink needs the count to fall by more than half again, the next
-    // growth needs it to double.
-    try testing.expectEqual(@as(usize, 1), changes);
-    try testing.expectEqual(@as(Map.Size, 256), map.capacity());
+    try testing.expectEqual(@as(Map.Size, 64), map.capacity());
     for (live.items) |id| try testing.expectEqual(@as(?u64, valueOf(id)), map.get(id));
 }
 

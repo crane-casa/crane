@@ -588,6 +588,7 @@ fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, f
 }
 
 const resource_loading = @import("resource_loading.zig");
+const layout_fonts = @import("layout_fonts.zig");
 
 /// One document-owned transport, shared by equivalent font sources. Design:
 /// WebKit CachedFont::beginLoadIfNeeded/didAddClient and CSSFontFaceSource's
@@ -2812,8 +2813,14 @@ const UsedFonts = struct {
     /// What the texts before this one asked for: the texts of a page have a handful of fonts. OWNED by `room`.
     chosen: std.ArrayList(Chosen) = .empty,
     room: std.heap.ArenaAllocator,
+    /// Whose nodes are looked at; none of a text that is in no node.
+    document: ?*runtime.Instance = null,
     /// Every face that is needed was started before (`Which.auditing`).
     auditing: bool = false,
+    /// The elements and texts whose lines may end with what is in no text (`selectLineEnds`). OWNED by `room`.
+    ends: std.ArrayList(*runtime.Instance) = .empty,
+    /// Nothing is asked for: whether a face is needed that nobody asked for (`wouldAsk`).
+    asking: ?bool = null,
 
     const List = struct {
         families: *css.font_family.Families,
@@ -2991,6 +2998,8 @@ const UsedFonts = struct {
             const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
             defer held.release();
             try self.selectText(held.style, text);
+            // (No text is divided by a dictionary: GitHub #2062.)
+            if (held.style.get(.hyphenate_character) == .text and std.mem.indexOf(u8, text, "\u{ad}") != null) try self.noteEnds(instance);
             // And the fonts of the first letter and of the first line that it may be on.
             var above = node;
             while (@import("engine.zig").firstTextAbove(above)) |found| {
@@ -3006,6 +3015,7 @@ const UsedFonts = struct {
         }
         if (node.node_type != NodeBase.ELEMENT_NODE) return;
         try self.selectControl(selection, instance);
+        if (@import("engine.zig").mayEndLines(self.document.?, instance)) try self.noteEnds(instance);
         for ([_][]const u8{ "before", "after", "marker" }) |pseudo| {
             // No rule makes it: no box, no text (engine.pseudoMayGenerate). (And a marker without a rule has the font of its item.)
             if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
@@ -3038,6 +3048,30 @@ const UsedFonts = struct {
         }
     }
 
+    fn noteEnds(self: *UsedFonts, node: *runtime.Instance) Allocator.Error!void {
+        if (!self.auditing) try self.ends.append(self.room.allocator(), node);
+    }
+
+    /// The faces of `text`, which is as it is shown.
+    fn selectShown(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, text: []const u8) !void {
+        if (text.len != 0) try self.selectLetters(try self.chosenFor(style) orelse return, text);
+    }
+
+    /// Whether `selectShown` would ask for a face that nobody has asked for. (A letter that waits for a face is looked at again if that comes without it.)
+    fn wouldAsk(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, text: []const u8) !bool {
+        if (text.len == 0) return false;
+        const chosen = try self.chosenFor(style) orelse return false;
+        self.asking = false;
+        defer self.asking = null;
+        var points = @import("infra").wtf8.codePoints(text);
+        while (points.next()) |codepoint| {
+            if (codepoint < ' ' or isUnseen(codepoint)) continue;
+            try self.selectLetter(chosen, codepoint, .text);
+            if (self.asking.?) return true;
+        }
+        return false;
+    }
+
     /// The faces that a number in the counter style `name` needs: which number it is, only the layout knows. A page's own style has the symbols that its rule says, and
     /// of the others all but those of a script have digits and letters of ASCII.
     fn selectNumber(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, element: *runtime.Instance, name: []const u8) !void {
@@ -3048,10 +3082,10 @@ const UsedFonts = struct {
         for ([_]css.counter_style_descriptors.Descriptor{ .symbols, .additive_symbols, .prefix, .suffix, .negative, .pad }) |descriptor| try self.selectText(style, rule.get(descriptor));
     }
 
-    fn selectText(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, content: []const u8) !void {
-        if (content.len == 0) return;
+    /// What a text in `style` looks for its letters in; null where that has no face of the page's, or none that nobody asked for.
+    fn chosenFor(self: *UsedFonts, style: *const css.computed_style.ComputedStyle) !?*Chosen {
         // Q167/Q180/Q197: unresolved computed values select no web font.
-        const view = css.font_request.fromComputed(style) orelse return;
+        const view = css.font_request.fromComputed(style) orelse return null;
         var request = MatchRequest{
             .width = view.stretch_pct,
             .weight = view.weight,
@@ -3067,11 +3101,16 @@ const UsedFonts = struct {
         // CSS Fonts 4 §5.2 steps 1–3: preserve family order. (One without a
         // list has the initial value, a generic family.)
         const list = style.get(.font_family);
-        if (list != .font_family) return;
+        if (list != .font_family) return null;
         const known = try self.knownIn(list.font_family);
-        if (known.len == 0) return;
+        if (known.len == 0) return null;
         const chosen = try self.chosenOf(known, request);
-        if (chosen.all_asked) return;
+        return if (chosen.all_asked) null else chosen;
+    }
+
+    fn selectText(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, content: []const u8) !void {
+        if (content.len == 0) return;
+        const chosen = try self.chosenFor(style) orelse return;
         // What is shown of it has the letters of its case, and small capitals are those of the capitals.
         const transform = style.get(.text_transform);
         const transformed = transform == .text_transform and !transform.text_transform.isNone();
@@ -3144,6 +3183,10 @@ const UsedFonts = struct {
                     .loaded => if (whose == .line or face.font == null or face.font.?.has(letter)) return else continue,
                     .loading, .unloaded => {
                         if (face.isOut()) continue;
+                        if (self.asking != null and face.isNewToTexts()) {
+                            self.asking = true;
+                            return;
+                        }
                         if (face.isNewToTexts()) {
                             if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
                             try face.neededByText();
@@ -3267,7 +3310,7 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     // (A font that is at hand moves lines and the lengths that are made of it, and none does before every text was looked at.)
     set.holdNews();
     defer set.tellNews();
-    var selector: UsedFonts = .{ .set = set, .described = try set.takeDescribed(), .auditing = which.auditing, .room = .init(set.allocator) };
+    var selector: UsedFonts = .{ .set = set, .described = try set.takeDescribed(), .auditing = which.auditing, .room = .init(set.allocator), .document = document };
     defer selector.deinit();
     defer set.giveDescribed(selector.described);
     if (!selector.described.hasUnasked()) {
@@ -3286,7 +3329,7 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     }
     if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
-        return;
+        return keepLineEnds(&selector, selection);
     }
     const root = @import("../instance_bridge.zig").getNodeBase(document) orelse return;
     if (!which.auditing) {
@@ -3302,6 +3345,97 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
             continue;
         }
         try selector.selectNode(selection, node);
+    }
+    return keepLineEnds(&selector, selection);
+}
+
+/// What stands where the lines of `node`, an element or a text, end, in its own font: each is asked for where the layout says that it is there.
+const LineTexts = struct {
+    held: @import("engine.zig").HeldStyle,
+    cut: []const u8 = "",
+    last: []const u8 = "",
+    hyphen: []const u8 = "",
+
+    /// Null where it is not shown. The texts are `selector`'s.
+    fn of(selector: *UsedFonts, selection: ?*ResourceSelection, instance: *runtime.Instance) !?LineTexts {
+        const node = @import("../instance_bridge.zig").getNodeBase(instance) orelse return null;
+        const engine_mod = @import("engine.zig");
+        // held-style: it goes with the answer, whose caller releases it
+        const held = (if (node.isText()) try engine_mod.fontStyleForText(selection, node) else try engine_mod.fontStyleForControl(selection, instance)) orelse return null;
+        errdefer held.release();
+        const room = selector.room.allocator();
+        var out: LineTexts = .{ .held = held };
+        const endOf = @import("../box_paint.zig").endOf;
+        if (node.isText()) {
+            const hyphen = held.style.get(.hyphenate_character);
+            if (hyphen == .text) out.hyphen = try endOf(room, hyphen, true);
+            return out;
+        }
+        const is_turned = held.style.keyword(.direction) == .rtl;
+        out.cut = try endOf(room, held.style.get(.text_overflow), is_turned);
+        out.last = try endOf(room, held.style.get(.block_ellipsis), is_turned);
+        return out;
+    }
+
+    fn need(self: *const LineTexts, selector: *UsedFonts) !bool {
+        for ([_][]const u8{ self.cut, self.last, self.hyphen }) |text| if (try selector.wouldAsk(self.held.style, text)) return true;
+        return false;
+    }
+};
+
+/// Of the elements and texts that `selector` came by, those are kept whose lines may end with a letter for which nobody has asked for the font: `selectLineEnds` asks the layout of them, and of no
+/// other. Most pages have none: the "…" is in the font of their texts.
+fn keepLineEnds(selector: *UsedFonts, selection: ?*ResourceSelection) !void {
+    if (selector.ends.items.len == 0) return;
+    const document = selector.document.?;
+    if (!hooks.layoutOf(document, .is_made)) return;
+    const resources = (hooks.engineOf(document) orelse return).resourceState() orelse return;
+    for (selector.ends.items) |instance| {
+        const texts = try LineTexts.of(selector, selection, instance) orelse continue;
+        defer texts.held.release();
+        if (try texts.need(selector)) try resources.keepLineEnds(instance);
+    }
+}
+
+/// CSS Fonts 4 4.1: "a user agent can selectively download only those faces that are needed for a given piece of text". The strings of `text-overflow`, `block-ellipsis` and `hyphenate-character` are
+/// shown where a line has no room, which the layout alone knows (GitHub #2370). Of the ones that wait for a face (`keepLineEnds`), those that are shown have it asked for, like any text; the others wait
+/// for another layout. Chrome 160, Firefox 162 and Safari 27.3 have it so for the first two. For the last one, Firefox and Safari ask at each place where a word could be divided.
+pub fn selectLineEnds(set: *Set, selection: ?*ResourceSelection, resources: *@import("resource_loading.zig").State) !void {
+    const document = set.liveDocument() orelse return;
+    if (set.retired) return;
+    const hold = engine.holdTeardowns(set.realm);
+    defer hold.release();
+    const waiting = &resources.line_ends;
+    const isStill = struct {
+        fn isStill(instance: *runtime.Instance, generation: u64) bool {
+            return runtime.SlabAllocator.generationOf(instance) == generation;
+        }
+    }.isStill;
+    // (The layout reads the fonts too: it is asked before they are taken in hand.)
+    const shown = try set.allocator.alloc(platform.LineEnds, waiting.count());
+    defer set.allocator.free(shown);
+    for (waiting.keys(), waiting.values(), shown) |instance, generation, *its| its.* = if (isStill(instance, generation)) hooks.lineEnds(instance) else .{};
+    resources.lines_asked = hooks.layoutNumber(document);
+    set.holdNews();
+    defer set.tellNews();
+    var selector: UsedFonts = .{ .set = set, .described = try set.takeDescribed(), .room = .init(set.allocator), .document = document };
+    defer selector.deinit();
+    defer set.giveDescribed(selector.described);
+    // From the last one on: one that goes has the last in its place.
+    var at = shown.len;
+    while (at != 0) {
+        at -= 1;
+        const instance = waiting.keys()[at];
+        const texts = (if (isStill(instance, waiting.values()[at])) try LineTexts.of(&selector, selection, instance) else null) orelse {
+            waiting.swapRemoveAt(at);
+            continue;
+        };
+        defer texts.held.release();
+        const its = shown[at];
+        if (its.cut) try selector.selectShown(texts.held.style, texts.cut);
+        if (its.last) try selector.selectShown(texts.held.style, texts.last);
+        if (its.hyphen) try selector.selectShown(texts.held.style, texts.hyphen);
+        if (!try texts.need(&selector)) waiting.swapRemoveAt(at);
     }
 }
 
@@ -3462,9 +3596,10 @@ pub const Set = struct {
     }
 
     /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
-    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all.
-    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, letter: enum { space, zero }) Allocator.Error!union(enum) {
-        font: struct { metrics: platform.FontMetrics, line: @import("layout_fonts.zig").Line },
+    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all. `zero`: how wide the "0" is that was
+    /// asked for, in ems, where that is not as the font says of itself, and whether it goes by the font size (`layout_fonts.zeroOf`).
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, view: css.font_request.View, letter: enum { space, zero }) Allocator.Error!union(enum) {
+        font: struct { metrics: platform.FontMetrics, line: layout_fonts.Line, zero: ?f64, by_size: bool },
         absent,
         undeclared,
     } {
@@ -3475,13 +3610,14 @@ pub const Set = struct {
         for (described.choose(&described.families[at], request)) |place| {
             if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
-            const metrics = (face.font orelse {
+            const font = face.font orelse {
                 // "The first available font ... is used for font-relative units" (CSS Fonts 4 5.1), in a box without a text too: 10ex of a rule's font has it loaded,
                 // in Chrome (FontFallbackList::PrimarySimpleFontData), in Firefox (gfxFontGroup::GetFirstValidFont) and in Safari (FontCascadeFonts::primaryFont).
                 if (face.status == .unloaded and !face.binary and letter == .space) try self.wantFigures(name, request);
                 continue;
-            }).metrics;
-            return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };
+            };
+            const zero = if (letter == .zero) try layout_fonts.zeroOf(self.allocator, face, font, &described.faces[place].matching, view) else null;
+            return .{ .font = .{ .metrics = font.metrics, .line = .of(face, &font.metrics), .zero = if (zero) |its| its.ems else null, .by_size = if (zero) |its| its.by_size else false } };
         }
         return .absent;
     }

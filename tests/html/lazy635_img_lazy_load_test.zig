@@ -241,7 +241,7 @@ fn supersededDeferralFetchesOnlyTheNewest() !void {
     try f.run("document.getElementById('moved').src = '/new.png'");
     try f.frames(5);
     try f.run("document.getElementById('moved').scrollIntoView()");
-    try f.until("log.length === 1");
+    try f.until("log.length === 2");
     try f.frames(5);
     try testing.expectEqual(@as(u32, 0), f.server.count("/old.png"));
     try testing.expectEqual(@as(u32, 1), f.server.count("/new.png"));

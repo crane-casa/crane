@@ -18,7 +18,8 @@
 //! the handler then ends the process with that signal. After the crash log
 //! entry and the opt-in report, which come first, it arms a deadline: any
 //! other hang (a lock another thread holds, a slow symbolization) ends with
-//! SIGALRM. The deadline first writes the report's first line, which the path
+//! SIGALRM. It counts the report's own processor time, and the alarms that
+//! found it standing still (GitHub #2155). The deadline first writes the report's first line, which the path
 //! kept before it armed it (GH #433), so a hang or stall before the report's
 //! first write still leaves the cause on stderr - even when the kernel holds
 //! that write past the deadline's one-second backstop (GH #457).
@@ -216,6 +217,29 @@ test "a fault inside the CLI's fatal path ends the process at once, and its cras
     try testing.expect(std.mem.indexOf(u8, log, "signal: SIG") != null);
 }
 
+test "a fault while the names of the frames are read ends the process at once, and the crash's entry is whole" {
+    var s: Scratch = try .init();
+    defer s.deinit();
+    const log_path = try s.path("crashes.log");
+    defer testing.allocator.free(log_path);
+    const out_path = try s.path("out.txt");
+    defer testing.allocator.free(out_path);
+    const flag = try std.fmt.allocPrint(testing.allocator, "--crash-log={s}", .{log_path});
+    defer testing.allocator.free(flag);
+
+    const e = try runBounded("panic-fault-in-names", &.{flag}, out_path);
+    try expectEnded(e, "panic-fault-in-names", out_path);
+    try testing.expect(e.signal != null);
+    try testing.expect(e.signal.? == signalNumber(.SEGV) or e.signal.? == signalNumber(.BUS));
+    const log = try readFile(log_path);
+    defer testing.allocator.free(log);
+    errdefer std.debug.print("\nlog:\n{s}\n", .{log});
+    try testing.expect(std.mem.indexOf(u8, log, "panic: intentional crash fixture panic\n") != null);
+    try testing.expect(std.mem.indexOf(u8, log, "\nFrames:\n  ") != null);
+    // Its blank line is there, and nothing after it.
+    try testing.expectEqual(log.len - 2, std.mem.indexOf(u8, log, "\n\n") orelse return error.NoEnd);
+}
+
 test "a fault inside the pool tools' fatal path (Zig std's handler) ends the process at once" {
     var s: Scratch = try .init();
     defer s.deinit();
@@ -272,6 +296,62 @@ test "a hang in the pool tools' fatal path ends at its deadline" {
     // std's report never got stderr's lock, so the deadline wrote its first
     // line (GH #433).
     try testing.expect(std.mem.indexOf(u8, out, "Segmentation fault at address 0x10") != null);
+}
+
+// GitHub #2155: the deadline counted the time that went by, and on a machine
+// whose processors are all busy most of that is spent waiting for one. Beside
+// 100 busy programs on 20 processors, 7 of 20 reports of the fixture ended at
+// "Stack trace:", each after a tenth of a second of work in the second that it
+// was given. The alarm that comes while the report had no processor is the
+// fixture's here, so that no test needs a busy machine or a clock.
+
+test "a crash whose report had no processor when the deadline's alarm came still writes all of it" {
+    var s: Scratch = try .init();
+    defer s.deinit();
+    const out_path = try s.path("out.txt");
+    defer testing.allocator.free(out_path);
+    for ([_][]const u8{ "fault-late-report", "panic-late-report" }) |mode| {
+        const e = try runBounded(mode, &.{}, out_path);
+        try expectEnded(e, mode, out_path);
+        const out = try readFile(out_path);
+        defer testing.allocator.free(out);
+        errdefer printEnding(e, out);
+        const trace = std.mem.indexOf(u8, out, "\nStack trace:\n") orelse return error.NoTrace;
+        const frame = std.mem.indexOfPos(u8, out, trace, "crash_fixture.zig:") orelse return error.NoFrame;
+        // The report's last words come behind the trace, and the end is the crash's own.
+        try testing.expect(std.mem.indexOfPos(u8, out, frame, "start a new discussion in Bugs") != null);
+        try testing.expect(std.mem.indexOf(u8, out, "deadline ended the process") == null);
+        try testing.expectEqual(@as(?u8, signalNumber(.ABRT)), e.signal);
+    }
+}
+
+test "a pool tool's fault whose report had no processor when the deadline's alarm came still writes its trace" {
+    var s: Scratch = try .init();
+    defer s.deinit();
+    const out_path = try s.path("out.txt");
+    defer testing.allocator.free(out_path);
+    const e = try runBounded("tool-fault-late-report", &.{}, out_path);
+    try expectEnded(e, "tool-fault-late-report", out_path);
+    const out = try readFile(out_path);
+    defer testing.allocator.free(out);
+    errdefer printEnding(e, out);
+    try testing.expect(std.mem.indexOf(u8, out, "crash_fixture.zig:") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "deadline ended the process") == null);
+    try testing.expectEqual(@as(?u8, signalNumber(.ABRT)), e.signal);
+}
+
+test "a report that takes processor time without end ends at its deadline, with the crash's cause" {
+    var s: Scratch = try .init();
+    defer s.deinit();
+    const out_path = try s.path("out.txt");
+    defer testing.allocator.free(out_path);
+    const e = try runBounded("fault-spinning-report", &.{}, out_path);
+    try expectEnded(e, "fault-spinning-report", out_path);
+    const out = try readFile(out_path);
+    defer testing.allocator.free(out);
+    errdefer printEnding(e, out);
+    try testing.expectEqual(@as(?u8, signalNumber(.ALRM)), e.signal);
+    try testing.expect(std.mem.indexOf(u8, out, "SIGSEGV (Segmentation fault) at address 0x10") != null);
 }
 
 // GH #433: a fatal path's deadline must not erase its report's first line.

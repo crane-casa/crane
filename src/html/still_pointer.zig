@@ -64,6 +64,16 @@ pub fn placed(pointer: *Pointer, target: *Instance) void {
     waitsFor(document);
 }
 
+/// What is at the point of `pointer` in the place of `hit`, on which its driver has put it "whatever lies over it" (user_input.hitTest): of an open picker, or of a page that is laid out otherwise here
+/// than in a browser, that may be another element from the start. Null where `hit` itself is there, and for a pointer that was put at a point of the viewport, which is over what is there.
+pub fn coverOf(pointer: *const Pointer, hit: *Instance) ?user_input.Weak {
+    if (platform.capabilities.layout == .unsupported or !pointer.stays) return null;
+    if ((pointer.position orelse return null).from_viewport) return null;
+    const document = (interfaces.Node.get_ownerDocument(hit) catch null) orelse return null;
+    const found = pointer_point.elementAt(focus.topLevelDocumentOf(document), pointer.point orelse return null) orelse return null;
+    return if (found == hit) null else .of(found);
+}
+
 /// The pointer is no more.
 pub fn gone(pointer: *Pointer) void {
     const standing = pointer.standing orelse return;
@@ -131,7 +141,13 @@ fn lookUnderOne(pointer: *Pointer, top: *Instance, modifiers: user_input.Modifie
     const point = pointer.point orelse return;
     const boxes = layout_reads.boxesAround(document);
     if (boxes != 0 and boxes == pointer.found_in and !pointer.needs_over) return waitsFor(document);
-    user_input.pointerIsOver(pointer, pointer_point.elementAt(top, point) orelse return waitsFor(document), modifiers);
+    const found = pointer_point.elementAt(top, point) orelse return waitsFor(document);
+    if (!pointer.needs_over) if (pointer.lies_over) |cover| if (cover.get() == found) {
+        // It lay there when the driver put the pointer on what is under it: nothing has come (GitHub #2382).
+        pointer.found_in = layout_reads.boxesAround(document);
+        return waitsFor(document);
+    };
+    user_input.pointerIsOver(pointer, found, modifiers);
     // What the page makes of that is nothing that it is told of: an element that its own `:hover` rule takes from
     // under the pointer would be there again without it, and so on with every update (flicker.txt: neither browser
     // does so).

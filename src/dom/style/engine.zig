@@ -850,6 +850,13 @@ pub const StyleEngine = struct {
         view_transition_sheet: ?*Contents = null,
         /// `StyleEngine.linkColors`.
         link_colors: css.color.LinkColors = .{},
+        /// The document is in quirks mode, and a table came into it: a table that no rule gives a color has that of the body (`settleTableColor`).
+        has_quirk_table: bool = false,
+        /// The body is asked for its color.
+        asks_body: bool = false,
+        /// Which was that, as the one declaration of a rule. Owned.
+        table_color: ?css.declarations.DeclarationBlock = null,
+        table_color_text: std.ArrayList(u8) = .empty,
         /// The style invalidation's state (invalidation.zig).
         invalidation: InvalidationState = .{},
         /// The document's inspector style sheet (Blink's StyleEngine::
@@ -950,11 +957,16 @@ pub const StyleEngine = struct {
         remembered: ?*remembered_sizes.RememberedSizes = null,
         /// Which of the document's elements snap when they are scrolled, and which they snap to, from the first declaration on that has one snap. Owned.
         snaps: ?*scroll_snaps.ScrollSnaps = null,
+        /// Some style of the document's has had something stand where a line is cut off (`endsLines`): the look for fonts asks each element for it from then on
+        /// (font_loading.UsedFonts).
+        ends_lines: bool = false,
         /// The timelines that the document's elements name, from the first style on that names one. Owned.
         timeline_names: ?*timeline_names.TimelineNames = null,
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
+        /// The same of the markers that stand beside their items, which no layout asks for (generated_text.zig `markerText`). Null until a point does.
+        marker_text: ?*generated_text.GeneratedText = null,
         /// A layout asked for the language of a text, whose `line-break` goes by it
         /// (layout_source.zig `elementState`).
         language_laid_out: bool = false,
@@ -1116,6 +1128,8 @@ pub const StyleEngine = struct {
         const ReadFilter = struct { walk: ancestor_filter.Walk, dom_version: u64 };
 
         fn deinit(self: *Rare, allocator: Allocator) void {
+            if (self.table_color) |*block| block.deinit();
+            self.table_color_text.deinit(allocator);
             self.has_cache.deinit();
             if (self.read_filter) |*kept| kept.walk.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
@@ -1136,6 +1150,7 @@ pub const StyleEngine = struct {
             if (self.snaps) |snaps| snaps.destroy();
             if (self.timeline_names) |names| names.destroy();
             if (self.generated_text) |texts| texts.destroy();
+            if (self.marker_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
             self.restyles.deinit();
@@ -2201,6 +2216,12 @@ pub const StyleEngine = struct {
     /// again (dimension_hints.linkColors).
     pub fn linkColorsChanged(self: *StyleEngine) void {
         self.page_colors_dirty = true;
+    }
+
+    /// A table came into the document (HTMLTableElement's own steps call it), which is in quirks mode.
+    pub fn quirkTableCame(self: *StyleEngine) void {
+        const rare = self.ensureRare() catch return;
+        rare.has_quirk_table = true;
     }
 
     /// The colors that the document's body names for its links, as of the last
@@ -4152,9 +4173,13 @@ pub fn repeatedStyle(element: *runtime.Instance) Error!?HeldStyle {
 }
 
 /// The color scheme that the element whose frame shows `window` is shown in; null for a window in no frame, and for an element without a style. Asked once in
-/// a read (dom.frame_reads).
+/// a read (dom.frame_reads). One that a client emulates for the tab is every frame's, whatever its element says, as in Chrome 160 (GitHub #2372).
 pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
     const container = navigable_container.of(window) orelse return null;
+    if (@import("../browser_state.zig").browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| if (media.color_scheme) |emulated| return switch (emulated) {
+        .light => .light,
+        .dark => .dark,
+    };
     const read: frame_reads.Read = .begin(window);
     defer read.end();
     if (read.scheme()) |known| return known;
@@ -5630,7 +5655,11 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
     if (builtin.mode == .debug) if (engine.rare) |rare| {
         rare.prepares += 1;
     };
-    const active = try engine.ensureActive(document);
+    var active = try engine.ensureActive(document);
+    if (active.quirks) if (engine.rare) |rare| if (rare.has_quirk_table and !rare.asks_body) {
+        try settleTableColor(engine, rare, document);
+        active = try engine.ensureActive(document);
+    };
     // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
     // the link colors of 15.3.2, when a body's did.
     // A changed answer moves the generation every cached style is keyed
@@ -5684,6 +5713,33 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         .top_layer = top_layer_mod.ofDocument(document, false) catch null,
     };
     return &into.*.?;
+}
+
+/// Quirks Mode 3.12, "The tables inherit color from body quirk": the color of a table that no rule says one of is the used one of "the document's body element", wherever the table is, and the initial
+/// one where there is no body. (Chrome 160 has it as a declaration of the browser's own sheet, `-internal-quirk-inherit`, Firefox 162 as `-moz-inherit-from-body-quirk`; here it stands with the hints of
+/// HTML's attributes, which come after that sheet and before every rule of the page's.)
+///
+/// Asked before a read begins, for the body need not be above a table. Another color moves the generation, as other colors for links do.
+noinline fn settleTableColor(engine: *StyleEngine, rare: *StyleEngine.Rare, document: *runtime.Instance) Error!void {
+    rare.asks_body = true;
+    defer rare.asks_body = false;
+    // The read that this one is made for has asked for nothing yet, and goes through no reader of a walk.
+    const resolving, const reader = .{ engine.resolving, rare.tree_reader };
+    engine.resolving = false;
+    rare.tree_reader = null;
+    defer engine.resolving, rare.tree_reader = .{ resolving, reader };
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(engine.allocator);
+    if (dimension_hints.bodyOf(document)) |body| if (try resolvedStyle(body, null)) |style| try style.serializeResolved(.color, &text, engine.allocator);
+    if (text.items.len == 0) try text.appendSlice(engine.allocator, "initial");
+    if (rare.table_color != null and std.mem.eql(u8, text.items, rare.table_color_text.items)) return;
+    var block: css.declarations.DeclarationBlock = .init(engine.allocator);
+    errdefer block.deinit();
+    _ = try block.setProperty(.{ .allocator = engine.allocator }, "color", text.items, "");
+    if (rare.table_color) |*old| old.deinit();
+    rare.table_color = block;
+    std.mem.swap(std.ArrayList(u8), &rare.table_color_text, &text);
+    engine.moveGeneration(.color_schemes);
 }
 
 /// A reader's prepared inputs for a read of `document`, when they still
@@ -6039,6 +6095,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             false;
         // What came of the last one that was as it is, which an update asks for itself (`UpdateWalk.update`).
         var known: if (builtin.mode == .debug) ?Known else void = if (builtin.mode == .debug) null else {};
+        defer if (builtin.mode == .debug) if (known) |*it| Known.compared(&it.outcome);
         var is_taken = false;
         const is_candidate = must_resolve and Known.isCandidate(state);
         if (is_candidate) if (reader) |r| if (i != 0 or !(res.in_walk or known_asked)) {
@@ -6324,6 +6381,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     var known: ?restyle_memo.Outcome = null;
+    defer if (known) |*outcome| Known.compared(outcome);
     if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
         if (try Known.readPseudo(&res, r, prepared, node, element, state, part, &forced, &known)) |style| return style;
     };
@@ -6566,6 +6624,17 @@ const Known = struct {
         return if (builtin.mode == .debug) engine.rare.?.takes_known else true;
     }
 
+    /// Debug builds: `outcome` is compared (`checkKnown`) once the element was made the full way, and that writes its outcome down anew, in the
+    /// place of this one, whose style may have no other holder than the table: it is held until then (`compared`).
+    fn toCompare(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.retain();
+    }
+
+    /// `toCompare`'s end, on every path.
+    fn compared(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.release();
+    }
+
     /// Debug: something is asked, or written down, that only an element can have use of which had a style before.
     fn noteAsked(engine: *StyleEngine) callconv(hot) void {
         if (builtin.mode == .debug) if (engine.rare) |rare| {
@@ -6620,7 +6689,10 @@ const Known = struct {
     /// hand out what is known, to be compared.
     noinline fn takeOnTheWay(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, forced: *?script_timing.StyleWork, place: *Place, out: if (builtin.mode == .debug) *?Known else void) Error!bool {
         const known = try below(reader, prepared, node, element) orelse return false;
-        if (builtin.mode == .debug) out.* = known;
+        if (builtin.mode == .debug) {
+            toCompare(&known.outcome);
+            out.* = known;
+        }
         if (!isTaken(prepared.engine)) return false;
         beginForced(prepared.document, reader, forced);
         try known.takeByRead(reader, prepared, node, element);
@@ -6639,6 +6711,7 @@ const Known = struct {
         res.pseudo_path = at.path;
         out.* = ofPseudo(prepared, element, state, part, at.path);
         const outcome = if (out.*) |*known| known else return null;
+        toCompare(outcome);
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
         try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
@@ -7048,8 +7121,8 @@ fn keepsSerial(cached: *const element_style.Cached, key: *const Key, parent_seri
 
 /// Whether an element of a kind that may have presentational hints has none of the attributes that they are.
 fn isWithoutHints(kinds: match_sharing.HintKinds, data: element_data.View) bool {
-    // (Every attribute of a drawing may be one.)
-    if (kinds.svg) return false;
+    // (Every attribute of a drawing may be one, and a table in quirks mode has one without any.)
+    if (kinds.svg or kinds.table_color) return false;
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
         if (entry.namespace_uri != null) return false;
@@ -7060,10 +7133,12 @@ fn isWithoutHints(kinds: match_sharing.HintKinds, data: element_data.View) bool 
     return true;
 }
 
-/// How many outcomes there may be: two for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// How many outcomes there may be: some for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// (Three, so that a table for a cache that is nearly full has four places for each, a power of two: with two of them one in sixteen found the four of
+/// its row taken.)
 fn outcomeRoom(engine: *const StyleEngine) usize {
     const cache = engine.matched_properties orelse return 0;
-    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 2 * @as(usize, cache.room) else 0;
+    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 3 * @as(usize, cache.room) else 0;
 }
 
 /// What the rules are kept by, with the values of their conditions (`cascadeOrHit`'s generation).
@@ -7747,8 +7822,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
 /// element is shown now and was not, or the other way round, or has another pseudo-element.
 inline fn noteCounted(engine: *StyleEngine, node: *NodeBase, old: ?*const ComputedStyle, new: *const ComputedStyle, boxes: bool) void {
     const rare = engine.rare orelse return;
-    const texts = rare.generated_text orelse return;
-    if (boxes or if (old) |was| generated_text.readsDiffer(was, new) else generated_text.takesPart(new)) texts.unsettle(node);
+    if (rare.generated_text == null and rare.marker_text == null) return;
+    if (boxes or if (old) |was| generated_text.readsDiffer(was, new) else generated_text.takesPart(new)) generated_text.unsettleIn(rare, node);
 }
 
 /// Whether the author origin - the document's and its shadow trees' style
@@ -8252,6 +8327,9 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
     if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
+    if (endsLines(base)) if (res.engine.ensureRare() catch null) |rare| {
+        rare.ends_lines = true;
+    };
     if (timeline_names.mayName(base) or (if (res.engine.rare) |rare| rare.timeline_names != null else false)) res.engine.noteTimelineNames(element, pseudo, base);
     var transitions_changed = false;
     const rendered: element_style.Rendered = blk: {
@@ -10468,7 +10546,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     const name_buffers = &scratch.name_buffers;
     var name_count: usize = 0;
     var all_attribute_names = true;
-    const hint_kinds: match_sharing.HintKinds = if (pseudo == null) hintKindsOf(data) else .{};
+    const hint_kinds: match_sharing.HintKinds = if (pseudo == null) hintKindsOf(data, if (res.engine.rare) |rare| rare.has_quirk_table else false) else .{};
     var hint_attributes: HintAttributes = .{};
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
@@ -10752,7 +10830,7 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
 /// to a dimension, a pixel length or an aspect ratio (dimension_hints.zig;
 /// GitHub #522), those of a list and its items that number them (15.3.7;
 /// list_hints.zig), and an SVG element's presentation attributes (SVG 2 6.6).
-fn hintKindsOf(data: element_data.View) match_sharing.HintKinds {
+fn hintKindsOf(data: element_data.View, has_quirk_table: bool) match_sharing.HintKinds {
     if (data.name.namespace == .svg) return .{ .svg = true };
     if (!data.name.isHtml()) return .{};
     const local = data.localName();
@@ -10761,6 +10839,7 @@ fn hintKindsOf(data: element_data.View) match_sharing.HintKinds {
         .font = std.mem.eql(u8, local, "font"),
         .dimension = dimension_hints.eligible(local),
         .list = std.mem.eql(u8, local, "li") or std.mem.eql(u8, local, "ol"),
+        .table_color = has_quirk_table and std.mem.eql(u8, local, "table"),
     };
 }
 
@@ -10811,6 +10890,7 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
         if (std.mem.eql(u8, local, "body")) attributes.takeFrameOf(res.document);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
+    if (kinds.table_color) try appendHint(res, if (res.engine.rare.?.table_color) |*block| block else null, .{});
     // (Few items of a list have any, and few had.)
     if (kinds.list and (given.list.any() or state.hint != null)) try appendHint(res, try list_hints.listHint(state, local, given.list), .{ .serial = own_scope });
     if (kinds.svg) try appendHint(res, try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document), .{ .serial = own_scope });
@@ -12531,6 +12611,8 @@ const UpdateWalk = struct {
             reader.at = null;
         };
         const known: ?Known = if (self.reader) |reader| try Known.of(reader, node, element) else null;
+        if (known) |*it| Known.toCompare(&it.outcome);
+        defer if (known) |*it| Known.compared(&it.outcome);
         if (known) |*it| if (Known.isTaken(self.reader.?.prepared.?.engine)) {
             const reader = self.reader.?;
             it.take(reader, &reader.prepared.?, node, element, .update);
@@ -12598,6 +12680,8 @@ const UpdateWalk = struct {
                 if (!Known.isEntered(reader, reader.prepared.?.engine.rare.?)) break :known null;
                 break :known Known.ofPseudo(&reader.prepared.?, element, state, restyle_memo.Key.Part.of(n) orelse break :known null, reader.of_pseudos.path);
             } else null;
+            if (known) |*outcome| Known.toCompare(outcome);
+            defer if (known) |*outcome| Known.compared(outcome);
             _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
                 if (err == error.Unsized) return err;
                 continue;
@@ -13396,6 +13480,21 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
     return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
+}
+
+/// Whether something stands where a line of an element with this style is cut off, or behind the last one that it shows (CSS Overflow 4 4.1, 5.1): a "…" or a string.
+fn endsLines(style: *const ComputedStyle) bool {
+    const cut = style.get(.text_overflow);
+    if (cut != .keyword or cut.keyword != .clip) return true;
+    return style.get(.max_lines) != .keyword and (style.get(.block_ellipsis) != .keyword or style.get(.block_ellipsis).keyword != .no_ellipsis);
+}
+
+/// The same of the style that `element` has now, for as long as one of the document's has been so.
+pub fn mayEndLines(document: *runtime.Instance, element: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    if (!(engine.rare orelse return false).ends_lines) return false;
+    const cached = (element_style.existingOf(element) orelse return false).cached orelse return false;
+    return endsLines(cached.style);
 }
 
 /// Whether the generated text of `element`'s pseudo-elements selects fonts:

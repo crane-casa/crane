@@ -14,6 +14,7 @@ const invariant = @import("invariant");
 const debug_checks = @import("builtin").mode == .debug;
 const form_associated = @import("html").form_associated;
 const ListNodes = dom.node_holds.ListNodes;
+const Answer = dom.node_holds.Answer;
 const MemberHold = dom.node_holds.MemberHold;
 const NodeMemberHold = dom.node_holds.NodeMemberHold;
 
@@ -48,7 +49,7 @@ pub const InternalState = struct {
         }
     }
 
-    /// runtime.VTable.ends_plainly: a list of what a search found, of a node or two or of none.
+    /// runtime.VTable.ends_plainly: a list of what a search found, whose nodes it does not hold one by one in an array.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{"length"});
@@ -58,8 +59,8 @@ pub const InternalState = struct {
         return items.* == .fixed and items.fixed.endsPlainly();
     }
 
-    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
-        state._embedded.items.fixed.letGo(queue);
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
+        state._embedded.items.fixed.letGo(instance, queue);
     }
 
     /// Whether the list is its wrapper's alone (the engine adapter's interface_bindings `Outside.lone`): nobody keeps a list of what a
@@ -158,6 +159,8 @@ pub fn installHooks() void {
     dom.node_lists.install(.{
         .set_static = &setStatic,
         .set_found = &setFound,
+        .lend = &lend,
+        .set_again = &setAgain,
         .labels = &makeLabels,
         .named_controls = &makeNamedControls,
         .named_form_images = &makeNamedFormImages,
@@ -179,6 +182,15 @@ fn setStatic(list: *runtime.Instance, nodes: []const *runtime.Instance) anyerror
 
 fn setFound(list: *runtime.Instance, searched: *dom.NodeBase, found: *std.ArrayList(*dom.NodeBase), borrowed: bool) anyerror!void {
     try (try emptyList(list)).items.fixed.take(runtime.allocatorOf(list), list, searched, found, borrowed);
+}
+
+fn lend(list: *runtime.Instance) ?Answer {
+    const internal = Own.get(list) orelse return null;
+    return if (internal.items == .fixed) internal.items.fixed.lend() else null;
+}
+
+fn setAgain(list: *runtime.Instance, searched: *dom.NodeBase, answer: *const Answer) anyerror!void {
+    try (try emptyList(list)).items.fixed.takeAgain(runtime.allocatorOf(list), list, searched, answer);
 }
 
 /// DOM 4.4 childNodes: "a NodeList rooted at this matching only children".

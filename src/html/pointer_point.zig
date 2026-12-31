@@ -238,7 +238,7 @@ pub fn outOfContentBox(container: *Instance, rect: platform.Rect) ?platform.Rect
 }
 
 /// `point` of the viewport of `element`'s document from the corner of its border box, as if nothing were transformed.
-fn into(element: *Instance, point: Point) ?Point {
+pub fn into(element: *Instance, point: Point) ?Point {
     const at = layout_reads.mapRect(element, .{ .x = point.x, .y = point.y }, .into) orelse return null;
     return .{ .x = at.x, .y = at.y };
 }
@@ -251,7 +251,7 @@ fn borderBox(element: *Instance) ?platform.Rect {
     return if (rects.len != 0) rects[0] else null;
 }
 
-fn ownerDocument(node: *Instance) ?*Instance {
+pub fn ownerDocument(node: *Instance) ?*Instance {
     const base = dom.instance_bridge.getNodeBase(node) orelse return null;
     return if (base.documentIsLive()) base.documentInstance() else null;
 }
