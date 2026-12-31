@@ -757,7 +757,7 @@ pub const Commit = struct {
         for (self.targeted.keys()) |l| {
             const v = composited.get(l) orelse continue;
             v.retain();
-            const final = interpolation.clampFinal(l, v);
+            const final = try interpolation.clampFinal(self.allocator, l, v);
             const slot = self.values.getOrPut(self.allocator, l) catch |err| {
                 final.release();
                 return err;
@@ -1050,7 +1050,7 @@ pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const Comp
         }
         for (composited.keys(), composited.values()) |l, v| {
             v.retain();
-            try style.set(l, interpolation.clampFinal(l, v));
+            try style.set(l, try interpolation.clampFinal(allocator, l, v));
         }
     }
     kept.at = component(element, null);
@@ -1145,7 +1145,7 @@ fn blockOf(allocator: Allocator, composited: *Composited, customs: *const Custom
     }
     for (composited.keys(), composited.values()) |l, *v| {
         v.retain();
-        const final = interpolation.clampFinal(l, v.*);
+        const final = try interpolation.clampFinal(allocator, l, v.*);
         block.entries.appendAssumeCapacity(.{ .typed = .{ .longhand = l, .value = .{ .value = final }, .important = false } });
     }
     return block;

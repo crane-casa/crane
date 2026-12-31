@@ -530,7 +530,7 @@ fn transitionable(allocator: Allocator, style: *const ComputedStyle, property: P
 fn currentValue(allocator: Allocator, style: *const ComputedStyle, animation: *model.Animation, transition: *const Transition) Allocator.Error!TransitionValue {
     const p = progressOf(animation);
     switch (transition.property) {
-        .longhand => |l| return .{ .value = css.interpolation.clampFinal(l, try css.interpolation.interpolate(allocator, l, transition.start.value, transition.end.value, p)) },
+        .longhand => |l| return .{ .value = try css.interpolation.clampFinal(allocator, l, try css.interpolation.interpolate(allocator, l, transition.start.value, transition.end.value, p)) },
         .custom => |n| return .{ .custom = try effect_stack.customInterpolate(allocator, style, n, transition.start.custom, transition.end.custom, p) },
     }
 }

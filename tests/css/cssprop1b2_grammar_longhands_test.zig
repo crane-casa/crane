@@ -335,7 +335,7 @@ fn combined(op: Op, name: []const u8, from: []const u8, to: []const u8, p: f64, 
         .interpolate => try interpolation.interpolate(allocator, l, a.get(l), b.get(l), p),
         .add => try interpolation.add(allocator, l, a.get(l), b.get(l)),
     };
-    const result = interpolation.clampFinal(l, raw);
+    const result = try interpolation.clampFinal(allocator, l, raw);
     var block = Block.init(allocator);
     defer block.deinit();
     block.entries.append(allocator, .{ .typed = .{ .longhand = l, .value = .{ .value = result }, .important = false } }) catch |err| {
@@ -439,7 +439,7 @@ test "a scrollbar-color pair is clipped only as the final value" {
     defer a.release();
     const b = try interpolation.add(allocator, l, underlying.get(l), to.get(l));
     defer b.release();
-    const result = interpolation.clampFinal(l, try interpolation.interpolate(allocator, l, a, b, 0.5));
+    const result = try interpolation.clampFinal(allocator, l, try interpolation.interpolate(allocator, l, a, b, 0.5));
     defer result.release();
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);

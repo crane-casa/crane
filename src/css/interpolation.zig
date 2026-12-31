@@ -622,8 +622,10 @@ pub fn mixNumbers(allocator: Allocator, a: Number, ka: f64, b: Number, kb: f64, 
 // ============================================================================
 
 /// The final composited value of `l` clamped to the range the property
-/// accepts. Takes ownership of `v` and returns an owned value.
-pub fn clampFinal(l: Longhand, v: Value) Value {
+/// accepts. Takes ownership of `v`, also where it fails, and returns an owned value.
+pub fn clampFinal(allocator: Allocator, l: Longhand, v: Value) Allocator.Error!Value {
+    errdefer v.release();
+    _ = allocator;
     const grammar = l.info().grammar;
     switch (v) {
         .number => |n| {
@@ -1789,8 +1791,8 @@ test "numbers and integers" {
     try testing.expectEqual(@as(i32, 1), (try interpolate(a, .order, .{ .integer = 0 }, .{ .integer = 1 }, 0.5)).integer);
     try testing.expectEqual(@as(i32, 0), (try interpolate(a, .order, .{ .integer = -1 }, .{ .integer = 0 }, 0.5)).integer);
     try testing.expectEqual(@as(f64, 0.75), (try add(a, .opacity, .{ .number = 0.25 }, .{ .number = 0.5 })).number);
-    try testing.expectEqual(@as(f64, 1), clampFinal(.opacity, .{ .number = 1.5 }).number);
-    try testing.expectEqual(@as(f64, 1), clampFinal(.font_weight, .{ .number = -3 }).number);
+    try testing.expectEqual(@as(f64, 1), (try clampFinal(a, .opacity, .{ .number = 1.5 })).number);
+    try testing.expectEqual(@as(f64, 1), (try clampFinal(a, .font_weight, .{ .number = -3 })).number);
 }
 
 test "discrete swaps at one half and is not additive" {
@@ -1835,7 +1837,7 @@ test "legacy colors: premultiplied sRGB" {
     const red: Value = .{ .color = .{ .rgba = .{ .r = 255, .g = 0, .b = 0 } } };
     const blue: Value = .{ .color = .{ .rgba = .{ .r = 0, .g = 0, .b = 255 } } };
     // 127.5 stays a float until the final value rounds it (Values 4 3.1).
-    const mid = clampFinal(.color, try interpolate(a, .color, red, blue, 0.5)).color.rgba;
+    const mid = (try clampFinal(a, .color, try interpolate(a, .color, red, blue, 0.5))).color.rgba;
     try testing.expectEqual(@as(u8, 128), mid.r);
     try testing.expectEqual(@as(u8, 128), mid.b);
     const clear: Value = .{ .color = .transparent_keyword };
@@ -1847,7 +1849,7 @@ test "legacy colors: premultiplied sRGB" {
     const grey: Value = .{ .color = .{ .rgba = .{ .r = 128, .g = 128, .b = 128 } } };
     const raw = try add(a, .color, grey, grey);
     try testing.expectApproxEqAbs(@as(f64, 256), color_values.legacySrgb(raw.color).?[0] * 255, 1e-9);
-    const sum = clampFinal(.color, raw).color.rgba;
+    const sum = (try clampFinal(a, .color, raw)).color.rgba;
     try testing.expectEqual(@as(u8, 255), sum.r);
 }
 

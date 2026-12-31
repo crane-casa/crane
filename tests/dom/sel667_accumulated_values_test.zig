@@ -74,7 +74,7 @@ fn computed(allocator: Allocator, name: []const u8, text: []const u8) !*Style {
 
 /// `value`, as a page reads it. Consumes it.
 fn textOf(allocator: Allocator, l: Longhand, value: Value) ![]u8 {
-    const result = interpolation.clampFinal(l, value);
+    const result = try interpolation.clampFinal(allocator, l, value);
     var block = Block.init(allocator);
     defer block.deinit();
     block.entries.append(allocator, .{ .typed = .{ .longhand = l, .value = .{ .value = result }, .important = false } }) catch |err| {
