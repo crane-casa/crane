@@ -655,6 +655,18 @@ test "a set of a worker is the page's own script in a worker, and the page only 
     try testing.expectEqualSlices(Set, &.{ .worker, .worker_steps }, (try parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=worker,worker_steps" })).sets);
 }
 
+test "the set of a client has the protocol's own description, and its page is told where the asked crane listens" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const script = try scriptOf(a, .client, "const PROTOCOL = [{\"domain\": \"Page\"}];", &.{});
+    try testing.expect(std.mem.indexOf(u8, script, "const PROTOCOL = ").? < std.mem.indexOf(u8, script, "run(tasks").?);
+    try testing.expectEqualStrings("ws://127.0.0.1:4711/devtools/browser/0b-1", addressIn("x\nDevTools listening on ws://127.0.0.1:4711/devtools/browser/0b-1\n").?);
+    // Half a line is no address yet.
+    try testing.expectEqual(null, addressIn("DevTools listening on ws://127.0.0.1:47"));
+    try testing.expectEqual(null, addressIn(""));
+}
+
 test "the script of a set has the common part before it, and the cases as they are written" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
