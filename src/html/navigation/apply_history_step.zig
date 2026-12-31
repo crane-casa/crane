@@ -83,6 +83,7 @@
 //!   one item, not n).
 
 const std = @import("std");
+const dropping = @import("dropping");
 const Allocator = std.mem.Allocator;
 const joint_history = @import("joint_history.zig");
 const JointHistory = joint_history.JointHistory;
@@ -578,8 +579,8 @@ pub const ApplyItem = struct {
             // loses it.
             if (self.kind == .reload) if (top.traversal_queue) |queue| if (queue.runSyncNavigations()) {
                 for (self.changes.items) |c| allocator.free(c.old_url);
-                self.changes.clearRetainingCapacity();
-                self.nonchanging.clearRetainingCapacity();
+                dropping.all(&self.changes);
+                dropping.all(&self.nonchanging);
                 self.may_leave = true;
                 return self.start();
             };
