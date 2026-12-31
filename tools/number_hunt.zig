@@ -611,6 +611,18 @@ test "the options name sets, files and one task" {
     try testing.expectError(error.UnknownOption, parseOptions(a, &.{ "--crane=c", "--out=o", "--set=calls" }));
 }
 
+test "a set of a worker is the page's own script in a worker, and the page only starts it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { Set, Set }{ .{ .worker, .calls }, .{ .worker_steps, .steps } }) |pair| {
+        try testing.expectEqualStrings(try scriptOf(a, pair[1], "const OPS = [];", &.{}), try scriptOf(a, pair[0], "const OPS = [];", &.{}));
+        try testing.expect(std.mem.indexOf(u8, pageOf(pair[0]), "new Worker('/hunt.js' + location.search)") != null);
+        try testing.expect(std.mem.indexOf(u8, pageOf(pair[1]), "<script src=/hunt.js>") != null);
+    }
+    try testing.expectEqualSlices(Set, &.{ .worker, .worker_steps }, (try parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=worker,worker_steps" })).sets);
+}
+
 test "the script of a set has the common part before it, and the cases as they are written" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
