@@ -18,10 +18,11 @@ const inPage = (expression) => call('evaluate_script', { pageId: page, function:
 const [empty, snapshot] = ['empty', 'full'].map((name) => `${asked.get('dir')}/${name}-${asked.get('share')}.heapsnapshot`);
 // A page with something on it, and the names of what is there.
 const prepare = async () => {
-  await inPage(`{ ${PAGE.slice(0, PAGE.lastIndexOf(';'))}; console.log(1); fetch('/w.js'); }`);
+  await inPage(`{ ${PAGE.slice(0, PAGE.lastIndexOf(';'))}; console.log(1); fetch('/w.js'); const s = document.createElement('script'); s.src = '/w.js'; document.head.append(s); }`);
   const ids = [...(await call('take_snapshot', { pageId: page }))[1].matchAll(/uid=(\S+)/g)].map((m) => m[1]);
   const request = (await call('list_network_requests', { pageId: page }))[1].match(/reqid=(\d+)/)?.[1] ?? 1;
-  known = { pageId: page, reqid: +request, uid: ids[0] ?? '1_0', from_uid: ids[0] ?? '1_0', to_uid: ids.at(-1) ?? '1_0', filePath: snapshot, baseFilePath: empty, currentFilePath: snapshot, url: at + '/asked', function: '() => 1', text: ['text'], key: 'a', action: 'accept', elements: [], logpoints: [], events: [{ type: 'text', text: 'text' }], filePaths: [snapshot], nodeId: 3, id: 1, geolocation: '1,2', extraHttpHeaders: '{}', retainedSize: '0B-', selfSize: '0B-', selector: '#box', types: ['log'], resourceTypes: ['fetch'] };
+  // (The first one is the document.)
+  known = { pageId: page, reqid: +request, uid: ids[1] ?? '1_0', from_uid: ids[0] ?? '1_0', to_uid: ids.at(-1) ?? '1_0', filePath: snapshot, baseFilePath: empty, currentFilePath: snapshot, url: at + '/asked', function: '() => 1', text: ['text'], key: 'a', action: 'accept', elements: [], logpoints: [], events: [{ type: 'text', text: 'text' }], filePaths: [snapshot], nodeId: 3, id: 1, geolocation: '1,2', extraHttpHeaders: '{}', retainedSize: '0B-', selfSize: '0B-', selector: '#box', types: ['log'], resourceTypes: ['fetch'] };
 };
 const open = async () => {
   const pages = [...(await call('new_page', { url: at + '/asked' }))[1].matchAll(/(\d+): .*http/g)];
