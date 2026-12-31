@@ -1021,8 +1021,7 @@ fn make(
     };
     try appendFrame(allocator, &effect.keyframes, 0, property_name, from_text.items);
     try appendFrame(allocator, &effect.keyframes, 1, property_name, to_text.items);
-    effect.layer = .{ .known = true };
-    if (property == .longhand) effect.layer.meets(property.longhand);
+    effect.layer = effect_stack.layerOf(if (property == .longhand) .{ .longhand = property.longhand } else null);
 
     // The transition, wrapped at once: its lifetime is its wrapper's, as for
     // every platform object script has not seen yet.

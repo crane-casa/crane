@@ -247,10 +247,16 @@ pub fn parseClamp(options: properties.ParseOptions, legacy: bool, stream: *Strea
     return true;
 }
 
-pub fn serializeClamp(legacy: bool, assigned: []const properties.Assigned, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!bool {
+pub fn serializeClamp(legacy: bool, assigned: []const properties.Assigned, mode: properties.ShorthandMode, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!bool {
     const maximum = assigned[0].value;
     const ellipsis = assigned[1].value;
     const continuation = assigned[2].value;
+    // An element that cuts nothing off has its parent's `block-ellipsis` all the same, which is inherited, and neither shorthand has a value for that. "none" is
+    // true of it, and what Chrome 160, Firefox 162 and Safari 27.3 say of `-webkit-line-clamp`, a property of its own there (GitHub #1527).
+    if (mode == .computed and maximum.isKeyword(.auto) and continuation.isKeyword(.normal)) {
+        try out.appendSlice(allocator, "none");
+        return true;
+    }
     if (legacy) {
         // Q65 / CSSWG #14673: match parseClamp's documented temporary
         // §5.1.1 departure, so this spelling reproduces every constituent.

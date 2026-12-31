@@ -764,6 +764,7 @@ delay_based_time_source.cc chromium:open
 delete_from_text_node_command.cc chromium:open
 delete_selection_command.cc chromium:open
 descriptor-array.h node:open v8:open
+deserializer.cc v8:open
 devtools_agent.cc chromium:open
 devtools_agent_host_impl.cc chromium:open
 devtools_browser_context_manager.cc chromium:open
@@ -951,6 +952,7 @@ hhea.cc gecko:open ots:open
 history.cc chromium:open
 history_item.cc chromium:open
 host.cc chromium:open
+host_mapping_rules.cc chromium:open
 host_resolver_proc.h chromium:open
 host_resolver_system_task.cc chromium:open
 html_anchor_element.cc chromium:closed
@@ -1154,6 +1156,7 @@ malloc.h chromium:closed llvm:both node:open webkit:open
 map-word-inl.h node:open v8:open
 map.cc node:open v8:open
 map.h node:open v8:open
+mapped_host_resolver.cc chromium:open
 mark-compact.cc node:open v8:open
 marker.cc node:open v8:open
 marking-visitor-inl.h node:open v8:open
@@ -1376,6 +1379,7 @@ pem.h boringssl:open chromium:open node:both webkit:open
 pending_invalidations.cc chromium:open
 pending_sheet_type.cc chromium:open
 percentage.rs gecko:closed stylo:closed
+perfetto_config.cc chromium:open
 performance.cc chromium:open
 performance.h chromium:open
 performance_event_timing.h chromium:open
@@ -1709,10 +1713,12 @@ timezone.cpp gecko:closed node:closed
 timezone_controller.cc chromium:open
 tld.rs chardetng:open
 to_blink_string.cc chromium:open
+trace_config_category_filter.cc chromium:open
 trace_wrapper_v8_reference.h chromium:open
 traced-handles-inl.h node:open v8:open
 traced-handles.cc node:open v8:open
 traced-handles.h node:open v8:open
+tracing_handler.cc chromium:open
 transaction.cc chromium:open
 transferable_streams.cc chromium:open
 transform.cc chromium:open gecko:open

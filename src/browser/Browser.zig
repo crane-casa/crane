@@ -212,6 +212,13 @@ pub const BrowserConfig = struct {
     /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
     /// Copied.
     address_space_overrides: []const u8 = "",
+    /// Which addresses the hosts of URLs are connected to (GitHub #1564),
+    /// comma-separated: "MAP *.test 127.0.0.1", "MAP shop.example 10.0.0.5:8443",
+    /// "MAP gone.example ~NOTFOUND", "EXCLUDE left.test". The URL, its origin,
+    /// the Host header and the name that a certificate has to have stay the
+    /// site's. Chrome's --host-resolver-rules (fetch.network.host_rules). What
+    /// is no rule is left out (HostRules.unread). Copied.
+    host_resolver_rules: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
@@ -273,6 +280,10 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// Whether the Browser's window agent has the engine's half from the start, and
+    /// not from what first asks for it (engine.AgentOptions.waits). For a process that
+    /// is copied for each page, whose copies are to have it.
+    engine_at_start: bool = false,
     /// The Browser has the process to itself (a page's own, GitHub #691): where
     /// its window agent's script reaches its memory limit the process ends at
     /// once, with this status.
@@ -327,6 +338,8 @@ pub const BrowserConfig = struct {
     pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
     /// One of `address_space_overrides`.
     pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
+    /// `host_resolver_rules`, read.
+    pub const HostRules = @import("fetch").network.host_rules.HostRules;
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -790,6 +803,8 @@ pub const Browser = struct {
             .memory_limit = config.js_memory_limit,
             // Its wake from other threads (GH #469).
             .engine_task_sink = loop_sink,
+            // A page without a script needs no engine (GitHub #1981).
+            .waits = !config.engine_at_start,
         })) catch {
             loop_sink.release();
             return error.V8InitFailed;
@@ -822,6 +837,7 @@ pub const Browser = struct {
             .global_privacy_control = config.global_privacy_control,
             .local_network = config.local_network,
             .address_space_overrides = config.address_space_overrides,
+            .host_resolver_rules = config.host_resolver_rules,
             .http_cache = config.http_cache,
             .memory = .{ .release = releaseIdleMemory },
         };

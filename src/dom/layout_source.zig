@@ -2263,33 +2263,60 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
 }
 
 fn isFileControl(resolved: Resolved) bool {
-    const data = element_data.ofNode(resolved.nodeBase() orelse return false) orelse return false;
+    return resolved.pseudo == .none and isFile(resolved.node);
+}
+
+fn isFile(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
     if (!data.name.is(.html, "input")) return false;
     const its_type = data.findAttribute(null, "type") orelse return false;
     return std.ascii.eqlIgnoreCase(its_type.value, "file");
 }
 
-/// What the button of a file's control has around its letters, for how high the control's line is (LayoutStyle.file_button).
+/// How large the button of a file's control is (LayoutStyle.file_button).
 fn fileButton(source: *Source, resolved: Resolved, zoom: f64, out: *LayoutStyle) style_engine.Error!void {
     const held = (try source.readStyleOf(resolved.node, "file-selector-button")) orelse return;
     defer held.release();
     const read: Read = .{ .style = held.style };
     if (held.style.display().box == .none) {
-        out.file_button = .{ 0, 0, 0 };
+        out.file_button = .none;
         return;
     }
+    // By the page's sides: its margin, and its border and padding.
+    var margin: [4]f64 = @splat(0);
     var edges: [4]f64 = @splat(0);
     inline for (.{ .{ .margin_top, .border_top_width, .padding_top }, .{ .margin_right, .border_right_width, .padding_right }, .{ .margin_bottom, .border_bottom_width, .padding_bottom }, .{ .margin_left, .border_left_width, .padding_left } }, 0..) |side, i| {
-        inline for (side) |part| edges[i] += px(read.get(part));
+        margin[i] = px(read.get(side[0]));
+        edges[i] = px(read.get(side[1])) + px(read.get(side[2]));
     }
     // (By the sides of its lines: what is above them is at the right of lines that run down.)
-    const above: usize, const below: usize = switch (out.writing_mode) {
-        .horizontal_tb, .horizontal_bt, .mirrored_tb, .mirrored_bt => .{ 0, 2 },
-        .sideways_lr => .{ 3, 1 },
-        else => .{ 1, 3 },
+    const is_across, const above: usize, const below: usize = switch (out.writing_mode) {
+        .horizontal_tb, .horizontal_bt, .mirrored_tb, .mirrored_bt => .{ true, 0, 2 },
+        .sideways_lr => .{ false, 3, 1 },
+        else => .{ false, 1, 3 },
     };
+    const beside: [2]usize = if (is_across) .{ 1, 3 } else .{ 0, 2 };
     const size = bounded(px(read.get(.font_size)) * zoom);
-    out.file_button = .{ @floatCast(bounded(edges[above] * zoom)), @floatCast(bounded(edges[below] * zoom)), if (size == out.font_size) 0 else @floatCast(size) };
+    const lines = edges[above] + edges[below];
+    const sides = edges[beside[0]] + edges[beside[1]];
+    const in_border = read.keyword(.box_sizing) == .border_box;
+    const inside = struct {
+        /// The content box of what `value` says, in a box with `around` around that; null where it says no length. (A percentage is of nothing here.)
+        fn inside(value: Value, around: f64, zoomed: f64) ?f32 {
+            if (value != .length or value.length.unit != .px) return null;
+            return @floatCast(bounded(@max(0, value.length.value - around) * zoomed));
+        }
+    }.inside;
+    const as_letters = platform.FileButton.as_letters;
+    out.file_button = .{
+        .above = @floatCast(bounded((margin[above] + edges[above]) * zoom)),
+        .below = @floatCast(bounded((margin[below] + edges[below]) * zoom)),
+        .beside = @floatCast(bounded((margin[beside[0]] + margin[beside[1]] + sides) * zoom)),
+        .letters = if (size == out.font_size) 0 else @floatCast(size),
+        .height = inside(if (is_across) read.get(.height) else read.get(.width), if (in_border) lines else 0, zoom) orelse as_letters,
+        .width = inside(if (is_across) read.get(.width) else read.get(.height), if (in_border) sides else 0, zoom) orelse as_letters,
+        .least_height = inside(if (is_across) read.get(.min_height) else read.get(.min_width), if (in_border) lines else 0, zoom) orelse 0,
+    };
 }
 
 /// Protocol 6.9 LayoutSource.wordsIn: the engine has dictionaries.
@@ -2440,7 +2467,8 @@ const OwnBox = enum {
             .its_styles => false,
             .foreign, .fieldset, .list_box => true,
             .button => isPartOfTable(displayOf(computed.display())),
-            .input => isPartOfTable(displayOf(computed.display())) or showsItsText(element),
+            // (A file's is as large as its button, whose style is no part of its own: GitHub #2414.)
+            .input => isPartOfTable(displayOf(computed.display())) or isFile(element) or showsItsText(element),
             .img => showsItsText(element),
             .embed => representsNothing(element),
         };
@@ -2690,6 +2718,12 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
+            // And that of a file's control how large its button is.
+            if (state.pseudoCached("file-selector-button") != null and isFile(element)) {
+                const button = (source.readStyleOf(element, "file-selector-button") catch return true) orelse return true;
+                defer button.release();
+                if (state.layout.own) return true;
+            }
             // (Its layout asks of ::details-content where it asks of the element.)
             if (resolved.nodeBase()) |base| if (hasContentStyle(element, base)) return true;
             return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
@@ -3030,7 +3064,7 @@ fn partSeen(element: *Instance, computed: *const ComputedStyle, size: platform.N
     if (!whole.has_width) whole = sizeOfCanvas(element) orelse return size;
     if (!whole.has_width or !whole.has_height) return size;
     const part = viewOf(element, computed, whole.width, whole.height) orelse return size;
-    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = part.width / part.height };
+    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = ratioOf(part.width, part.height) };
 }
 
 /// Which part of its picture, which is so large, `element` shows by its style `computed`; null for all of it. (The drawing of an `<svg>` in the page has its `viewBox` for that.)
@@ -3145,11 +3179,11 @@ pub fn drawingsSize(svg: *Instance) platform.NaturalSize {
         has.* = true;
     }
     if (out.has_width and out.has_height and out.width > 0 and out.height > 0) {
-        out.ratio = out.width / out.height;
+        out.ratio = ratioOf(out.width, out.height);
     } else {
         const view: svg_view.View = (if (bridge.getNodeBase(svg)) |node| svg_view.View.of(node) else null) orelse .{};
         const box = (if (view.in_percent) null else view.box) orelse svg_reflection.viewBox(svg, .animated);
-        if (box.width > 0 and box.height > 0) out.ratio = box.width / box.height;
+        if (box.width > 0 and box.height > 0) out.ratio = ratioOf(box.width, box.height);
     }
     return out;
 }
@@ -3451,6 +3485,31 @@ pub const effect_longhands = [_]Longhand{
 /// The longhands that `transform` makes its matrices of.
 pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .scale, .transform_origin, .transform_box, .perspective, .perspective_origin, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
 
+/// What is made by the values of a property as they move, of an element whose animation or transition of it runs.
+pub const Made = enum {
+    /// Nothing that a layout reads.
+    nothing,
+    /// Where the box is seen, and not the box (InvalidationReason.transform).
+    place,
+    /// The box itself, or it may be.
+    boxes,
+};
+
+const made_by: std.EnumArray(Longhand, Made) = made: {
+    @setEvalBranchQuota(100_000);
+    var out: std.EnumArray(Longhand, Made) = .initFill(.nothing);
+    for (layout_longhands ++ effect_longhands) |l| out.set(l, .boxes);
+    for (transform_longhands) |l| out.set(l, .place);
+    // Such an element is a stacking context while its effect runs, whatever the value is, and holds what is fixed in it by a filter (`Effects.of`).
+    for ([_]Longhand{ .opacity, .filter, .backdrop_filter }) |l| out.set(l, .nothing);
+    for (std.enums.values(Longhand)) |l| if (l.logical() != null) out.set(l, .boxes);
+    break :made out;
+};
+
+pub fn madeBy(l: Longhand) Made {
+    return made_by.get(l);
+}
+
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)
 pub const Effects = packed struct(u15) {
@@ -3481,8 +3540,12 @@ pub const Effects = packed struct(u15) {
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             // (One with a name makes one too: CSS View Transitions 1 3.1.)
-            .stacks = is_one_picture or !isKeyword(style_values, .view_transition_name, .none),
-            .transformed = moves or seen_through,
+            // (By an `opacity` or a filter that an animation moves it is one all the same, whatever the value is, and the animation says it: `animatedLayers`.
+            // Nothing is told of the frames in which the value comes to 1 or `none`, or goes from there; GitHub #1269.)
+            .stacks = is_seen_through and !style_values.about.animated.fades or filtered and !style_values.about.animated.filters or !isKeyword(style_values, .mix_blend_mode, .normal) or
+                isKeyword(style_values, .isolation, .isolate) or clips or !isKeyword(style_values, .mask_image, .none) or !isKeyword(style_values, .view_transition_name, .none),
+            // (While an animation of it runs its value may be `none` for some frames, of which the layout hears that it is seen somewhere else.)
+            .transformed = moves or seen_through or style_values.about.animated.moves,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
             .hides_back = isKeyword(style_values, .backface_visibility, .hidden),
@@ -4976,8 +5039,21 @@ fn aspectRatio(value: Value, out: *LayoutStyle) void {
         else => {},
     };
     out.aspect_ratio_auto = auto;
-    if (count == 2 and numbers[1] > 0) out.aspect_ratio = bounded(numbers[0] / numbers[1]);
-    if (count == 1) out.aspect_ratio = bounded(numbers[0]);
+    if (count == 2) out.aspect_ratio = bounded(ratioOf(numbers[0], numbers[1]));
+    if (count == 1) out.aspect_ratio = bounded(ratioOf(numbers[0], 1));
+}
+
+/// `across` to `down`, or 0, which is no ratio, where that is a degenerate one: "if either number in the <ratio> is 0 or infinite" (CSS Values 4 5.7), with which `aspect-ratio` "behaves as auto" (CSS
+/// Sizing 4 4.1). The numbers are of 32 bits: a larger one is the largest there is, as in Chrome 159, Firefox 162 and Safari 27.3, so that `1e300` alone is a ratio still; a smaller one is 0. What the two
+/// make is looked at in the same way, and `1e300 / 1e-9` is none: so in Chrome and in Firefox, while Safari makes a longest length of it (GitHub #2340).
+fn ratioOf(across: f64, down: f64) f64 {
+    if (!(across > 0) or !(down > 0)) return 0;
+    const own = [2]f64{ @min(across, std.math.floatMax(f32)), @min(down, std.math.floatMax(f32)) };
+    for ([_]f64{ own[0], own[1], own[0] / own[1] }) |number| {
+        const small: f32 = @floatCast(number);
+        if (small == 0 or std.math.isInf(small)) return 0;
+    }
+    return own[0] / own[1];
 }
 
 /// A value unlike `v`: what the comparison must tell apart (it compares

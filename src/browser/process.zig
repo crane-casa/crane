@@ -162,7 +162,7 @@ pub const Process = struct {
             process_start.end();
             return error.PlatformStartFailed;
         };
-        var start: EngineStart = .{ .options = .{ .agents_end_together = options.agents_end_together, .most_threads = options.most_engine_threads } };
+        var start: EngineStart = .{ .options = .{ .waits = true, .agents_end_together = options.agents_end_together, .most_threads = options.most_engine_threads } };
         if (options.runs_pages) {
             startEngine(&start, options.snapshot_path) catch |err| {
                 process_start.end();
@@ -240,6 +240,7 @@ fn installHooks() void {
     @import("Context.zig").installHooks();
     @import("html").platform_state.installHooks();
     @import("html").layout_reads.installHooks();
+    @import("html").image_drawings.installHooks();
     @import("html").user_agent_override.installHooks();
     // Fetch's opaque-response-safelist check parses with the agent's engine
     // (fetch.algorithms.orb, step 15): src/dom hands it to each agent's

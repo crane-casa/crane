@@ -178,11 +178,12 @@ pub const Runner = struct {
         return out;
     }
 
-    /// Flow `id`, of a box that stands across the columns, begins at `here`, in the first of the columns of another container that `rooms` has the heights of.
-    pub fn runAcross(self: *Runner, id: u32, here: Place, rooms: []const f64) Allocator.Error!Flowed {
-        const own = .{ self.folds, self.per_fold, self.row };
-        defer self.folds, self.per_fold, self.row = own;
-        self.folds, self.per_fold, self.row = .{ rooms, 1, here.row };
+    /// Flow `id`, of a box that stands across the columns, begins at `here`, in the first of the columns of another container that `rooms` has the heights of. `endless`: the one of these that
+    /// goes on without an end, which no break ends either.
+    pub fn runAcross(self: *Runner, id: u32, here: Place, rooms: []const f64, endless: u32) Allocator.Error!Flowed {
+        const own = .{ self.folds, self.per_fold, self.row, self.endless };
+        defer self.folds, self.per_fold, self.row, self.endless = own;
+        self.folds, self.per_fold, self.row, self.endless = .{ rooms, 1, here.row, @min(self.endless, endless) };
         self.measuring = false;
         return self.runBeside(id, here, self.list.flows.items[id].top);
     }
@@ -330,7 +331,11 @@ pub const Runner = struct {
     }
 
     pub fn heightAt(self: *const Runner, at: Place) f64 {
-        if (at.column >= self.endless) return inf;
+        return if (at.column >= self.endless) inf else self.wholeAt(at);
+    }
+
+    /// How high the column of `at` is itself, whatever is clipped in it.
+    fn wholeAt(self: *const Runner, at: Place) f64 {
         return if (self.folds.len == 0) self.height else self.folds[@min(at.column / self.per_fold, self.folds.len - 1)];
     }
 
@@ -966,8 +971,8 @@ const Walk = struct {
         switch (unit.kind) {
             .begin, .line, .solid, .frame, .end => try self.putWhole(unit, here, height),
             .rest => try self.putRest(unit, height),
-            .beside => if (unit.how == .float) try self.putFloat(unit, here, height) else try self.putBeside(unit, here, height),
-            .below => try self.putBelow(unit, height),
+            .beside => if (unit.how == .float) try self.putFloat(unit, here) else try self.putBeside(unit, here, height),
+            .below => try self.putBelow(unit),
             .columns => try self.putColumns(unit, here, height),
             .met => {
                 runner.places[self.i] = here;
@@ -1276,14 +1281,17 @@ const Walk = struct {
         self.i += 1;
     }
 
-    /// The floats in a box that holds them: it goes on in as many columns as they do.
-    fn putBelow(self: *Walk, unit: *const Unit, height: f64) Allocator.Error!void {
+    /// The floats in a box that holds them: it goes on in as many columns as they do, and is in each down to the end of that.
+    fn putBelow(self: *Walk, unit: *const Unit) Allocator.Error!void {
         const runner = self.runner;
         var here = self.at;
         // (Those that the box holds, or the ones that its last line is cleared of: column_units.zig `putBox`.)
         const low = if (runner.list.units.items[unit.parent].fills) runner.lows[unit.parent] else runner.belowFloats(unit.top, here) orelse here;
         while (low.row == here.row and here.column < low.column) : (here = runner.behind(here, self.i)) {
-            try runner.endColumn(self.id, self.i, here, height + runner.framesAround(self.i, here.column)[1], unit.top);
+            // (Or as far as what is in it, where nothing says how high that is, or where it is clipped and so goes on below the end.)
+            const whole = runner.wholeAt(here);
+            const filled = here.y + runner.framesAround(self.i, here.column)[1];
+            try runner.endColumn(self.id, self.i, here, if (whole == inf) filled else if (runner.heightAt(here) == inf) @max(whole, filled) else whole, unit.top);
             self.out.breaks(here, self.start, .perfect, inf);
             self.fresh = self.i;
             self.early.appeal = .none;
@@ -1292,11 +1300,13 @@ const Walk = struct {
     }
 
     /// A float begins at `from`, or in the next column, and what is below it in the list stands beside it.
-    fn putFloat(self: *Walk, unit: *const Unit, from: Place, height: f64) Allocator.Error!void {
+    fn putFloat(self: *Walk, unit: *const Unit, from: Place) Allocator.Error!void {
         const runner = self.runner;
         const flow = &runner.list.flows.items[unit.link];
         const box = runner.list.tree.get(unit.box);
         var here = from;
+        // (Below another float that may be a column behind what the text is in, and that has a height of its own.)
+        const height = runner.heightAt(here) - runner.framesAround(self.i, here.column)[1];
         // One whose margin is not all there begins in the next one, with all of it; and one that nothing of has room, if there is something of it.
         if (here.y > runner.topFor(self.i, here.column) and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height - tiny and box.margin[top] + box.height + box.margin[bottom] > 0))) {
             try runner.tally(here, runner.lackOfFloat(unit, height), .perfect);

@@ -157,6 +157,8 @@ pub const Inputs = struct {
     forced_colors: bool = false,
     /// What `inherit` takes of a property that is not inherited by itself is not the parent's in one.
     slot: css.cascade.Slot = .none,
+    /// An element in the top layer is made another by the same rules (Position 4 §3.1).
+    top_layer: bool = false,
     registered: ?*const css.registered_properties.Snapshot = null,
 
     pub fn of(ctx: css.cascade.Context) Inputs {
@@ -171,6 +173,7 @@ pub const Inputs = struct {
             .preferred_color_scheme = ctx.preferred_color_scheme,
             .forced_colors = if (ctx.media_values) |mv| mv.forced_colors else false,
             .slot = ctx.slot,
+            .top_layer = ctx.top_layer,
             .registered = ctx.registered,
         };
     }
@@ -186,7 +189,7 @@ pub const Inputs = struct {
         if (a.root_line_height) |x| if (bits(x) != bits(b.root_line_height.?)) return false;
         return a.root_vertical == b.root_vertical and a.root_upright == b.root_upright and
             a.page_color_scheme == b.page_color_scheme and a.preferred_color_scheme == b.preferred_color_scheme and
-            a.forced_colors == b.forced_colors and a.slot == b.slot and a.registered == b.registered;
+            a.forced_colors == b.forced_colors and a.slot == b.slot and a.top_layer == b.top_layer and a.registered == b.registered;
     }
 };
 
@@ -1533,6 +1536,10 @@ test "the matched declarations, their sources, the pseudo-element and the contex
     try testing.expect(cache.find(lookup) == null);
     lookup = scene.lookup(scene.parent);
     lookup.inputs.preferred_color_scheme = .dark;
+    try testing.expect(cache.find(lookup) == null);
+    // In the top layer (Position 4 3.1).
+    lookup = scene.lookup(scene.parent);
+    lookup.inputs.top_layer = true;
     try testing.expect(cache.find(lookup) == null);
     // And the same lookup hits.
     try testing.expect(cache.find(scene.lookup(scene.parent)) != null);

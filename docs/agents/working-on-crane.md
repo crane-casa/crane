@@ -147,7 +147,45 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
 - **Merge current main into your branch before you report.** If your gated tip's tree is the tree the
   integrator would merge, your gates stand and the merge needs no re-run.
 
-### The merge train (the user, 2026-12-14; widened 2026-12-21)
+### How a change lands: `lander run` (the user, 2026-12-28, GitHub #2175)
+
+A change waited ten hours for a landing after it was proven. A program lands now, all day, and a change that is handed in is on main about an hour later. Why each part is as it is: `tools/lander/land.zig`, `round.zig` and `behind.zig`, at their heads.
+
+**A lane** hands in with `lander prove` (AGENTS.md, "A change") and is through. It does not merge main because something landed, waits for no slot and asks nobody. It proves one branch at a time in a checkout, and refuses a second one while the first runs. `lander wait <branch>`, as one background command, ends when the change is on main (0) or has gone back (1), and says why.
+
+- A change goes back alone: with what failed, the file that does not compile, or the change that it conflicts with. Repair it on the branch, commit, `lander prove` again. The others in its round go on without it.
+- What it is built on lands first: the paper that `prove` writes names it, and the change waits for that by itself.
+- A change that is on main can still be taken out, by a revert that lands first in the next round. Its issue is open again then. To bring it back: merge main into the branch, `git revert` the commit that took it out (without that the merge brings nothing, for main has the change's commits), repair it, prove it.
+
+**In front of main** (`tools/lander/checks.zon`, "front"): the whole test suite, the browser's tests, new and changed tests ten times, the links of both Linux programs, and the tools' own tests when a tool changed. They run on exactly the commit that main moves to. A round takes what is ready, ten changes at most; one is enough. A check stands here only while a round with it ends within 25 minutes in the middle and 35 in the worst tenth.
+
+**Behind main** ("behind"): the web comparison with both runners, the releases and their smoke, ECMA-262's tests, everything on macOS and on arm64, ThreadSanitizer, extreme numbers for every call and command (`number-hunt`), and the pairs of instructions and memory. The web comparison has two lists: the worklist, which the results count, and `tests/wpt_guard.txt`, files that pass whole and are nobody's number (docs/wpt-update.md). Each goes round without a pause, on main's newest commit against the last one that it passed. The program looks for the change that a finding belongs to, by asking the check again without it, and takes it out. It takes one out only for something with a name: a test, a file of the web tests that is lost again in two of three runs, a row, a file that does not compile. Any other end is `stuck`, and blames nobody. (The program can also take main back in one commit to the last tree that passed everything when nobody is found within an hour. `search_minutes` of its settings has that off until January 8, 2027; it is asked again then, with the list of all ends without a name.)
+
+A nightly is made from the newest commit that has passed everything: the branch `proven` of the repository names it, and the program moves that. At 8 PM ET it chooses main's newest commit for the night, which every check takes next (docs/releasing.md, "Which commit a nightly is made from"). The integrator may name it earlier in the day (`night.json` of the program's state, with that day's date), and it stays.
+
+- A change whose work is speed or memory is measured by itself. All others share a pair; up to ten landings of the week are measured alone on Sunday (`lander single`), and two hidden losses on two Sundays in a row bring back a pair for each change.
+- A change of V8 handles, lifetimes or teardown still owes the regression protocol before it is handed in (tests/AGENTS.md).
+
+**A test that fails once and then passes twenty times** is a CHANCE: the round goes on, and the test gets an issue the first time. The same test again within seven days, without a repair, holds the landing until its owner has said why (`lander explain '<test>' '<why>'`).
+
+**What fails** is asked alone, three times with its seed, at the round's commit, at the commit of main below it, and at the commits around the change whose files say that it is his. It is a change's when it fails with that change and not before. A change that is found goes back at once; the others are joined again when everything is answered. A test that failed each time, in a check that has ended, is asked about while the other checks still run, and its change's going back does not wait for them. A test that fails for its seed at main's commit too, and whose file passes with another seed, is an old bug of main's: no change waits for it, and it gets an issue. The second one in a round stops the round, and so does one that crashes, leaks or fails with every seed.
+
+**The integrator** starts it (`lander run --land --take-out`), reads `lander status`, and answers what only a person can:
+
+| It says | What to do |
+|---|---|
+| `stuck` | nobody's change was found for a failure. `lander failures <log>` shows it. Take a change out of `ready/`, or repair the check |
+| `chance`, with a text in `issues/` of its state | file it, and write `<test><TAB>#<number>` into `known.txt` of its state |
+| `of_main`, with a text in `issues/` of its state | a test that main fails for one seed. File it and give it an owner within the hour; the round goes on by itself |
+| a web test or a row that is lost and shall be | the finding's line as printed, a TAB and the ruling into `accepted.txt`; a web test only with the user's word |
+| `takes_out` | tell the lane. The settings' `reopen` opens the issue |
+| `held` | `may-begin.sh` of the settings says why: a nightly, a benchmark, a `HOLD` file |
+
+It may be ended and started at any time: what it knows is on disk, and it finds its running jobs again. **While it runs nobody else moves main.** To land by hand, end it, land, start it: it goes on from main as it stands.
+
+### The merge train, by hand (the user, 2026-12-14; widened 2026-12-21)
+
+**Only while `lander run` stands still.** Its checks and their reasons are still the ones that the program makes.
 
 The user decided this at 2:23 PM ET on 2026-12-14 ("1 yes"), on the scheduling research (tmp/research/sched/report-reconciled.md); [ruling gate2-1]. The user widened it at 9:58 AM ET on 2026-12-21 ("share the comparisons"; lane train2, [rulings train2-1, train2-3, train2-5]).
 

@@ -1,7 +1,8 @@
 //! What `crane` says when it cannot start on its profile directory
 //! (`--user-data-dir`): a client that starts the program - Playwright, Puppeteer -
 //! shows its user these words. A profile of a newer Crane's form is one of the two
-//! reasons (GitHub #1699), another Crane on the directory the other.
+//! reasons (GitHub #1699), another Crane on the directory the second, and a
+//! directory that nobody can write the third.
 
 const std = @import("std");
 const testing = std.testing;
@@ -72,5 +73,17 @@ test "a profile that another Crane has open: that it is, and the way out" {
     const options = try cli.parse(&.{ "--dump-dom", directory.option, "data:text/html,held" }, &bad);
     const held = (try cli.defaultProfile(testing.allocator, options)) orelse return error.NoProfile;
     defer held.release();
-    try directory.expectRefused(&.{ "another Crane", "--user-data-dir=" });
+    try directory.expectRefused(&.{ "another Crane", "--user-data-dir=", chromes });
+}
+
+/// Puppeteer looks for these words of Chrome's in what a browser that ended has said, and tells its user then that the browser is already running for the
+/// directory, or that it cannot write there (packages/puppeteer-core/src/node/BrowserLauncher.ts at 26.3.0; GitHub #1563).
+const chromes = "Failed to create a ProcessSingleton for your profile directory";
+
+test "a profile directory that cannot be written: that it is, and the way out" {
+    var directory = try Directory.init();
+    defer directory.deinit();
+    // A file has its name.
+    try directory.tmp.dir.writeFile(testing.io, .{ .sub_path = "profile", .data = "" });
+    try directory.expectRefused(&.{ "cannot write to the profile directory", "--user-data-dir=", chromes });
 }

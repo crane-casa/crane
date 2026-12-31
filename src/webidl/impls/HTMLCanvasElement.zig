@@ -148,7 +148,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// source.
 pub fn installHooks() void {
     dom.attribute_change_steps.install("canvas", InternalState.node_steps.attribute_changed.?);
-    dom.image_sources.installCanvasElement(canvasUsability, shownSize, showFrame);
+    dom.image_sources.installCanvasElement(canvasUsability, outputBitmapOf, shownSize, showFrame);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -176,6 +176,13 @@ fn canvasUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     const width, const height = sizeOf(instance);
     if (width == 0 or height == 0) return .invalid_state;
     return .{ .good = bitmapOf(instance) };
+}
+
+/// The output bitmap of its 2D context, where that is what it shows.
+fn outputBitmapOf(instance: *runtime.Instance) ?*dom.image_sources.OutputBitmap {
+    const internal = internalOf(instance) orelse return null;
+    if (internal.shown != null or internal.mode != .@"2d") return null;
+    return dom.image_sources.outputBitmap(internal.context() orelse return null);
 }
 
 /// This canvas element's bitmap: its context's output bitmap ("they are shared"), or with no context transparent black of the size that its attributes say, which

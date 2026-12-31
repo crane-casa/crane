@@ -205,6 +205,9 @@ pub const StreamClient = struct {
         /// It went through a proxy that this process does not know of
         /// (`NetworkRelay`), and what failed may be the proxy's.
         by_proxy: bool = false,
+        /// How many bytes the body's transfer coding took beside it, for a request
+        /// that `tells_details` (curl_backend `Transfer.framingBytes`).
+        framing: u64 = 0,
     };
 };
 
@@ -732,7 +735,7 @@ pub const NetworkScheduler = struct {
                     self.finalize(job);
                     if (traced) log.debug("{d} agent took end {x}", .{ traceMs(), @intFromPtr(ex) });
                     if (client.encoded) |report| report(client.context, encoded);
-                    if (client.ended) |report| report(client.context, .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy });
+                    if (client.ended) |report| report(client.context, .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy, .framing = end.framing });
                     client.end(client.context, end.result.stream);
                     return true;
                 }
@@ -1309,8 +1312,9 @@ pub const Exchange = struct {
         /// How many times curl sent the request (`Transfer.requestsSent`):
         /// 2 when libcurl itself resent it; 0 for one never sent.
         requests_sent: u32 = 0,
-        /// `StreamClient.Ended.by_proxy`.
+        /// `StreamClient.Ended`'s.
         by_proxy: bool = false,
+        framing: u64 = 0,
     };
 
     /// One for `request`, whose news goes to `port`.
@@ -2425,7 +2429,7 @@ pub const NetworkThread = struct {
                             dropped.deinit();
                         } else ex.head = h;
                     } else |err| {
-                        if (!ex.cancelled) ex.end = .{ .result = .{ .stream = err }, .at_ns = nowNs(), .requests_sent = t.requestsSent() };
+                        if (!ex.cancelled) ex.end = .{ .result = .{ .stream = err }, .at_ns = nowNs(), .requests_sent = t.requestsSent(), .framing = t.framingBytes() };
                         over = true;
                     }
                     unlock(&ex.mutex);
@@ -2474,7 +2478,7 @@ pub const NetworkThread = struct {
                 const outcome = t.outcome(result);
                 lock(&ex.mutex);
                 ex.encoded = t.encodedBodyBytes();
-                if (!ex.cancelled) ex.end = .{ .result = .{ .stream = outcome }, .at_ns = nowNs(), .requests_sent = t.requestsSent() };
+                if (!ex.cancelled) ex.end = .{ .result = .{ .stream = outcome }, .at_ns = nowNs(), .requests_sent = t.requestsSent(), .framing = t.framingBytes() };
                 unlock(&ex.mutex);
                 over = true;
                 news = true;
@@ -2488,7 +2492,7 @@ pub const NetworkThread = struct {
                     var dropped = r;
                     dropped.deinit();
                 } else |_| {}
-            } else ex.end = .{ .result = .{ .complete = response }, .at_ns = nowNs(), .requests_sent = t.requestsSent() };
+            } else ex.end = .{ .result = .{ .complete = response }, .at_ns = nowNs(), .requests_sent = t.requestsSent(), .framing = t.framingBytes() };
             unlock(&ex.mutex);
             over = true;
             news = true;

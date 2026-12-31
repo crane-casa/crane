@@ -1502,10 +1502,10 @@ pub fn chainDifferences(node: *NodeBase) Differences {
     // A detached root's leaving its document can queue the document's own teardown: `freeRoot`
     // tells it, once.
     node.rc_flags.foreign = false;
-    if (heap) |h| h.watchFrees();
+    const watched = if (heap) |h| h.watchFrees() else false;
     _ = runtime.instance_lifecycle.markCleanupStarted(instance);
     if (instance.vtable.deinit) |deinit| deinit(instance);
-    const freed = if (heap) |h| h.endFreeWatch() else 0;
+    const freed = if (watched) heap.?.endFreeWatch() else 0;
 
     const base_at = node_base.offset_in_state;
     const base_end = base_at + @sizeOf(NodeBase);

@@ -185,13 +185,14 @@ pub fn canWait(options: *const engine.WindowRealmOptions) bool {
     };
 }
 
-/// protocol_realms.createWindowRealm of a realm that waits. The agent is current.
-pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, options: *const engine.WindowRealmOptions) Error!Context {
+/// protocol_realms.createWindowRealm of a realm that waits. The agent, whose record is
+/// `agent`, is current, or waits for its isolate itself (waiting_agent.zig).
+pub fn create(agent: *protocol_agents.AgentRecord, realms: *protocol_realms.WindowRealms, options: *const engine.WindowRealmOptions) Error!Context {
     if (options.parent) |parent| if (!parent.hasEngine()) return error.OperationFailed;
-    const window_agent = protocol_realms.windowAgentOf(isolate, realms, options);
+    const window_agent = protocol_realms.windowAgentOf(agent, realms, options);
     errdefer if (window_agent) |queue| protocol_agents.releaseWindowAgentQueue(queue);
     const waiting = WaitingRealm.create(options) catch return error.OutOfMemory;
-    const realm = context_manager.createWaiting(waiting, options.timer, options.event_loop, options.allocator) catch {
+    const realm = context_manager.createWaiting(agent, waiting, options.timer, options.event_loop, options.allocator) catch {
         waiting.destroy();
         return error.OutOfMemory;
     };
@@ -199,7 +200,7 @@ pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, opti
     var made_window_generation: u64 = 0;
     errdefer {
         realm.engine_waits = null;
-        context_manager.removeContextByKey(context_manager.keyOfWaiting(realm), .freed);
+        context_manager.removeWaiting(agent, realm, .freed);
         if (made_window) |window| if (runtime.window_holders.reusable) runtime.gc.releaseSevered(window, made_window_generation);
     }
     // What a realm knows before its Window is made (createWindowRealm).
@@ -215,7 +216,7 @@ pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, opti
     // Its end finds the Window from here, and the realm answers for it (isRealmWindow).
     entry.window_instance = window;
     const record = runtime.Realm.init(options.allocator, .{
-        .agent = @ptrCast(isolate),
+        .agent = agent.name,
         .context_type = .window,
         .global_object = @ptrCast(window),
     }) catch return error.OutOfMemory;
@@ -228,7 +229,7 @@ pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, opti
         realm.window_operations = operations;
         waiting.operations = operations;
     };
-    _ = try protocol_realms.recordState(isolate, realms, realm, window, window_agent, options, 0);
+    _ = try protocol_realms.recordState(agent, realms, realm, window, window_agent, options, 0);
     return realm;
 }
 
@@ -241,6 +242,8 @@ pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, opti
 /// never ask.
 pub fn make(realm: Context) ?*anyopaque {
     const waiting = of(realm) orelse return null;
+    // First the agent's isolate, if that waited too. Without it the realm waits on.
+    if (@import("waiting_agent.zig").isolateOf(realm.agent orelse return null) == null) return null;
     const agent_entry = protocol_realms.AgentEntry.of(realm);
     defer agent_entry.leave();
     // What asks below here finds what there is by then.
@@ -259,9 +262,9 @@ pub fn make(realm: Context) ?*anyopaque {
 
 fn makeContext(realm: Context, waiting: *WaitingRealm) !void {
     const state = protocol_realms.stateOf(realm) orelse return error.OperationFailed;
-    const isolate = state.isolate;
+    const isolate = state.agent.isolate orelse return error.OperationFailed;
     const window = state.window orelse return error.OperationFailed;
-    const fresh = protocol_realms.makeContext(isolate, state.from_snapshot, realm.secure_context, null, if (state.window_agent) |queue| queue.v8Queue() else null) orelse return error.OperationFailed;
+    const fresh = protocol_realms.makeContext(isolate, state.from_snapshot and state.agent.from_snapshot, realm.secure_context, null, if (state.window_agent) |queue| queue.v8Queue() else null) orelse return error.OperationFailed;
     const context = fresh.context;
     errdefer ffi.v8_Context_Dispose(context);
     ffi.v8_Context_Enter(context);

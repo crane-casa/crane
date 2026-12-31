@@ -134,6 +134,22 @@ test "parse1: the fast fragment parser takes markup with controls and images in 
     }
 }
 
+test "parse1: the fast fragment parser takes markup with custom elements in it" {
+    const inputs = [_][]const u8{
+        "<x-a></x-a>",                                                                                                  "<x-a>x<x-b id=b><p>y</p></x-b></x-a>z", "<p>a <x-icon name=\"b\"></x-icon></p>", "<font-face>x</font-face>",
+        "<div><my-card.v2_1 class=c><h2>t</h2><ul><li><my-link href=\"/\">l</my-link ></li></ul></my-card.v2_1></div>", "<x->x</x->",                            "<button><x-a>x</x-a></button>",         "<a href=\"/\"><x-a><b>x</b></x-a></a>",
+        "<x-a>open",
+    };
+    var fast_parser = fast.Parser.init(testing.allocator);
+    defer fast_parser.deinit();
+    for ([_][]const u8{ "body", "div", "li", "p", "my-el" }) |context| for (inputs) |input| {
+        if (!try compare(testing.allocator, &fast_parser, context, input)) {
+            std.log.err("the fast parser did not take {s} in {s}", .{ input, context });
+            return error.NotTaken;
+        }
+    };
+}
+
 test "parse1: a fragment for any element the parser starts in body is the fast parser's (GitHub #1972)" {
     // HTML 13.4 asks a context's name for the tokenizer's first state and for the insertion mode; a name that says nothing of
     // either has its markup read as a div's.
@@ -184,12 +200,18 @@ test "parse1: the fast fragment parser rejects what needs the tree builder's fix
         "<table><tr><td>x</table>",            "<p><div>x</div></p>",                        "<a><a>x</a></a>",          "<p>x</p",
         "<ul><div>x</div></ul>",               "<p>x</",                                     "x</p>",                    "<b><i>x</b></i>",
         "a &foo; b",                           "a\r\nb",                                     "a\x00b",                   "<!-- c -->",
-        "<my-el>x</my-el>",                    "<div is=x>y</div>",                          "<p a=1 a=2>x</p>",         "<div/>",
+        "<my-El>x</my-El>",                    "<div is=x>y</div>",                          "<p a=1 a=2>x</p>",         "<div/>",
         "<br></br>",                           "<select></select>",                          "<script>x</script>",       "<p class=\"a\"id=b>x</p>",
         "<h1><h2>x</h2></h1>",                 "&#0;",                                       "&#x80;",                   "<span title='a&gt'>x</span>",
         "<img></img>",                         "<input></input>",                            "<form><input></form>",     "<label><div>x</div></label>",
         // A button in a button's scope closes that one; an image button's insertion asks for its image.
         "<button><button>x</button></button>", "<button><b><button>x</button></b></button>", "<input type=image src=x>", "<input src=x type='IMAGE'>",
+        // Custom elements hold what their parent does, and an end tag is the name as it was written.
+        "<p><x-a><div>x</div></x-a></p>",      "<ul><x-a></x-a></ul>",                       "<x-a><li>x</li></x-a>",    "<x-a>x</x-b>",
+        "<x-a>x</x-a",                         "<x-a/>",                                     "<x-a is=y>x</x-a>",        "<table><x-a></x-a></table>",
+        "<x->x</X->",
+        "<x-é>x</x-é>",
+        "<xa->x</xa>",                         "<x-a>x</x-ab>",
     };
     for (rejected) |input| {
         if (try fast_parser.parse(input)) {
@@ -253,7 +275,7 @@ test "parse1: the fast fragment parser equals the full parser on 20,000 random f
         defer fast_parser.deinit();
         var prng = std.Random.DefaultPrng.init(0x5eed_0651);
         const random = prng.random();
-        const tags = [_][]const u8{ "div", "p", "span", "a", "b", "i", "em", "strong", "ul", "ol", "li", "dl", "dt", "dd", "h1", "h3", "section", "code", "br", "hr", "wbr", "table", "td", "img", "button", "button", "input", "input", "label", "INPUT", "form", "nobr", "pre", "my-el", "DIV", "Span" };
+        const tags = [_][]const u8{ "div", "p", "span", "a", "b", "i", "em", "strong", "ul", "ol", "li", "dl", "dt", "dd", "h1", "h3", "section", "code", "br", "hr", "wbr", "table", "td", "img", "button", "button", "input", "input", "label", "INPUT", "form", "nobr", "pre", "my-el", "my-el", "x-long.name_9", "font-face", "My-El", "DIV", "Span" };
         const texts = [_][]const u8{ "x", " ", "\n", "hello world", "&amp;", "&lt;b&gt;", "&#65;", "&#x1F600;", "&nbsp;", "& ", "&foo;", "&amp", "a\tb", "\x0c" };
         const attrs = [_][]const u8{ " class=\"c\"", " id=x", " data-k='v w'", " title=\"a&amp;b\"", " href=\"/p?q=1&r=2\"", " DIR=rtl", " hidden", " a=1 a=2", " is=x", " x=\"&#0;\"", " type=checkbox", " type=\"hidden\"", " type=image", " type=radio checked", " value=\"a &amp; b\"" };
         const contexts = [_][]const u8{ "div", "body", "p", "li", "span", "ul", "form", "button", "label" };

@@ -218,6 +218,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: what `fetchpriority` and a block of the rendering do to the priority of a load, and which kinds of resources are of use as they arrive, translated into Zig.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2023 The Chromium Authors.
 
+### `src/fetch/network/host_rules.zig` (reproduced)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8`)
+- Upstream files: `net/base/host_mapping_rules.cc` and `net/dns/mapped_host_resolver.cc`
+- What was derived: the grammar of `--host-resolver-rules` and which of its rules counts for a host, written anew in Zig.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2010 The Chromium Authors (`host_mapping_rules.cc`), Copyright 2012 The Chromium Authors (`mapped_host_resolver.cc`).
+
 ### `src/fetch/network/header_map_order.zig` (`rapidhashFolded`; translated)
 
 - Upstream project: rapidhash, https://github.com/Nicoshev/rapidhash, as Chromium carries it
@@ -395,6 +403,17 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the names of the permissions, the checks, their order, and the texts of the errors.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
 
+### `src/devtools/domains/tracing.zig`, `src/devtools/tracing.zig`, `src/devtools/trace_categories.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: commit `8b6a04becbc8`
+- Upstream files:
+  - `content/browser/devtools/protocol/tracing_handler.cc`: `TracingHandler`: `Start`, `End`, `CheckIsRecording`, `SetupTimer`, `EmitFrameTree`, `FillFrameData`
+  - `services/tracing/public/cpp/perfetto/perfetto_config.cc`: `GetDefaultPerfettoConfig`
+  - `base/trace_event/trace_config_category_filter.cc`: `TraceConfigCategoryFilter`: `InitializeFromString`, `IsCategoryGroupEnabled`, `IsCategoryEnabled`
+- What was derived: the checks of a command, their order and the texts of the errors, when a client is told how full a trace is, the size of a trace that says none and what happens when it is reached, and which categories a client has asked for. Written anew; no line of it was copied.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`tracing_handler.cc`), Copyright 2019 The Chromium Authors (`perfetto_config.cc`), Copyright 2017 The Chromium Authors (`trace_config_category_filter.cc`).
+
 ### `src/dom/accessibility_tree.zig`
 
 - Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
@@ -501,6 +520,15 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
   - WebKit's `Source/WebCore/page/FocusController.cpp` at `e40b37859cbe43e3c4fcdc858ade2f16be0ef7dc`: `FocusController::findFocusableElementAcrossFocusScope`, `nextFocusableElement`
 - What was derived: the order in which the scopes of a document are searched for the next element that takes the focus.
 - License: BSD-2-Clause, text A below (`focus_controller.cc`) and text AU below (WebKit's). Copyright lines: Copyright (C) 2006, 2007 Apple Inc. All rights reserved. (WebKit's: 2006, 2007, 2013) Copyright (C) 2008 Nuanti Ltd. (both files).
+
+### `src/runtime/native_timer.zig`
+
+- Upstream project: WebKit, https://github.com/WebKit/WebKit; Chromium, https://chromium.googlesource.com/chromium/src
+- Upstream files:
+  - WebKit's `Source/WebCore/platform/Timer.cpp` and `Source/WebCore/platform/ThreadTimers.cpp` at `596a0c06d6d9`
+  - `base/task/sequence_manager/task_queue_impl.cc` at tag `160.0.8195.19`
+- What was derived: that armed timers stand in one heap, in the order in which they fire, and each knows its place in it. No text of them.
+- License: WebKit's: BSD-2-Clause, text AU below. Copyright lines: Copyright (C) 2006, 2008 Apple Inc. All rights reserved. Copyright (C) 2009 Google Inc. All rights reserved. (`Timer.cpp`), Copyright (C) 2006-2016 Apple Inc. All rights reserved. Copyright (C) 2009 Google Inc. All rights reserved. (`ThreadTimers.cpp`). Chromium's: BSD-3-Clause, its `LICENSE`, text C below. Copyright line: Copyright 2015 The Chromium Authors.
 
 ### `src/platform/kit/curl/system_trust.zig` (`statusOf`, `statusAcrossDomains`, `anchorsOf`)
 

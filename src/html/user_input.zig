@@ -1489,7 +1489,7 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
     if (pointer.arrow) |held| return held.move(pointer.point);
-    if (pointer.corner) |held| return held.move(pointer.point);
+    if (pointer.corner) |*held| return held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
     if (pointer.selecting) |*held| return switch (held.*) {
         .rows => |*own| own.move(there.get(), pointer.point),
@@ -2910,6 +2910,8 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
         return;
     }
     if (access_key_matched) return;
+    // What is typed for a search goes first, then what the field is in (Chrome 160, Firefox 162 and Safari 27.3 in the same order).
+    if (escape) if (keyTarget(document)) |field| if (emptySearchField(field)) return;
     // The close request steps 6-9: the keydown was not canceled. A close
     // watcher that closed something consumed the key.
     if (close_request_document) |d| if (close_watchers.closeRequestSteps(d)) return;
@@ -4220,6 +4222,36 @@ pub fn stepByUser(target: *Instance, up: bool) bool {
     if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return false;
     _ = fireInputEvent(target, "input", "insertReplacementText", text);
     return true;
+}
+
+/// Escape in `target`: a search field that the user may edit and that has something in it is emptied (GitHub #2384), which no standard says and the three browsers do.
+/// Whether the key had that to do, also where the page refused it.
+///
+/// Chrome and Safari fire a plain `input` without a kind, Firefox a `beforeinput` and an `input` that say `insertReplacementText` with nothing in its place, and the page has no
+/// say. Here it is Firefox's kind, and the page may refuse it as every other edit of a field (docs/deviations.md; `stepNumber`).
+fn emptySearchField(target: *Instance) bool {
+    if (!isSearchField(target) or !isMutable(target)) return false;
+    // (Two events are fired here, whose listeners may end the realm of the field.)
+    const allocator = target.ctx.allocator;
+    {
+        var value = getValue(target) orelse return false;
+        defer value.deinit(allocator);
+        if (value.asSlice().len == 0) return false;
+    }
+    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", "")) return true;
+    if (!isReachable(target) or !isSearchField(target)) return true;
+    var value = getValue(target) orelse return true;
+    defer value.deinit(allocator);
+    const current = value.asSlice();
+    if (!editField(target, .selection, current, .{ 0, form_associated.utf16Length(current) }, "", .apart)) return true;
+    _ = fireInputEvent(target, "input", "insertReplacementText", "");
+    return true;
+}
+
+fn isSearchField(element: *Instance) bool {
+    if (!form_associated.isInput(element)) return false;
+    var buffer: [16]u8 = undefined;
+    return std.mem.eql(u8, form_associated.inputType(element, &buffer), "search");
 }
 
 /// Whether a text control's beforeinput and input of `input_type` carry the

@@ -940,6 +940,12 @@ pub inline fn currentThreadToken() usize {
     return impl.currentThreadToken();
 }
 
+/// The number that the system knows this process by, for whoever reads a trace beside
+/// what the system says of its processes. 1 where there are none. Any thread.
+pub inline fn currentProcessNumber() u64 {
+    return impl.currentProcessNumber();
+}
+
 /// Give the calling thread an alternate signal stack: where the process's
 /// fault handler runs when the thread's own stack is what ran out, so a
 /// stack overflow is reported instead of ending the process silently (POSIX
@@ -1450,6 +1456,10 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Where the connection goes in place of the URL's host (kit/curl
+    /// options.zig's ConnectTo, the network context's). BORROWED until
+    /// releaseWebSocket. Null: to the URL's own.
+    connect_to: ?*const anyopaque = null,
     /// Whether the handshake may go to `address`, at `port` (Local Network
     /// Access 3.3): asked of each address of the server's before there is a
     /// connection to it, and of the one that there is before a byte goes out.
@@ -2654,8 +2664,8 @@ pub const LayoutStyle = extern struct {
     float_shape: u32 = 0,
     /// Another number for another `object-view-box` (CSS Images 5 3.1), which LayoutSource.naturalSize goes by; 0 for none.
     object_view: u32 = 0,
-    /// Of the control of a file: how far the box of its button goes above its letters and below them, with its margins, and how large these are; 0: as large as those of the control.
-    file_button: [3]f32 = .{ 3, 3, 0 },
+    /// The button of a file's control.
+    file_button: FileButton = .{},
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
@@ -3707,6 +3717,39 @@ pub const TextLine = extern struct {
     pub const Style = enum(u8) { solid, double, dotted, dashed, wavy, _ };
 };
 
+/// How large the button of a file's control is (`::file-selector-button`), which is on the control's line beside its label. What is above it is so by the sides of its lines.
+pub const FileButton = extern struct {
+    /// Its margin, its border and its padding, above its content and below it, and both beside that.
+    above: f32 = 3,
+    below: f32 = 3,
+    beside: f32 = 14,
+    /// How large its letters are; 0: as large as those of the control.
+    letters: f32 = 0,
+    /// Its content box, where its style says how high it is, or how wide: `as_letters` where these do.
+    height: f32 = as_letters,
+    width: f32 = as_letters,
+    /// It is no less high than this.
+    least_height: f32 = 0,
+
+    pub const as_letters: f32 = -1;
+    /// What it says, and what is beside it while there is no file.
+    pub const text = "Choose File";
+    pub const no_file = "No file chosen";
+    /// Between the two.
+    pub const gap = 4;
+    pub const none: FileButton = .{ .above = 0, .below = 0, .beside = 0, .height = 0, .width = 0 };
+
+    /// How high its content is, in which a line of its letters is `line` high.
+    pub fn contentHeight(self: *const FileButton, line: f64) f64 {
+        return @max(if (self.height == as_letters) line else self.height, self.least_height);
+    }
+
+    /// How wide, where its text is `letters_` wide.
+    pub fn contentWidth(self: *const FileButton, letters_: f64) f64 {
+        return if (self.width == as_letters) letters_ else self.width;
+    }
+};
+
 /// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
 pub const ControlLabel = struct {
     text: Str = .empty,
@@ -4176,6 +4219,13 @@ pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, 
 pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8) ?TextInk {
     comptime gate(.layout, "textInk");
     return impl.textInk(browser, style, text);
+}
+
+/// Calls `draw` with a writer of letters for `to`, for as long as that takes: who writes a drawing into a list outside of any page's (`LayoutSource.paint` has its writer of the layout) needs one
+/// for the texts in it (GitHub #1798). `font_file` is as `textGlyphs` has it. False: `draw` said so, or the renderer draws no letters, and then `draw` was not called.
+pub inline fn withLetterWriter(browser: *BrowserPlatform, font_file: @FieldType(LayoutSource, "fontFile"), to: *display_list.Builder, context: *anyopaque, draw: *const fn (context: *anyopaque, writer: *const LetterWriter) callconv(.c) bool) bool {
+    comptime gate(.layout, "withLetterWriter");
+    return impl.withLetterWriter(browser, font_file, to, context, draw);
 }
 
 /// The letters of `text` (UTF-8) in `style`, written into `to` as `GlyphRun`s (GitHub #717): what a canvas's fillText() and strokeText() draw (HTML 4.12.5.1.12). They stand on one line that begins at 0, 0
@@ -5524,7 +5574,7 @@ pub inline fn systemFont(allocator: std.mem.Allocator, keyword: SystemFontKeywor
 /// A character that no other font has, and what its text is like.
 pub const FallbackRequest = extern struct {
     character: u32,
-    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea and Taiwan. BORROWED for the call.
+    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea, Taiwan and Hong Kong. BORROWED for the call.
     language: Str = .empty,
     /// 1 to 1000.
     weight: u16 = 400,

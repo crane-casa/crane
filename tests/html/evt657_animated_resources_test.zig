@@ -113,6 +113,18 @@ const of_scripts = [_]Case{
     },
 };
 
+/// An image that a var() of a keyframe stands for: the page is looked at in each frame for as long as one may, and for no longer (GitHub #1269).
+const of_names = [_]Case{
+    .{ .name = "a var() that stands for an image", .page = "show(two('background', 'var(--a)', 'var(--b)') + '#t { --a: url(A); --b: url(B); animation: k 1s paused }', " ++ box ++ ")" },
+    .{ .name = "one of the root's", .page = "show(two('background', 'var(--a)', 'var(--b)') + ':root { --a: red; --b: url(B) } #t { animation: k 1s paused }', " ++ box ++ ")", .first = "", .then = "B" },
+    .{ .name = "a var() with an image in place of it", .page = "show(two('background', 'red', 'var(--none, url(B))') + '" ++ plain ++ "', " ++ box ++ ")", .first = "", .then = "B" },
+    .{ .name = "a var() in the place of another", .page = "show(two('background', 'red', 'var(--none, var(--b))') + ':root { --b: url(B) } " ++ plain ++ "', " ++ box ++ ")", .first = "", .then = "B" },
+    .{ .name = "a var() of a colour, and what the parent has in place of it", .page = "show(two('background-image', 'none', 'var(--none, inherit)') + 'body { background-image: url(B) } " ++ plain ++ "', " ++ box ++ ")", .first = "B", .then = "B" },
+    .{ .name = "a name that comes to stand for an image", .page = "show(two('background', 'red', 'var(--b)') + ':root { --b: blue } " ++ plain ++ "', " ++ box ++ "); at(600); requestAnimationFrame(() => requestAnimationFrame(() => { document.documentElement.style.setProperty('--b', linked('url(B)')) }))", .first = "B", .then = "B" },
+    .{ .name = "a name that another animation moves", .page = "show(two('background', 'red', 'var(--b)') + '@keyframes m { 0%, 49% { --b: blue } 50%, 100% { --b: url(B) } } body { animation: m 1s paused } " ++ plain ++ "', " ++ box ++ ")", .first = "", .then = "B" },
+    .{ .name = "a name of a pseudo-element's own", .page = "show(two('background', 'red', 'var(--b)') + '#t { --b: blue } #t::before { content: \"x\"; --b: url(B); animation: k 1s paused }', " ++ box ++ ")", .first = "", .then = "B" },
+};
+
 /// What is below the element that is animated.
 const of_descendants = [_]Case{
     .{ .name = "list-style-image of a list", .page = "show(two('list-style-image') + '" ++ plain ++ "', '<ul id=t><li>x</li></ul>')" },
@@ -158,6 +170,14 @@ fn scripts() !void {
 
 test "evt657 animated resources: the same for animate(), setKeyframes(), a KeyframeEffect and a transition, on a page with a sheet or without" {
     try helpers.onFreshThread(scripts);
+}
+
+fn names() !void {
+    try run(&of_names);
+}
+
+test "evt657 animated resources: an image that a var() of a keyframe stands for is asked for, wherever the custom property comes from" {
+    try helpers.onFreshThread(names);
 }
 
 fn descendants() !void {

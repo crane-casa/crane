@@ -797,6 +797,9 @@ pub const StyleEngine = struct {
         /// less the times that it is to read every style and the generation stays
         /// (`layoutGeneration`, `layoutReadsAll`).
         generations_told: @FieldType(StyleEngine, "generation") = 0,
+        /// The moves of the generation after which an element may match something else,
+        /// and what is made of the same rules is the same (`valuesGeneration`).
+        matches_moved: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
         /// user-agent sheet is matched only then (`observeFullscreen`).
@@ -2219,12 +2222,6 @@ pub const StyleEngine = struct {
         self.page_colors_dirty = true;
     }
 
-    /// A table came into the document (HTMLTableElement's own steps call it), which is in quirks mode.
-    pub fn quirkTableCame(self: *StyleEngine) void {
-        const rare = self.ensureRare() catch return;
-        rare.has_quirk_table = true;
-    }
-
     /// The colors that the document's body names for its links, as of the last
     /// style read that found `page_colors_dirty` set.
     pub fn linkColors(self: *const StyleEngine) css.color.LinkColors {
@@ -2260,9 +2257,21 @@ pub const StyleEngine = struct {
         self.generation +%= 1;
         const rare = self.rare orelse return;
         // The layout has heard of each element that these reach (designations.zig).
-        if (cause == .top_layer) rare.generations_told +%= 1;
+        if (cause == .top_layer) {
+            rare.generations_told +%= 1;
+            rare.matches_moved +%= 1;
+        }
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
+    }
+
+    /// What a style stands for that is known by the rules it was made of, as of a read whose
+    /// key has `generation`. What is in the top layer says which rules an element matches, and
+    /// nothing of what they make: with the generation itself, a dialog that opened and closed
+    /// ran the cascade of every element of the page, twice. (What is made of one in the top
+    /// layer differs, and is asked for as that: matched_properties_cache.zig `Inputs`.)
+    fn valuesGeneration(self: *const StyleEngine, generation: u64) u64 {
+        return generation -% if (self.rare) |rare| rare.matches_moved else 0;
     }
 
     /// How often the generation has moved for what the layout is not told of element
@@ -5750,9 +5759,13 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         rare.prepares += 1;
     };
     var active = try engine.ensureActive(document);
-    if (active.quirks) if (engine.rare) |rare| if (rare.has_quirk_table and !rare.asks_body) {
-        try settleTableColor(engine, rare, document);
-        active = try engine.ensureActive(document);
+    if (active.quirks) if (instance_bridge.getNodeBase(document)) |node| if (node.documentBits().table_seen) {
+        const rare = try engine.ensureRare();
+        rare.has_quirk_table = true;
+        if (!rare.asks_body) {
+            try settleTableColor(engine, rare, document);
+            active = try engine.ensureActive(document);
+        }
     };
     // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
     // the link colors of 15.3.2, when a body's did.
@@ -6239,13 +6252,35 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             };
             const event = styleChangeEvent(engine, if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             res.notes = is_candidate;
-            const resolved = try @call(in_line, resolveOne, .{ &res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, StyleChange{
+            const again = if (event == null and !parent_volatile) if (state.cached) |*c| try movedAlone(e, c, res.key, is_focused_now, parent_serial, parent_base_serial) else null else null;
+            const resolved = if (again) |made| made: {
+                if (builtin.mode == .debug) {
+                    const aside: @import("../work_counts.zig").Aside = .begin();
+                    defer aside.end();
+                    var asked: selector_matching.StateReads = .{};
+                    const full = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &asked, .{ .event = null, .was_rendered = true, .parent_rendered = parent_rendered, .parent_after_change = parent_after_change, .generation = &generation });
+                    checkMoved(made.style, full.style);
+                    full.style.release();
+                    if (full.base) |base| base.release();
+                    animations.effect_stack.endKeep(e, animated, made.base.?);
+                }
+                // What its rules asked for they ask for still.
+                const last = &state.cached.?;
+                res.generated = last.generated;
+                res.parent_non_inherited = false;
+                res.answers = null;
+                res.sized = last.deps.container_size;
+                res.measured = last.deps.font_figures;
+                reads = .{ .any_focus = last.deps.any_focus, .any_hover = last.deps.any_hover, .any_active = last.deps.any_active, .any_target = last.deps.any_target };
+                break :made made;
+            } else try @call(in_line, resolveOne, .{ &res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, StyleChange{
                 .event = event,
                 .was_rendered = if (state.cached) |*c| c.rendered != .no else false,
                 .parent_rendered = parent_rendered,
                 .parent_after_change = parent_after_change,
                 .generation = &generation,
             } });
+            if (again == null) if (resolved.base) |base| animations.effect_stack.endKeep(e, if (resolved.transitions_changed) animations.effect_stack.component(e, null) else animated, base);
             res.sharing = null;
             res.same_rules = false;
             res.notes = false;
@@ -8644,12 +8679,13 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     };
     // The entries' styles have numbers of these: a generation that moves lets go of
     // both.
-    cache.custom_reads.enter(res.key.generation);
+    const generation = res.engine.valuesGeneration(res.key.generation);
+    cache.custom_reads.enter(generation);
     var lookup: matched_properties_cache.Lookup = .{
         .key = 0,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
-        .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
+        .generation = generation +% (res.engine.rulesEpoch() -% res.engine.generation),
         .version = res.dom_version,
         .matched = res.matched.items,
         .parent = ctx.parent,
@@ -8662,15 +8698,12 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     // matched a block of the element's own is looked up by that block's
     // content (design 3.6; Blink MatchResult::AddMatchedProperties).
     const pseudo_slot = matched_properties_cache.Pseudo.of(pseudo);
-    // An element in the top layer neither (Position 4 §3.1's adjustments
-    // are an input no entry keys on; a top-layer change recomputes every
-    // style anyway, observeTopLayer).
-    const cacheable = (ctx.parent == null) == ctx.is_root and ctx.appearance_support == .none and
-        !ctx.top_layer and pseudo_slot != null;
+    const cacheable = (ctx.parent == null) == ctx.is_root and ctx.appearance_support == .none and pseudo_slot != null;
     // The key of the rules alone, where a style attribute may be computed over
-    // their style.
+    // their style. (Not in the top layer, where what the rules make is adjusted for a
+    // display that the attribute may have another word on.)
     var rules_key: ?u64 = null;
-    if (cacheable and res.own_blocks and pseudo == null and !ctx.is_root) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
+    if (cacheable and res.own_blocks and pseudo == null and !ctx.is_root and !ctx.top_layer) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
     lookup.rules = matched_properties_cache.rulesOf(res.matched.items, pseudo);
     lookup.key = matched_properties_cache.keyUnder(lookup.rules, ctx.parent);
     if (cacheable) {
@@ -9059,6 +9092,7 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 /// above every important declaration but the user agent's (CSS Transitions 2 4.2;
 /// Blink's active_interpolations_for_transitions beside those for animations).
 fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
+    if (pseudo == null) animations.effect_stack.keep(element, base, hasImportant(res, base));
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
     var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);
@@ -9072,6 +9106,33 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     if (animation_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .animation } });
     if (transition_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .transition } });
     return try cascadeRecorded(res, ctx, res.matched.items);
+}
+
+/// Whether a rule of the element says something important of a longhand whose effects could be kept: it goes before them.
+fn hasImportant(res: *const Resolution, base: *const ComputedStyle) bool {
+    for (res.matched.items) |*m| {
+        var it = m.block.typed();
+        while (it.next()) |d| if (d.important and animations.effect_stack.standsAlone(base.physical(d.longhand))) return true;
+    }
+    return false;
+}
+
+/// The style of `element` where nothing but the time of its effects has moved since the one that it has, `cached`: made of what the last
+/// cascade of it kept (effect_stack `keep`). Null where the cascade has to run.
+fn movedAlone(element: *runtime.Instance, cached: *const element_style.Cached, key: Key, is_focused_now: bool, parent_serial: u32, parent_base_serial: u32) Error!?Resolved {
+    const base = cached.base orelse return null;
+    if (cached.@"volatile" or !cached.validFor(key, is_focused_now) or cached.parent_serial != parent_serial or cached.parent_base_serial != parent_base_serial or cached.rendered != .yes) return null;
+    const style = (try animations.effect_stack.moved(base.allocator, element, base, cached.animations)) orelse return null;
+    style.about.animated = cached.style.about.animated;
+    base.retain();
+    return .{ .style = style, .base = base, .rendered = cached.rendered, .transitions_changed = false };
+}
+
+/// Debug builds: the style that `movedAlone` makes is the one that the cascade makes.
+fn checkMoved(made: *const ComputedStyle, full: *const ComputedStyle) void {
+    for (std.enums.values(css.properties.Longhand)) |l| if (css.computed_style.groups.location[@backingInt(l)].stored and !made.get(l).eql(full.get(l)))
+        std.debug.panic("a style that is made again of kept keyframes differs from the cascade in {s}", .{@tagName(l)});
+    if (made.flags != full.flags or made.about.animated != full.about.animated) invariant.fail(@src(), "a style that is made again of kept keyframes differs from the cascade in its flags");
 }
 
 /// The cascade over `matched`, recording whether it took a non-inherited
@@ -10881,7 +10942,8 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         assigned = slot;
     }
     // CSS Shadow Parts §5.1: start with this element's part names, match
-    // each host in its own scope, then forward ONLY its exportparts names.
+    // each host from inside and in its own scope, then forward ONLY its
+    // exportparts names.
     if (isShadowRoot(root)) if (data.findAttribute(null, "part")) |part| part: {
         const parts = css.shadow_parts;
         var buffers = [_]parts.NameBuffer{ parts.nameBuffer(res.allocator), parts.nameBuffer(res.allocator) };
@@ -10893,6 +10955,18 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         while (names.items.len != 0 and isShadowRoot(part_root)) {
             const host = interfaces.ShadowRoot.get_host(instanceOf(part_root) orelse break :part) catch break :part;
             const host_node = instance_bridge.getNodeBase(host) orelse break :part;
+            // The rules of its own tree name it through their host, `:host::part(x)`: those of the tree that it is in, and none of a tree that it is handed on to by
+            // exportparts, though CSS Shadow 1 5's "part element map" of that one has it too. Chrome 160, Firefox 162 and Safari 27.3 leave these out, and a component
+            // that has a part and a component with one of that name was made with that (docs/deviations.md).
+            if (part_root == root) if (res.active.scopeOf(root)) |scope| {
+                var own_matcher: ?selector_matching.StyleMatcher = null;
+                for (scope.sheets.items) |*s| {
+                    if (s.contents.buckets.part.items.len == 0) continue;
+                    if (own_matcher == null) own_matcher = selector_matching.StyleMatcher.initForHost(host, instanceOf(root) orelse break :part, reads, res.has_cache) orelse break :part;
+                    generated = generated.with(s.facts.of_part);
+                    try matchAroundRules(res, &own_matcher.?, .host_part, element, host, names.items, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(root) } }, s);
+                }
+            };
             var host_root = host_node;
             while (host_root.parent_node) |p| host_root = p;
             var part_matcher = selector_matching.StyleMatcher.init(host, reads, res.has_cache) orelse break :part;
@@ -11171,22 +11245,30 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
     }
 }
 
-const AroundKind = enum { slotted, part };
+const AroundKind = enum { slotted, part, host_part };
 
 /// A sheet's ::slotted() or ::part() rules that match `element` through
-/// `outer` - the slot it is assigned to, the host whose part it is.
+/// `outer` - the slot it is assigned to, the host whose part it is; `host_part`:
+/// those of the host's own shadow tree, which see it from inside.
 fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, exposed: []const []const u8, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
     const candidates = switch (kind) {
         .slotted => contents.buckets.slotted.items,
-        .part => contents.buckets.part.items,
+        .part, .host_part => contents.buckets.part.items,
     };
     // A scoped ::slotted() or ::part() rule: the slot or host - the element
     // its selector's combinators start from, in the sheet's tree - is what
     // must be in scope, and its proximity is the rule's.
     var subject: ScopeRoot = undefined;
     if (contents.scopes.items.len != 0) {
-        subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
-        try beginScopes(res, contents, active_sheet, subject.node);
+        if (kind == .host_part) {
+            // (As in `matchHostRules`.)
+            subject = selector_matching.StyleMatcher.hostSubject(outer) orelse return;
+            const shadow = custom_elements.shadowRootOf(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
+        } else {
+            subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, subject.node);
+        }
     }
     const Args = struct { kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8, exposed: []const []const u8 };
     const Scoped = struct {
@@ -11194,6 +11276,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             return switch (args.kind) {
                 .slotted => m.matchesSlotted(args.element, args.outer, args.complex, args.pseudo),
                 .part => m.matchesPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
+                .host_part => m.matchesHostPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
             };
         }
     };
@@ -11213,11 +11296,12 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             const matched = switch (kind) {
                 .slotted => matcher.matchesSlotted(element, outer, rule.complex, pseudo),
                 .part => matcher.matchesPart(element, outer, rule.complex, pseudo, exposed),
+                .host_part => matcher.matchesHostPart(element, outer, rule.complex, pseudo, exposed),
             };
             if (!matched) continue;
         }
         var source = base;
-        source.tree_count_allowed = kind != .part;
+        if (kind == .part) source.tree_count_allowed = false;
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;

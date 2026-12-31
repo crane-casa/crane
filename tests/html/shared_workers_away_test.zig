@@ -295,8 +295,13 @@ const Home = struct {
 
     /// The page of the tab 5 in the process 11 is given `words`; its reading thread has heard them when this returns.
     fn hears(self: *Home, words: away.FromProcess) !void {
+        return self.isTold(.{ .given = .{ .frame_token = 11, .what = words.given } });
+    }
+
+    /// The process is told `what`, and its reading thread has heard it when this returns.
+    fn isTold(self: *Home, what: away.ToProcess) !void {
         const before = self.waiting.items.len;
-        _ = self.browser.tell(.workers, away.ToProcess, .{ .given = .{ .frame_token = 11, .what = words.given } });
+        _ = self.browser.tell(.workers, away.ToProcess, what);
         // (The last that it does for a word is to leave one for the Browser's thread.)
         const until: give_up.Deadline = .default();
         while (self.waiting.items.len == before) {
@@ -328,6 +333,7 @@ const Home = struct {
         for (self.threads) |thread| thread.join();
         const registry = try self.scope.of(html.WorkerRegistry);
         while (registry.links.items.len != 0) registry.unregister(registry.links.items[0]);
+        for (self.waiting.items) |task| task.drop(task.data);
         self.waiting.deinit(allocator);
         self.sink.close();
         self.shared.destroy();
@@ -339,6 +345,92 @@ const Home = struct {
         self.process.release();
     }
 };
+
+/// Documents of pages in other processes, which own workers of a home's, as its Browser's thread leaves them when they have connected.
+const Owners = struct {
+    home: *Home,
+
+    /// The Document `owner` of the process 1 owns the worker of `link` from here on, `name`d in the manager.
+    fn joins(self: Owners, owner: u64, link: *html.WorkerLink, name: []const u8, extended_lifetime: bool) !void {
+        const known = try self.home.shared.awayOwner(.{ .client = 1, .owner = owner });
+        const options: Home.Manager.Options = .{ .worker_type = .classic, .credentials = .same_origin, .extended_lifetime = extended_lifetime };
+        const at: Home.Manager.Key = .{ .storage_key = "https://a.test", .url = "https://a.test/shared.js", .name = name };
+        if (try self.home.manager.connect(at, options, .{ .realm = known })) |found| {
+            defer found.link.release();
+            if (found.resumes) _ = found.link.resumeFromSuspension();
+        } else try self.home.manager.add(at, options, link, self.home, .{ .realm = known });
+    }
+
+    fn are(self: Owners, owner: u64, state: Home.Manager.OwnerState) !void {
+        return self.home.isTold(.{ .owner = .{ .client = 1, .owner = owner, .state = state } });
+    }
+};
+
+test "a worker stands still, and goes on, from the moment on in which its process hears what became of its page, however late the page's thread there is (GitHub #2392)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.init();
+    const owners: Owners = .{ .home = &home };
+    const link = try home.worker(5);
+    try owners.joins(7, link, "one", false);
+    try owners.are(7, .stored);
+    try testing.expect(link.isSuspended());
+    try owners.are(7, .restored);
+    try testing.expect(!link.isSuspended());
+    // The older word is not in force again when its turn comes.
+    while (home.step()) try testing.expect(!link.isSuspended());
+    try owners.are(7, .stored);
+    while (home.step()) try testing.expect(link.isSuspended());
+    // One of two pages keeps it going.
+    try owners.are(7, .restored);
+    try owners.joins(8, link, "one", false);
+    try owners.are(7, .stored);
+    try testing.expect(!link.isSuspended());
+    while (home.step()) try testing.expect(!link.isSuspended());
+    try owners.are(8, .stored);
+    try testing.expect(link.isSuspended());
+    while (home.step()) {}
+    try home.end();
+}
+
+test "a worker that its page asked for right before that went into the cache stands still once it is there (GitHub #2392)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.init();
+    const owners: Owners = .{ .home = &home };
+    // (Its `connect` waits for the page's thread ahead of them.)
+    try owners.are(7, .stored);
+    try owners.are(7, .restored);
+    try owners.are(7, .stored);
+    const link = try home.worker(5);
+    try owners.joins(7, link, "one", false);
+    while (home.step()) {}
+    try testing.expect(link.isSuspended());
+    try home.end();
+}
+
+test "a worker in extended lifetime goes on when its page is kept, and its time is counted by the Browser's thread (GitHub #2392)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.init();
+    const owners: Owners = .{ .home = &home };
+    const link = try home.worker(5);
+    // (There are no timers here: the thread that would arm one suspends the worker in its place.)
+    try owners.joins(7, link, "one", true);
+    try owners.are(7, .stored);
+    try testing.expect(!link.isSuspended());
+    while (home.step()) {}
+    try testing.expect(link.isSuspended());
+    // The page is shown again before its time was to be counted.
+    try owners.are(7, .restored);
+    try testing.expect(!link.isSuspended());
+    try owners.are(7, .stored);
+    try owners.are(7, .restored);
+    while (home.step()) try testing.expect(!link.isSuspended());
+    // It never comes to that thread: the process ends.
+    try owners.are(7, .stored);
+    try home.end();
+}
 
 fn expectRegion(link: *html.WorkerLink, time_zone: ?[]const u8, locale: ?[]const u8, off_line: bool) !void {
     const now = link.regionNow();

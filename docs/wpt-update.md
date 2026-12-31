@@ -37,6 +37,20 @@ with `--delete` into the live tree of whichever host it lands on (`tmp/remote/cr
   XHR. `--upstream-test-changes` proposes those entries for review. The parser refuses one for a
   byte-identical file.
 
+## The second list (tests/wpt_guard.txt)
+
+Far more files of the suite pass whole than stand in the worklist, which takes whole directories with what fails in them
+(GitHub #2390). They are a guard: every comparison behind main runs them beside the worklist, a loss there is a loss like
+any other, and no published number has them.
+
+- `zig build wpt-guard -- --run=<dir> --run=<dir> --run=<dir> --commit=<sha> --date=<date>` writes the list from the
+  journals of three runs. A file is in it when it passed whole in all three, with every one of its pages.
+- Once a week each file outside the worklist runs once, and what passed, or is in the list, twice more. The list grows by that.
+- A file leaves it when the worklist takes it, when upstream has it no more, or for a reason in the file that `--gone`
+  names. Where one failed and nobody gives a reason, `wpt-guard` names it and writes nothing.
+- An update of the suite needs the three runs of the new revision before the first comparison: a file that upstream
+  changed and that does not pass any more leaves with that reason.
+
 ## Before the window (no host is touched)
 
 1. **The sync commit**, in a scratch clone of the fork under your worktree's `tmp/`. Fetch upstream

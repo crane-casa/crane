@@ -34,6 +34,16 @@
 //!   link between the two processes takes what is posted to it at once, on the
 //!   poster's thread.
 //!
+//! At home: a channel that a page makes for itself (`Channel.createAtHome`)
+//! has both ends, their owners and the tasks for them on one thread until one
+//! end is shipped. Until then its lock is not taken and its references are
+//! counted without a locked instruction: a page that opens a channel for each
+//! request, or posts itself a message to go on later, has a processor's
+//! locked instruction some twenty times a channel and four times a message
+//! for nobody. The transfer steps end that (`Channel.leaveHome`), on that
+//! thread and before the end is in any message: what hands the end to the
+//! other thread hands it over with everything written before.
+//!
 //! Lifetime: the channel counts one reference per end still held (by an
 //! owner, or inside a message in flight) and one per task in flight. A task
 //! that never runs is dropped by its sink, which releases its reference: no
@@ -67,7 +77,9 @@
 //! design, not the code).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const TaskSink = runtime.TaskSink;
@@ -357,6 +369,14 @@ pub const Channel = struct {
     /// One per end still held, one per task in flight.
     refs: std.atomic.Value(u32) = .init(2),
     entangled: bool = true,
+    /// Everything of the channel is on the thread that made it (the file's
+    /// header). Written on that thread alone, once, before anything of the
+    /// channel leaves it.
+    at_home: bool = false,
+    /// Debug builds: how often the lock was taken.
+    locks: if (builtin.mode == .debug) std.atomic.Value(u32) else void = if (builtin.mode == .debug) .init(0) else {},
+    /// Debug builds: the thread that a channel at home is on.
+    home: if (builtin.mode == .debug) std.Thread.Id else void = if (builtin.mode == .debug) 0 else {},
     ends: [2]End,
 
     /// A new channel, its two ends entangled and held by the caller (each
@@ -370,17 +390,48 @@ pub const Channel = struct {
         return self;
     }
 
+    /// `create`, for a channel whose two ends are bound on this thread: it is
+    /// at home until an end leaves it (`leaveHome`).
+    pub fn createAtHome(allocator: Allocator) Allocator.Error!*Channel {
+        const self = try create(allocator);
+        self.at_home = true;
+        if (builtin.mode == .debug) self.home = std.Thread.getCurrentId();
+        return self;
+    }
+
+    /// An end is about to go where another thread may have it: from here on
+    /// the lock is taken, and the references are counted for two threads. On
+    /// the channel's own thread, with no lock of it held.
+    pub fn leaveHome(self: *Channel) void {
+        self.checkHome();
+        self.at_home = false;
+    }
+
+    /// Debug builds: a channel at home is on its thread.
+    fn checkHome(self: *const Channel) callconv(hot) void {
+        if (builtin.mode == .debug) if (self.at_home) invariant.assert(self.home == std.Thread.getCurrentId(), @src());
+    }
+
     pub fn end(self: *Channel, side: u1) *End {
         return &self.ends[side];
     }
 
     /// For whoever keeps a pointer to an end that another may discard meanwhile (port_links.zig).
     pub fn retain(self: *Channel) void {
+        if (self.at_home) {
+            self.checkHome();
+            self.refs.raw += 1;
+            return;
+        }
         _ = self.refs.fetchAdd(1, .monotonic);
     }
 
     pub fn release(self: *Channel) void {
-        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (self.at_home) {
+            self.checkHome();
+            self.refs.raw -= 1;
+            if (self.refs.raw != 0) return;
+        } else if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         // Both ends discarded and no task in flight: nothing can reach it.
         for (&self.ends) |*e| {
             invariant.assert(e.queue.items.len == 0, @src());
@@ -390,11 +441,14 @@ pub const Channel = struct {
         self.allocator.destroy(self);
     }
 
-    fn lock(self: *Channel) void {
+    fn lock(self: *Channel) callconv(hot) void {
+        if (self.at_home) return self.checkHome();
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        if (builtin.mode == .debug) _ = self.locks.fetchAdd(1, .monotonic);
     }
 
-    fn unlock(self: *Channel) void {
+    fn unlock(self: *Channel) callconv(hot) void {
+        if (self.at_home) return;
         std.Io.Threaded.mutexUnlock(&self.mutex);
     }
 };
@@ -573,6 +627,18 @@ pub const End = struct {
         for (queue.items) |message| message.destroy();
         queue.deinit(channel.allocator);
         channel.release();
+    }
+
+    /// Whether letting the end go (`discard`) gives back the end's own and the
+    /// channel's memory and does nothing else: no other thread has anything of
+    /// the channel, no message and no task is on its way here, and nobody is
+    /// to be told.
+    pub fn endsQuietly(self: *End) bool {
+        const channel = self.channel;
+        if (!channel.at_home) return false;
+        const other = self.peer();
+        return self.queue.items.len == 0 and self.missing == 0 and !self.task_taken and self.holder != .far and
+            (!channel.entangled or (!other.enabled and other.holder != .far));
     }
 
     /// Drop every message queued at this end ("terminate a worker" step 4:

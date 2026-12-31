@@ -64,9 +64,8 @@ pub const TimerMemory = struct {
     /// never. i128 to match the monotonic clock's nanoseconds.
     deadline_ns: i128,
     /// Its place in its heap (native_timer.zig `NativeTimerManager.heap`,
-    /// `.unreferenced` for an unreferenced one), kept by every move there - what WebKit's
-    /// ThreadTimerHeapItem keeps as heapIndex, so that clearTimeout finds it
-    /// without a search.
+    /// `.unreferenced` for an unreferenced one), kept by every move there, so that
+    /// clearTimeout finds it without a search.
     heap_index: usize,
     /// An unreferenced timer (`setUnreferencedTimeout`): in `unreferenced`,
     /// not `heap`.

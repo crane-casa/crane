@@ -44,7 +44,11 @@ const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
 const issues = @import("issues.zig");
-const console_messages = @import("dom").console_messages;
+const dom = @import("dom");
+const platform = @import("platform");
+const trace_events = @import("trace_events.zig");
+const console_stamps = dom.console_stamps;
+const console_messages = dom.console_messages;
 const page_domain = @import("domains/page.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const fetch_interception = @import("fetch_interception.zig");
@@ -95,6 +99,9 @@ pub const TargetEvent = union(enum) {
     /// The network's news for the sessions of a page of another renderer: of the script of a
     /// shared worker that it made in this one, a process of its own. `params` is OWNED by the event.
     page_hears: struct { page: worker_inspection.PageElsewhere, method: []const u8, params: []u8 },
+    /// What its pages did, as a client records it (tracing.zig): a piece of dom.trace's, OWNED by the event. `is_last`: it
+    /// writes no more. `thread`: for which recording (tracing.Asked).
+    traced: struct { thread: u64, bytes: []u8, is_last: bool },
     /// A page's process has gone, however it went, and the thread that heard it ends:
     /// it is to be joined (Server.joinRenderer). A reference, the event's.
     process_gone: @import("ipc").Only(*RemoteRenderer),
@@ -128,6 +135,7 @@ pub const TargetEvent = union(enum) {
             },
             .title_changed => |e| allocator.free(e.title),
             .log => |l| allocator.free(l.text),
+            .traced => |t| allocator.free(t.bytes),
             .page_hears => |e| allocator.free(e.params),
             .download => |change| change.destroy(),
             .process_gone => |remote| remote.release(),
@@ -385,6 +393,9 @@ pub const BrowserSide = struct {
     /// (IO.read, on the devtools thread).
     streams: @import("streams.zig").Streams = .{},
 
+    /// Any thread: who writes down what its pages do, while a client records them (tracing.zig).
+    tracer: dom.trace.Recorder,
+
     pub const StyleStart = struct {
         generation: u64,
         start_line: u32,
@@ -409,7 +420,7 @@ pub const BrowserSide = struct {
 
     pub fn create(allocator: Allocator, host: *host_bridge.BrowserHost, token: u64, context_id: [32]u8, sink: TargetSink) Allocator.Error!*BrowserSide {
         const self = try allocator.create(BrowserSide);
-        self.* = .{ .allocator = allocator, .host = host, .token = token, .own_token = token, .context_id = context_id, .sink = sink };
+        self.* = .{ .allocator = allocator, .host = host, .token = token, .own_token = token, .context_id = context_id, .sink = sink, .tracer = .{ .allocator = allocator } };
         return self;
     }
 
@@ -434,6 +445,7 @@ pub const BrowserSide = struct {
         invariant.assert(self.sessions.items.len == 0, @src());
         self.interceptions.deinit(self.allocator);
         self.streams.deinit(self.allocator);
+        self.tracer.deinit();
         self.sessions.deinit(self.allocator);
         self.dom_agents.deinit(self.allocator);
         self.ax_agents.deinit(self.allocator);
@@ -458,6 +470,7 @@ pub const BrowserSide = struct {
         try dom_events.install(self, browser.scope);
         // What the browser itself says in its pages' consoles is a Log entry.
         (try browser.scope.of(console_messages.Slot)).listener = log_domain.listener(self);
+        (try browser.scope.of(console_stamps.Slot)).listener = @import("domains/performance.zig").listener(self);
         // Its workers that start from now on are targets (GH #87).
         if (self.worker_door) |door| (try browser.scope.of(worker_inspection.Slot)).install(door.htmlDoor());
         // The tabs that exist already (the console's first tab, a WebDriver
@@ -490,6 +503,8 @@ pub const BrowserSide = struct {
     /// Browser thread: detach every session and stop listening.
     pub fn uninstall(self: *BrowserSide) void {
         self.uninstalled = true;
+        if (self.browser) |b| b.scope.trace.store(null, .release);
+        self.tracer.stop();
         while (self.sessions.items.len > 0) {
             self.sessions.items[self.sessions.items.len - 1].detach();
         }
@@ -499,6 +514,7 @@ pub const BrowserSide = struct {
                 host_bridge.setFetchListener(b, null) catch {};
                 dom_events.uninstall(b.scope);
                 if (b.scope.existing(console_messages.Slot)) |slot| slot.listener = null;
+                if (b.scope.existing(console_stamps.Slot)) |slot| slot.listener = null;
                 if (b.scope.existing(worker_inspection.Slot)) |slot| slot.uninstall();
             }
             self.listening = false;
@@ -515,6 +531,23 @@ pub const BrowserSide = struct {
         // No session is left to hold for a navigation still in flight.
         self.navigations.deinit(self.allocator);
         self.loading.deinit(self.allocator);
+    }
+
+    /// Any thread: what its pages do is written down as `asked`, or null, no more. The pieces go to the devtools thread, or
+    /// to the browser's process, as the other news of its do.
+    pub fn record(self: *BrowserSide, asked: ?@import("tracing.zig").Asked) void {
+        const its = asked orelse {
+            self.host.setTrace(null);
+            return self.tracer.stop();
+        };
+        self.tracer.start(.{ .process = platform.currentProcessNumber(), .thread = its.thread, .frames = self.token, .others = self.own_token }, its.kinds, .{ .context = self, .take = traced });
+        self.host.setTrace(&self.tracer);
+        if (its.names_frames) trace_events.FramesTask.post(self);
+    }
+
+    fn traced(context: *anyopaque, thread: u64, bytes: []u8, is_last: bool) void {
+        const self: *BrowserSide = @ptrCast(@alignCast(context));
+        self.sink.post(self.sink.context, self, .{ .traced = .{ .thread = thread, .bytes = bytes, .is_last = is_last } });
     }
 
     fn listener(self: *BrowserSide) host_bridge.Listener {
@@ -538,6 +571,8 @@ pub const BrowserSide = struct {
                 // it (its sessions detach, dropping what they held).
                 self.navigations.forget(destroyed.tab);
                 self.streams.closeAllOf(self.allocator, destroyed.tab);
+                // (Another tab in its process may end that, and what is not sent yet with it.)
+                self.tracer.flush();
                 self.sink.post(self.sink.context, self, .{ .tab_destroyed = .{ .tab = destroyed.tab } });
             },
             .navigation => |milestone| self.fanOutNavigation(milestone),
@@ -608,6 +643,7 @@ pub const BrowserSide = struct {
         log_domain.onMilestone(self, milestone);
         issues.onMilestone(self, milestone);
         page_domain.onBrowserMilestone(self, milestone);
+        trace_events.onMilestone(self, milestone);
         switch (milestone.event) {
             // A top-level document's title, once its parser has had the
             // <title>, for Target.getTargets (Chrome's WebContents title;

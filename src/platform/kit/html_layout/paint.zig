@@ -1755,14 +1755,19 @@ pub const Painter = struct {
         const font: text_metrics.Font = .of(&button.style);
         const text = try self.scratch().dupe(u8, button.text.slice());
         const margin, const border, const padding = .{ space.sidesIn(f64, button.margin), space.sidesIn(f64, button.border), space.sidesIn(f64, button.padding) };
-        const height = font.normalLineHeight();
-        const over = style_mod.leadingAbove(height - font.ascent() - font.descent()) + font.ascent();
-        const wide = font.width(text) + border[1] + border[3] + padding[1] + padding[3];
+        const its = &self.tree.get(index).style.file_button;
+        const line = font.normalLineHeight();
+        const height = its.contentHeight(line);
+        const text_width = font.width(text);
+        const content = its.contentWidth(text_width);
+        // (In the middle of it, both ways.)
+        const over = style_mod.leadingAbove(line - font.ascent() - font.descent()) + font.ascent() + (height - line) / 2;
+        const wide = content + border[1] + border[3] + padding[1] + padding[3];
         const is_turned = self.tree.get(index).style.direction == .rtl;
         const box: Rect = .{ .x = if (is_turned) x - margin[1] - wide else x + margin[3], .y = y - over - padding[0] - border[0], .width = wide, .height = height + border[0] + border[2] + padding[0] + padding[2] };
         const place = space.rect(box);
         _ = try self.askOf(self.tree.get(index).node, .{ .part = .file_button, .box = place, .whole = place, .border = button.border, .padding = button.padding, .margin = button.margin, .viewport = self.window(index) });
-        var letters_: page_text.Drawn = try .writtenBothWays(text, &button.style, box.x + border[3] + padding[3], y, is_turned, self.scratch());
+        var letters_: page_text.Drawn = try .writtenBothWays(text, &button.style, box.x + border[3] + padding[3] + (content - text_width) / 2, y, is_turned, self.scratch());
         try self.writeAlong(space, &letters_, &font, &button.style, &button.look);
         return wide + margin[1] + margin[3];
     }

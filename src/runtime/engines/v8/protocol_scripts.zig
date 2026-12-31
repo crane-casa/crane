@@ -704,7 +704,7 @@ pub fn compileEventHandler(realm: Context, source: *const engine.EventHandlerSou
 /// this thread's current one (no script of it can be running here) or the
 /// stack has no frame.
 pub fn runningScriptLocation(agent: *engine.Agent, allocator: Allocator) Error!?engine.ScriptLocation {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = @import("waiting_agent.zig").existingIsolate(agent) orelse return null;
     if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
     var url: ?[*]u8 = null;
     var url_len: usize = 0;

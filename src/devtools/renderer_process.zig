@@ -244,6 +244,8 @@ const RendererProcess = struct {
         var config = settings.config();
         config.away = self.away;
         if (self.own_process) config.exit_when_crashed = crashed_exit;
+        // Made once, for every copy.
+        config.engine_at_start = self.copier != null;
         self.host = try host_bridge.BrowserHost.start(self.allocator, config);
     }
 
@@ -341,6 +343,7 @@ const RendererProcess = struct {
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
             .hold_popups => |hold| browser_side.HoldPopupsTask.post(side, hold),
             .privacy_control => |asked| _ = host_bridge.setGlobalPrivacyControl(host, asked),
+            .trace => |asked| side.record(asked),
 
             .attach => |a| try self.attach(side, a.line, a.session_id, a.tab, .{ .text = a.target_id }, a.is_local, a.kept),
             .message => |m| {
@@ -428,7 +431,10 @@ const RendererProcess = struct {
             .clear_sessions => |k| try @import("domains/site_storage.zig").clearSessions(side, .initBorrowed(k.origin, k.top_level_site, k.has_cross_site_ancestor)),
             // Not waited for here: all that a Browser does as it leaves asks over this channel. Behind it the
             // channel is over, and the process ends as where its browser has gone.
-            .leave => if (self.own_process) host.leavesAnd(.{ .context = self.channel, .run = hangUp }) else self.channel.close(),
+            .leave => {
+                side.record(null);
+                if (self.own_process) host.leavesAnd(.{ .context = self.channel, .run = hangUp }) else self.channel.close();
+            },
             .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
     }
@@ -738,6 +744,10 @@ const RendererProcess = struct {
             .dialog_opening => |e| self.tell(.{ .dialog_opening = e.tab }),
             .dialog_closed => |e| self.tell(.{ .dialog_closed = e.tab }),
             .tab_closes => |e| self.tell(.{ .tab_closes = e.tab }),
+            .traced => |e| {
+                defer side.allocator.free(e.bytes);
+                self.tell(.{ .traced = .{ .thread = e.thread, .bytes = e.bytes, .is_last = e.is_last } });
+            },
             // The browser's words to itself (`MakeTab` says the first of them here).
             .tab_made, .log, .page_hears, .process_gone => invariant.fail(@src(), "these are the browser's own"),
             .download => |change| {
