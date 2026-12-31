@@ -4146,9 +4146,13 @@ pub fn repeatedStyle(element: *runtime.Instance) Error!?HeldStyle {
 }
 
 /// The color scheme that the element whose frame shows `window` is shown in; null for a window in no frame, and for an element without a style. Asked once in
-/// a read (dom.frame_reads).
+/// a read (dom.frame_reads). One that a client emulates for the tab is every frame's, whatever its element says, as in Chrome 160 (GitHub #2372).
 pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
     const container = navigable_container.of(window) orelse return null;
+    if (@import("../browser_state.zig").browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| if (media.color_scheme) |emulated| return switch (emulated) {
+        .light => .light,
+        .dark => .dark,
+    };
     const read: frame_reads.Read = .begin(window);
     defer read.end();
     if (read.scheme()) |known| return known;
