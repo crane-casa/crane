@@ -1553,6 +1553,7 @@ pub const DeferredTeardown = struct {
             var at = self.items.tail;
             var looked: usize = 0;
             const item = while (at) |item| : (at = item.prev) {
+                if (comptime builtin.is_test and may == .fresh) self.probe.fresh_looks += 1;
                 if ((size == .any or isSmall(item)) and (may == .any or self.isFresh(item))) break item;
                 looked += 1;
                 if (looked == fresh_scan_budget) return freed;
@@ -2421,6 +2422,9 @@ pub const TeardownProbe = struct {
     /// asked in, whether the termination reached that script first or the
     /// script returned and the abort was withdrawn. Null until one ended.
     entries_after_abort: ?u64 = null,
+    /// How many trees that wait were looked at for one made inside the
+    /// innermost callback (`runFreshTrees`).
+    fresh_looks: u64 = 0,
     /// Called as each callback invocation begins (`enterCallback`), before its
     /// script runs: a test holds the agent's thread there.
     on_callback: ?CallbackHook = null,
