@@ -11,6 +11,7 @@
 //! which would be saved is shown. Their answers say the status that is asked for.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const devtools = @import("devtools");
@@ -337,6 +338,22 @@ const Run = struct {
         }
     }
 
+    /// `page`'s picture into the file `path`, the one that `browser_cli.runDump` makes of a page of its own process. Why there is none; null: it is there.
+    fn picture(self: *Run, page: *const Page, path: []const u8) !?[]const u8 {
+        // What a debug build writes under such a name is no picture (browser.page_picture.writeTraversable).
+        if (builtin.mode == .debug and std.mem.endsWith(u8, path, ".cdl")) return "a display list is written with --single-process alone";
+        const kind: browser_cli.PictureKind = .of(path);
+        _ = self.call(page, "Crane._craneSettle", "{}") catch |err| return if (err == error.PageCrashed) "crashed" else err;
+        const asked = try self.print("{{\"format\":\"{s}\",\"quality\":{d}}}", .{ kind.format, kind.quality });
+        const response = self.call(page, "Page.captureScreenshot", asked) catch |err| return if (err == error.PageCrashed) "crashed" else err;
+        const text = textOf(response.result() orelse return response.errorMessage() orelse "no picture", "data");
+        const decoder = std.base64.standard.Decoder;
+        const file = try self.arena.alloc(u8, decoder.calcSizeForSlice(text) catch return "no picture");
+        decoder.decode(file, text) catch return "no picture";
+        platform.writeFileAtomic(.from(path), .from(file)) catch |err| return @errorName(err);
+        return null;
+    }
+
     const Dump = struct { text: []const u8, fell_back_to_raw: bool, truncated: bool, url: []const u8 };
 
     fn dump(self: *Run, page: *const Page, format: browser_cli.DumpFormat) !Dumped {
@@ -366,6 +383,7 @@ const Run = struct {
             .mode = @tagName(o.html_markdown.mode),
             .links = @tagName(o.html_markdown.links),
             .images = @tagName(o.html_markdown.images),
+            .frontMatter = o.html_markdown.front_matter,
         });
         const response = self.call(page, "Crane._craneDumpDocument", text.written()) catch |err| switch (err) {
             // It ended after it was ready.
@@ -491,6 +509,10 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
             code = 1;
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, page.status });
         }
+        if (options.screenshot) |path| if (page == &pages[0]) if (try self.picture(page, path)) |why| {
+            code = 1;
+            try err_out.print("{s}: --screenshot={s}: {s}\n", .{ program, path, why });
+        };
         if (options.json) {
             if (!try self.writeJson(page, out, err_out, program)) code = 1;
             continue;

@@ -9,8 +9,8 @@
 //! dropped, everything compiled: the runners, every test binary, the tools)
 //! named 48 files that read or write a slot - 47 impls and one test - in 44
 //! interfaces; only those keep their slots (writer.zig
-//! `state_storage_interfaces`), and a new reader of a dropped slot is a
-//! compile error.
+//! `state_storage_slots`), and a new reader of a dropped slot is a
+//! compile error. (43 since a MessageChannel's ports are its impl's.)
 //!
 //! RED at 01edfb83b0a: 824 interfaces keep slots; the table it prints is the
 //! audit (each interface, its slots and their bytes).
@@ -65,10 +65,10 @@ const rows = rows: {
     break :rows final;
 };
 
-test "only the 44 interfaces whose impls store their attributes in their State keep attribute slots" {
+test "only the 43 interfaces whose impls store their attributes in their State keep attribute slots" {
     var total: usize = 0;
     for (rows) |row| total += row.bytes;
-    if (rows.len != 44) {
+    if (rows.len != 43) {
         std.debug.print("\ninterface, attribute slots, bytes (own level):\n", .{});
         for (rows) |row| std.debug.print("  {s} {d} {d}\n", .{ row.name, row.slots, row.bytes });
         std.debug.print("{d} interfaces keep {d} bytes of attribute slots\n", .{ rows.len, total });

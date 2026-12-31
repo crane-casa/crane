@@ -20,7 +20,6 @@ const JSValue = runtime.JSValue;
 const ffi = @import("ffi.zig");
 const realm_entry = @import("realm_entry.zig");
 const enter = realm_entry.enter;
-const agentOf = realm_entry.agentOf;
 const EngineValue = realm_entry.EngineValue;
 const owned = realm_entry.owned;
 
@@ -206,7 +205,7 @@ pub const TemplateMembers = struct {
 /// a discarded microtask (aborted checkpoint / isolate disposal) is freed at
 /// `endAgent` instead of leaking.
 pub fn queueMicrotask(realm: runtime.Context, steps: runtime.RealmSteps, data: ?*anyopaque) EngineError!void {
-    const isolate = agentOf(realm) orelse return EngineError.OperationFailed;
+    const isolate = realm_entry.madeAgentOf(realm) orelse return EngineError.OperationFailed;
     // [window_agent_microtask_queues] `realm`'s window agent's queue.
     @import("protocol_agents.zig").enqueueAgentMicrotaskOf(isolate, realm, steps, data) catch return EngineError.OutOfMemory;
 }

@@ -5521,7 +5521,7 @@ pub inline fn systemFont(allocator: std.mem.Allocator, keyword: SystemFontKeywor
 /// A character that no other font has, and what its text is like.
 pub const FallbackRequest = extern struct {
     character: u32,
-    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea and Taiwan. BORROWED for the call.
+    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea, Taiwan and Hong Kong. BORROWED for the call.
     language: Str = .empty,
     /// 1 to 1000.
     weight: u16 = 400,

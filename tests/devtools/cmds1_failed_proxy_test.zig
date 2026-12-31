@@ -89,6 +89,10 @@ fn expectNavigate(fx: *Fixture, proxies: []const u8, url: []const u8, expected: 
         defer said.deinit();
         try testing.expectEqualStrings(title, cdp.stringAt(said.value, "result.result.value") orelse "");
     }
+    // And again, where a name that has no address is known to have none: the same is told (GitHub #2403).
+    const again = try fx.call("Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"{s}\"}}", .{url}), session);
+    defer again.deinit();
+    try testing.expectEqualStrings(expected, cdp.stringAt(again.value, "result.errorText") orelse "");
 }
 
 const sites = [_][]const u8{ "http://site.test/", "https://site.test/" };

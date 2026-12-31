@@ -149,7 +149,8 @@ pub fn endsRowOf(comptime State: type) ?*const fn ([]const *Instance, []const *c
 pub fn auditPlainEnd(instance: *Instance) void {
     const deinit = instance.vtable.deinit orelse return;
     const heap = @import("browser_scope.zig").BrowserScope.ofInstance(instance).existingHeapEngine() orelse return deinit(instance);
-    heap.watchFrees();
+    // (Another thread of the Browser's looks at an end of its own: this one is not looked at.)
+    if (!heap.watchFrees()) return;
     deinit(instance);
     const freed = heap.endFreeWatch();
     if (freed != 0) std.debug.panic("plain_end_of: a {s} was to be freed with no teardown, and its own gave back {d} block(s): a level of its State chain owns something its endsPlainly does not ask about", .{ instance.vtable.name, freed });

@@ -167,6 +167,23 @@ pub fn seedOf(failure: Failure) ?[]const u8 {
     return null;
 }
 
+/// Whether the launcher ran a test again alone and it never passed: "(first run: fail, ...; alone: fail fail)",
+/// or, of one that it repeated, "batched 0/10 in one process, alone 0/5".
+pub fn failedEachTime(failure: Failure) bool {
+    for (failure.lines) |line| {
+        if (std.mem.find(u8, line, "VERIFY FAIL ") != null and std.mem.find(u8, line, ": batched 0/") != null and std.mem.find(u8, line, ", alone 0/") != null) return true;
+        const at = (std.mem.find(u8, line, "; alone: ") orelse continue) + "; alone: ".len;
+        var n: usize = 0;
+        var words = std.mem.tokenizeScalar(u8, line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len], ' ');
+        while (words.next()) |w| {
+            if (std.mem.eql(u8, w, "pass")) return false;
+            n += 1;
+        }
+        return n >= 2;
+    }
+    return false;
+}
+
 /// Whether a test of it came to no end in the time that it had.
 pub fn hasNoEnd(failure: Failure) bool {
     for (failure.lines) |line| if (std.mem.find(u8, line, "(first run: timeout") != null) return true;
