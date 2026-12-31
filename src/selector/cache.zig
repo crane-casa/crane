@@ -97,8 +97,6 @@ pub const SelectorQueryCache = struct {
     /// nobody may keep an entry then.
     stamp: u64 = no_stamp,
     stamps: ?*Stamps = null,
-    /// The words of the arrays that the entries' answers hold (`remember`).
-    answer_words: usize = 0,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
@@ -130,6 +128,20 @@ pub const SelectorQueryCache = struct {
         hash: u32,
         /// How a DOM query uses `list`, decided when it was kept.
         plan: QueryPlan,
+
+        /// The answer of the text is `answer` from now on, until the array that it may have goes.
+        pub fn remember(self: *Entry, answer: Answer) void {
+            self.forget();
+            self.plan.answer = answer;
+            if (answer.isShared()) Shared.answers(answer.found.shared, &self.plan.answer);
+        }
+
+        /// The text has no answer from now on.
+        fn forget(self: *Entry) callconv(hot) void {
+            const answer = &self.plan.answer;
+            if (answer.stamp != 0 and answer.isShared()) Shared.answers(answer.found.shared, null);
+            answer.stamp = 0;
+        }
     };
 
     const Slot = struct {
@@ -183,39 +195,8 @@ pub const SelectorQueryCache = struct {
         self.recent = null;
     }
 
-    /// The answer of `entry` is `answer` from now on. One that has an array
-    /// holds it, and the arrays of all entries take `most_words` or fewer:
-    /// what was found for any text is let go before they take more.
-    pub fn remember(self: *SelectorQueryCache, entry: *Entry, answer: Answer, most_words: usize) void {
-        self.forget(entry);
-        if (answer.isShared()) {
-            const words = Shared.wordsOf(answer.found.shared);
-            if (words > most_words) return;
-            if (self.answer_words + words > most_words) self.forgetAnswers();
-            Shared.hold(answer.found.shared);
-            self.answer_words += words;
-        }
-        entry.plan.answer = answer;
-    }
-
-    /// `entry` has no answer from now on.
-    fn forget(self: *SelectorQueryCache, entry: *Entry) callconv(hot) void {
-        const answer = &entry.plan.answer;
-        if (answer.stamp != 0 and answer.isShared()) {
-            self.answer_words -= Shared.wordsOf(answer.found.shared);
-            Shared.letGo(answer.found.shared, self.allocator);
-        }
-        answer.stamp = 0;
-    }
-
-    /// No entry has an answer from now on, and nothing of one is held.
-    pub fn forgetAnswers(self: *SelectorQueryCache) void {
-        for (self.slots) |slot| if (slot.entry) |entry| self.forget(entry);
-        invariant.assert(self.answer_words == 0, @src());
-    }
-
     fn destroyEntry(self: *SelectorQueryCache, entry: *Entry) void {
-        self.forget(entry);
+        entry.forget();
         entry.list.deinit();
         self.allocator.free(entry.source);
         self.allocator.destroy(entry);

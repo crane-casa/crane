@@ -1311,13 +1311,15 @@ pub const EventLoop = struct {
         return @intCast(@min(deadline - now, std.time.ns_per_ms));
     }
 
-    /// The first turn behind a collection: what the documents keep to save memory lets go of what that made useless
-    /// (dom.attribute_block_cache). A page that draws something at every frame has no rest in which all of it would go.
+    /// The first turn behind a collection: what the documents keep to save memory or work lets go of what that made useless
+    /// (dom.attribute_block_cache, dom.query_index). A page that draws something at every frame has no rest in which all of it would go.
     fn hearOfCollection(self: *Self) void {
         const queue = self.deferred_teardown orelse return;
         if (queue.dead_objects.over == self.heard_collection) return;
         self.heard_collection = queue.dead_objects.over;
-        if (self.scope) |scope| dom.attribute_block_cache.collectionOver(scope);
+        const scope = self.scope orelse return;
+        dom.attribute_block_cache.collectionOver(scope);
+        dom.query_index.collectionOver(scope);
     }
 
     /// Step 6 of a turn: return the allocator's free memory to the OS once
