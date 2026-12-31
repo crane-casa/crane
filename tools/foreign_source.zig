@@ -182,12 +182,24 @@ pub fn verdictOf(arena: Allocator, repository: []const u8, text: []const u8) !Ve
         return .{ .closed = "its licence is none that MIT can carry" };
     }
     for (opening) |one| if (std.mem.find(u8, head, one[0]) != null) return .{ .open = one[1] };
+    if (isGivenAway(words)) return .{ .open = "CC0-1.0" };
     if (std.mem.find(u8, head, "redistribution and use in source and binary forms") != null) {
         if (std.mem.find(u8, head, "advertising materials") != null) return .{ .closed = "a BSD licence that asks for a line in every advertisement" };
         return .{ .open = if (std.mem.find(u8, head, "neither the name") != null) "BSD-3-Clause" else "BSD-2-Clause" };
     }
     for (whole) |one| if (std.mem.eql(u8, one[0], repository)) return .{ .open = one[1] };
     return .{ .closed = "its head has no licence that this program knows" };
+}
+
+/// Whether a file with these words begins with the short form of CC0 1.0, which Mozilla's people write: the dedication, and at once the address of the deed
+/// that says what it means ([ruling sources-6]). Words of the public domain anywhere else may be of a part of the file, or of another one.
+fn isGivenAway(words: []const u8) bool {
+    const dedication = "any copyright is dedicated to the public domain. ";
+    if (!std.mem.startsWith(u8, words, dedication)) return false;
+    const deed = words[dedication.len..];
+    return for ([_][]const u8{ "https://", "http://" }) |scheme| {
+        if (std.mem.startsWith(u8, deed, scheme) and std.mem.startsWith(u8, deed[scheme.len..], "creativecommons.org/publicdomain/zero/1.0/")) break true;
+    } else false;
 }
 
 /// As far as an SPDX expression goes: the names, "and", "or", "with" and brackets.
@@ -425,6 +437,20 @@ test "a file under LGPL, MPL, GPL or AGPL, one with such a second head and one t
     try expectVerdict("a/b", "const a = 1;\n", null);
     try expectVerdict("context-dot-dev/blood-browser", "const a = 1;\n", "MIT");
     try expectVerdict("context-dot-dev/blood-browser", "// Mozilla Public License\nconst a = 1;\n", null);
+}
+
+test "a file whose own head gives it to the public domain by CC0 is shown, and one that only speaks of the public domain is refused" {
+    // [ruling sources-6]: the dedication names its deed, and it is what the file begins with.
+    try expectVerdict("hsivonen/chardetng", "/* Any copyright is dedicated to the Public Domain.\n * https://creativecommons.org/publicdomain/zero/1.0/ */\n\nconst A: u8 = 1;\n", "CC0-1.0");
+    try expectVerdict("a/b", "// Any copyright is dedicated to the Public Domain.\n// http://creativecommons.org/publicdomain/zero/1.0/\nconst a = 1;\n", "CC0-1.0");
+    // Without the deed, with another one, and further down, of a part or of something else.
+    try expectVerdict("a/b", "/* Any copyright is dedicated to the Public Domain. */\nconst a = 1;\n", null);
+    try expectVerdict("a/b", "/* Any copyright is dedicated to the Public Domain.\n * https://creativecommons.org/licenses/by-nc/4.0/ */\nconst a = 1;\n", null);
+    try expectVerdict("a/b", "const a = 1;\n/* Any copyright is dedicated to the Public Domain.\n * https://creativecommons.org/publicdomain/zero/1.0/ */\n", null);
+    try expectVerdict("a/b", "// Copyright 2020 A. All rights reserved.\n// The table below is in the public domain: https://creativecommons.org/publicdomain/zero/1.0/\nconst a = 1;\n", null);
+    try expectVerdict("a/b", "// This is in the public domain.\nconst a = 1;\n", null);
+    // A second head below it counts as anywhere.
+    try expectVerdict("a/b", "/* Any copyright is dedicated to the Public Domain.\n * https://creativecommons.org/publicdomain/zero/1.0/ */\n// From here on by the Mozilla Public License, v. 2.0.\n", null);
 }
 
 test "of a refused file nobody sees more than its licence" {

@@ -689,16 +689,19 @@ const owner_steps: worker_host.OwnerSteps = .{
 /// exception for workerObject's relevant global object with omitError set to
 /// true": the owner's global hears it - window.onerror, or, for a nested
 /// worker, the outer worker's global scope and so its Worker in turn.
-fn errorReported(worker: *runtime.Instance, report: *const worker_host.ErrorReport.Info) void {
-    const internal = getInternal(worker) orelse return;
-    if (internal.terminated) return;
+/// Whether it went unhandled at `worker`.
+fn errorReported(worker: *runtime.Instance, report: *const worker_host.ErrorReport.Info) bool {
+    const internal = getInternal(worker) orelse return false;
+    if (internal.terminated) return false;
     var fire = ErrorFire{ .worker = worker, .info = report };
     engine.runTaskInRealm(worker.ctx, ErrorFire.steps, &fire) catch {};
+    return fire.not_handled;
 }
 
 const ErrorFire = struct {
     worker: *runtime.Instance,
     info: *const worker_host.ErrorReport.Info,
+    not_handled: bool = false,
 
     fn steps(data: ?*anyopaque) void {
         const self: *ErrorFire = @ptrCast(@alignCast(data orelse return));
@@ -717,9 +720,9 @@ const ErrorFire = struct {
             webidl.Opt(dictionaries.ErrorEventInit).passed(init_dict),
         ) catch return;
         const generation = runtime.SlabAllocator.generationOf(event);
-        const not_handled = dom.fire_event.dispatchTrusted(worker, event) catch true;
+        self.not_handled = dom.fire_event.dispatchTrusted(worker, event) catch true;
         event.releaseIfUnwrapped(generation);
-        if (!not_handled) return;
+        if (!self.not_handled) return;
         const record = worker.ctx.getRealm() orelse return;
         const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
         const info: runtime.ErrorInfo = .{
@@ -729,6 +732,7 @@ const ErrorFire = struct {
             .colno = self.info.colno,
             .error_value = null,
             .muted = false, // the worker's host muted it already
+            .of_a_worker = true,
         };
         _ = html.report_exception.reportErrorInfo(global, &info, .{ .omit_error = true });
     }

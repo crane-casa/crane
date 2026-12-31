@@ -74,14 +74,29 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     };
     defer l.write(arena, "passes.json", passes.items) catch {};
     if (try l.read(arena, Search, "search.json")) |s| try search(l, arena, s);
+    // Asked once for all of them, and only when one would begin: it looks at each machine.
+    var may: ?bool = null;
     for (passes.items) |*p| {
         const c = for (l.checks) |*c| {
             if (std.mem.eql(u8, c.name, p.check)) break c;
         } else unreachable;
-        if (try lookAt(l, arena, chain, passes.items, p, c)) return true;
+        if (try lookAt(l, arena, chain, passes.items, p, c, &may)) return true;
     }
     if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, commit);
     return false;
+}
+
+/// One turn of the program: the round, and what stands behind main. The round first: after a landing all
+/// of the checks behind it begin at once, each with a tree of its own, and on December 31, 2026 the next round
+/// waited four minutes for that. As long as the round has more to do at once, they wait.
+pub fn turn(l: *Lander, arena: Allocator, w: *Io.Writer, takes_out: bool) !Lander.Step {
+    // What git or the network did not do now it may do later. It is said, and tried again.
+    const next: Lander.Step = l.step(arena) catch |err| blk: {
+        try w.print("lander: {t}\n", .{err});
+        break :blk .idle;
+    };
+    if (takes_out and next != .again) if (step(l, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
+    return next;
 }
 
 /// Tells the remote which commit has passed every check, once for each.
@@ -94,7 +109,7 @@ fn tellProven(l: *Lander, arena: Allocator, commit: []const u8) !void {
     try l.write(arena, "proven.json", Named{ .commit = commit });
 }
 
-fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check) !bool {
+fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check, may: *?bool) !bool {
     const undone = if (p.at == null or p.told.len > 0) try undoneIn(arena, l.git, chain, p.passed[p.passed.len - 1]) else &.{};
     // Somebody looked at what it found, and took a landing out: the check goes on behind that.
     if (p.at) |at| if (p.told.len > 0 and hasUndone(undone, chain, at)) {
@@ -142,7 +157,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             try pass(arena, p, next);
             return false;
         }
-        if (!try l.mayBegin(arena)) return false;
+        if (may.* == null) may.* = try l.mayBegin(arena);
+        if (!may.*.?) return false;
         p.at = next;
         p.day = day;
         p.since = l.now;
@@ -718,6 +734,38 @@ test "what somebody landed by hand is not taken out by a program, and that is sa
     try testing.expectEqualStrings("stuck\npassed\n", try d.told());
     const said = (try d.lander.journal(arena))[0].text;
     try testing.expect(std.mem.find(u8, said, "web behind main: it fails with batch, which the lander did not land: ") != null);
+}
+
+test "the next round begins before the checks behind main do, and these ask once whether they may" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const asked = try std.fmt.allocPrint(arena, "{s}/asked", .{std.fs.path.dirname(d.settings.state).?});
+    d.settings.may_begin = try arena.dupe([]const u8, &.{ "sh", "-c", try std.fmt.allocPrint(arena, "echo x >> {s}", .{asked}) });
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    var said: Io.Writer.Allocating = .init(arena);
+    var landed = false;
+    while (!landed) {
+        _ = try turn(&d.lander, arena, &said.writer, true);
+        landed = std.mem.find(u8, try d.told(), "landed one") != null;
+    }
+    // Another change waits. Nothing behind main has begun before its round has its checks.
+    try d.handIn("two", "main", "src/b.zig", "2", 8);
+    d.fake.started.clearRetainingCapacity();
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = asked, .data = "" });
+    for (0..4) |_| _ = try turn(&d.lander, arena, &said.writer, true);
+    try testing.expectEqualStrings("tests", d.fake.started.items[0].name);
+    var names: std.ArrayList(u8) = .empty;
+    for (d.fake.started.items) |a| try names.print(arena, "{s} ", .{a.name});
+    try testing.expect(std.mem.find(u8, names.items, "web mac ") != null);
+    // Once for the round, and once for both checks that began in one turn: a look at each machine takes seconds.
+    const n = (try Io.Dir.cwd().readFileAlloc(testing.io, asked, arena, .unlimited)).len / 2;
+    try testing.expect(n <= 3);
 }
 
 test "a landing of text alone asks nothing behind main" {

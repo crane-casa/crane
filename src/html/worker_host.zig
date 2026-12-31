@@ -754,6 +754,10 @@ pub const WorkerHost = struct {
     /// container" chose (`setPolicyContainer`). Owned.
     policy_container: fetch_mod.internal.PolicyContainer,
 
+    /// Exceptions that nobody has handled yet and its `Worker` object may, for its DevTools sessions (`keepException`). OWNED, until the realm ends.
+    kept_exceptions: std.ArrayList(struct { number: u32, exception: *engine.InspectorException }) = .empty,
+    next_exception: u32 = 1,
+
     /// The timers the worker's tasks run on: its own thread's loop's
     /// (WorkerEventLoop.timerInterface). Null once the realm has ended: the
     /// loop ends next.
@@ -1522,6 +1526,9 @@ pub const WorkerHost = struct {
         // global scope, and any ShadowRealm's in it), and the notifications
         // queued for them: Globals of this agent, on its host.
         rejected_promises.releaseAgent(self.agent);
+        // And the exceptions whose end the owner has not said.
+        for (self.kept_exceptions.items) |kept| @import("report_exception.zig").settleKept(kept.exception, false);
+        self.kept_exceptions.clearAndFree(self.allocator);
         // The unloading document cleanup steps other specifications define,
         // run for the worker's realm as Blink runs them for every execution
         // context that ends (the File API's: the blob URL entries the worker
@@ -1917,10 +1924,6 @@ pub const WorkerHost = struct {
             not_handled = self.fireErrorAtGlobalScope(&shown);
         }
         if (!not_handled) return;
-        // The worker's own DevTools sessions hear it, whatever its Worker
-        // object does with it (Blink: WorkerGlobalScope::ExceptionThrown ->
-        // WorkerThreadDebugger::ExceptionThrown).
-        if (self.realm) |realm| @import("report_exception.zig").reportToInspector(realm, info, false);
         // HTML 10.2.5 "runtime script errors": a dedicated worker's error
         // goes to its Worker object, and unhandled there the owner's global
         // reports it - to the developer console, at its step 7. "For shared
@@ -1928,11 +1931,38 @@ pub const WorkerHost = struct {
         // the error may be reported to a developer console": the Browser's,
         // when its host shows one (dom.developer_console) - the exception's
         // own message and place, muted or not.
+        const report_exception = @import("report_exception.zig");
         if (self.shared != null or self.service != null) {
+            if (self.realm) |realm| report_exception.reportToInspector(realm, info, false);
             self.reportToDeveloperConsole(info);
             return;
         }
-        self.sendErrorToParent(&shown);
+        // The worker's own DevTools sessions hear of it once its Worker object
+        // has not handled it, which is known on the owner's thread (Blink:
+        // DedicatedWorkerMessagingProxy::ReportException posts
+        // ProcessUnhandledException back, for the exception that
+        // WorkerThread keeps by its number). What a worker of this one threw
+        // is that one's to tell.
+        const kept = if (info.of_a_worker) null else if (self.realm) |realm| report_exception.keepForInspector(realm, info) else null;
+        self.sendErrorToParent(&shown, if (kept) |exception| self.keepException(exception) else 0);
+    }
+
+    /// `exception` (taken) waits for what the owner says of it (`settleException`), by the number that is answered; 0: it is let go of.
+    fn keepException(self: *Self, exception: *engine.InspectorException) u32 {
+        self.kept_exceptions.append(self.allocator, .{ .number = self.next_exception, .exception = exception }) catch {
+            @import("report_exception.zig").settleKept(exception, false);
+            return 0;
+        };
+        defer self.next_exception += 1;
+        return self.next_exception;
+    }
+
+    /// The Worker object has handled the exception `number`, or not: then the worker's sessions are told of it.
+    fn settleException(self: *Self, number: u32, tell: bool) void {
+        for (self.kept_exceptions.items, 0..) |kept, i| if (kept.number == number) {
+            _ = self.kept_exceptions.orderedRemove(i);
+            return @import("report_exception.zig").settleKept(kept.exception, tell);
+        };
     }
 
     /// A shared or service worker's unhandled error, to its Browser's
@@ -1985,11 +2015,11 @@ pub const WorkerHost = struct {
     /// message, filename, line and column, and `error` null - the value stays
     /// in this realm. The task goes to the Worker's own loop (the link's
     /// owner sink); a shared worker has no Worker object to tell.
-    fn sendErrorToParent(self: *Self, shown: *const runtime.ErrorInfo) void {
+    fn sendErrorToParent(self: *Self, shown: *const runtime.ErrorInfo, kept: u32) void {
         // Step 7 is a DedicatedWorkerGlobalScope's: a shared worker's errors
         // stay in it, whatever SharedWorker ran it.
         if (self.shared != null) return;
-        const owner = self.owner_worker orelse return;
+        const owner = self.owner_worker orelse return self.settleException(kept, false);
         const link = self.link;
         const report = ErrorReport.create(self.allocator, owner, .{
             .message = shown.message,
@@ -1999,8 +2029,9 @@ pub const WorkerHost = struct {
             .colno = shown.colno,
         }) catch {
             log.debug("out of memory reporting a worker's error to its owner; dropped", .{});
-            return;
+            return self.settleException(kept, false);
         };
+        if (kept != 0) report.answer = .{ .link = link.retain(), .host = self, .number = kept };
         // A closed sink - the owner's loop has ended - drops it; so does the
         // owner's loop once the Worker's Window is gone (`ErrorReport.run`).
         _ = link.owner_sink.post(.{ .run = ErrorReport.run, .drop = ErrorReport.drop, .data = report, .source = .dom_manipulation, .global = owner.global.global, .global_generation = owner.global.generation });
@@ -4701,7 +4732,7 @@ const RelayedTiming = struct {
 pub const OwnerSteps = struct {
     /// HTML "report an exception" step 7: an error a dedicated worker's
     /// global scope did not handle - fire an ErrorEvent at the Worker.
-    error_reported: *const fn (worker: *runtime.Instance, report: *const ErrorReport.Info) void,
+    error_reported: *const fn (worker: *runtime.Instance, report: *const ErrorReport.Info) bool,
     /// "Run a worker" onComplete step 1.1: the worker could not start (its
     /// script is null or did not parse, its realm could not be made) - fire
     /// `error`; also the shared worker manager's step 4.1.
@@ -4728,6 +4759,44 @@ pub const ErrorReport = struct {
     owner: OwnerWorker,
     kind: enum { exception, start_failed, started },
     info: Info,
+    /// Where the worker waits to hear whether an exception was handled.
+    answer: ?Answer = null,
+
+    const Answer = struct {
+        /// A reference.
+        link: *WorkerLink,
+        /// Read on the worker's thread alone, while its loop runs.
+        host: *WorkerHost,
+        number: u32,
+        tell: bool = false,
+
+        /// On the owner's thread: `tell`, to the worker. One that is ending lets go by itself of what it kept.
+        fn post(self: Answer, tell: bool) void {
+            // (The link's allocator, which is every thread's.)
+            const box = self.link.allocator.create(Answer) catch return self.link.release();
+            box.* = self;
+            box.tell = tell;
+            _ = self.link.worker_sink.post(.{ .run = heard, .drop = forgotten, .data = box, .source = .internal });
+        }
+
+        fn heard(data: ?*anyopaque) void {
+            defer forgotten(data);
+            const self: *Answer = @ptrCast(@alignCast(data.?));
+            if (self.host.runsTasks()) self.host.runTask(steps, self);
+        }
+
+        fn steps(data: ?*anyopaque) void {
+            const self: *Answer = @ptrCast(@alignCast(data.?));
+            self.host.settleException(self.number, self.tell);
+        }
+
+        fn forgotten(data: ?*anyopaque) void {
+            const self: *Answer = @ptrCast(@alignCast(data.?));
+            const link = self.link;
+            link.allocator.destroy(self);
+            link.release();
+        }
+    };
 
     pub const Info = struct {
         message: []const u8,
@@ -4786,7 +4855,11 @@ pub const ErrorReport = struct {
         const worker = self.owner.live() orelse return destroy(self);
         defer destroy(self);
         switch (self.kind) {
-            .exception => self.owner.steps.error_reported(worker, &self.info),
+            .exception => {
+                const not_handled = self.owner.steps.error_reported(worker, &self.info);
+                if (self.answer) |answer| answer.post(not_handled);
+                self.answer = null;
+            },
             .start_failed => self.owner.steps.start_failed(worker),
             .started => if (self.owner.steps.started) |started_steps| started_steps(worker),
         }
@@ -4802,6 +4875,7 @@ pub const ErrorReport = struct {
     }
 
     fn destroy(self: *ErrorReport) void {
+        if (self.answer) |answer| answer.link.release();
         self.allocator.free(self.info.message);
         self.allocator.free(self.info.filename);
         self.allocator.destroy(self);
@@ -6159,7 +6233,9 @@ pub const worker_origin_oom_test_cases = if (@import("builtin").is_test) struct 
                 return false;
             }
 
-            fn errorReported(_: *runtime.Instance, _: *const ErrorReport.Info) void {}
+            fn errorReported(_: *runtime.Instance, _: *const ErrorReport.Info) bool {
+                return false;
+            }
             fn ended(_: *runtime.Instance) void {}
 
             fn allocationScenario(allocator: Allocator, realm: runtime.Context, global: *runtime.Instance) !void {

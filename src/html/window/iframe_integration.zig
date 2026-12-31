@@ -1253,7 +1253,7 @@ pub const IFrameIntegration = struct {
                 .parent_same_origin = new_origin.isSameOrigin(self.container_origin),
                 .body = response.body_stream,
             }, .{}),
-            .text => try self.commitTextDocument(body, response.content_type, computed),
+            .text => try self.commitTextDocument(body, final_url, response.content_type, computed),
             .media => try self.commitMediaDocument(final_url, document_type.mediaHostElement(computed), computed),
             .xml => try self.commitXmlDocument(body, .{ .content_type = response.content_type, .type = computed }),
             .multipart, .external, .pdf_viewer => invariant.fail(@src(), "multipart, external and PDF viewer documents returned above"),
@@ -1468,12 +1468,15 @@ pub const IFrameIntegration = struct {
     /// json-document-utf8.html: Firefox ships it, since Firefox 53, bug
     /// 1266023; WebKit trunk merged it, 324849@main, wpt#64300; Chrome
     /// decodes JSON with no charset as UTF-8 too). Any other type: a BOM, the
-    /// Content-Type's charset, else the default - the sniffing algorithm
-    /// without the prescan, as text is not markup.
-    fn commitTextDocument(self: *IFrameIntegration, bytes: []const u8, content_type: ?[]const u8, computed_type: []const u8) IFrameError!void {
+    /// Content-Type's charset, a guess from the text, else the default - the
+    /// sniffing algorithm without the prescan, as text is not markup. (Chrome
+    /// 160 and Firefox 162 guess a text/plain page as they do an HTML one;
+    /// Safari 27.3 guesses neither.)
+    fn commitTextDocument(self: *IFrameIntegration, bytes: []const u8, url: []const u8, content_type: ?[]const u8, computed_type: []const u8) IFrameError!void {
         const json = document_type.isJson(computed_type);
         const encoding = if (json) encoding_sniffing.utf_8 else encoding_sniffing.sniff(bytes, .{
             .transport = if (content_type) |ct| encoding_sniffing.transportEncoding(self.allocator, ct) else null,
+            .guess_from = .of(url),
         }).encoding;
         const text = (if (json)
             encoding_sniffing.utf8Decode(self.allocator, bytes)

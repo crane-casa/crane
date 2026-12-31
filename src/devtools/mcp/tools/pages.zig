@@ -467,14 +467,11 @@ fn reload(ctx: *Context, page: *Page, ignore_cache: bool, timeout: u32) !void {
 /// Puppeteer's goBack/goForward: Page.getNavigationHistory, then
 /// Page.navigateToHistoryEntry and its navigation (waitForNavigation: the
 /// load of a new document, or a same-document navigation) under one
-/// deadline (Promise.all of the two).
+/// deadline (Promise.all of the two). The time begins with the step, as
+/// there: a client that hears that it is over knows that the step was
+/// asked for, and the page may still take it (GitHub #2348).
 fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
-    // One time for the whole of it, and one word when it is over.
-    const deadline = Deadline.after(timeout);
-    var h = ctx.session.client.call("Page.getNavigationHistory", "{}", page.session_id, deadline.leftMs()) catch |err| switch (err) {
-        error.Timeout => return navigationTimeout(ctx, timeout),
-        else => return err,
-    };
+    var h = try ctx.session.client.call("Page.getNavigationHistory", "{}", page.session_id, session_mod.command_timeout_ms);
     defer h.deinit();
     if (h.errorMessage()) |message| return ctx.fail("Protocol error (Page.getNavigationHistory): {s}", .{message});
     const result = h.result().?.object;
@@ -486,6 +483,7 @@ fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
     page.same_document_navigated = false;
     page.new_document = .none;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"entryId\":{d}}}", .{entry_id});
+    const deadline = Deadline.after(timeout);
     var r = ctx.session.client.call("Page.navigateToHistoryEntry", params, page.session_id, deadline.leftMs()) catch |err| switch (err) {
         error.Timeout => return navigationTimeout(ctx, timeout),
         else => return err,

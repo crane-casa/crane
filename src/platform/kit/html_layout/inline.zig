@@ -1323,6 +1323,7 @@ pub fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
             .normal, .break_word => .normal,
             .break_all => .break_all,
             .keep_all => .keep_all,
+            .manual => .manual,
         },
         .strictness = switch (style.line_break) {
             .auto, .strict => .strict,

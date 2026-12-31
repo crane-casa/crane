@@ -251,13 +251,8 @@ fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, checks_of_main: bool
                 return 1;
             };
         }
-        if (take_out) if (behind.step(lander, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
         lander.makeNightTags(arena) catch |err| try w.print("lander, the nightly's tags: {t}\n", .{err});
-        const next = lander.step(arena) catch |err| blk: {
-            // What git or the network did not do now it may do later. It is said, and tried again.
-            try w.print("lander: {t}\n", .{err});
-            break :blk .idle;
-        };
+        const next = try behind.turn(lander, arena, w, take_out);
         for ((try lander.journal(arena))[told..]) |e| try land.writeEntry(w, e);
         try w.flush();
         switch (next) {
