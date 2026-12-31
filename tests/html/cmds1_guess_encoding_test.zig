@@ -17,7 +17,7 @@ const PipeSource = fetch.internal.PipeSource;
 const StreamedBody = @import("html_core").navigation.fetch_integration.StreamedBody;
 const encodings = @import("html_core").parser.encoding_sniffing;
 
-/// "All human beings are born free", or as much of it, in the encodings of old.
+/// Of the Universal Declaration of Human Rights, in each encoding that can be guessed. (Hebrew in ISO-8859-8 is written from left to right, as pages of old have it.)
 const Text = struct { charset: []const u8, bytes: []const u8, text: []const u8 };
 const russian: Text = .{ .charset = "windows-1251", .bytes = "\xC2\xF1\xE5 \xEB\xFE\xE4\xE8 \xF0\xEE\xE6\xE4\xE0\xFE\xF2\xF1\xFF \xF1\xE2\xEE\xE1\xEE\xE4\xED\xFB\xEC\xE8", .text = "Все люди рождаются свободными" };
 const texts = [_]Text{
@@ -32,6 +32,19 @@ const texts = [_]Text{
     .{ .charset = "EUC-KR", .bytes = "\xB8\xF0\xB5\xE7 \xC0\xCE\xB0\xA3\xC0\xBA \xC5\xC2\xBE\xEE\xB3\xAF \xB6\xA7\xBA\xCE\xC5\xCD \xC0\xDA\xC0\xAF\xB7\xCE\xBF\xEC\xB8\xE7", .text = "모든 인간은 태어날 때부터 자유로우며" },
     .{ .charset = "GBK", .bytes = "\xC8\xCB\xC8\xCB\xC9\xFA\xB6\xF8\xD7\xD4\xD3\xC9,\xD4\xDA\xD7\xF0\xD1\xCF\xBA\xCD\xC8\xA8\xC0\xFB\xC9\xCF\xD2\xBB\xC2\xC9\xC6\xBD\xB5\xC8", .text = "人人生而自由,在尊严和权利上一律平等" },
     .{ .charset = "Big5", .bytes = "\xA4H\xA4H\xA5\xCD\xA6\xD3\xA6\xDB\xA5\xD1,\xA6b\xB4L\xC4Y\xA9M\xC5v\xA7Q\xA4W\xA4@\xAB\xDF\xA5\xAD\xB5\xA5", .text = "人人生而自由,在尊嚴和權利上一律平等" },
+    .{ .charset = "windows-1252", .bytes = "Consid\xE9rant qu\x92il est essentiel que les droits de l\x92homme soient prot\xE9g\xE9s", .text = "Considérant qu’il est essentiel que les droits de l’homme soient protégés" },
+    .{ .charset = "windows-1250", .bytes = "\xBFe nieposzanowanie praw cz\xB3owieka doprowadzi\xB3o do akt\xF3w barbarzy\xF1stwa, kt\xF3re wstrz\xB9sn\xEA\xB3y sumieniem ludzko\x9Cci", .text = "że nieposzanowanie praw człowieka doprowadziło do aktów barbarzyństwa, które wstrząsnęły sumieniem ludzkości" },
+    .{ .charset = "ISO-8859-2", .bytes = "\xBFe nieposzanowanie praw cz\xB3owieka doprowadzi\xB3o do akt\xF3w barbarzy\xF1stwa, kt\xF3re wstrz\xB1sn\xEA\xB3y sumieniem ludzko\xB6ci", .text = "że nieposzanowanie praw człowieka doprowadziło do aktów barbarzyństwa, które wstrząsnęły sumieniem ludzkości" },
+    .{ .charset = "windows-1254", .bytes = "\xDDnsan\xFDn zul\xFCm ve bask\xFDya kar\xFE\xFD son \xE7are olarak ayaklanmaya mecbur kalmamas\xFD i\xE7in", .text = "İnsanın zulüm ve baskıya karşı son çare olarak ayaklanmaya mecbur kalmaması için" },
+    .{ .charset = "windows-1257", .bytes = "atsi\xFEvelgdama \xE1 tai, jog b\xFBtinai reikia, kad \xFEmogaus teises saugot\xF8 \xE1statymo galia", .text = "atsižvelgdama į tai, jog būtinai reikia, kad žmogaus teises saugotų įstatymo galia" },
+    .{ .charset = "ISO-8859-13", .bytes = "atsi\xFEvelgdama \xE1 tai, jog \xA5b\xFBtinai reikia\xA1, kad \xFEmogaus teises saugot\xF8 \xE1statymo galia", .text = "atsižvelgdama į tai, jog „būtinai reikia”, kad žmogaus teises saugotų įstatymo galia" },
+    .{ .charset = "ISO-8859-4", .bytes = "iev\xBArojot, ka nepiecie\xB9ams, lai cilv\xBAka ties\xEFbas aizsarg\xE0tu likuma sp\xBAks", .text = "ievērojot, ka nepieciešams, lai cilvēka tiesības aizsargātu likuma spēks" },
+    .{ .charset = "windows-1258", .bytes = "Vi\xEA\xF2c th\xFD\xCCa nh\xE2\xF2n nh\xE2n ph\xE2\xD2m v\xF4\xECn c\xF3, c\xE1c quy\xEA\xCCn bi\xCCnh \xF0\xE3\xD2ng v\xE0 kh\xF4ng th\xEA\xD2 t\xE1ch r\xF5\xCCi cu\xD2a mo\xF2i th\xE0nh vi\xEAn", .text = "Việc thừa nhận nhân phẩm vốn có, các quyền bình đẳng và không thể tách rời của mọi thành viên" },
+    .{ .charset = "ISO-8859-5", .bytes = "\xB2\xE1\xD5 \xDB\xEE\xD4\xD8 \xE0\xDE\xD6\xD4\xD0\xEE\xE2\xE1\xEF \xE1\xD2\xDE\xD1\xDE\xD4\xDD\xEB\xDC\xD8", .text = "Все люди рождаются свободными" },
+    .{ .charset = "IBM866", .bytes = "\x82\xE1\xA5 \xAB\xEE\xA4\xA8 \xE0\xAE\xA6\xA4\xA0\xEE\xE2\xE1\xEF \xE1\xA2\xAE\xA1\xAE\xA4\xAD\xEB\xAC\xA8", .text = "Все люди рождаются свободными" },
+    .{ .charset = "ISO-8859-6", .bytes = "\xEA\xE8\xE4\xCF \xCC\xE5\xEA\xD9 \xC7\xE4\xE6\xC7\xD3 \xC3\xCD\xD1\xC7\xD1\xC7 \xE5\xCA\xD3\xC7\xE8\xEA\xE6 \xE1\xEA \xC7\xE4\xE3\xD1\xC7\xE5\xC9 \xE8\xC7\xE4\xCD\xE2\xE8\xE2", .text = "يولد جميع الناس أحرارا متساوين في الكرامة والحقوق" },
+    .{ .charset = "ISO-8859-7", .bytes = "\xB6\xF1\xE8\xF1\xEF: \xFC\xEB\xEF\xE9 \xEF\xE9 \xDC\xED\xE8\xF1\xF9\xF0\xEF\xE9 \xE3\xE5\xED\xED\xE9\xEF\xFD\xED\xF4\xE1\xE9 \xE5\xEB\xE5\xFD\xE8\xE5\xF1\xEF\xE9. \xB6\xED\xE8\xF1\xF9\xF0\xEF\xE9", .text = "Άρθρο: όλοι οι άνθρωποι γεννιούνται ελεύθεροι. Άνθρωποι" },
+    .{ .charset = "ISO-8859-8", .bytes = ".\xF1\xE5\xF0\xE0 \xED\xE3\xE0\xE4 \xE0\xE4\xE9 \xE0\xEC\xF9 ,\xFA\xE5\xF0\xE2\xE5\xEE \xE4\xF0\xE9\xE9\xE4\xFA \xED\xE3\xE0\xE4 \xFA\xE5\xE9\xE5\xEB\xE6\xF9 \xE0\xE5\xE4 \xE9\xF0\xE5\xE9\xE7 \xE7\xF8\xEB\xE4\xE5 \xEC\xE9\xE0\xE5\xE4", .text = ".סונא םדאה אהי אלש ,תונגומ הנייהת םדאה תויוכזש אוה ינויח חרכהו ליאוה" },
 };
 
 const eleven_times = blk: {
@@ -134,6 +147,20 @@ test "a page that says nothing is read in the encoding of its text" {
         errdefer std.debug.print("in {s}\n", .{text.charset});
         try expectWhole("http://example.com/", .{ .content_type = "text/html" }, text.bytes, text.charset, text.text);
     }
+}
+
+test "there is a text for each encoding that can be guessed" {
+    const names = [_][]const u8{
+        "Big5",      "EUC-JP",       "EUC-KR",       "GBK",          "IBM866",       "ISO-8859-13",  "ISO-8859-2",   "ISO-8859-4",   "ISO-8859-5",   "ISO-8859-6",   "ISO-8859-7",  "ISO-8859-8", "KOI8-U",
+        "Shift_JIS", "windows-1250", "windows-1251", "windows-1252", "windows-1253", "windows-1254", "windows-1255", "windows-1256", "windows-1257", "windows-1258", "windows-874",
+    };
+    for (names) |name| {
+        errdefer std.debug.print("none in {s}\n", .{name});
+        for (texts) |text| {
+            if (std.mem.eql(u8, text.charset, name)) break;
+        } else return error.NoText;
+    }
+    try testing.expectEqual(names.len, texts.len);
 }
 
 test "the text may come late: nothing in front of it waits, and it is read right" {
