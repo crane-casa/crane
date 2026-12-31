@@ -133,7 +133,17 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
-    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents) "zig build lints -j4 --summary line" else "zig build crane-check lints -j4 --summary line" });
+    // The tests of tests/infra read all sources, as the lints do, and take seconds. On December 31, 2026 one of
+    // them sent a change back from a landing, 23 minutes after a proof that had not run it.
+    const has_infra = for (directories.items) |d| {
+        if (std.mem.eql(u8, d, "infra")) break true;
+    } else false;
+    try out.append(arena, .{ .name = "check", .kind = .build, .command = if (only_documents)
+        "zig build lints -j4 --summary line"
+    else if (has_infra)
+        "zig build crane-check lints -j4 --summary line"
+    else
+        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line" });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
     // A test that never ends is no reason to wait for it fifteen times.
     if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });

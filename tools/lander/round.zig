@@ -481,12 +481,27 @@ const Judging = struct {
         const all = try std.mem.join(arena, ",", names.items);
         const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
             },
         };
+    }
+
+    /// How many seconds a test may take that came to no end before, or null where all have what every test has.
+    /// Ten times what it takes at the commit that the round stands on, and never more than every test has:
+    /// with three runs in each of three processes, one that never ends held a round up for an hour (December 31, 2026).
+    fn limitOf(self: *Judging, check: *const Check, group: []const Failure) !?u64 {
+        const d = self.d;
+        const has_no_end = for (group) |f| {
+            if (results.hasNoEnd(f)) break true;
+        } else false;
+        if (!has_no_end) return null;
+        const log = try d.jobs.log(d.arena, .{ .name = check.name, .commit = self.round.main, .checkout = "", .place = "", .system = check.system, .command = "", .minutes = check.minutes, .here = check.program != null });
+        var most: u64 = 0;
+        for (group) |f| most = @max(most, results.mostSeconds(log, f.step, f.names[0]) orelse return null);
+        return @min(most * 10, every_limit);
     }
 
     const Known = struct {
@@ -501,6 +516,9 @@ const Judging = struct {
 
 /// No question has more in it: what broke so many tests is found with twenty of them.
 const asked_together = 20;
+
+/// The seconds that every test has.
+const every_limit = 300;
 
 /// How often a question has a test run.
 const runs_of_a_question = 3;
@@ -547,11 +565,17 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
-fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
+/// With a `limit` of its own a single test that fails once has failed: the others would wait as long for nothing.
+fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8, limit: ?u64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "end=0; for i in 1 2 3; do zig build {s}", .{try stepOf(arena, specs, suite)});
     for (names) |name| try appendFilter(arena, &out, name);
-    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", .{seed});
+    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$(({d} + ($(date +%s) * 3 + i) % {d})) -j4 --summary line || {s}; done; exit $end", .{
+        seed,
+        limit orelse every_limit,
+        @as(u64, if (limit == null) every_limit else 60),
+        if (limit != null and names.len == 1) "{ end=1; break; }" else "end=1",
+    });
     return out.items;
 }
 
@@ -1036,7 +1060,7 @@ test "a question asks the step of the build that has the suite, and the build kn
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
         .{ "wpt_runner-ab", "do zig build test-tools -Dtest-filter=" },
     }) |c| {
-        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1");
+        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1", null);
         if (std.mem.find(u8, command, c[1]) != null) continue;
         std.debug.print("{s}: {s}\n", .{ c[0], command });
         return error.OtherStep;
