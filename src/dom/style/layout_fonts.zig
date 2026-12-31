@@ -188,7 +188,7 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void 
         if (family == .named) break true;
     } else false;
     if (!named) return;
-    const axes = axesOf(set.allocator, style, view) catch return;
+    const axes = axesOf(set.allocator, view) catch return;
     defer set.allocator.free(axes.settings);
     const features = font_features.of(set.allocator, style) catch return;
     defer set.allocator.free(features);
@@ -473,9 +473,21 @@ fn says(face: *const font_loading.Face, name: []const u8) bool {
     return value.len != 0 and !std.ascii.eqlIgnoreCase(value, "auto");
 }
 
-/// Where `style` puts the axes of a variable font (CSS Fonts 4 7.2). The settings are the caller's.
-fn axesOf(allocator: Allocator, style: *const ComputedStyle, view: css.font_request.View) Allocator.Error!platform.FontAxes {
-    var axes: platform.FontAxes = .{ .weight = view.weight, .width = view.stretch_pct, .size = if (style.keyword(.font_optical_sizing) == .none) null else view.size_px };
+/// How wide the "0" of `font` is, the one of `face`, where a style with `view` puts the axes of a variable font (GitHub #2385), in ems of the font as it is drawn, and whether that
+/// goes by the font size; null for a font without axes, of which `FontMetrics.zero_advance` says it.
+pub fn zeroOf(allocator: Allocator, face: *const font_loading.Face, font: *const LoadedFont, matching: *const font_loading.MatchFace, view: css.font_request.View) Allocator.Error!?struct { ems: f64, by_size: bool } {
+    const letters = font.letters orelse return null;
+    if (!letters.has_axes) return null;
+    var room: std.heap.ArenaAllocator = .init(allocator);
+    defer room.deinit();
+    const axes = try axesIn(room.allocator(), face, matching, try axesOf(room.allocator(), view));
+    const units: f64 = @floatFromInt((try letters.at(axes)).of('0') orelse return null);
+    return .{ .ems = units / 2048, .by_size = letters.has_sizes };
+}
+
+/// Where a style with `view` puts the axes of a variable font (CSS Fonts 4 7.2). The settings are the caller's.
+fn axesOf(allocator: Allocator, view: css.font_request.View) Allocator.Error!platform.FontAxes {
+    var axes: platform.FontAxes = .{ .weight = view.weight, .width = view.stretch_pct, .size = if (view.takes_size) view.size_px else null };
     switch (view.style) {
         .normal => {},
         // (A font that has no `ital` has the slant of an oblique one: 14 degrees, CSS Fonts 4 2.4.)
@@ -485,10 +497,9 @@ fn axesOf(allocator: Allocator, style: *const ComputedStyle, view: css.font_requ
         },
         .oblique => |angle| axes.slant = angle,
     }
-    const settings = style.get(.font_variation_settings);
-    if (settings != .font_settings or settings.font_settings.entries.len == 0) return axes;
-    const own = try allocator.alloc(platform.FontAxes.Setting, settings.font_settings.entries.len);
-    for (own, settings.font_settings.entries) |*setting, entry| setting.* = .{ .tag = std.mem.readInt(u32, &entry.tag, .big), .value = if (entry.value == .number) @floatCast(entry.value.number) else 0 };
+    const settings = view.settings orelse return axes;
+    const own = try allocator.alloc(platform.FontAxes.Setting, settings.entries.len);
+    for (own, settings.entries) |*setting, entry| setting.* = .{ .tag = std.mem.readInt(u32, &entry.tag, .big), .value = if (entry.value == .number) @floatCast(entry.value.number) else 0 };
     axes.settings = own;
     return axes;
 }
@@ -603,7 +614,7 @@ const Moved = struct {
     /// Whether what a text in `style` gets is another one now. (Without memory for it, and where nobody had asked before, it is.)
     fn hasOthers(self: *const Moved, style: *const ComputedStyle) bool {
         const view = css.font_request.fromComputed(style) orelse return true;
-        const axes = axesOf(self.set.allocator, style, view) catch return true;
+        const axes = axesOf(self.set.allocator, view) catch return true;
         defer self.set.allocator.free(axes.settings);
         const features = font_features.of(self.set.allocator, style) catch return true;
         defer self.set.allocator.free(features);

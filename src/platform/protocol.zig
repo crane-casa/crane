@@ -5061,6 +5061,8 @@ pub const DecodedFont = extern struct {
 pub const FontLetters = struct {
     context: *anyopaque,
     functions: *const Functions,
+    /// It is a variable font: its advances go by where a style puts its axes.
+    has_axes: bool = false,
     /// It has an axis of the optical size (`opsz`): its advances go by the font
     /// size too.
     has_sizes: bool = false,
