@@ -1227,21 +1227,27 @@ pub const DocumentParser = struct {
             dom.idle_periods.requestIdlePeriod(self.ctx, &NetworkInput.noMoreText);
             return;
         }
-        if (input.decoder == null) input.decoder = encoding_sniffing.StreamDecoder.init(input.encoding);
-        try input.decoder.?.decodeInto(self.allocator, &chars, ready, last);
+        // While a guess is open and has no text, all is ASCII: its own
+        // characters in every encoding that can be guessed.
+        const as_it_is = if (input.guess) |*guess| guess.text.items.len == 0 else false;
+        if (!as_it_is) {
+            if (input.decoder == null) input.decoder = encoding_sniffing.StreamDecoder.init(input.encoding);
+            try input.decoder.?.decodeInto(self.allocator, &chars, ready, last);
+        }
         if (last) {
             input.decoder = null;
             input.releaseScanner();
         }
-        if (chars.items.len == 0) return;
+        const arrived = if (as_it_is) ready else chars.items;
+        if (arrived.len == 0) return;
         // Appended at the END of the input stream, past any insertion point:
         // the network's characters follow whatever script wrote.
         const stream = &self.input_stream;
-        try stream.buffer.appendSlice(stream.allocator, chars.items);
+        try stream.buffer.appendSlice(stream.allocator, arrived);
         stream.sync();
         // 13.2.8: "Bytes pushed into the HTML parser's input byte stream must
         // also be pushed into the speculative HTML parser's input byte stream."
-        if (self.speculation) |speculation| speculation.append(chars.items);
+        if (self.speculation) |speculation| speculation.append(arrived);
     }
 
     /// HTML 13.2.3.2 step 8, for a page that says its encoding nowhere: look
