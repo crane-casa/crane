@@ -215,6 +215,41 @@ test "a cleared unreferenced timer never fires and hands its data back; the mana
     try testing.expectEqualSlices(u8, "l", log.droppedTags());
 }
 
+/// A timer that arms the next one of its kind from its own callback, due at once.
+const Rearm = struct {
+    mgr: *NativeTimerManager,
+    unreferenced: bool,
+    rounds: usize = 0,
+
+    fn arm(self: *Rearm) runtime.TimerId {
+        return if (self.unreferenced) self.mgr.setUnreferencedTimeout(0, fire, self, drop) else self.mgr.setTimeout(0, fire, self);
+    }
+
+    fn fire(data: ?*anyopaque) void {
+        const self: *Rearm = @ptrCast(@alignCast(data.?));
+        self.rounds += 1;
+        if (self.rounds < 3) _ = self.arm();
+    }
+
+    fn drop(_: ?*anyopaque) void {}
+};
+
+test "a timer that a callback arms waits for the next poll, though it is due at once" {
+    for ([_]bool{ false, true }) |unreferenced| {
+        var manual: ManualClock = .{};
+        var mgr = try NativeTimerManager.initWithClock(testing.allocator, manual.timerClock());
+        defer mgr.deinit();
+        var rearm: Rearm = .{ .mgr = mgr, .unreferenced = unreferenced };
+        try testing.expect(rearm.arm() != 0);
+        for (1..4) |round| {
+            try testing.expect(mgr.poll());
+            try testing.expectEqual(round, rearm.rounds);
+        }
+        try testing.expect(!mgr.poll());
+        try testing.expect(mgr.isConsistent());
+    }
+}
+
 /// A TimerVTable that names no unreferenced kind.
 const NoUnreferenced = struct {
     fn setTimeout(ctx: *anyopaque, ms: u64, callback: runtime.TimerCallback, user_data: ?*anyopaque) runtime.TimerId {
