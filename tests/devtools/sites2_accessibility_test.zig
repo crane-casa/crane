@@ -128,6 +128,43 @@ test "the letters of one word stay together in a name" {
     });
 }
 
+test "generated text has the case that it is shown in" {
+    try expectNames("<style>.a::before { content: 'gen one '; text-transform: uppercase } .b::after { content: ' LATER on'; text-transform: lowercase } .c::before { content: 'two words '; text-transform: capitalize } " ++
+        ".d::before { content: 'as it is ' } .e { counter-reset: n 3 } .e::before { content: counter(n, lower-roman) ' part '; text-transform: uppercase } " ++
+        ".f::before { content: 'pic' / 'alt words '; text-transform: uppercase }</style>", &.{
+        .{ .html = "<a href=x: class=a>x</a>", .name = "GEN ONE x" },
+        .{ .html = "<a href=x: class=b>x</a>", .name = "x later on" },
+        .{ .html = "<a href=x: class=c>x</a>", .name = "Two Words x" },
+        // From the element that it is in.
+        .{ .html = "<a href=x: class=d style='text-transform: uppercase'>x</a>", .name = "AS IT IS X" },
+        // (Chrome 160 leaves the counter out of the name, and has it in the tree: "III".)
+        .{ .html = "<a href=x: class=e>x</a>", .name = "III PART x" },
+        // What is said in its place is not on the screen.
+        .{ .html = "<a href=x: class=f>x</a>", .name = "alt words x" },
+        .{ .html = "<h2 lang=tr class=a>iki</h2>", .name = "GEN ONE iki" },
+    });
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const reader: Reader = try .of(&h, head ++ "<style>p { counter-reset: n 3 } p::before { content: 'part ' counter(n, lower-roman) 'rd'; text-transform: capitalize } .m::marker { content: 'note '; text-transform: uppercase } " ++
+        "ul { list-style-type: lower-roman; text-transform: uppercase }</style><p>x</p><ul><li class=m>it</li><li>it</li></ul>");
+    try testing.expectEqualStrings(
+        \\paragraph ""
+        \\ StaticText "Part "
+        \\ StaticText "Iii"
+        \\ StaticText "rd"
+        \\ StaticText "x"
+        \\list ""
+        \\ listitem ""
+        \\  ListMarker "NOTE "
+        \\  StaticText "IT"
+        \\ listitem ""
+        \\  ListMarker "ii. "
+        \\  StaticText "IT"
+        \\
+    , reader.out.items);
+}
+
 test "a title names what has nothing in it but empty boxes" {
     try expectNames("", &.{
         .{ .html = "<a href=%23 title=two><i style='display: inline-block; width: 9px; height: 9px'></i></a>", .name = "two" },
