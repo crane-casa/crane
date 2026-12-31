@@ -195,7 +195,7 @@ const Plain = struct {
             .Class => |one| self.names += one.class_name.len,
             .Id => |one| self.names += one.id.len,
             .PseudoClass => |one| switch (one.kind) {
-                .Is, .Where, .Not, .Has, .Host, .Lang, .State, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType => return false,
+                .Is, .Where, .Not, .Has, .Host, .Lang, .ActiveViewTransitionType, .State, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType => return false,
                 else => {},
             },
             else => return false,
@@ -302,7 +302,7 @@ fn hashCompound(hash: *std.hash.Wyhash, compound: *const p.CompoundSelector) voi
                 .Is, .Where, .Not, .Has => |list| hashChild(hash, list),
                 .Host => |maybe| if (maybe) |list| hashChild(hash, list),
                 .NthChild, .NthLastChild => |pattern| if (pattern.of) |list| hashChild(hash, list),
-                .Lang => |ranges| for (ranges) |text| hash.update(text),
+                .Lang, .ActiveViewTransitionType => |texts| for (texts) |text| hash.update(text),
                 else => {},
             },
             .PseudoElement => |pseudo| {
@@ -650,11 +650,11 @@ const Copier = struct {
                 if (pattern.of) |list| result.of = try self.boxed(list);
                 break :blk @unionInit(p.PseudoClassKind, @tagName(tag), result);
             },
-            .Lang => |ranges| blk: {
-                const owned = try self.allocator.alloc([]const u8, ranges.len);
+            inline .Lang, .ActiveViewTransitionType => |texts, tag| blk: {
+                const owned = try self.allocator.alloc([]const u8, texts.len);
                 errdefer self.allocator.free(owned);
-                for (ranges, 0..) |text, i| owned[i] = try self.string(text);
-                break :blk .{ .Lang = owned };
+                for (texts, 0..) |text, i| owned[i] = try self.string(text);
+                break :blk @unionInit(p.PseudoClassKind, @tagName(tag), owned);
             },
             .State => |name| .{ .State = try self.string(name) },
             else => source,

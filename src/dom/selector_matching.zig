@@ -5442,6 +5442,10 @@ const Matcher = struct {
             .PopoverOpen => html_pseudo_classes.matches(element, .popover_open),
             .Modal => html_pseudo_classes.matches(element, .modal),
             .Fullscreen => html_pseudo_classes.matches(element, .fullscreen),
+            // Nothing is shown in a window of its own (`document.pictureInPictureEnabled` is false), and nothing by the time.
+            .PictureInPicture, .Past, .Future => false,
+            .ActiveViewTransition => isDocumentElement(node) and @import("style/hooks.zig").inViewTransition(element, null),
+            .ActiveViewTransitionType => |types| isDocumentElement(node) and @import("style/hooks.zig").inViewTransition(element, types),
             .Playing => html_pseudo_classes.matches(element, .playing),
             .Paused => html_pseudo_classes.matches(element, .paused),
             .Seeking => html_pseudo_classes.matches(element, .seeking),
@@ -5457,6 +5461,11 @@ const Matcher = struct {
             .InternalLastInCell => margin_quirks.isLastInCell(node),
             .InternalBlank => margin_quirks.isBlank(node),
         };
+    }
+
+    fn isDocumentElement(node: *const NodeBase) bool {
+        const parent = node.parent_node orelse return false;
+        return parent.node_type == DOCUMENT_NODE;
     }
 
     /// Selectors 4 8.4 :scope - the scoping root when it is an element. A

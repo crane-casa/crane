@@ -239,9 +239,9 @@ pub const Transition = struct {
     /// §7.5 step 8 waits on the update callback done promise; it had not
     /// settled when the transition was skipped.
     finish_after_update: bool = false,
-    /// Level 2 §9: the "active types" startViewTransition was given, which
-    /// the ViewTransitionTypeSet the `types` attribute answers starts with.
-    /// Owned.
+    /// Level 2 §9: the "active types": those that startViewTransition was
+    /// given, and then what the ViewTransitionTypeSet has that the `types`
+    /// attribute answers (`typesChanged`). Owned.
     active_types: [][]u8 = &.{},
 
     pub const update_slot: engine.TracedSlot = .{ .name = "ViewTransition:update" };
@@ -371,10 +371,51 @@ pub fn start(document: *runtime.Instance, transition_instance: *runtime.Instance
     };
     // 6. "Set document's active view transition to transition."
     setActive(document, state, transition_instance);
+    stateMoved(document);
     // "The view transition process continues in setup view transition, via
     // perform pending transition operations": at the next rendering
     // opportunity.
     update_the_rendering.requestFrame(document);
+}
+
+/// Level 2 9.3, `:active-view-transition` and, with `types`, `:active-view-transition-type()`: of `root`, a document element.
+pub fn inTransition(root: *runtime.Instance, types: ?[]const []const u8) bool {
+    const node = instance_bridge.getNodeBase(root) orelse return false;
+    const document = (node.getNodeDocument() orelse return false).registeredInstance() orelse return false;
+    const transition = transitionOf(activeOf(document) orelse return false) orelse return false;
+    const wanted = types orelse return true;
+    for (transition.active_types) |its| for (wanted) |name| if (std.mem.eql(u8, its, name)) return true;
+    return false;
+}
+
+/// Its document has an active view transition from here on, or none, or one of other types: the styles that ask for it are read again.
+fn stateMoved(document: *runtime.Instance) void {
+    const root = (interfaces.Document.get_documentElement(document) catch return) orelse return;
+    style_engine.dynamicStateChanged(root);
+}
+
+/// Level 2 9.1: the active types are "mutated at any time, using the transition's types", which is `types` now. Without memory for them they stay as they were.
+pub fn typesChanged(instance: *runtime.Instance, types: anytype) void {
+    const transition = transitionOf(instance) orelse return;
+    const allocator = transition.allocator;
+    var next: std.ArrayList([]u8) = .empty;
+    for (types.entries.items) |entry| {
+        const own = allocator.dupe(u8, entry.value) catch return freeTypes(allocator, &next);
+        next.append(allocator, own) catch {
+            allocator.free(own);
+            return freeTypes(allocator, &next);
+        };
+    }
+    const all = next.toOwnedSlice(allocator) catch return freeTypes(allocator, &next);
+    freeClasses(allocator, transition.active_types);
+    transition.active_types = all;
+    const document = transition.documentInstance() orelse return;
+    if (activeOf(document) == instance) stateMoved(document);
+}
+
+fn freeTypes(allocator: Allocator, types: *std.ArrayList([]u8)) void {
+    for (types.items) |name| allocator.free(name);
+    types.deinit(allocator);
 }
 
 fn setActive(document: *runtime.Instance, state: *DocumentState, transition: ?*runtime.Instance) void {
@@ -1046,6 +1087,8 @@ pub fn documentDestroyed(document: *runtime.Instance) void {
     const transition = transitionOf(instance) orelse return setActive(document, state, null);
     transition.phase = .done;
     state.rendering_suppression = false;
+    // (No style of a document that goes hears of it.)
+    setActive(document, state, null);
     clear(transition, document);
 }
 
@@ -1108,7 +1151,10 @@ fn hasActiveAnimations(document: *runtime.Instance) bool {
 fn clear(transition: *Transition, document: *runtime.Instance) void {
     const state = stateOf(document) orelse return;
     // 1-2. "Set document's active view transition to null."
-    if (state.active) |link| if (link.get() == transition.owner or link.get() == null) setActive(document, state, null);
+    if (state.active) |link| if (link.get() == transition.owner or link.get() == null) {
+        setActive(document, state, null);
+        stateMoved(document);
+    };
     // 3. Each named element's new element's "captured in a view
     // transition" (painting only); its edge goes.
     // 4. "Set document's show view transition tree to false."

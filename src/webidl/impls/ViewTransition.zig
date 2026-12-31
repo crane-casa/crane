@@ -33,6 +33,7 @@ pub fn installHooks() void {
         .view_transition_of = &transitionOf,
         .view_transition_classes = &view_transitions.viewTransitionClasses,
         .view_transition_only_child = &view_transitions.viewTransitionOnlyChild,
+        .in_view_transition = &view_transitions.inTransition,
     });
     dom.update_the_rendering.installStep(.view_transitions, &view_transitions.performPendingTransitionOperations);
     // A destroyed document's view transitions end (`endTransitionsOf`).
@@ -93,7 +94,8 @@ pub fn get_finished(instance: *runtime.Instance) anyerror!runtime.JSValue {
 
 /// Level 2 §9: a ViewTransitionTypeSet over the active types - one object
 /// ([SameObject]: the generated getter keeps it), starting with the types
-/// startViewTransition() was given.
+/// startViewTransition() was given; what script does to it is done to the
+/// active types.
 pub fn get_types(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const transition = try modelOf(instance);
     const set = try interfaces.ViewTransitionTypeSet.init(instance.ctx.allocator, instance.ctx);
@@ -101,6 +103,7 @@ pub fn get_types(instance: *runtime.Instance) anyerror!*runtime.Instance {
     if (interfaces.ViewTransitionTypeSet.setlikeEntries(set)) |entries| {
         for (transition.active_types) |name| try entries.append(name);
     }
+    dom.style.hooks.followViewTransitionTypes(set, instance);
     return set;
 }
 
