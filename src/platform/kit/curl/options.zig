@@ -33,6 +33,8 @@ const CURLOPT_FRESH_CONNECT: c_uint = 74;
 /// CURLOPTTYPE_LONG + 71.
 const CURLOPT_MAXCONNECTS: c_uint = 71;
 const CURLOPT_FORBID_REUSE: c_uint = 75;
+/// CURLOPTTYPE_SLISTPOINT + 243.
+const CURLOPT_CONNECT_TO: c_uint = 10243;
 /// CURLOPTTYPE_SLISTPOINT + 228 and CURLOPTTYPE_VALUES + 229, with
 /// CURLHEADER_SEPARATE (1 << 0): the headers that the proxy alone is told
 /// (tests/devtools/evt657_proxy_tunnel_test.zig reads both sides of it).
@@ -232,7 +234,22 @@ pub const Proxy = struct {
     no_proxy: ?[]const u8 = null,
 };
 
+/// Another place that a transfer's connection goes to than its URL's host
+/// (CURLOPT_CONNECT_TO), laid out as a curl_slist of one: curl keeps the pointer,
+/// so it stays until the handle has ended.
+pub const ConnectTo = extern struct {
+    /// "::<host>:<port>": of any URL, and without a port at the URL's own.
+    where: [*:0]const u8,
+    next: ?*const ConnectTo = null,
+
+    /// No host at all: the name is not found. curl answers so for every name
+    /// under .onion itself, and asks nobody (RFC 7686, section 2, item 2).
+    pub const nowhere = "::nowhere.onion:";
+};
+
 pub const HandleOptions = struct {
+    /// Null: the URL's own host.
+    connect_to: ?*const ConnectTo = null,
     /// The `User-Agent` curl sends unless the request carries one of its
     /// own. Null: none set (fetch adds the header itself).
     user_agent: ?[]const u8 = null,
@@ -352,6 +369,7 @@ pub fn apply(handle: *anyopaque, allocator: Allocator, options: HandleOptions) A
         }
     } else if (options.ca_bundle_path) |path| try setString(handle, allocator, CURLOPT_CAINFO, path);
     if (options.user_agent) |value| try setString(handle, allocator, CURLOPT_USERAGENT, value);
+    if (options.connect_to) |to| _ = curl_easy_setopt(handle, CURLOPT_CONNECT_TO, to);
     if (options.proxy) |proxy| {
         try setString(handle, allocator, CURLOPT_PROXY, proxy.url);
         if (proxy.username != null and proxy.password != null) {

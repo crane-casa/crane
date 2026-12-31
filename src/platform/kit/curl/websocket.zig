@@ -163,6 +163,7 @@ const Network = struct {
     verify_host: bool,
     ca_bundle_path: ?[]u8,
     trust_store: ?*anyopaque,
+    connect_to: ?*const options.ConnectTo,
     may_reach: @FieldType(platform.WebSocketNetworkOptions, "may_reach"),
     may_reach_context: ?*anyopaque,
     proxy_url: ?[]u8,
@@ -177,6 +178,7 @@ const Network = struct {
             .verify_host = from.verify_host,
             .ca_bundle_path = null,
             .trust_store = from.trust_store,
+            .connect_to = @ptrCast(@alignCast(from.connect_to)),
             .may_reach = from.may_reach,
             .may_reach_context = from.may_reach_context,
             .proxy_url = null,
@@ -208,6 +210,7 @@ const Network = struct {
         return .{
             .user_agent = self.user_agent,
             .verify_peer = self.verify_peer,
+            .connect_to = self.connect_to,
             .verify_host = self.verify_host,
             .ca_bundle_path = self.ca_bundle_path,
             .trust = if (self.trust_store) |store| @ptrCast(@alignCast(store)) else null,

@@ -158,6 +158,10 @@ pub const Options = struct {
     /// what the table of Local Network Access says
     /// (BrowserConfig.address_space_overrides).
     address_space_overrides: []const u8 = "",
+    /// Chrome's `--host-resolver-rules=<rule,...>` (GitHub #1564): which addresses
+    /// hosts are connected to
+    /// (BrowserConfig.host_resolver_rules).
+    host_resolver_rules: []const u8 = "",
     /// A leak-checking allocator (std's DebugAllocator; per-allocation stack
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
@@ -1119,6 +1123,10 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.address_space_overrides = value;
             continue;
         }
+        if (try takeFlagValue(args, &index, "--host-resolver-rules")) |value| {
+            options.host_resolver_rules = value;
+            continue;
+        }
         if (valueOf(arg, "--disable-features")) |features| {
             const reaches_all, const undivided = .{ namesFeature(features, "LocalNetworkAccessChecks"), namesFeature(features, "ThirdPartyStoragePartitioning") };
             if (reaches_all) options.local_network_allowed = true;
@@ -1795,6 +1803,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .first_page = !options.no_startup_window,
         .local_network = if (options.local_network_allowed) .allow else .permission,
         .address_space_overrides = options.address_space_overrides,
+        .host_resolver_rules = options.host_resolver_rules,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;
@@ -1816,6 +1825,12 @@ pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser
     if (!options.process_per_tab and browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
     const profile_dir = if (options.isolated) null else options.user_data_dir;
     return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils, .third_party_storage_partitioning = !options.storage_undivided });
+}
+
+/// Says which of `--host-resolver-rules` are none, and are left out (as Chrome logs "Failed parsing rule").
+pub fn writeUnreadHostRules(w: *std.Io.Writer, program: []const u8, options: *const Options) !void {
+    var unread = BrowserConfig.HostRules.unread(options.host_resolver_rules);
+    while (unread.next()) |rule| try w.print("{s}: --host-resolver-rules: no rule, and left out: {s}\n", .{ program, rule });
 }
 
 /// Says why the browser could not start, and answers the exit status. A client that

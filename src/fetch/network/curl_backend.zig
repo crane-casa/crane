@@ -837,6 +837,7 @@ pub const LibcurlBackend = struct {
             .verify_host = route.cert_options.verify_host,
             .ca_bundle_path = route.cert_options.ca_bundle_path,
             .trust = route.cert_options.trust,
+            .connect_to = route.connect_to,
             // CURL_HTTP_VERSION_2TLS above: ALPN offers h2 (and so ALPS).
             .offers_http2 = request.http_version == .http_2,
         });
