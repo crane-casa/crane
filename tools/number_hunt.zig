@@ -2,8 +2,8 @@
 //! say `1e300` in the right place (GitHub #2316, #2321).
 //!
 //!     zig build number-hunt
-//!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
-//!                               [--memory=<MB>] [--idl=<dir>,<dir>] [--only=<set>:<task>]
+//!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps,client] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
+//!                               [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--only=<set>:<task>]
 //!
 //! What is asked:
 //!
@@ -12,13 +12,14 @@
 //! - `attributes`: each content attribute that has a number in it on each element, laid out and read back.
 //! - `steps`: what takes more than one call (number_hunt/steps.js, by hand).
 //! - `worker` and `worker_steps`: the calls and the steps in a dedicated worker, where the same names have code of their own (timers, fetch, streams, canvases off the screen). By `--sets` alone.
+//! - `client`: each command of the DevTools protocol that has a number in its parameters, read from the protocol's own description when it runs, to a page, a worker and the browser. A second crane, whose page is the
+//!   client (number_hunt/client.js), sends them; the first one is asked, and it is what is watched. By `--sets` alone.
 //! - `--cases=<file>`: a line a case, a kind, a tab and a text with NUMBER in it (`Kind`; lines that begin with `#` say something). number_hunt/drawn.txt has styles, drawings and canvases.
 //!
 //! What the numbers bring is not looked at: a page that gives nonsense may have nonsense. A run asks that the crane goes on: that it does not end, that it has an answer within the limit, and that it does not take more
 //! memory than one (on Linux). A page says each task before it does it, so the last one said is what ended it; another crane goes on behind it, and that task is asked again alone.
 //!
-//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of shared and service workers, of what only a client of the
-//! DevTools Protocol sends, or of two extreme numbers at once that no case has. The exit status is 1 where anything did not come back.
+//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of shared and service workers, of the commands of WebDriver and the tools of MCP, or of two extreme numbers at once that no case has. The exit status is 1 where anything did not come back.
 const std = @import("std");
 const codegen = @import("codegen");
 const Model = @import("number_hunt_model").Model;
@@ -36,6 +37,8 @@ const Set = enum {
     worker,
     /// `steps` there.
     worker_steps,
+    /// The commands of a client of the DevTools protocol, which a second crane sends.
+    client,
 
     fn hasCalls(self: Set) bool {
         return self == .calls or self == .worker;
@@ -83,6 +86,8 @@ const Options = struct {
     sets: []const Set = &.{ .calls, .attributes, .steps },
     case_files: []const []const u8 = &.{},
     idl: []const []const u8 = &codegen.cli.default_sources,
+    /// The description of the DevTools protocol, for `client`.
+    protocol: []const []const u8 = &.{ "specs/devtools-protocol/browser_protocol.json", "specs/devtools-protocol/js_protocol.json" },
     jobs: u32 = 4,
     limit_s: u32 = 30,
     memory_mb: u32 = 4096,
@@ -91,7 +96,7 @@ const Options = struct {
 };
 
 const usage =
-    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--only=<set>:<task>]
+    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps,client] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--only=<set>:<task>]
     \\
 ;
 
@@ -101,7 +106,7 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
     for (args) |arg| {
         const equals = std.mem.indexOfScalar(u8, arg, '=') orelse return error.UnknownOption;
         const name, const value = .{ arg[0..equals], arg[equals + 1 ..] };
-        const which = std.meta.stringToEnum(enum { @"--crane", @"--out", @"--sets", @"--cases", @"--jobs", @"--limit", @"--memory", @"--idl", @"--only" }, name) orelse return error.UnknownOption;
+        const which = std.meta.stringToEnum(enum { @"--crane", @"--out", @"--sets", @"--cases", @"--jobs", @"--limit", @"--memory", @"--idl", @"--only", @"--protocol" }, name) orelse return error.UnknownOption;
         switch (which) {
             .@"--crane" => options.crane = value,
             .@"--out" => options.out = value,
@@ -113,12 +118,16 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
                 const colon = std.mem.indexOfScalar(u8, value, ':') orelse return error.UnknownOption;
                 options.only = .{ std.meta.stringToEnum(Set, value[0..colon]) orelse return error.UnknownSet, try std.fmt.parseInt(u32, value[colon + 1 ..], 10) };
             },
-            .@"--idl", .@"--sets" => {
+            .@"--idl", .@"--sets", .@"--protocol" => {
                 var names = std.mem.tokenizeScalar(u8, value, ',');
                 var dirs: std.ArrayList([]const u8) = .empty;
                 var sets: std.ArrayList(Set) = .empty;
-                while (names.next()) |one| if (which == .@"--idl") try dirs.append(arena, one) else try sets.append(arena, std.meta.stringToEnum(Set, one) orelse return error.UnknownSet);
-                if (which == .@"--idl") options.idl = dirs.items else options.sets = sets.items;
+                while (names.next()) |one| if (which != .@"--sets") try dirs.append(arena, one) else try sets.append(arena, std.meta.stringToEnum(Set, one) orelse return error.UnknownSet);
+                switch (which) {
+                    .@"--idl" => options.idl = dirs.items,
+                    .@"--protocol" => options.protocol = dirs.items,
+                    else => options.sets = sets.items,
+                }
             },
         }
     }
@@ -142,18 +151,19 @@ const scripts = std.EnumArray(Set, []const u8).init(.{
     .cases = @embedFile("number_hunt/cases.js"),
     .worker = @embedFile("number_hunt/calls.js"),
     .worker_steps = @embedFile("number_hunt/steps.js"),
+    .client = @embedFile("number_hunt/client.js"),
 });
 
 /// The page of set `set`.
 fn pageOf(set: Set) []const u8 {
     return switch (set) {
-        .calls, .attributes, .steps, .cases => "<!doctype html><meta charset=utf-8><title>number_hunt</title><body><script src=/hunt.js></script>",
+        .calls, .attributes, .steps, .cases, .client => "<!doctype html><meta charset=utf-8><title>number_hunt</title><body><script src=/hunt.js></script>",
         // (What the worker throws at its start is said, as a page's own is on its console.)
         .worker, .worker_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>const w = new Worker('/hunt.js' + location.search); w.onerror = (e) => console.log(e.message);</script>",
     };
 }
 
-/// The script of set `set`; `model` is the IDL's, `cases` those of the files.
+/// The script of set `set`; `model` is the IDL's, or the protocol's for a client, `cases` those of the files.
 fn scriptOf(arena: Allocator, set: Set, model: []const u8, cases: []const Case) Allocator.Error![]const u8 {
     var out: Io.Writer.Allocating = .init(arena);
     writeScript(&out.writer, set, model, cases) catch return error.OutOfMemory;
@@ -163,7 +173,7 @@ fn scriptOf(arena: Allocator, set: Set, model: []const u8, cases: []const Case) 
 fn writeScript(w: *Io.Writer, set: Set, model: []const u8, cases: []const Case) Io.Writer.Error!void {
     try w.writeAll(common);
     switch (set) {
-        .calls, .worker => try w.writeAll(model),
+        .calls, .worker, .client => try w.writeAll(model),
         .cases => {
             try w.writeAll("const CASES = [");
             for (cases) |case| try w.print("[\"{t}\", {f}],\n", .{ case.kind, std.json.fmt(case.text, .{}) });
@@ -263,8 +273,10 @@ const Site = struct {
         }
         const kind: []const u8, const bytes: []const u8 = if (std.mem.eql(u8, path, "/hunt")) .{ "text/html; charset=utf-8", self.page } //
             else if (std.mem.eql(u8, path, "/hunt.js")) .{ "text/javascript; charset=utf-8", self.script } //
-            // (A service worker that does nothing.)
+            // (A service worker that does nothing, and the page and the worker that a client asks.)
             else if (std.mem.eql(u8, path, "/sw.js")) .{ "text/javascript; charset=utf-8", "" } //
+            else if (std.mem.eql(u8, path, "/asked")) .{ "text/html; charset=utf-8", "<!doctype html><meta charset=utf-8><title>asked</title><body>" } //
+            else if (std.mem.eql(u8, path, "/w.js")) .{ "text/javascript; charset=utf-8", "onmessage = (e) => postMessage(e.data); setInterval(() => {}, 1000);" } //
             else return request.respond("", .{ .status = .not_found });
         return request.respond(bytes, .{ .extra_headers = &.{.{ .name = "content-type", .value = kind }} });
     }
@@ -372,8 +384,21 @@ const Hunt = struct {
         }
     }
 
+    /// A crane that begins, in a group of its own, with `last` behind what every one has.
+    fn crane(self: *Hunt, arena: Allocator, profile: []const u8, log_path: []const u8, last: []const u8) !std.process.Child {
+        const file = try Io.Dir.cwd().createFile(self.io, log_path, .{ .truncate = true });
+        defer file.close(self.io);
+        const argv = [_][]const u8{ self.options.crane, "--remote-debugging-port=0", "--mcp-port=off", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}), last };
+        return std.process.spawn(self.io, .{ .argv = &argv, .stdin = .ignore, .stdout = .{ .file = file }, .stderr = .{ .file = file }, .pgid = 0 });
+    }
+
     fn copied(arena: Allocator, end: End) Allocator.Error!End {
         return if (end == .ended) .{ .ended = try arena.dupe(u8, end.ended) } else end;
+    }
+
+    /// How many ms a page waits for a promise of a task. A client waits for its answer, however long: the tool gives up first.
+    fn patience(self: *const Hunt) u32 {
+        return if (self.set == .client) 3_600_000 else if (self.set.hasSteps()) 250 else 30;
     }
 
     /// One crane, until it has done its share or does not go on.
@@ -386,14 +411,10 @@ const Hunt = struct {
         Io.Dir.cwd().deleteTree(io, profile) catch {};
         defer Io.Dir.cwd().deleteTree(io, profile) catch {};
         var url: Io.Writer.Allocating = .init(arena);
-        try url.writer.print("http://127.0.0.1:{d}/hunt?first={d}&share={d}&shares={d}&patience={d}", .{ site.port(), first, share, shares, @as(u32, if (self.set.hasSteps()) 250 else 30) });
+        try url.writer.print("http://127.0.0.1:{d}/hunt?first={d}&share={d}&shares={d}&patience={d}", .{ site.port(), first, share, shares, self.patience() });
         if (only) |task| try url.writer.print("&only={d}", .{task});
-        const argv = [_][]const u8{ self.options.crane, "--remote-debugging-port=0", "--mcp-port=off", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}), url.written() };
-        const file = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true });
-        var child = child: {
-            defer file.close(io);
-            break :child try std.process.spawn(io, .{ .argv = &argv, .stdin = .ignore, .stdout = .{ .file = file }, .stderr = .{ .file = file }, .pgid = 0 });
-        };
+        const is_client = self.set == .client;
+        var child = try self.crane(arena, profile, log_path, if (is_client) "--remote-allow-origins=*" else url.written());
         var status: ?u32 = null;
         defer if (status == null) {
             std.posix.kill(-child.id.?, .KILL) catch {};
@@ -402,7 +423,20 @@ const Hunt = struct {
         var turn: Turn = .{ .end = .hangs };
         var lines: usize = 0;
         var heard = Io.Timestamp.now(io, .awake);
+        // Who asks, where that is not the page itself.
+        const client_profile = try std.fmt.allocPrint(arena, "{s}-client", .{profile});
+        var client: ?std.process.Child = null;
+        defer if (client) |*asking| {
+            std.posix.kill(-asking.id.?, .KILL) catch {};
+            _ = asking.wait(io) catch {};
+            Io.Dir.cwd().deleteTree(io, client_profile) catch {};
+        };
         while (true) {
+            if (is_client and client == null) if (addressIn(Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(1 << 20)) catch "")) |address| {
+                try url.writer.print("&at={s}", .{address});
+                Io.Dir.cwd().deleteTree(io, client_profile) catch {};
+                client = try self.crane(arena, client_profile, try std.fmt.allocPrint(arena, "{s}/client-{d}.log", .{ self.options.out, share }), url.written());
+            };
             // What it said comes before how it ended: an ended one says no more.
             const over = exitOf(&child);
             const new = try site.linesFrom(arena, lines);
@@ -459,6 +493,14 @@ fn causeOf(log: []const u8) ?[]const u8 {
         return std.mem.trimEnd(u8, log[at..end], " \r");
     }
     return null;
+}
+
+/// Where the crane whose log this is listens for a client, once the whole line is there.
+fn addressIn(log: []const u8) ?[]const u8 {
+    const words = "DevTools listening on ";
+    const start = (std.mem.indexOf(u8, log, words) orelse return null) + words.len;
+    const end = std.mem.indexOfScalarPos(u8, log, start, '\n') orelse return null;
+    return std.mem.trimEnd(u8, log[start..end], "\r");
 }
 
 fn writeEnd(w: *Io.Writer, end: End) Io.Writer.Error!void {
@@ -529,6 +571,19 @@ fn readModel(arena: Allocator, io: Io, dirs: []const []const u8) ![]const u8 {
     return out.written();
 }
 
+/// `const PROTOCOL = [..]`: the domains of all `files`.
+fn readProtocol(arena: Allocator, io: Io, files: []const []const u8) ![]const u8 {
+    var out: Io.Writer.Allocating = .init(arena);
+    try out.writer.writeAll("const PROTOCOL = [");
+    for (files) |path| {
+        const text = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
+        const description = try std.json.parseFromSliceLeaky(struct { domains: []const std.json.Value }, arena, text, .{ .ignore_unknown_fields = true });
+        for (description.domains) |domain| try out.writer.print("{f},\n", .{std.json.fmt(domain, .{})});
+    }
+    try out.writer.writeAll("];\n");
+    return out.written();
+}
+
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
@@ -552,7 +607,7 @@ pub fn main(init: std.process.Init) !void {
     defer hunt.kept.deinit();
     for (options.sets) |set| {
         hunt.set = set;
-        hunt.script = try scriptOf(arena, set, if (set.hasCalls()) try readModel(arena, io, options.idl) else "", cases.items);
+        hunt.script = try scriptOf(arena, set, if (set.hasCalls()) try readModel(arena, io, options.idl) else if (set == .client) try readProtocol(arena, io, options.protocol) else "", cases.items);
         hunt.asked = 0;
         hunt.count = null;
         hunt.open = "";
