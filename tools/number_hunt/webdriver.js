@@ -3,13 +3,22 @@
 'use strict';
 const HOLE = '@', element = 'element-6066-11e4-a52e-4f735466cecf', at = location.origin, json = (v) => JSON.stringify(v);
 let session, box, authenticator;
-const send = async (method, path, body) => {
-  const response = await fetch('/ask/' + path, { method, body: method === 'POST' ? body ?? '{}' : undefined });
+const send = async (method, path, body, signal) => {
+  const response = await fetch('/ask/' + path, { method, body: method === 'POST' ? body ?? '{}' : undefined, signal });
   const text = await response.text();
   if (response.status === 502) await new Promise(() => {}); // It has ended, and the tool sees it.
   return [response.status, JSON.parse(text).value];
 };
-const post = (path, body) => send('POST', `session/${session}/${path}`, body);
+const post = (path, body, signal) => send('POST', `session/${session}/${path}`, body, signal);
+// Null for a command that has no answer after a second: it is given up here, for a page has six connections to one server and no more, and goes on there.
+const within = async (command) => {
+  const given = new AbortController(), answer = command(given.signal);
+  const first = await Promise.race([answer, rest(1000)]);
+  if (first !== undefined) return first;
+  answer.catch(() => {});
+  given.abort();
+  return null;
+};
 const look = () => post('execute/sync', json({ script: 'return ' + LOOK, args: [] }));
 const page = async () => {
   await post('url', json({ url: at + '/asked' }));
@@ -76,10 +85,10 @@ const ask = async (path, body, number) => {
     session = other;
     return;
   }
-  const answer = post(path.replace('AUTHENTICATOR', authenticator).replace('BOXID', box), filled);
+  const command = (signal) => post(path.replace('AUTHENTICATOR', authenticator).replace('BOXID', box), filled, signal);
   // A pause that a client asks for lasts as long as it says: that session is left to it.
-  const first = body.includes('"duration": @') ? await Promise.race([answer, rest(1000)]) : await answer;
-  if (first === undefined) { send('DELETE', 'session/' + session); return start(); }
+  const first = body.includes('"duration": @') ? await within(command) : await command();
+  if (first === null) { await within((signal) => send('DELETE', 'session/' + session, undefined, signal)); return start(); }
   await look();
   if (after[path]) await post(...after[path]);
   if (path === 'actions') await send('DELETE', `session/${session}/actions`);
