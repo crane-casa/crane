@@ -21,6 +21,7 @@
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
+const TimerWaits = @import("timer_waits.zig").TimerWaits;
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const BrowserHost = browser_mod.BrowserHost;
@@ -110,39 +111,16 @@ test "a Browser with one idle about:blank tab sleeps too" {
     try testing.expect(turns <= sleeping_turns_per_second);
 }
 
-/// Every wait a sleeping loop is about to make, held against its next
-/// timer (EventLoop.before_wait, on the loop's thread): a wait longer than
-/// the time to the next timer, plus the millisecond its whole-millisecond
-/// rounding gives, sleeps past it.
-const TimerWaits = struct {
-    loop: @FieldType(Browser, "event_loop") = null,
-    waits: std.atomic.Value(u32) = .init(0),
-    past_timer: std.atomic.Value(u32) = .init(0),
-    worst_ns: std.atomic.Value(u64) = .init(0),
-
-    fn run(context: *anyopaque, wait_ns: u64) void {
-        const self: *TimerWaits = @ptrCast(@alignCast(context));
-        const loop = self.loop orelse return;
-        const mgr = loop.timer_manager orelse return;
-        const due_ms = mgr.getNextTimerDeadline() orelse return;
-        _ = self.waits.fetchAdd(1, .monotonic);
-        if (wait_ns > (due_ms + 1) * std.time.ns_per_ms) {
-            _ = self.past_timer.fetchAdd(1, .monotonic);
-            _ = self.worst_ns.fetchMax(wait_ns, .monotonic);
-        }
-    }
-
-    /// On the Browser's thread (BrowserHost.call).
+/// Every wait a sleeping loop makes, held against its next timer
+/// (timer_waits.zig), put in place on the Browser's thread (BrowserHost.call).
+const Watch = struct {
     fn install(context: ?*anyopaque, b: *Browser) void {
-        const self: *TimerWaits = @ptrCast(@alignCast(context.?));
-        const loop = b.event_loop orelse return;
-        self.loop = loop;
-        loop.before_wait = .{ .context = self, .run = run };
+        const waits: *TimerWaits = @ptrCast(@alignCast(context.?));
+        waits.install(b);
     }
 
-    fn uninstall(context: ?*anyopaque, b: *Browser) void {
-        _ = context;
-        if (b.event_loop) |loop| loop.before_wait = null;
+    fn uninstall(_: ?*anyopaque, b: *Browser) void {
+        TimerWaits.uninstall(b);
     }
 };
 
@@ -154,8 +132,8 @@ test "a timer armed in a sleeping Browser fires on time: no wait of its loop sle
     defer host.stop();
     const tab = try firstTab(host);
     var waits: TimerWaits = .{};
-    try host.call(&waits, TimerWaits.install);
-    defer host.call(&waits, TimerWaits.uninstall) catch {};
+    try host.call(&waits, Watch.install);
+    defer host.call(&waits, Watch.uninstall) catch {};
 
     // The timer fires no sooner than asked - the page's own clock, a lower
     // bound - and every wait the loop made while it was armed ended by its
