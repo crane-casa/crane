@@ -90,7 +90,15 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     }
     if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, chain, commit);
     try nightWithout(l, arena, chain, passes.items);
+    try single.stepOwed(l, arena, @as([]const Pass, passes.items), runsOf);
     return false;
+}
+
+/// Whether a check works at a commit now.
+fn runsOf(passes: []const Pass, check: []const u8) bool {
+    return for (passes) |p| {
+        if (std.mem.eql(u8, p.check, check)) break p.at != null;
+    } else false;
 }
 
 /// One turn of the program: the round, and what stands behind main. The round first: after a landing all
@@ -134,7 +142,7 @@ const last_moment = 60 + 30;
 /// The nightly begins.
 const its_begin = 2 * 60;
 
-fn minuteOfDay(now: i64) i64 {
+pub fn minuteOfDay(now: i64) i64 {
     return @mod(@divFloor(now, 60) + change_times.common.easternOffsetHours(now) * 60, 24 * 60);
 }
 
@@ -217,13 +225,17 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             return false;
         }
         p.waits_for = &.{};
+        if (c.apart and try single.goesFirst(l, arena, c.name)) return false;
         const day = if (c.daily) try land.dayOf(arena, l.now) else "";
         if (c.daily and std.mem.eql(u8, p.day, day)) return false;
         const newest = (if (c.daily) lastGood(chain, passes) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon, undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
-        const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
+        // The night's commit in one step: stopping at each landing of speed a pair would come there in a day.
+        // On December 31, 2026 it had twelve stops of 40 minutes before it at five in the afternoon.
+        const at_once = c.apart and night != null and std.mem.eql(u8, newest, night.?);
+        const next = if (c.apart and !at_once) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
         const files = try reaches.testFiles(arena, l.git, next, paths);
@@ -237,6 +249,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         }
         if (may.* == null) may.* = try l.mayBegin(arena);
         if (!may.*.?) return false;
+        // What it steps over is measured by itself behind the nightly.
+        if (at_once) try single.owe(l, arena, c.name, &range);
         p.at = next;
         p.day = day;
         p.since = l.now;
