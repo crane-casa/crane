@@ -45,6 +45,8 @@ pub const About = struct {
     paths: []const []const u8,
     /// The new and changed test files.
     tests: []const []const u8,
+    /// The tests of these files that are new or changed themselves (reaches.zig `touched`).
+    touched: []const u8 = "none",
     commit: []const u8,
     /// What was checked last.
     base: []const u8,
@@ -87,6 +89,7 @@ fn filled(arena: Allocator, program: ?[]const u8, otherwise: []const u8, program
     } else return error.NoSuchProgram else otherwise;
     const words = try settings.fill(arena, &.{command}, &.{
         .{ "{tests}", try std.mem.join(arena, ",", about.tests) },
+        .{ "{touched}", about.touched },
         .{ "{commit}", about.commit },
         .{ "{base}", about.base },
         .{ "{item}", about.item },
@@ -208,6 +211,18 @@ test "a Crane that has every page in its one process is tested behind main" {
     };
     try testing.expectEqual(1, on_linux);
     try testing.expectEqual(1, on_macos);
+}
+
+test "what is repeated in front of a landing is told which tests the change adds or changes; behind main all of them count as such" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const about: About = .{ .paths = &.{"tests/dom/a_test.zig"}, .tests = &.{"tests/dom/a_test.zig"}, .touched = "1a,2b", .commit = "1", .base = "0" };
+    for (table) |*c| if (c.when == .tests) {
+        const command = (try commandOf(arena, c, &.{}, about)).?;
+        try testing.expect(std.mem.find(u8, command, "-Dverify-files=tests/dom/a_test.zig ") != null);
+        try testing.expectEqual(c.stands == .front, std.mem.find(u8, command, " -Dverify-touched=1a,2b ") != null);
+    };
 }
 
 test "a check is asked where it has something to do" {

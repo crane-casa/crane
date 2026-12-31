@@ -1,7 +1,8 @@
 // What a change passes on its way to main, and behind it (tools/lander/, GitHub #2179, #2180).
 //
 //   name      its job, and its log
-//   command   what runs. {tests}: the new and changed test files, with commas. Or
+//   command   what runs. {tests}: the new and changed test files, with commas. {touched}: the tests in them that are new or
+//             changed themselves; without it all of them are repeated as often as these. Or
 //   program   one of the integrator's own programs, by its name in the settings
 //   retry     what runs again to find whose fault an error is that no test named (default: command)
 //   retry_program  the same, a program: {item} is what the program found, a web test's file or a row
@@ -32,7 +33,7 @@
         .minutes = 90,
     },
     .{ .name = "browser", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .minutes = 60 },
-    .{ .name = "repeated", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .minutes = 90 },
+    .{ .name = "repeated", .command = "zig build test-verify -Dverify-files={tests} -Dverify-touched={touched} -j5 --summary line", .when = .tests, .minutes = 90 },
     .{
         .name = "links",
         .command = "zig build check-cross-links -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -fqemu -j2 --summary line",
