@@ -49,6 +49,7 @@ const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
 const content_visibility = @import("style/content_visibility.zig");
 const generated_text = @import("style/generated_text.zig");
+const shown_text = @import("shown_text.zig");
 const details_contents = @import("details_contents.zig");
 const layout_source = @import("layout_source.zig");
 const focused_area = @import("focused_area.zig");
@@ -455,6 +456,16 @@ pub const Tree = struct {
         // w3c/svg-aam#12).
         if (self.nodes.items[index].role == .SvgRoot and !self.hasSaidChild(index)) self.nodes.items[index].role = .Image;
         if (self.nodes.items[index].role == .LineBreak and !self.nodes.items[index].ignored) try self.addInlineTextBoxes(index);
+        const dom = self.domNode(index) orelse return;
+        if (!self.nodes.items[index].ignored and isTextControl(dom)) try self.addInnerEditor(index, dom);
+    }
+
+    /// What a native text field shows is in it, below a container that is there for an empty one too (Blink: the inner editor of its UA shadow tree; Crane has none, so both are nodeless objects).
+    fn addInnerEditor(self: *Tree, owner: Index, dom: *Instance) !void {
+        const editor = try self.appendNode(owner, .{ .source = .{ .nodeless = 0 }, .role = .GenericContainer, .native_role = .GenericContainer, .has_layout = true });
+        const text = try controlValue(self, dom, &self.nodes.items[owner]) orelse return;
+        var ordinal: u32 = 0;
+        if (text.len > 0) try self.appendPseudoText(editor, &ordinal, text);
     }
 
     /// Whether anything under object `index` is not ignored (UnignoredChildCountSlow).
@@ -1255,17 +1266,19 @@ pub const Tree = struct {
             if (item.kind != .text or std.mem.trim(u8, item.text, spaces).len != 0) break;
         } else return;
         var ordinal: u32 = 0;
+        var word: shown_text.WordState = .{};
         var text: std.ArrayListUnmanaged(u8) = .empty;
         const texts = if (generated_text.isCounted(value)) try self.names.countedTexts(element) else null;
         for (content.items, 0..) |item, i| switch (item.kind) {
             .text => try text.appendSlice(self.arena, item.text),
             .counter, .quote => {
                 if (text.items.len > 0) {
-                    try self.appendPseudoText(pseudo, &ordinal, text.items);
+                    try self.appendPseudoText(pseudo, &ordinal, try a11y.generatedAsShown(self.arena, element, computed, text.items, &word));
                     text = .empty;
                 }
-                const part = (texts orelse continue).partOf(layout_source.idOf(element, kind.inLayout()).id, i);
-                if (part.len == 0) continue;
+                const written = (texts orelse continue).partOf(layout_source.idOf(element, kind.inLayout()).id, i);
+                if (written.len == 0) continue;
+                const part = try a11y.generatedAsShown(self.arena, element, computed, written, &word);
                 if (item.kind == .counter) {
                     try self.appendPseudoText(pseudo, &ordinal, part);
                     continue;
@@ -1284,7 +1297,7 @@ pub const Tree = struct {
             },
             else => {},
         };
-        if (text.items.len > 0) try self.appendPseudoText(pseudo, &ordinal, text.items);
+        if (text.items.len > 0) try self.appendPseudoText(pseudo, &ordinal, try a11y.generatedAsShown(self.arena, element, computed, text.items, &word));
     }
 
     fn appendPseudoText(self: *Tree, owner: Index, ordinal: *u32, text: []const u8) !void {
@@ -1334,8 +1347,12 @@ pub const Tree = struct {
         const value = computed.get(.content);
         const number = layout_source.idOf(element, .marker).id;
         if (value == .content) {
-            if (value.content.alternate != null or !generated_text.isCounted(value)) return value.content.appendAccessible(out, self.arena);
-            return if (try self.names.countedTexts(element)) |texts| out.appendSlice(self.arena, texts.textOf(number));
+            if (value.content.alternate != null) return value.content.appendAccessible(out, self.arena);
+            var written: std.ArrayList(u8) = .empty;
+            if (generated_text.isCounted(value)) {
+                try written.appendSlice(self.arena, ((try self.names.countedTexts(element)) orelse return).textOf(number));
+            } else try value.content.appendAccessible(&written, self.arena);
+            return out.appendSlice(self.arena, try a11y.generatedAsShown(self.arena, element, computed, written.items, null));
         }
         const kind = computed.get(.list_style_type);
         switch (generated_text.Marker.of(computed)) {
@@ -1624,14 +1641,14 @@ fn rootProperties(tree: *Tree, document: *Instance) ![]const Property {
 fn nodelessProperties(tree: *Tree, index: Index) ![]const Property {
     var properties: std.ArrayListUnmanaged(Property) = .empty;
     // The nearest element ancestor's editability (a text's and an inline
-    // box's: Chrome 157 marks both richtext inside a contenteditable).
+    // box's: Chrome 157 marks both inside a contenteditable, Chrome 160 what a native field shows too).
     var at: ?Index = tree.node(index).parent;
     while (at) |p| : (at = tree.node(p).parent) {
         const n = tree.domNode(p) orelse continue;
         if (bridge.getNodeBase(n).?.node_type != NodeBase.ELEMENT_NODE) continue;
-        if (editableKind(n)) |kind| {
-            if (eq(kind, "richtext")) try properties.append(tree.arena, .{ .name = "editable", .value = .{ .token = kind } });
-        }
+        // (What is in a native field cannot be edited where the field is disabled or read-only.)
+        if (isTextControl(n) and (tree.options.is_disabled(n) or readOnly(n))) break;
+        if (editableKind(n)) |kind| try properties.append(tree.arena, .{ .name = "editable", .value = .{ .token = kind } });
         break;
     }
     return properties.items;
@@ -1821,7 +1838,8 @@ pub fn nameSources(tree: *Tree, index: Index) !?[]const NameSource {
         .pseudo, .nodeless => {
             try list.add(.{ .type = .relatedElement, .attribute = "aria-labelledby" });
             try list.add(.{ .type = .attribute, .attribute = "aria-label" });
-            try list.add(.{ .type = .attribute, .attribute = "title" });
+            // (A text field's inner editor cannot have one: a generic is not named by its title, Chrome 157 and 160.)
+            if (object.role != .GenericContainer) try list.add(.{ .type = .attribute, .attribute = "title" });
             return list.items.items;
         },
     };
@@ -2306,11 +2324,14 @@ fn controlValue(tree: *Tree, dom: *Instance, object: *const Node) !?[]const u8 {
         defer text.deinit(option.ctx.allocator);
         return try tree.arena.dupe(u8, text.asSlice());
     }
-    if (editableKind(dom) != null and isEditableRoot(dom)) {
+    // An ARIA text field's is its text, whether a user can edit it by the browser or by a script.
+    if ((editableKind(dom) != null and isEditableRoot(dom)) or object.role == .TextField or object.role == .SearchBox) {
         var text = try interfaces.HTMLElement.get_innerText(dom);
         defer text.deinit(dom.ctx.allocator);
         return try tree.arena.dupe(u8, text.asSlice());
     }
+    // A combobox that is a button shows what is chosen: its contents, as they give a name.
+    if (object.role == .ComboBoxMenuButton) return try collapse(tree.arena, try tree.names.contentsText(dom, false));
     return null;
 }
 
@@ -2372,7 +2393,7 @@ fn rangeValue(tree: *Tree, dom: *Instance, role: Role, which: RangeValue) !?f64 
     };
     // ARIA's defaults for sliders, scrollbars and separators.
     return switch (which) {
-        .now => if (role == .Slider or role == .ScrollBar) 50 else null,
+        .now => if (role == .Slider or role == .ScrollBar) 50 else if (role == .SpinButton) 0 else null,
         .min => if (role == .SpinButton) null else 0,
         .max => if (role == .SpinButton) null else 100,
     };
@@ -2480,7 +2501,10 @@ fn editableKind(dom: *Instance) ?[]const u8 {
     }
     if (dom.stateAs(interfaces.HTMLElement.State) != null) {
         if (interfaces.HTMLElement.get_isContentEditable(dom) catch false) {
-            return if (attribute(dom, "contenteditable")) |v| (if (std.ascii.eqlIgnoreCase(v, "plaintext-only")) "plaintext" else "richtext") else "richtext";
+            // As the element says that makes it editable.
+            var at: ?*Instance = dom;
+            while (at) |n| : (at = a11y.parent(n)) if (attribute(n, "contenteditable")) |v| return if (std.ascii.eqlIgnoreCase(v, "plaintext-only")) "plaintext" else "richtext";
+            return "richtext";
         }
     }
     return null;
@@ -2508,9 +2532,13 @@ fn properties_(tree: *Tree, dom: *Instance, object: *const Node, name_related: [
     if (editableKind(dom)) |kind| try out.append(arena, .{ .name = "editable", .value = .{ .token = kind } });
     if (settable(tree, dom, role)) try out.append(arena, .{ .name = "settable", .value = .{ .boolean_or_undefined = true } });
     // FillWidgetProperties.
-    // AutoComplete(): aria-autocomplete, on text fields.
-    if (role == .TextField or role == .SearchBox or role == .TextFieldWithComboBox) {
-        if (attribute(dom, "aria-autocomplete")) |v| if (v.len > 0 and !std.ascii.eqlIgnoreCase(v, "none")) try out.append(arena, .{ .name = "autocomplete", .value = .{ .token = v } });
+    // AutoComplete(): aria-autocomplete, on text fields, a number's among them; and a field with a list of suggestions has one.
+    if (role == .TextField or role == .SearchBox or role == .TextFieldWithComboBox or isTextControl(dom)) {
+        if (attribute(dom, "aria-autocomplete")) |v| {
+            if (v.len > 0 and !std.ascii.eqlIgnoreCase(v, "none")) try out.append(arena, .{ .name = "autocomplete", .value = .{ .token = v } });
+        } else if (dom.stateAs(interfaces.HTMLInputElement.State) != null and (try interfaces.HTMLInputElement.get_list(dom)) != null) {
+            try out.append(arena, .{ .name = "autocomplete", .value = .{ .token = "list" } });
+        }
     }
     if (hasPopup(dom, role)) |popup| try out.append(arena, .{ .name = "hasPopup", .value = .{ .token = popup } });
     if (hierarchicalLevel(dom, role)) |level| try out.append(arena, .{ .name = "level", .value = .{ .integer = level } });
@@ -2548,7 +2576,8 @@ fn properties_(tree: *Tree, dom: *Instance, object: *const Node, name_related: [
     if (attribute(dom, "aria-busy")) |v| if (std.ascii.eqlIgnoreCase(v, "true")) try out.append(arena, .{ .name = "busy", .value = .boolean_one });
     if (try objectUrl(tree, dom, role)) |url| try out.append(arena, .{ .name = "url", .value = .{ .string = url } });
     if (attribute(dom, "aria-keyshortcuts")) |v| if (v.len > 0) try out.append(arena, .{ .name = "keyshortcuts", .value = .{ .string = v } });
-    if (attribute(dom, "aria-roledescription")) |v| if (v.len > 0) try out.append(arena, .{ .name = "roledescription", .value = .{ .string = v } });
+    // (ARIA's generic role: it is among its "prohibited states and properties".)
+    if (role != .GenericContainer) if (attribute(dom, "aria-roledescription")) |v| if (v.len > 0) try out.append(arena, .{ .name = "roledescription", .value = .{ .string = v } });
     if (try activeDescendant(tree, dom, object)) |target| try out.append(arena, .{ .name = "activedescendant", .value = .{ .idref = .{ .node = target } } });
     if (try relatedList(tree, dom, "aria-errormessage", false)) |v| try out.append(arena, .{ .name = "errormessage", .value = v });
     if (try relatedList(tree, dom, "aria-controls", false)) |v| try out.append(arena, .{ .name = "controls", .value = v });
@@ -2681,7 +2710,7 @@ fn settable(tree: *Tree, dom: *Instance, role: Role) bool {
         return role == .TextField or role == .SearchBox;
     }
     return switch (role) {
-        .Slider, .SpinButton, .ColorWell, .Date, .DateTime, .InputTime, .Splitter => true,
+        .TextField, .SearchBox, .Slider, .SpinButton, .ColorWell, .Date, .DateTime, .InputTime, .Splitter => true,
         else => false,
     };
 }
@@ -2753,7 +2782,7 @@ fn orientation(dom: *Instance, role: Role) ?[]const u8 {
 
 fn multiline(dom: *Instance) bool {
     if (attribute(dom, "aria-multiline")) |v| return std.ascii.eqlIgnoreCase(v, "true");
-    return isHtml(dom) and eq(localName(dom), "textarea");
+    return isHtml(dom) and (eq(localName(dom), "textarea") or isEditableRoot(dom));
 }
 
 fn readOnly(dom: *Instance) bool {

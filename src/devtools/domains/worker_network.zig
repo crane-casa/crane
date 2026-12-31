@@ -187,6 +187,16 @@ pub fn getResponseBody(session: *WorkerSession, params: N.getResponseBody.Params
     }
 }
 
+/// A worker request's body as it comes (domains/network.zig streamResourceContent).
+pub fn streamResourceContent(session: *WorkerSession, params: N.streamResourceContent.Params) !N.streamResourceContent.Result {
+    const not_known = network_resources.NetworkResources.not_known;
+    const resources = if (session.network.resources) |*r| r else return session.fail(not_known);
+    return switch (resources.stream(worker_fetch_observer.parseRequestId(session.relay, params.requestId) orelse return session.fail(not_known))) {
+        .refused => |why| session.fail(why),
+        .came => |bytes| .{ .bufferedData = try body_text.base64(session.arena.?, bytes) },
+    };
+}
+
 /// A worker request's post data (domains/network.zig getRequestPostData).
 pub fn getRequestPostData(session: *WorkerSession, params: N.getRequestPostData.Params) !N.getRequestPostData.Result {
     const resources = if (session.network.resources) |*r| r else return session.fail("No resource with given id was found");

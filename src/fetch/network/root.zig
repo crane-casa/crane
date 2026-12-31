@@ -62,6 +62,7 @@ pub const wire_order = @import("wire_order.zig");
 /// Local Network Access 2.1: whose network an address is of, and what a
 /// request may reach.
 pub const address_space = @import("address_space.zig");
+pub const host_rules = @import("host_rules.zig");
 pub const header_map_order = @import("header_map_order.zig");
 
 // Re-export main types

@@ -607,6 +607,58 @@ test "some letters have a rectangle on each of their lines, and one place has on
     try testing.expectEqual(0, none.len);
 }
 
+test "a line ends with what is in no text where it is cut off, where it is the last one that is shown, and within a word (GitHub #2370)" {
+    const Box = struct { width: f64 = 50, height: ?f64 = null, padding: f64 = 0, hides: bool = true, wraps: bool = false, lines: u32 = 0, is_rtl: bool = false, vertical: bool = false };
+    const In = enum { itself, a_span, a_block, itself_beside_a_block };
+    const cut: platform.LineEnds, const last: platform.LineEnds, const hyphen: platform.LineEnds = .{ .{ .cut = true }, .{ .last = true }, .{ .hyphen = true } };
+    // Letters of 10 by 10: eight of them, 80px long.
+    for ([_]struct { []const u8, Box, In, []const u8, platform.LineEnds, platform.LineEnds }{
+        .{ "a line that is too long", .{}, .itself, "abcdefgh", cut, .{} },
+        .{ "one that has room", .{ .width = 80 }, .itself, "abcdefgh", .{}, .{} },
+        .{ "one that has room beside a padding", .{ .width = 80, .padding = 7 }, .itself, "abcdefgh", .{}, .{} },
+        .{ "one that goes over a padding", .{ .width = 75, .padding = 7 }, .itself, "abcdefgh", cut, .{} },
+        .{ "a box that shows what is beside it", .{ .hides = false }, .itself, "abcdefgh", .{}, .{} },
+        .{ "from right to left", .{ .is_rtl = true }, .itself, "abcdefgh", cut, .{} },
+        .{ "from right to left with room", .{ .width = 90, .is_rtl = true }, .itself, "abcdefgh", .{}, .{} },
+        .{ "downwards", .{ .width = 200, .height = 50, .vertical = true }, .itself, "abcdefgh", cut, .{} },
+        .{ "downwards with room", .{ .width = 30, .height = 90, .vertical = true }, .itself, "abcdefgh", .{}, .{} },
+        .{ "in an inline box", .{}, .a_span, "abcdefgh", cut, .{} },
+        .{ "the line of a block in it", .{}, .a_block, "abcdefgh", .{}, .{} },
+        .{ "its own beside a block", .{}, .itself_beside_a_block, "abcdefgh", cut, .{} },
+        .{ "lines that wrap", .{ .wraps = true }, .itself, "abc def ghi", .{}, .{} },
+        .{ "the last one of two", .{ .wraps = true, .lines = 2 }, .itself, "abc def ghi", last, .{} },
+        .{ "the last one of three, and there are no more", .{ .wraps = true, .lines = 3 }, .itself, "abc def ghi", .{}, .{} },
+        .{ "within a word", .{ .width = 60, .wraps = true }, .itself, "abcd\u{ad}efgh", .{}, hyphen },
+        .{ "within no word", .{ .width = 100, .wraps = true }, .itself, "abcd\u{ad}efgh", .{}, .{} },
+    }) |row| {
+        const what, const box, const in, const letters, const of_box, const of_text = row;
+        errdefer std.debug.print("{s}\n", .{what});
+        var f = try open();
+        defer f.deinit();
+        var style = blockOf(box.width);
+        if (box.height) |px| style.height = LayoutLength.fixed(px);
+        style.padding = @splat(LayoutLength.fixed(box.padding));
+        if (box.hides) style.overflow_x, style.overflow_y = .{ .hidden, .hidden };
+        if (!box.wraps) style.text_wrap_mode = .nowrap;
+        style.line_clamp = box.lines;
+        if (box.is_rtl) style.direction = .rtl;
+        if (box.vertical) style.writing_mode = .vertical_rl;
+        const outer = try f.tree.element(3, "div", style);
+        var inner = blockOf(null);
+        inner.text_wrap_mode = style.text_wrap_mode;
+        const holder = switch (in) {
+            .itself, .itself_beside_a_block => outer,
+            .a_span => try f.tree.element(outer, "span", spanOf(inner)),
+            .a_block => try f.tree.element(outer, "div", inner),
+        };
+        const text = try f.tree.text(holder, letters);
+        if (in == .itself_beside_a_block) _ = try f.tree.text(try f.tree.element(outer, "div", inner), "abc");
+        try f.start();
+        try testing.expectEqual(of_box, f.layout.lineEnds(TestTree.document, .{ .id = outer }));
+        try testing.expectEqual(of_text, f.layout.lineEnds(TestTree.document, .{ .id = text }));
+    }
+}
+
 /// Texts of the page that `round` makes: each of its letters is on a line, and a point at a letter's edge finds that edge.
 fn round(random: std.Random) !void {
     var f = try open();

@@ -186,6 +186,8 @@ pub const Rules = struct {
     kind: enum { shapes, places },
     /// Of a variable font: where the points stand that marks are put on.
     moved: ?*const Moved = null,
+    /// The line goes to the left: a stroke leaves a letter at its left side, and enters the next one at its right.
+    to_left: bool = false,
 
     /// The features of a script, by its number in the table; null for one that the font has not got.
     pub fn languageOf(self: *const Rules, script: *const [4]u8) ?[]const u8 {
@@ -243,6 +245,11 @@ pub const Rules = struct {
         const said = try u16At(data, 0);
         if (said != 7 or try u16At(data, 4) == 0) return said;
         return u16At(data, @as(usize, try u16At(data, 6)) + 2);
+    }
+
+    /// The type of lookup `number`; 0 for one that the font has not got.
+    pub fn typeOf(self: *const Rules, number: u16) u16 {
+        return kindOf(self.lookupAt(number) catch return 0) catch 0;
     }
 
     /// Whether `lookup` would make something of these letters, if they stood alone. `alone`: only where it asks for nothing around them.
@@ -874,7 +881,7 @@ const Pass = struct {
         const item = &self.buffer.items[at];
         item.x = a[0] - b[0];
         // (As high as that one is now, and not where it goes later.)
-        item.y = a[1] - b[1] + self.heightOf(under);
+        item.y = (a[1] - b[1]) +| self.heightOf(under);
         item.under = @intCast(under);
         item.tied = null;
         return at + 1;
@@ -894,10 +901,17 @@ const Pass = struct {
     /// The stroke of the letter at `before` leaves it where that of the one at `at` begins.
     fn tie(self: *Pass, first: usize, second: usize, leaves: [2]i32, enters: [2]i32) void {
         const items = self.buffer.items[0..self.buffer.len];
-        items[first].advance = leaves[0] +| items[first].x;
-        const by = enters[0] +| items[second].x;
-        items[second].advance -|= by;
-        items[second].x -|= by;
+        if (self.rules.to_left) {
+            const by = leaves[0] +| items[first].x;
+            items[first].advance -|= by;
+            items[first].x -|= by;
+            items[second].advance = enters[0] +| items[second].x;
+        } else {
+            items[first].advance = leaves[0] +| items[first].x;
+            const by = enters[0] +| items[second].x;
+            items[second].advance -|= by;
+            items[second].x -|= by;
+        }
         // (The one that keeps its height is the last, where the lookup says so, and else the first.)
         const is_last = self.flags & 1 != 0;
         const child, const parent = if (is_last) .{ first, second } else .{ second, first };
@@ -917,7 +931,7 @@ const Pass = struct {
         items[at].tied = null;
         if (other == new or depth == most_letters) return;
         turnTies(items, other, new, depth + 1);
-        items[other].y = -items[at].y;
+        items[other].y = 0 -| items[at].y;
         items[other].tied = @intCast(at);
     }
 
@@ -948,13 +962,13 @@ const Pass = struct {
         const sides = [4]?*i32{ &item.x, &item.y, &item.advance, null };
         for (sides, 0..) |side, i| if (says & @as(u16, 1) << @intCast(i) != 0) {
             const value = try i16At(table, place);
-            if (side) |own| own.* += value;
+            if (side) |own| own.* +|= value;
             place += 2;
         };
         for (sides, 4..) |side, i| if (says & @as(u16, 1) << @intCast(i) != 0) {
             const device = try u16At(table, place);
             if (side) |own| if (device != 0) {
-                own.* += try self.delta(table, device);
+                own.* +|= try self.delta(table, device);
             };
             place += 2;
         };
@@ -967,8 +981,8 @@ pub fn settle(items: []Item) void {
         settleHeight(items, at, 0);
         const under = item.under orelse continue;
         // (That one stands before it, and has its place already.)
-        item.x += items[under].x;
-        for (items[under..at]) |*between| item.x -= between.advance;
+        item.x +|= items[under].x;
+        for (items[under..at]) |*between| item.x -|= between.advance;
     }
 }
 

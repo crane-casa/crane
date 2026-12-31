@@ -1231,9 +1231,10 @@ const appearance_disabling: LonghandSet = blk: {
 
 /// What chooses the font of an element, beside its size: computed with that
 /// where it is declared (`Builder.ensureFontSize`), for a length in ex, cap or
-/// ch is made of it (CSS Values 4 6.1.1). The last of them may ask the font
+/// ch is made of it (CSS Values 4 6.1.1): what puts the axes of a variable font
+/// as well as what names one (GitHub #2385). The last of them may ask the font
 /// that the others choose (font-size-adjust: from-font).
-const font_choice = [_]Longhand{ .font_family, .font_style, .font_weight, .font_width, .font_size_adjust };
+const font_choice = [_]Longhand{ .font_family, .font_style, .font_weight, .font_width, .font_optical_sizing, .font_variation_settings, .font_size_adjust };
 
 /// The logical longhands, whose chains merge into physical ones.
 const logical_longhands: LonghandSet = blk: {

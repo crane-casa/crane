@@ -1082,9 +1082,12 @@ pub const Collector = struct {
         const ended = &self.pieces.items[it.ended];
         if (ended.box == it.index and !ended.break_after) return face.joined(it.word.is_joined, before, cp);
         if (face.areOne(it.word.is_joined, before, cp)) {
-            const own = text_metrics.unitsOf(face, cp);
+            // (By the rules of a font of the page's own the alef keeps what they have for it, as in all three. What its table has for the letter may be another width than theirs.)
+            const by_rules = if (face.page) |page| page.alefBehind(it.word.is_joined, before, cp) else null;
+            const own: i32 = if (by_rules) |its| its.alone -| its.behind else text_metrics.unitsOf(face, cp);
             it.word.units -= own;
-            return face.widerBy(it.word.is_joined, before, cp) +| @as(i16, @intCast(@min(own, std.math.maxInt(i16))));
+            it.word.given = own + face.widerBy(false, joining.joiner, cp);
+            return std.math.lossyCast(i16, face.widerBy(it.word.is_joined, before, cp) + own);
         }
         it.word.units += face.widerBy(false, joining.joiner, cp);
         return face.widerBy(it.word.is_joined, before, joining.joiner);
@@ -1111,7 +1114,7 @@ pub const Collector = struct {
     /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
     fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) callconv(hot) Allocator.Error!void {
         const from = it.start.?;
-        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.has_syllables) it.font.width(data[from..to]) else it.word.width(it.font);
+        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.has_syllables) it.font.widthBehind(data[from..to], it.word.began_joined) - @as(f64, @floatFromInt(it.word.given)) * it.font.size / text_metrics.units_per_em else it.word.width(it.font);
         try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
         it.start = null;
         it.ended = self.pieces.items.len - 1;

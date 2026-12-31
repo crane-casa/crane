@@ -1416,7 +1416,8 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
         .number => {
             const counted = try countedText(source, id, resolved.node);
             if (counted.len != 0) return counted;
-            return (source.picturing orelse return "").markerText(documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "", id.id);
+            const document = documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "";
+            return if (source.picturing) |picturing| picturing.markerText(document, id.id) else try generated_text.markerText(document, id.id);
         },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
@@ -3029,7 +3030,7 @@ fn partSeen(element: *Instance, computed: *const ComputedStyle, size: platform.N
     if (!whole.has_width) whole = sizeOfCanvas(element) orelse return size;
     if (!whole.has_width or !whole.has_height) return size;
     const part = viewOf(element, computed, whole.width, whole.height) orelse return size;
-    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = part.width / part.height };
+    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = ratioOf(part.width, part.height) };
 }
 
 /// Which part of its picture, which is so large, `element` shows by its style `computed`; null for all of it. (The drawing of an `<svg>` in the page has its `viewBox` for that.)
@@ -3144,11 +3145,11 @@ pub fn drawingsSize(svg: *Instance) platform.NaturalSize {
         has.* = true;
     }
     if (out.has_width and out.has_height and out.width > 0 and out.height > 0) {
-        out.ratio = out.width / out.height;
+        out.ratio = ratioOf(out.width, out.height);
     } else {
         const view: svg_view.View = (if (bridge.getNodeBase(svg)) |node| svg_view.View.of(node) else null) orelse .{};
         const box = (if (view.in_percent) null else view.box) orelse svg_reflection.viewBox(svg, .animated);
-        if (box.width > 0 and box.height > 0) out.ratio = box.width / box.height;
+        if (box.width > 0 and box.height > 0) out.ratio = ratioOf(box.width, box.height);
     }
     return out;
 }
@@ -4975,8 +4976,21 @@ fn aspectRatio(value: Value, out: *LayoutStyle) void {
         else => {},
     };
     out.aspect_ratio_auto = auto;
-    if (count == 2 and numbers[1] > 0) out.aspect_ratio = bounded(numbers[0] / numbers[1]);
-    if (count == 1) out.aspect_ratio = bounded(numbers[0]);
+    if (count == 2) out.aspect_ratio = bounded(ratioOf(numbers[0], numbers[1]));
+    if (count == 1) out.aspect_ratio = bounded(ratioOf(numbers[0], 1));
+}
+
+/// `across` to `down`, or 0, which is no ratio, where that is a degenerate one: "if either number in the <ratio> is 0 or infinite" (CSS Values 4 5.7), with which `aspect-ratio` "behaves as auto" (CSS
+/// Sizing 4 4.1). The numbers are of 32 bits: a larger one is the largest there is, as in Chrome 159, Firefox 162 and Safari 27.3, so that `1e300` alone is a ratio still; a smaller one is 0. What the two
+/// make is looked at in the same way, and `1e300 / 1e-9` is none: so in Chrome and in Firefox, while Safari makes a longest length of it (GitHub #2340).
+fn ratioOf(across: f64, down: f64) f64 {
+    if (!(across > 0) or !(down > 0)) return 0;
+    const own = [2]f64{ @min(across, std.math.floatMax(f32)), @min(down, std.math.floatMax(f32)) };
+    for ([_]f64{ own[0], own[1], own[0] / own[1] }) |number| {
+        const small: f32 = @floatCast(number);
+        if (small == 0 or std.math.isInf(small)) return 0;
+    }
+    return own[0] / own[1];
 }
 
 /// A value unlike `v`: what the comparison must tell apart (it compares

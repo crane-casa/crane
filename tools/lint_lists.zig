@@ -7,7 +7,7 @@
 //! what a list is:
 //! - docs/deviations.md: a table whose rows each speak of another thing;
 //! - docs/lessons/README.md: no lesson twice, and none whose file is gone;
-//! - tests/wpt_0_1_worklist.txt: each path once, in order.
+//! - tests/wpt_0_1_worklist.txt, tests/wpt_guard.txt: each path once, in order.
 //!
 //! `zig build lint-lists -- --update` puts right what needs no thought: a line that is
 //! there twice goes once, and the paths are put in order. `lander` does the same when it
@@ -28,6 +28,7 @@ pub const lists = [_]List{
     .{ .path = "docs/deviations.md", .kind = .departures },
     .{ .path = "docs/lessons/README.md", .kind = .lessons },
     .{ .path = "tests/wpt_0_1_worklist.txt", .kind = .paths },
+    .{ .path = "tests/wpt_guard.txt", .kind = .paths },
 };
 
 pub const Problem = struct {

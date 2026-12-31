@@ -218,6 +218,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: what `fetchpriority` and a block of the rendering do to the priority of a load, and which kinds of resources are of use as they arrive, translated into Zig.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2023 The Chromium Authors.
 
+### `src/fetch/network/host_rules.zig` (reproduced)
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8`)
+- Upstream files: `net/base/host_mapping_rules.cc` and `net/dns/mapped_host_resolver.cc`
+- What was derived: the grammar of `--host-resolver-rules` and which of its rules counts for a host, written anew in Zig.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2010 The Chromium Authors (`host_mapping_rules.cc`), Copyright 2012 The Chromium Authors (`mapped_host_resolver.cc`).
+
 ### `src/fetch/network/header_map_order.zig` (`rapidhashFolded`; translated)
 
 - Upstream project: rapidhash, https://github.com/Nicoshev/rapidhash, as Chromium carries it
@@ -240,13 +248,13 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how large the dot before a list item is and where it stands: the rules and their numbers.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright The Chromium Authors.
 
-### `src/picture/glyphs/syllables.zig`, `src/picture/glyphs/syllable_letters.zig`, `src/picture/glyphs/mainland.zig`, `src/picture/glyphs/universal.zig`, `src/picture/glyphs/morx.zig` and `src/picture/glyphs/rules.zig` (HarfBuzz's shapers; translated)
+### `src/picture/glyphs/arabic.zig`, `src/picture/glyphs/syllables.zig`, `src/picture/glyphs/syllable_letters.zig`, `src/picture/glyphs/mainland.zig`, `src/picture/glyphs/universal.zig`, `src/picture/glyphs/morx.zig` and `src/picture/glyphs/rules.zig` (HarfBuzz's shapers; translated)
 
 - Upstream project: HarfBuzz, https://github.com/harfbuzz/harfbuzz
 - Revision: tag `15.2.0` (`c2bc661cece7bfa8196d0e6e82902379e3ce321f`)
-- Upstream files: `src/hb-ot-shaper-indic.cc`, `src/hb-ot-shaper-indic-machine.rl`, `src/hb-ot-shaper-vowel-constraints.cc`, `src/hb-ot-shaper-khmer.cc`, `src/hb-ot-shaper-khmer-machine.rl`, `src/hb-ot-shaper-myanmar.cc`, `src/hb-ot-shaper-myanmar-machine.rl`, `src/hb-ot-shaper-thai.cc` (the sign of an AM), `src/hb-ot-shaper-use.cc`, `src/hb-ot-shaper-use-machine.rl`, `src/hb-ot-shape-normalize.cc`, `src/gen-indic-table.py`, `src/gen-use-table.py`, `src/hb-aat-layout-morx-table.hh`, `src/hb-ot-layout-gsubgpos.hh`, `src/OT/Layout/GSUB/*.hh` and `src/OT/Layout/GPOS/*.hh`
-- What was derived: how a word of Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Khmer, Burmese, Thai, Lao, Sinhala, Tibetan, Javanese or one of fifty more scripts becomes the letters that a font has for it: the grammar of a syllable, which letter is its main one, where the others go before and after the font's rules are applied, which rules those are and in which order; how a rule is matched past marks and joiners; and, of the rules in Apple's fonts, the two kinds that change the order of letters and put new ones between them. Translated into Zig, with changes.
-- License: the "Old MIT" license, text BA below: the header of each file that has one; the files of `src/OT/Layout`, `src/gen-indic-table.py` and `src/gen-use-table.py` have none, and HarfBuzz's COPYING is theirs. Copyright lines: Copyright © 2011,2012,2013 Google, Inc.; Copyright © 2017 Google, Inc.; Copyright © 2015 Mozilla Foundation; Copyright © 2015 Google, Inc.; Copyright © 2007,2008,2009,2010 Red Hat, Inc.; Copyright © 2010,2012 Google, Inc., and those that the text lists.
+- Upstream files: `src/hb-ot-shaper-arabic.cc`, `src/hb-ot-shape.cc`, `src/hb-ot-shaper-indic.cc`, `src/hb-ot-shaper-indic-machine.rl`, `src/hb-ot-shaper-vowel-constraints.cc`, `src/hb-ot-shaper-khmer.cc`, `src/hb-ot-shaper-khmer-machine.rl`, `src/hb-ot-shaper-myanmar.cc`, `src/hb-ot-shaper-myanmar-machine.rl`, `src/hb-ot-shaper-thai.cc` (the sign of an AM), `src/hb-ot-shaper-use.cc`, `src/hb-ot-shaper-use-machine.rl`, `src/hb-ot-shape-normalize.cc`, `src/gen-indic-table.py`, `src/gen-use-table.py`, `src/hb-aat-layout-morx-table.hh`, `src/hb-ot-layout-gsubgpos.hh`, `src/OT/Layout/GSUB/*.hh` and `src/OT/Layout/GPOS/*.hh`
+- What was derived: which shape a letter of Arabic, Syriac, N'Ko or Mandaic has between those beside it, the features of a font in the order that they are applied to a word of these, and how two of its letters are one stroke on a line that goes to the left; how a word of Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Khmer, Burmese, Thai, Lao, Sinhala, Tibetan, Javanese or one of fifty more scripts becomes the letters that a font has for it: the grammar of a syllable, which letter is its main one, where the others go before and after the font's rules are applied, which rules those are and in which order; how a rule is matched past marks and joiners; and, of the rules in Apple's fonts, the two kinds that change the order of letters and put new ones between them. Translated into Zig, with changes.
+- License: the "Old MIT" license, text BA below: the header of each file that has one; the files of `src/OT/Layout`, `src/gen-indic-table.py` and `src/gen-use-table.py` have none, and HarfBuzz's COPYING is theirs. Copyright lines: Copyright © 2011,2012,2013 Google, Inc.; Copyright © 2017 Google, Inc.; Copyright © 2015 Mozilla Foundation; Copyright © 2015 Google, Inc.; Copyright © 2007,2008,2009,2010 Red Hat, Inc.; Copyright © 2010,2012 Google, Inc.; Copyright © 2009,2010 Red Hat, Inc.; Copyright © 2010,2011,2012 Google, Inc., and those that the text lists.
 - The pairs of vowels that are no syllable (`isApart`) are data of Microsoft's, `src/ms-use/IndicShapingInvalidCluster.txt` there, from which `src/hb-ot-shaper-vowel-constraints.cc` is generated, and so are the additions to Unicode's classes by which `src/picture/glyphs/universal.zig` is made (`src/ms-use/IndicSyllabicCategory-Additional.txt` and `IndicPositionalCategory-Additional.txt`): MIT, text BB below (`src/ms-use/COPYING`). Copyright line: Copyright (c) Microsoft Corporation.
 
 ### `src/picture/glyphs/arabic_marks.zig`
@@ -501,6 +509,15 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
   - WebKit's `Source/WebCore/page/FocusController.cpp` at `e40b37859cbe43e3c4fcdc858ade2f16be0ef7dc`: `FocusController::findFocusableElementAcrossFocusScope`, `nextFocusableElement`
 - What was derived: the order in which the scopes of a document are searched for the next element that takes the focus.
 - License: BSD-2-Clause, text A below (`focus_controller.cc`) and text AU below (WebKit's). Copyright lines: Copyright (C) 2006, 2007 Apple Inc. All rights reserved. (WebKit's: 2006, 2007, 2013) Copyright (C) 2008 Nuanti Ltd. (both files).
+
+### `src/runtime/native_timer.zig`
+
+- Upstream project: WebKit, https://github.com/WebKit/WebKit; Chromium, https://chromium.googlesource.com/chromium/src
+- Upstream files:
+  - WebKit's `Source/WebCore/platform/Timer.cpp` and `Source/WebCore/platform/ThreadTimers.cpp` at `596a0c06d6d9`
+  - `base/task/sequence_manager/task_queue_impl.cc` at tag `160.0.8195.19`
+- What was derived: that armed timers stand in one heap, in the order in which they fire, and each knows its place in it. No text of them.
+- License: WebKit's: BSD-2-Clause, text AU below. Copyright lines: Copyright (C) 2006, 2008 Apple Inc. All rights reserved. Copyright (C) 2009 Google Inc. All rights reserved. (`Timer.cpp`), Copyright (C) 2006-2016 Apple Inc. All rights reserved. Copyright (C) 2009 Google Inc. All rights reserved. (`ThreadTimers.cpp`). Chromium's: BSD-3-Clause, its `LICENSE`, text C below. Copyright line: Copyright 2015 The Chromium Authors.
 
 ### `src/platform/kit/curl/system_trust.zig` (`statusOf`, `statusAcrossDomains`, `anchorsOf`)
 

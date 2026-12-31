@@ -77,6 +77,7 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
             // (Which ones the rules for syllables lead to nobody knows before there is one.)
             if (has_syllables) for (1..checked.num_glyphs) |glyph| try all.take(@intCast(glyph));
         }
+        self.letters.has_axes = true;
         self.variation = try found.keep(arena, allocator, face, checked, all.list.items);
         for (found.axes[0..found.count]) |axis| if (axis.tag == tag("opsz")) {
             self.letters.has_sizes = true;
@@ -183,9 +184,9 @@ const Letters = struct {
     /// A font whose rules are larger has its letters one behind the other. (Noto's largest, for Devanagari, has 180 KiB of them.)
     const most_rules = 2 << 20;
 
-    /// Keeps what the words of the scripts of India are measured by, where `characters` has one of their letters and `gsub` a rule for it: whether it does.
+    /// Keeps what the words of the scripts of India, and of those whose letters are joined, are measured by, where `characters` has one of their letters and `gsub` a rule for it: whether it does.
     fn keepWords(self: *Letters, face: sfnt.Face, gsub: []const u8, characters: *const Characters) error{OutOfMemory}!bool {
-        const has_some = for (0..glyphs.syllables.script_count) |i| {
+        const has_some = self.shapes != null or for (0..glyphs.syllables.script_count) |i| {
             if (characters.glyphOf(glyphs.syllables.letterOf(i)) != 0) break true;
         } else false;
         const none: []const u8 = &.{};
@@ -273,6 +274,7 @@ const Letters = struct {
         defer self.allocator.free(scalars);
         var steps: usize = Variation.most_steps;
         if (self.kerning.moves) |*moves| advances.pairs.moved = try moves.at(arena, self.allocator, place, &steps);
+        var its_joins: ?*joining.Widths = null;
         if (self.shapes) |shapes| {
             const Reader = struct {
                 of: *const Letters,
@@ -287,6 +289,7 @@ const Letters = struct {
             };
             const widths = try arena.create(joining.Widths);
             widths.* = .of(Reader{ .of = self, .characters = &characters, .scalars = scalars, .steps = &steps }, shapes);
+            its_joins = widths;
             advances.joins = .{ .letters = &widths.letters, .lam_alef = widths.lam_alef };
         }
         advances.average, advances.widest = self.ofFields(if (self.zero) |glyph| self.unitsOf(&characters, scalars, glyph, &steps) else null);
@@ -315,6 +318,10 @@ const Letters = struct {
             @memcpy(words.place.at[0..place.len], place);
             words.words.tables.moved = .of(rules.gdef, &words.place);
             instance.words = words;
+            // What stands at the edge of an element, or of a line, is asked letter by letter: where the font's rules make more of one than another glyph the table has what they make of it.
+            if (its_joins) |widths| if (try words.words.fillJoins(self.allocator, @as(*const InstanceWords, words), self.units, widths)) {
+                advances.joins = .{ .letters = &widths.letters, .lam_alef = widths.lam_alef };
+            };
             advances.syllables = .{ .context = words, .widths = InstanceWords.widths };
         }
         self.instances.appendAssumeCapacity(instance);

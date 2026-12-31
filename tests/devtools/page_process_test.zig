@@ -1476,7 +1476,11 @@ const ReadyWord = struct {
 
 /// A server that starts each process, and copies none, and one of them waits.
 fn startedAlone(allocator: std.mem.Allocator, stays_ms: ?u32) !*Fixture {
-    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .ready_stays_ms = stays_ms });
+    return startedAloneBeside(allocator, stays_ms, null);
+}
+
+fn startedAloneBeside(allocator: std.mem.Allocator, stays_ms: ?u32, between: @FieldType(devtools.remote_renderer.Program, "between")) !*Fixture {
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .ready_stays_ms = stays_ms, .between = between });
     errdefer fixture.stop();
     try fixture.pagesAnswer();
     (try fixture.heldReady()).release();
@@ -1767,6 +1771,79 @@ test "a process that waits and gives no copy is no end of what was to have one: 
         }
         try testing.expectEqual(0, client.dropQueued("Target.targetCrashed"));
     }
+}
+
+/// Whether the site's service worker starts.
+const service_worker_says = "navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => 'here', (e) => 'error')";
+const site_with_workers = [_]events.Page{
+    .{ "/page", "a page", "" },
+    .{ "/shared.js", "onconnect = (e) => e.ports[0].postMessage('here');", "Content-Type: text/javascript\r\n" },
+    .{ "/sw.js", "oninstall = () => {};", "Content-Type: text/javascript\r\n" },
+};
+
+test "a site's first worker has another process when the one that waited, which was started and is not copied, has ended (GitHub #2383)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &site_with_workers);
+    defer site.stop();
+    for ([_][]const u8{ worker_says, service_worker_says }) |asks| for ([_]bool{ true, false }) |has_gone| {
+        errdefer std.debug.print("{s}, the process that waited {s}\n", .{ asks, if (has_gone) "has gone" else "goes as it is taken" });
+        const fixture = try startedAlone(allocator, null);
+        defer fixture.stop();
+        const client = fixture.client;
+        const page = try Tab.open(client, allocator);
+        defer page.deinit();
+        try page.navigateIn(client, site, "/page");
+        const waited = try fixture.heldReady();
+        defer waited.release();
+        try testing.expectEqual(null, waited.copier);
+        platform.killPageProcess(waited.id);
+        if (has_gone) {
+            var nothing: [1]u8 = undefined;
+            _ = platform.pageChannelRead(waited.channel.stream, &nothing) catch {};
+        }
+        var buffer: [512]u8 = undefined;
+        try page.expect(client, try std.fmt.bufPrint(&buffer, "{s}{s})", .{ loaded, asks }), "here");
+        try testing.expect((try Look.at(fixture.server, .workers)).? != waited.id);
+    };
+}
+
+/// Ends each process that the server starts from the moment on in which it is told to, before that has said a word.
+const EndsEach = struct {
+    now: std.atomic.Value(bool) = .init(false),
+    ended: std.atomic.Value(u32) = .init(0),
+
+    fn stand(context: *anyopaque, process: platform.PageProcess) platform.PageProcess {
+        const self: *EndsEach = @ptrCast(@alignCast(context));
+        if (self.now.load(.acquire)) {
+            platform.killPageProcess(process.id);
+            _ = self.ended.fetchAdd(1, .monotonic);
+        }
+        return process;
+    }
+};
+
+test "a site's worker whose processes all end before their first word hears of it after the second, and the next worker is asked for anew (GitHub #2383)" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &site_with_workers);
+    defer site.stop();
+    var ends: EndsEach = .{};
+    const fixture = try startedAloneBeside(allocator, null, .{ .context = &ends, .stand = EndsEach.stand });
+    defer fixture.stop();
+    const client = fixture.client;
+    const page = try Tab.open(client, allocator);
+    defer page.deinit();
+    try page.navigateIn(client, site, "/page");
+    const waited = try fixture.heldReady();
+    defer waited.release();
+    ends.now.store(true, .release);
+    platform.killPageProcess(waited.id);
+    try page.expect(client, loaded ++ worker_says ++ ")", "error");
+    try testing.expect(ends.ended.load(.monotonic) != 0);
+    ends.now.store(false, .release);
+    try page.expect(client, loaded ++ worker_says ++ ")", "here");
+    try page.expect(client, loaded ++ service_worker_says ++ ")", "here");
 }
 
 test "pages whose processes are copies of one draw different random numbers, have threads of the engine's, and one that is killed takes none of the others with it" {
