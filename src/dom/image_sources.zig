@@ -113,14 +113,15 @@ pub const Later = struct {
     fn sourceOf(self: Later) ?ImageSource {
         const image = self.image;
         self.prepare();
-        if (!image.decodeNow(self.scope) or image.pixels.len == 0) return null;
+        // (`empty`: its header is good, and nothing behind it was a pixel.)
+        if (!image.decodeNow(self.scope) or image.pixels.len == 0 or image.empty) return null;
         return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .drawing = image.drawing, .file = if (image.converted or image.space != .srgb) image.encoded else null };
     }
 };
 
-/// The usability of `image`, a picture that is there (4.12.5.1.9): of a browser's `scope`, for a canvas in `space`.
-pub fn usabilityOf(image: *available_images.Image, scope: *runtime.BrowserScope, space: canvas_colors.Space, when: When) Usability {
-    if (space == .display_p3 or space == .display_p3_linear) image.widen();
+/// The usability of `own`, a picture that is there (4.12.5.1.9): of a browser's `scope`, for a canvas in `space`.
+pub fn usabilityOf(own: *available_images.Image, scope: *runtime.BrowserScope, space: canvas_colors.Space, when: When) Usability {
+    const image = own.forCanvas(space == .display_p3 or space == .display_p3_linear);
     const later: Later = .{ .image = image, .scope = scope, .steps = &Later.own };
     // A canvas draws the pixels now: decoded here when nothing has yet. A decode that failed outright draws nothing.
     if (when == .now) return if (later.source()) |source| .{ .good = source } else .bad;
