@@ -213,3 +213,22 @@ fn changedBetween() !void {
 test "a page that changes between two searches makes each of them once" {
     try helpers.onFreshThread(changedBetween);
 }
+
+/// What is remembered takes no more than the document's size allows, and nothing once the page rests.
+fn withinTheBound() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(page_start);
+    const document = page.browser.current_context.?.document_instance.?;
+    try page.run("globalThis.kept = []; for (let i = 0; i < 40; i++) for (let j = 0; j < 2; j++) kept.push(document.querySelectorAll('*:not(.q' + i + ')')); must('all', kept[79].length > 300);");
+    const words = dom.tree_ordered_map.answerWords(document);
+    const nodes = dom.refcount.documentCounts(document).?.referencing_nodes;
+    try testing.expect(words > 300 and words <= dom.query_index.Index.most_held * nodes);
+    dom.query_index.releaseAll(@import("runtime").BrowserScope.ofInstance(document));
+    try testing.expectEqual(@as(usize, 0), dom.tree_ordered_map.answerWords(document));
+    try page.run("for (const list of kept) must('its own finds', same(list, kept[0])); must('found again', same(kept[0], document.querySelectorAll('*:not(.q0)'))); kept.length = 0; collectNow();");
+}
+
+test "what is remembered of a page is bounded by its size, and gone when the page rests" {
+    try helpers.onFreshThread(withinTheBound);
+}

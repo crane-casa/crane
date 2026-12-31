@@ -279,6 +279,7 @@ touched: both its sides run the harness of one tree.
 | `dom.list-for-of` | `for (const item of list)` over the same list | |
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
+| `dom.find-all-changed` | the same, and an attribute changed before each | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
 | `dom.live-class-each` | `className =` of each element of a `getElementsByClassName()` of 200, in a page of 2,200, with the list's `length` read before each: another class than the list's comes and goes (this and the three below: `workloads/live-lists.html`, GitHub #1112) | |
 | `dom.live-tag-each` | the same for a `getElementsByTagName('a')`, and `href =` | |
