@@ -27,12 +27,16 @@ const View = css.font_request.View;
 /// Those of one font, each null where nobody can say it.
 const Figures = std.EnumArray(Metric, ?f64);
 
+/// What was read for a font. `by_size`: another font size has others, as a font has whose letters are drawn for theirs; they are kept by the size then, and what is kept without
+/// it says so alone.
+const Read = struct { figures: Figures, by_size: bool = false };
+
 /// How far a line of a font goes above the baseline and below it, and what stands between two of them, in ems.
 const Line = struct { ascent: f64, descent: f64, gap: f64 };
 
 /// What was asked for in a document, by the font (`keyOf`), until its fonts are others.
 pub const Known = struct {
-    fonts: std.AutoHashMapUnmanaged(u64, Figures) = .empty,
+    fonts: std.AutoHashMapUnmanaged(u64, Read) = .empty,
     lines: std.AutoHashMapUnmanaged(u64, ?Line) = .empty,
     /// `reach`. (By a pointer: a set of fonts has tests of its own, which make no style and are linked without a JavaScript engine.)
     reaches: *const fn (engine: *engine_mod.StyleEngine, document: *Instance) void,
@@ -55,15 +59,20 @@ pub fn of(engine: *engine_mod.StyleEngine, document: *Instance, font: View, metr
 }
 
 fn figuresIn(engine: *engine_mod.StyleEngine, document: *Instance, font: View) Figures {
-    const known = engine.fontFigures() orelse return read(document, font);
+    const known = engine.fontFigures() orelse return read(document, font).figures;
     const key = keyOf(font);
-    if (known.fonts.get(key)) |figures| return figures;
-    const figures = read(document, font);
+    const sized = std.hash.Wyhash.hash(key, std.mem.asBytes(&font.size_px));
+    if (known.fonts.get(key)) |kept| {
+        if (!kept.by_size) return kept.figures;
+        if (known.fonts.get(sized)) |own| return own.figures;
+    }
+    const found = read(document, font);
     // (A page has a few fonts. One that makes them without end keeps none of the old.)
     if (known.fonts.count() >= 256) known.fonts.clearRetainingCapacity();
     // Without room it is read again.
-    known.fonts.put(engine.allocator, key, figures) catch {};
-    return figures;
+    known.fonts.put(engine.allocator, key, found) catch {};
+    if (found.by_size) known.fonts.put(engine.allocator, sized, found) catch {};
+    return found.figures;
 }
 
 /// How high a line is where `line-height` is `normal`, of the first available font of `font`, `size` px large: what `lh` is then (GitHub #1405).
@@ -90,7 +99,7 @@ fn readLine(document: *Instance, font: View) ?Line {
     const request = requestOf(font);
     const metrics = for (font.families) |family| switch (family) {
         .named => |named| {
-            if (set) |fonts| switch (fonts.figuresOf(named.name, request, .space) catch .undeclared) {
+            if (set) |fonts| switch (fonts.figuresOf(named.name, request, font, .space) catch .undeclared) {
                 .font => |loaded| return .{ .ascent = loaded.line.ascent, .descent = loaded.line.descent, .gap = loaded.line.line_gap },
                 .absent => continue,
                 .undeclared => {},
@@ -142,6 +151,12 @@ fn keyOf(font: View) u64 {
         .italic => hasher.update("i"),
         .oblique => |angle| std.hash.autoHash(&hasher, @as(u32, @bitCast(angle))),
     }
+    // (Where the axes of a variable font stand.)
+    hasher.update(&.{@intFromBool(font.takes_size)});
+    if (font.settings) |settings| for (settings.entries) |entry| {
+        hasher.update(&entry.tag);
+        if (entry.value == .number) hasher.update(std.mem.asBytes(&entry.value.number));
+    };
     return hasher.final();
 }
 
@@ -165,33 +180,39 @@ fn requestOf(font: View) font_loading.MatchRequest {
 
 /// CSS Fonts 4 5.1, "first available font": "the first font that would be matched for the U+0020 (space) character"; and for `ch` the one that has the "0": "the used advance measure of the '0'
 /// (ZERO, U+0030) glyph found in the font used to render it" (CSS Values 4 6.1.1), which is another where a face of the page's leaves it out of its `unicode-range`.
-fn read(document: *Instance, font: View) Figures {
+fn read(document: *Instance, font: View) Read {
     const set = setOf(document);
-    var figures = readBy(document, font, set, .space);
+    var found = readBy(document, font, set, .space);
     if (set != null) {
         const others = readBy(document, font, set, .zero);
-        for ([_]Metric{ .ch_width, .ch_height }) |which| figures.set(which, others.get(which));
+        for ([_]Metric{ .ch_width, .ch_height }) |which| found.figures.set(which, others.figures.get(which));
+        found.by_size = others.by_size;
     }
-    return figures;
+    return found;
 }
 
-fn readBy(document: *Instance, font: View, set: ?*font_loading.Set, letter: anytype) Figures {
+fn readBy(document: *Instance, font: View, set: ?*font_loading.Set, letter: anytype) Read {
     const request = requestOf(font);
     for (font.families) |family| switch (family) {
         .named => |named| {
             // (Without memory for the search the page's own font is not there.)
-            if (set) |fonts| switch (fonts.figuresOf(named.name, request, letter) catch .undeclared) {
-                .font => |loaded| return figuresOf(loaded.metrics, loaded.line.scale),
+            if (set) |fonts| switch (fonts.figuresOf(named.name, request, font, letter) catch .undeclared) {
+                .font => |loaded| {
+                    var figures = figuresOf(loaded.metrics, loaded.line.scale);
+                    // (A variable font says how wide its "0" is as it is drawn itself, and its style may ask for a bold one.)
+                    if (loaded.zero) |ems| figures.set(.ch_width, loaded.line.scale * ems);
+                    return .{ .figures = figures, .by_size = loaded.by_size };
+                },
                 // (It hides an installed one of its name, 5.1.)
                 .absent => continue,
                 .undeclared => {},
             };
-            if (hooks.textMetrics(document, named.name, .none, font)) |metrics| return figuresOf(metrics, 1);
+            if (hooks.textMetrics(document, named.name, .none, font)) |metrics| return .{ .figures = figuresOf(metrics, 1) };
         },
         // One that there is no font for "must be treated as not matching anything" (CSS Fonts 4 2.1.3).
-        .generic => |generic| if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| return figuresOf(metrics, 1),
+        .generic => |generic| if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| return .{ .figures = figuresOf(metrics, 1) },
     };
-    return if (hooks.textMetrics(document, "", .none, font)) |metrics| figuresOf(metrics, 1) else .initFill(null);
+    return .{ .figures = if (hooks.textMetrics(document, "", .none, font)) |metrics| figuresOf(metrics, 1) else .initFill(null) };
 }
 
 /// CSS Values 4 6.1.1's own for a figure that a font has not: half an em, the ascent, the em. `scale`: how large the font is drawn (CSS Fonts 5

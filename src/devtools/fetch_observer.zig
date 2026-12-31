@@ -752,11 +752,15 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
     var sessions = sessionsWith(side, who.tab, "Network");
     while (sessions.next()) |s| {
         if (s.states.Network.resources) |*res| res.addData(request.request_id, bytes);
-        if (announce) s.emit(N.dataReceived, .{
+        if (!announce) continue;
+        const told = if (s.states.Network.resources) |*res| res.told(request.request_id, bytes) else null;
+        defer if (told) |text| s.states.Network.resources.?.allocator.free(text);
+        s.emit(N.dataReceived, .{
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .timestamp = monotonicSeconds(),
             .dataLength = @intCast(bytes.len),
             .encodedDataLength = 0,
+            .data = told,
         });
     }
 }
@@ -810,6 +814,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     if (failure.blocked) |why| issues.blockedByResponse(side, who.tab, who.frame, requestIdTextFor(side.own_token, request.request_id, &id_buffer), request.currentUrl(), why);
     var sessions = sessionsWith(side, who.tab, "Network");
     while (sessions.next()) |s| {
+        if (s.states.Network.resources) |*res| res.hasFailed(request.request_id);
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .timestamp = monotonicSeconds(),

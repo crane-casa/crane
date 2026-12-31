@@ -3584,14 +3584,18 @@ pub const Server = struct {
     /// and its targets' from then on.
     fn rendererCrashed(self: *Server, context: *targets.Context, keep: ?*browser_side.CrashKeep) void {
         if (context.crashed) return;
-        // A process of shared workers has no tab that comes back: its record is the next one's.
+        context.crashed = true;
+        if (self.beginsAgain(context)) return;
+        // A process of a site's workers has no tab that comes back: its record is the next one's. Who waits for one of them that no process has heard
+        // of hears that there will be none.
         if (context.workers != 0) {
+            if (comptime ipc.built_in) if (context.group().profile) |profile| if (profile.scope.existing(WorkerProcesses)) |processes| processes.failed(context.workers);
             context.workers = 0;
+            context.began_again = false;
+            context.crashed = false;
             context.retired = true;
             return;
         }
-        context.crashed = true;
-        if (self.beginsAgain(context)) return;
         const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
         // Whatever its pages had time for is over: the next page has its own.
         self.dropWatches(context);
@@ -3692,7 +3696,10 @@ pub const Server = struct {
     }
 
     /// Whether another process stands in for `context`'s, which went before it had begun: none of its
-    /// clients hears of that. Once: what ends the second as well is no accident.
+    /// clients hears of that, nor a page that waits for a worker of its site's. Once: what ends the second as well is no accident.
+    ///
+    /// So the process that waits ready is not asked whether it is still there before it is taken (`startRemote`): it can go behind any answer, and
+    /// what is asked of one that has gone comes here all the same.
     fn beginsAgain(self: *Server, context: *targets.Context) bool {
         const gone = context.side.remote orelse return false;
         if (context.began_again or gone.hasBegun()) return false;
@@ -4802,7 +4809,10 @@ const WorkersTask = struct {
                 renderer.workers = self.home;
                 // Before it has a worker: which of them wait for the sessions of pages in other processes.
                 server.updateWorkerHolds();
-                if (!renderer.side.remote.?.beWorkersHome(self.home)) letGo(server, renderer);
+                if (!renderer.side.remote.?.beWorkersHome(self.home)) {
+                    self.processes.failed(self.home);
+                    letGo(server, renderer);
+                }
                 server.keepOneReady();
             },
             .end => for (server.contexts.items) |c| if (c.workers == self.home and c.group() == context) return letGo(server, c),
@@ -4811,6 +4821,7 @@ const WorkersTask = struct {
 
     fn letGo(server: *Server, renderer: *targets.Context) void {
         renderer.workers = 0;
+        renderer.began_again = false;
         server.retireIfUnused(renderer);
     }
 };

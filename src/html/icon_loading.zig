@@ -282,6 +282,9 @@ const IconLoad = struct {
     /// The document was reloaded past the cache, and its icons are asked for
     /// so too (`reloadedPastCache`).
     past_cache: bool = false,
+    /// Whether a service worker hears of these icons, if there is one. Not one that came
+    /// after the load that they are of (`onDocumentLoaded`).
+    has_worker: bool = true,
     /// The site at the top that the icons are asked for below: where the ones
     /// that are not there are remembered (`missingIcons`). OWNED.
     site: ?[]u8 = null,
@@ -441,6 +444,10 @@ pub fn onDocumentLoaded(document: *runtime.Instance) void {
 
     const load = getOrCreateLoad(document) orelse return;
     load.allow_default_fallback = true;
+    // The icons are asked for as the page is now (GitHub #2375): the page's first worker,
+    // which claims it a moment later, hears of no icon that it does not know. Chrome 160
+    // asks sooner, and none of its workers heard of one in 59 loads.
+    load.has_worker = if (globalOf(document.ctx)) |global| dom.service_worker_clients.routeForGlobal(global) != null else false;
     queueRefreshTask(load);
 }
 
@@ -466,6 +473,8 @@ pub fn onLinkChanged(document: *runtime.Instance) void {
     if (!about_blank_loads_icons and isAboutDocument(document)) return;
 
     const load = getOrCreateLoad(document) orelse return;
+    // What a script changes later is asked for as the page is then.
+    if (!load.update_queued) load.has_worker = true;
     queueRefreshTask(load);
 }
 
@@ -1023,6 +1032,7 @@ fn startCandidateFetch(load: *IconLoad, cand: *const Candidate) !?*AsyncFetch {
         if (!fetch.internal.request_client.isOpaqueTopLevelSite(site)) load.site = try allocator.dupe(u8, site);
     };
     if (load.past_cache) request.cache_mode = .reload;
+    if (!load.has_worker) request.service_workers_mode = .none;
     if (load.rememberedBy()) |network| {
         if (load.past_cache) network.forgetMissingIcon(load.site.?, cand.url) else if (network.isIconMissing(load.site.?, cand.url)) return null;
     }

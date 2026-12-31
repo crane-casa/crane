@@ -212,6 +212,13 @@ pub const BrowserConfig = struct {
     /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
     /// Copied.
     address_space_overrides: []const u8 = "",
+    /// Which addresses the hosts of URLs are connected to (GitHub #1564),
+    /// comma-separated: "MAP *.test 127.0.0.1", "MAP shop.example 10.0.0.5:8443",
+    /// "MAP gone.example ~NOTFOUND", "EXCLUDE left.test". The URL, its origin,
+    /// the Host header and the name that a certificate has to have stay the
+    /// site's. Chrome's --host-resolver-rules (fetch.network.host_rules). What
+    /// is no rule is left out (HostRules.unread). Copied.
+    host_resolver_rules: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
@@ -305,6 +312,15 @@ pub const BrowserConfig = struct {
     /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
+    /// Off: a frame of another site has the storage that its site has in a tab
+    /// of its own (localStorage and sessionStorage, IndexedDB, caches,
+    /// BroadcastChannel, shared and service workers), as all browsers had it
+    /// once, and as Chrome has it with
+    /// --disable-features=ThirdPartyStoragePartitioning, which Playwright
+    /// passes to every browser that it starts (GitHub #2373). Cookies that a
+    /// site asked to have apart (`Partitioned`), blob URLs and the network's
+    /// cache stay apart. A Browser of a Profile has the Profile's.
+    third_party_storage_partitioning: bool = true,
     /// The host's folder for what the pages download, and how much it may have
     /// (html.downloads.Store.Own): crane's `--download-path`. What a client
     /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
@@ -318,6 +334,8 @@ pub const BrowserConfig = struct {
     pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
     /// One of `address_space_overrides`.
     pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
+    /// `host_resolver_rules`, read.
+    pub const HostRules = @import("fetch").network.host_rules.HostRules;
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -648,6 +666,7 @@ pub const Browser = struct {
         // namespaces are installed (runtime.ContextData.exposesTestUtils).
         scope.test_utils = config.enable_test_utils;
         scope.automation_holds = @intFromBool(config.enable_automation);
+        scope.divides_storage = if (config.profile) |profile| profile.scope.divides_storage else config.third_party_storage_partitioning;
         // The config turns the poison on, never off: a Debug build's scope
         // poisons already (runtime.BrowserScope.poisonsFreedStateByDefault).
         // And with it the heap's bug-finding detection, which no default
@@ -812,6 +831,7 @@ pub const Browser = struct {
             .global_privacy_control = config.global_privacy_control,
             .local_network = config.local_network,
             .address_space_overrides = config.address_space_overrides,
+            .host_resolver_rules = config.host_resolver_rules,
             .http_cache = config.http_cache,
             .memory = .{ .release = releaseIdleMemory },
         };

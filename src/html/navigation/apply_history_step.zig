@@ -83,6 +83,7 @@
 //!   one item, not n).
 
 const std = @import("std");
+const dropping = @import("dropping");
 const Allocator = std.mem.Allocator;
 const joint_history = @import("joint_history.zig");
 const JointHistory = joint_history.JointHistory;
@@ -169,6 +170,8 @@ pub const ApplyItem = struct {
     /// navigate event was fired and intercepted; checkForCancelation is
     /// false.
     resumed: bool = false,
+    /// `.reload`: the pages have been asked whether they may go (step 5).
+    may_leave: bool = false,
     initiator: ?Initiator = null,
     /// A delta traversal ("traverse the history by a delta") whose target
     /// step, when it was appended, took some navigable to another document:
@@ -562,11 +565,25 @@ pub const ApplyItem = struct {
         // traversable, targetStep, and userInvolvement is not "continue",
         // then return that result." An update does not check; neither does
         // a resumed traversal (its navigate event was fired and intercepted).
-        if (self.kind != .update and !self.resumed) {
+        if (self.kind != .update and !self.resumed and !self.may_leave) {
             if (try self.unloadingCanceled(top, history, target, crossing.items, skipped.items)) return .done;
             // The handlers ran script: the traversable - and its history -
             // may be gone, or this traversal have given way (`giveWay`).
             if (navigables.byId(self.top_id) != top or self.gave_way) return .done;
+            // STATED DEVIATION ([ruling cmds1-78]; docs/deviations.md; GitHub #1553): the entry that a page
+            // has added or written in its beforeunload is the one that is reloaded. By
+            // the letter of HTML it waits in the queue behind this reload, which loads
+            // the entry of step 2, and "finalize a same-document navigation" step 2
+            // finds another page's entry active then: a scroll position that a page
+            // keeps as it is asked whether it may go was lost to a reload. No browser
+            // loses it.
+            if (self.kind == .reload) if (top.traversal_queue) |queue| if (queue.runSyncNavigations()) {
+                for (self.changes.items) |c| allocator.free(c.old_url);
+                dropping.all(&self.changes);
+                dropping.all(&self.nonchanging);
+                self.may_leave = true;
+                return self.start();
+            };
         }
 
         // A declarative refresh's reload: the refresh steps navigate (HTML

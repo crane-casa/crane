@@ -1176,9 +1176,12 @@ pub const Features = struct {
             // A part is in the shadow tree of the element that its rule's subject compound names: that one stands to it as an ancestor does
             // (`x-card.big::part(title)`), and what the rule is for are elements with the attribute.
             const of_part = hasPseudoElement(&rule.complex.compound, "part");
-            self.subject = if (of_part and !hasPseudoElement(&rule.complex.compound, "slotted")) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
+            // What is in a slot is in no walk of the slot's tree, and what the compound names is the slot: whoever gives such a rule another answer has all below it in the
+            // flat tree resolved again.
+            self.subject = if (hasPseudoElement(&rule.complex.compound, "slotted")) .whole else if (of_part) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
             self.rule = .of(contents, rule);
-            try self.addComplex(rule.complex, if (of_part) .ancestor else .self, .plain);
+            // So does a slot to what is in it, where the rule says something of the slot itself: `.big::slotted(b)`.
+            try self.addComplex(rule.complex, if (of_part or saysOfSlot(rule.complex)) .ancestor else .self, .plain);
         }
         self.subject = .whole;
         self.rule = null;
@@ -1243,6 +1246,21 @@ pub const Features = struct {
             if (inside) |list| for (list.selectors) |*complex| if (!saysWhatItIsFor(complex)) return false;
         }
         return true;
+    }
+
+    /// Whether `complex` is for what is in a slot that it says more of than its type and what it is in. (`::slotted(.big)` and `slot::slotted(.big)` are not: a change
+    /// of what is slotted is that element's alone.)
+    fn saysOfSlot(complex: *const selector.ComplexSelector) bool {
+        var says = complex.combinators.len != 0 and switch (complex.combinators[0].combinator) {
+            .NextSibling, .SubsequentSibling => true,
+            .Descendant, .Child => false,
+        };
+        for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoElement => |pseudo| if (std.mem.eql(u8, pseudo.name, "slotted")) return says,
+            .Type, .Universal, .NamespaceURI => {},
+            else => says = true,
+        };
+        return false;
     }
 
     /// Whether `compound` has the pseudo-element `name`.

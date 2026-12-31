@@ -55,6 +55,20 @@ globalThis.fontFamilies = (() => {
     ['system-ui before it', ['=system-ui', 'latin'], 'abc', ''],
     ['a letter of private use', ['latin', 'latin'], '\ue000', 'AB'],
     ['a letter of private use, by unicode-range', ['latin', 'latin U+E000-F8FF', 'latin'], '\ue000', 'ABC'],
+    // What a style puts where a line ends (GitHub #2370), asked on December 31, 2026.
+    ['the string of text-overflow', ['latin', 'arabic'], 'abc abc abc abc abc abc', 'AB', 'width: 40px; overflow: hidden; white-space: nowrap; text-overflow: "\u0639"'],
+    ['the string of text-overflow where nothing is cut off', ['latin', 'arabic'], 'a', 'A', 'overflow: hidden; white-space: nowrap; text-overflow: "\u0639"'],
+    ['the string of text-overflow of a box that cuts off nothing', ['latin', 'arabic'], 'abc abc abc abc abc abc', 'A', 'width: 40px; white-space: nowrap; text-overflow: "\u0639"'],
+    ['the string of text-overflow, not shown', ['latin', 'arabic'], 'abc abc abc abc abc abc', '', 'display: none; width: 40px; overflow: hidden; white-space: nowrap; text-overflow: "\u0639"'],
+    ['two strings of text-overflow, of which the second is at the end (Firefox)', ['latin', 'arabic', 'eacute'], 'abc abc abc abc abc abc', 'ABC', 'width: 40px; overflow: hidden; white-space: nowrap; text-overflow: "\u0639" "\u00e9"'],
+    ['the string of text-overflow in vertical lines', ['latin', 'arabic'], 'abc abc abc abc abc abc', 'AB', 'writing-mode: vertical-rl; height: 40px; overflow: hidden; white-space: nowrap; text-overflow: "\u0639"'],
+    ['the ellipsis of text-overflow, which the first has not (Firefox and Safari)', ['nospace', 'latin'], 'abcabcabcabcabcabcabcabcabcabc', 'AB', 'width: 40px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis'],
+    ['the ellipsis of text-overflow where nothing is cut off (Chrome and Safari)', ['nospace', 'latin'], 'abc', 'A', 'overflow: hidden; white-space: nowrap; text-overflow: ellipsis'],
+    ['the ellipsis of -webkit-line-clamp (Firefox and Safari)', ['nospace', 'latin'], 'abcabcabc\u200babcabcabc\u200babcabcabc', 'AB', 'width: 80px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1'],
+    ['hyphenate-character where a line ends at a soft hyphen', ['latin', 'arabic'], 'abcabcabc\u00adabcabcabc', 'AB', 'width: 80px; hyphenate-character: "\u0639"'],
+    ['hyphenate-character at a soft hyphen where no line ends (Chrome)', ['latin', 'arabic'], 'a\u00adb', 'A', 'hyphenate-character: "\u0639"'],
+    ['hyphenate-character without a soft hyphen', ['latin', 'arabic'], 'abc', 'A', 'hyphenate-character: "\u0639"'],
+    ['hyphenate-character, and no hyphens (Chrome and Firefox)', ['latin', 'arabic'], 'abcabcabc\u00adabcabcabc', 'A', 'width: 80px; hyphens: none; hyphenate-character: "\u0639"'],
   ];
   const nameOf = (i, j) => `r${i}${String.fromCharCode(65 + j)}`;
   const face = (family, file) => { const at = file.indexOf(' '), name = at < 0 ? file : file.slice(0, at); return `@font-face { font-family: ${family}; src: url("data:font/ttf;base64,${files[name]}"); ${at < 0 ? '' : 'unicode-range:' + file.slice(at)} }`; };

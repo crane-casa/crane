@@ -213,9 +213,15 @@ pub const usage =
     \\  --disable-features=LocalNetworkAccessChecks
     \\                                   Let public pages reach the local network and
     \\                                   this machine without a permission
+    \\  --disable-features=ThirdPartyStoragePartitioning
+    \\                                   Give a frame of another site the storage that
+    \\                                   its site has in a tab of its own
     \\  --ip-address-space-overrides=<list>
     \\                                   Say whether addresses are loopback, local or
     \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>
+    \\  --host-resolver-rules=<rules>    Connect to other addresses than hosts have:
+    \\                                   "MAP *.test 127.0.0.1:8080", "MAP <host>
+    \\                                   ~NOTFOUND", "EXCLUDE <host>", comma-separated
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --process-per-tab                Run every tab in a process of its own: what ends
     \\                                   one tab's process ends no other tab. Being built:
@@ -926,6 +932,9 @@ pub fn main(init: std.process.Init) !u8 {
         try err_out.flush();
         return 2;
     }
+
+    try browser_cli.writeUnreadHostRules(err_out, "crane", &options);
+    try err_out.flush();
 
     // The crash log (browser_cli.setUpCrashLog).
     // The crash reporter's process (started by a crash, or by a start that

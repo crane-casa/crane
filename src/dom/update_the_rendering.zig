@@ -435,7 +435,8 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
     return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).box or boxesAreWaitedFor(document) or
-        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document);
+        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document) or
+        style_engine.resource_loading.waitsForLines(document);
 }
 
 /// Something of `document`, which is watched, changed: it is looked at when
@@ -508,6 +509,10 @@ pub fn look(document: *runtime.Instance) Look {
     if (@import("html").scroll_snap.isSnapped(document)) {
         waits = true;
         if (!@import("html").layout_reads.isCurrent(document)) return .work;
+    }
+    if (style_engine.resource_loading.waitsForLines(document)) {
+        waits = true;
+        if (style_engine.resource_loading.linesMayEndElsewhere(document)) return .work;
     }
     // What hears of a style that moved: the frames, which may be shown now or hidden, and the focus.
     const framed = heardInFrames(document).box;

@@ -64,14 +64,9 @@ pub const TimerMemory = struct {
     /// never. i128 to match the monotonic clock's nanoseconds.
     deadline_ns: i128,
     /// Its place in its heap (native_timer.zig `NativeTimerManager.heap`,
-    /// `.background` for a background timer, `.unreferenced` for an
-    /// unreferenced one), kept by every move there - what WebKit's
-    /// ThreadTimerHeapItem keeps as heapIndex, so that clearTimeout finds it
-    /// without a search.
+    /// `.unreferenced` for an unreferenced one), kept by every move there, so that
+    /// clearTimeout finds it without a search.
     heap_index: usize,
-    /// A background timer (`setBackgroundTimeout`): in `background`, not
-    /// `heap`.
-    background: bool = false,
     /// An unreferenced timer (`setUnreferencedTimeout`): in `unreferenced`,
     /// not `heap`.
     unreferenced: bool = false,
@@ -119,18 +114,6 @@ pub const TimerVTable = struct {
     /// timers itself: `TimerInterface.setTimeoutIn` goes by `setTimeoutOwned`.
     setTimeoutIn: ?*const fn (ctx: *anyopaque, memory: *TimerMemory, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId = null,
 
-    /// Schedule a one-shot BACKGROUND timer, which owns `user_data` as
-    /// `setTimeoutOwned`'s does: the engine's own housekeeping - a cache
-    /// dropped some seconds after its last use - that no page waits for. It
-    /// fires as any timer does, when its loop polls after its deadline, but
-    /// an armed one is not pending work: a loop with nothing else to do is
-    /// idle, does not wake for it, and a virtual clock does not move to it
-    /// (libuv's unreferenced handle, uv_unref: "the event loop will exit
-    /// when there are no more active and referenced handles"; Node's
-    /// timeout.unref()). Null for an implementation that has no such timer:
-    /// `TimerInterface.setBackgroundTimeout` then arms nothing (returns 0).
-    setBackgroundTimeout: ?*const fn (ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId = null,
-
     /// Schedule a one-shot UNREFERENCED timer, which owns `user_data` as
     /// `setTimeoutOwned`'s does: engine work a host may be waiting for - a
     /// document's network idleness check (src/browser/network_idleness.zig)
@@ -139,8 +122,7 @@ pub const TimerVTable = struct {
     /// loop that waits anyway wakes for it, a virtual clock moves to it, and
     /// it fires in firing order with every other timer: libuv's uv_unref
     /// proper (a running loop's poll still times out at an unreferenced
-    /// timer). A background timer, above, is not even waited for. Null for
-    /// an implementation that has no such timer:
+    /// timer). Null for an implementation that has no such timer:
     /// `TimerInterface.setUnreferencedTimeout` then arms nothing (returns 0).
     setUnreferencedTimeout: ?*const fn (ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId = null,
 
@@ -218,18 +200,6 @@ pub const TimerInterface = struct {
     pub fn setTimeoutIn(self: Self, memory: *TimerMemory, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
         const in = self.vtable.setTimeoutIn orelse return self.setTimeoutOwned(ms, callback, user_data, drop);
         return in(self.ctx, memory, ms, callback, user_data, drop);
-    }
-
-    /// Schedule a one-shot background timer that owns `user_data`
-    /// (TimerVTable.setBackgroundTimeout): it fires when its loop polls
-    /// after `ms`, and while armed it keeps no loop busy. `drop(user_data)`
-    /// runs if the timer manager ends with it still armed. 0 when no timer
-    /// was armed - the implementation has no background timers, or it
-    /// failed - and the caller still owns `user_data`. A successful
-    /// clearTimeout hands it back to the caller, as for any timer.
-    pub fn setBackgroundTimeout(self: Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
-        const background = self.vtable.setBackgroundTimeout orelse return 0;
-        return background(self.ctx, ms, callback, user_data, drop);
     }
 
     /// Schedule a one-shot unreferenced timer that owns `user_data`

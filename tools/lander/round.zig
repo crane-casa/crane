@@ -481,12 +481,27 @@ const Judging = struct {
         const all = try std.mem.join(arena, ",", names.items);
         const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
             },
         };
+    }
+
+    /// How many seconds a test may take that came to no end before, or null where all have what every test has.
+    /// Ten times what it takes at the commit that the round stands on, and never more than every test has:
+    /// with three runs, each of which tries three times, a test that never ends took an hour to say so (December 31, 2026).
+    fn limitOf(self: *Judging, check: *const Check, group: []const Failure) !?u64 {
+        const d = self.d;
+        const has_no_end = for (group) |f| {
+            if (results.hasNoEnd(f)) break true;
+        } else false;
+        if (!has_no_end) return null;
+        const log = try d.jobs.log(d.arena, .{ .name = check.name, .commit = self.round.main, .checkout = "", .place = "", .system = check.system, .command = "", .minutes = check.minutes, .here = check.program != null });
+        var most: u64 = 0;
+        for (group) |f| most = @max(most, results.mostSeconds(log, f.step, f.names[0]) orelse return null);
+        return @min(most * 10, every_limit);
     }
 
     const Known = struct {
@@ -501,6 +516,9 @@ const Judging = struct {
 
 /// No question has more in it: what broke so many tests is found with twenty of them.
 const asked_together = 20;
+
+/// The seconds that every test has.
+const every_limit = 300;
 
 /// How often a question has a test run.
 const runs_of_a_question = 3;
@@ -547,11 +565,17 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
-fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
+/// With a `limit` of its own a single test that fails once has failed: the others would wait as long for nothing.
+fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8, limit: ?u64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "end=0; for i in 1 2 3; do zig build {s}", .{try stepOf(arena, specs, suite)});
     for (names) |name| try appendFilter(arena, &out, name);
-    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", .{seed});
+    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$(({d} + ($(date +%s) * 3 + i) % {d})) -j4 --summary line || {s}; done; exit $end", .{
+        seed,
+        limit orelse every_limit,
+        @as(u64, if (limit == null) every_limit else 60),
+        if (limit != null and names.len == 1) "{ end=1; break; }" else "end=1",
+    });
     return out.items;
 }
 
@@ -925,6 +949,40 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expectEqual(.known, (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, failing("tests-storage", "x_test.test.y", "leak"))})).green[0].kind);
 }
 
+test "a test that came to no end is asked again with a limit from what it takes on main, and once is enough" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    const fails = try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "timeout"));
+    const ran = "test\n+- test tests-fetch stderr\ntest_launcher: tests-fetch: seed 0x1, batch 10: PASS 9 SKIP 0 FAIL 0; wall 1 s\n";
+    // Each limit is another one than before, up to a minute more.
+    for ([_]struct { ?[]const u8, []const u8 }{
+        // Main says nothing about it: what every test has.
+        .{ null, "$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done" },
+        // It is none of those that take over ten seconds.
+        .{ ran, "$((100 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+        .{ ran ++ "  slow: 14.2 s: old_test.test.x\n  slow: 11.0 s: old_test.test.y\n", "$((150 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+        // Only the slowest are named.
+        .{ ran ++ "  slow: 24.0 s: old_test.test.y\n  slow: 21.0 s: old_test.test.z\n  slow: and 23 more\n", "$((210 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+        // Never longer than every test has.
+        .{ ran ++ "  slow: 99.0 s: old_test.test.x\n", "$((300 + ($(date +%s) * 3 + i) % 60)) -j4 --summary line || { end=1; break; }; done" },
+    }) |c| {
+        const on_main = try t.end(arena, "tests", "main", 0, c[0] orelse "");
+        _ = try t.verdict(arena, &.{ fails, on_main });
+        const command = t.fake.started.items[2].command;
+        if (std.mem.find(u8, command, try std.mem.concat(arena, u8, &.{ " -Dlaunch-timeout=", c[1] })) != null) continue;
+        std.debug.print("{s}\n", .{command});
+        return error.OtherLimit;
+    }
+    // One that fails in another way has its three runs.
+    _ = try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "fail")), try t.end(arena, "tests", "main", 0, ran) });
+    try testing.expect(std.mem.find(u8, t.fake.started.items[2].command, "$((300 + ") != null);
+}
+
 test "a failure is main's own only where main's commit says so in plain words" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1002,7 +1060,7 @@ test "a question asks the step of the build that has the suite, and the build kn
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
         .{ "wpt_runner-ab", "do zig build test-tools -Dtest-filter=" },
     }) |c| {
-        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1");
+        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1", null);
         if (std.mem.find(u8, command, c[1]) != null) continue;
         std.debug.print("{s}: {s}\n", .{ c[0], command });
         return error.OtherStep;

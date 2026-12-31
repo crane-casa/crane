@@ -923,6 +923,7 @@ hash-table.h node:open v8:open
 hash_table.h chromium:closed
 hb-ot-shape-fallback.cc gecko:open
 hb-ot-shape-normalize.cc harfbuzz:open
+hb-ot-shape.cc harfbuzz:open
 hb-ot-shaper-arabic.cc harfbuzz:open
 hb-ot-shaper-indic.cc harfbuzz:open
 hb-ot-shaper-khmer.cc harfbuzz:open
@@ -950,6 +951,7 @@ hhea.cc gecko:open ots:open
 history.cc chromium:open
 history_item.cc chromium:open
 host.cc chromium:open
+host_mapping_rules.cc chromium:open
 host_resolver_proc.h chromium:open
 host_resolver_system_task.cc chromium:open
 html_anchor_element.cc chromium:closed
@@ -1153,6 +1155,7 @@ malloc.h chromium:closed llvm:both node:open webkit:open
 map-word-inl.h node:open v8:open
 map.cc node:open v8:open
 map.h node:open v8:open
+mapped_host_resolver.cc chromium:open
 mark-compact.cc node:open v8:open
 marker.cc node:open v8:open
 marking-visitor-inl.h node:open v8:open

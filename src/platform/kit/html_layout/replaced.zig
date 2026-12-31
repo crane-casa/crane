@@ -109,6 +109,13 @@ fn usualSize(natural: *const platform.NaturalSize, space: turn.Turn) [2]f64 {
     return .{ if (!natural.has_width and natural.width > 0) natural.width else default[0], if (!natural.has_height and natural.height > 0) natural.height else default[1] };
 }
 
+/// ... and how wide.
+pub fn ownWidth(natural: *const platform.NaturalSize, space: turn.Turn) f64 {
+    if (natural.has_width) return natural.width;
+    if (natural.ratio > 0) return if (natural.has_height) natural.height * natural.ratio else 0;
+    return usualSize(natural, space)[0];
+}
+
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
 /// width (`axis` 0) or height (1) of a replaced box: the size that it has there with
 /// nothing said of that, by its other one and the limits of that (CSS Sizing 3 5.1: "its

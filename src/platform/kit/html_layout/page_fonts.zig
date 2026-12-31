@@ -376,6 +376,25 @@ pub const PageFonts = struct {
         });
     }
 
+    /// Whether a font of the list has rules for a script whose letters are joined: words of it are asked of `syllables`, a width for each character.
+    pub fn joinsByRules(self: *const PageFonts) bool {
+        return for (self.list) |*font| {
+            if (font.* == .page and font.page.advances.syllables != null and font.page.advances.joins.letters.len != 0) break true;
+        } else false;
+    }
+
+    /// How wide `alef` is by itself, and behind `lam`, which is joined to a letter before it where `is_joined`, by the rules of their font; null where it has none.
+    pub noinline fn alefBehind(self: *PageFonts, is_joined: bool, lam: u21, alef: u21) ?struct { alone: i32, behind: i32 } {
+        if (!self.joinsByRules()) return null;
+        var each: [3]i32 = undefined;
+        if (self.syllables(&.{alef}, &each) != 1) return null;
+        const alone = each[0];
+        const characters = [_]u21{ joining.joiner, lam, alef };
+        const asked = characters[@intFromBool(!is_joined)..];
+        if (self.syllables(asked, &each) != asked.len) return null;
+        return .{ .alone = std.math.clamp(alone, 0, std.math.maxInt(i16)), .behind = std.math.clamp(each[asked.len - 1], 0, std.math.maxInt(i16)) };
+    }
+
     /// How wide each syllable of `characters` is in the font that has all of them, into `each`: how many they are, and 0 where it has no rules for them or none has all (syllabic.zig).
     pub noinline fn syllables(self: *PageFonts, characters: []const u21, each: []i32) usize {
         var owner: u8 = nobody;
