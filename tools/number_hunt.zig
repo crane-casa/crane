@@ -2,24 +2,28 @@
 //! say `1e300` in the right place (GitHub #2316, #2321).
 //!
 //!     zig build number-hunt
-//!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps,client] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
-//!                               [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--only=<set>:<task>]
+//!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=<set>,<set>] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
+//!                               [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--webdriver=<binary>] [--only=<set>:<task>]
 //!
-//! What is asked:
+//! What is asked, of which `calls`, `attributes` and `steps` without `--sets`:
 //!
 //! - `calls`: each operation, constructor and settable attribute of the IDL that a number can be given to, on an object of its interface, with each number at each place and in each member of a dictionary by itself.
 //!   They are read from the IDL when it runs (number_hunt/model.zig), so a new member is asked with no line written for it.
 //! - `attributes`: each content attribute that has a number in it on each element, laid out and read back.
 //! - `steps`: what takes more than one call (number_hunt/steps.js, by hand).
-//! - `worker` and `worker_steps`: the calls and the steps in a dedicated worker, where the same names have code of their own (timers, fetch, streams, canvases off the screen). By `--sets` alone.
+//! - `worker` and `worker_steps`: the calls and the steps in a dedicated worker, where the same names have code of their own (timers, fetch, streams, canvases off the screen);
+//!   `shared` and `shared_steps`, `service` and `service_steps`: in a shared worker and in a service worker.
 //! - `client`: each command of the DevTools protocol that has a number in its parameters, read from the protocol's own description when it runs, to a page, a worker and the browser. A second crane, whose page is the
-//!   client (number_hunt/client.js), sends them; the first one is asked, and it is what is watched. By `--sets` alone.
+//!   client (number_hunt/client.js), sends them; the first one is asked, and it is what is watched.
+//! - `webdriver`: each command of WebDriver that has a number in it (number_hunt/webdriver.js, by hand), to the program that `--webdriver` names.
+//! - `mcp`: each number in the arguments of each tool of the MCP server, which says itself what it has (number_hunt/mcp.js). For both the client is a page in a second crane as well, and what it sends goes through this
+//!   tool, for no page can speak to them.
 //! - `--cases=<file>`: a line a case, a kind, a tab and a text with NUMBER in it (`Kind`; lines that begin with `#` say something). number_hunt/drawn.txt has styles, drawings and canvases.
 //!
 //! What the numbers bring is not looked at: a page that gives nonsense may have nonsense. A run asks that the crane goes on: that it does not end, that it has an answer within the limit, and that it does not take more
 //! memory than one (on Linux). A page says each task before it does it, so the last one said is what ended it; another crane goes on behind it, and that task is asked again alone.
 //!
-//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of shared and service workers, of the commands of WebDriver and the tools of MCP, or of two extreme numbers at once that no case has. The exit status is 1 where anything did not come back.
+//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of two extreme numbers at once that no case has. The exit status is 1 where anything did not come back.
 const std = @import("std");
 const codegen = @import("codegen");
 const Model = @import("number_hunt_model").Model;
@@ -37,15 +41,38 @@ const Set = enum {
     worker,
     /// `steps` there.
     worker_steps,
+    /// `calls` and `steps` in a shared worker, and in a service worker.
+    shared,
+    shared_steps,
+    service,
+    service_steps,
     /// The commands of a client of the DevTools protocol, which a second crane sends.
     client,
+    /// Those of a client of WebDriver, to another program.
+    webdriver,
+    /// The tools of the MCP server.
+    mcp,
 
     fn hasCalls(self: Set) bool {
-        return self == .calls or self == .worker;
+        return switch (self) {
+            .calls, .worker, .shared, .service => true,
+            else => false,
+        };
     }
 
     fn hasSteps(self: Set) bool {
-        return self == .steps or self == .worker_steps;
+        return switch (self) {
+            .steps, .worker_steps, .shared_steps, .service_steps => true,
+            else => false,
+        };
+    }
+
+    /// The page is a client, and what it asks is another program than the one that it is in.
+    fn asksAnother(self: Set) bool {
+        return switch (self) {
+            .client, .webdriver, .mcp => true,
+            else => false,
+        };
     }
 };
 
@@ -88,6 +115,8 @@ const Options = struct {
     idl: []const []const u8 = &codegen.cli.default_sources,
     /// The description of the DevTools protocol, for `client`.
     protocol: []const []const u8 = &.{ "specs/devtools-protocol/browser_protocol.json", "specs/devtools-protocol/js_protocol.json" },
+    /// The program that serves WebDriver, for `webdriver`.
+    webdriver: []const u8 = "",
     jobs: u32 = 4,
     limit_s: u32 = 30,
     memory_mb: u32 = 4096,
@@ -96,7 +125,7 @@ const Options = struct {
 };
 
 const usage =
-    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=calls,attributes,steps,worker,worker_steps,client] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--only=<set>:<task>]
+    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=<set>,<set>] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--webdriver=<binary>] [--only=<set>:<task>]
     \\
 ;
 
@@ -106,10 +135,11 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
     for (args) |arg| {
         const equals = std.mem.indexOfScalar(u8, arg, '=') orelse return error.UnknownOption;
         const name, const value = .{ arg[0..equals], arg[equals + 1 ..] };
-        const which = std.meta.stringToEnum(enum { @"--crane", @"--out", @"--sets", @"--cases", @"--jobs", @"--limit", @"--memory", @"--idl", @"--only", @"--protocol" }, name) orelse return error.UnknownOption;
+        const which = std.meta.stringToEnum(enum { @"--crane", @"--out", @"--sets", @"--cases", @"--jobs", @"--limit", @"--memory", @"--idl", @"--only", @"--protocol", @"--webdriver" }, name) orelse return error.UnknownOption;
         switch (which) {
             .@"--crane" => options.crane = value,
             .@"--out" => options.out = value,
+            .@"--webdriver" => options.webdriver = value,
             .@"--cases" => try files.append(arena, value),
             .@"--jobs" => options.jobs = try std.fmt.parseInt(u32, value, 10),
             .@"--limit" => options.limit_s = try std.fmt.parseInt(u32, value, 10),
@@ -136,6 +166,7 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
     // (A file of cases is asked where it is named, with the sets that are.)
     if (files.items.len != 0 and std.mem.indexOfScalar(Set, options.sets, .cases) == null) options.sets = try std.mem.concat(arena, Set, &.{ options.sets, &.{.cases} });
     if (options.only) |only| options.sets = try arena.dupe(Set, &.{only[0]});
+    if (options.webdriver.len == 0 and std.mem.indexOfScalar(Set, options.sets, .webdriver) != null) return error.OptionMissing;
     return options;
 }
 
@@ -144,6 +175,7 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
 // ============================================================================
 
 const common = @embedFile("number_hunt/common.js");
+const asked_script = @embedFile("number_hunt/asked.js");
 const scripts = std.EnumArray(Set, []const u8).init(.{
     .calls = @embedFile("number_hunt/calls.js"),
     .attributes = @embedFile("number_hunt/attributes.js"),
@@ -151,15 +183,23 @@ const scripts = std.EnumArray(Set, []const u8).init(.{
     .cases = @embedFile("number_hunt/cases.js"),
     .worker = @embedFile("number_hunt/calls.js"),
     .worker_steps = @embedFile("number_hunt/steps.js"),
+    .shared = @embedFile("number_hunt/calls.js"),
+    .shared_steps = @embedFile("number_hunt/steps.js"),
+    .service = @embedFile("number_hunt/calls.js"),
+    .service_steps = @embedFile("number_hunt/steps.js"),
     .client = @embedFile("number_hunt/client.js"),
+    .webdriver = @embedFile("number_hunt/webdriver.js"),
+    .mcp = @embedFile("number_hunt/mcp.js"),
 });
 
 /// The page of set `set`.
 fn pageOf(set: Set) []const u8 {
     return switch (set) {
-        .calls, .attributes, .steps, .cases, .client => "<!doctype html><meta charset=utf-8><title>number_hunt</title><body><script src=/hunt.js></script>",
+        .calls, .attributes, .steps, .cases, .client, .webdriver, .mcp => "<!doctype html><meta charset=utf-8><title>number_hunt</title><body><script src=/hunt.js></script>",
         // (What the worker throws at its start is said, as a page's own is on its console.)
         .worker, .worker_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>const w = new Worker('/hunt.js' + location.search); w.onerror = (e) => console.log(e.message);</script>",
+        .shared, .shared_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>const w = new SharedWorker('/hunt.js' + location.search); w.onerror = (e) => console.log(e.message);</script>",
+        .service, .service_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>navigator.serviceWorker.register('/hunt.js' + location.search).catch((e) => console.log(String(e)));</script>",
     };
 }
 
@@ -172,16 +212,73 @@ fn scriptOf(arena: Allocator, set: Set, model: []const u8, cases: []const Case) 
 
 fn writeScript(w: *Io.Writer, set: Set, model: []const u8, cases: []const Case) Io.Writer.Error!void {
     try w.writeAll(common);
+    if (set.asksAnother()) try w.writeAll(asked_script);
     switch (set) {
-        .calls, .worker, .client => try w.writeAll(model),
+        .calls, .worker, .shared, .service, .client => try w.writeAll(model),
         .cases => {
             try w.writeAll("const CASES = [");
             for (cases) |case| try w.print("[\"{t}\", {f}],\n", .{ case.kind, std.json.fmt(case.text, .{}) });
             try w.writeAll("];\n");
         },
-        .attributes, .steps, .worker_steps => {},
+        .attributes, .steps, .worker_steps, .shared_steps, .service_steps, .webdriver, .mcp => {},
     }
     try w.writeAll(scripts.get(set));
+}
+
+/// How what a page sends comes to the program that is asked, which no page can speak to: WebDriver is of another origin, and the MCP server reads its standard input.
+const Relay = union(enum) {
+    /// The port on which it answers HTTP.
+    http: u16,
+    lines: Lines,
+
+    /// The child's own ends, OWNED: a thread that waits for an answer may outlast the child.
+    const Lines = struct {
+        in: Io.File,
+        out: Io.File.Reader,
+        buffer: []u8,
+        mutex: Io.Mutex = .init,
+    };
+
+    fn ofChild(gpa: Allocator, io: Io, child: *std.process.Child) Allocator.Error!Relay {
+        const buffer = try gpa.alloc(u8, 64 * 1024);
+        defer {
+            child.stdin = null;
+            child.stdout = null;
+        }
+        return .{ .lines = .{ .in = child.stdin.?, .out = child.stdout.?.readerStreaming(io, buffer), .buffer = buffer } };
+    }
+
+    fn deinit(self: *Relay, gpa: Allocator, io: Io) void {
+        if (self.* != .lines) return;
+        self.lines.in.close(io);
+        self.lines.out.file.close(io);
+        gpa.free(self.lines.buffer);
+    }
+
+    /// `message` as a line, and the line that answers it, OWNED; "" where none is waited for.
+    fn say(self: *Lines, gpa: Allocator, io: Io, message: []const u8, waits: bool) ![]u8 {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        try self.in.writeStreamingAll(io, message);
+        try self.in.writeStreamingAll(io, "\n");
+        if (!waits) return gpa.alloc(u8, 0);
+        while (true) {
+            var line: Io.Writer.Allocating = .init(gpa);
+            errdefer line.deinit();
+            _ = try self.out.interface.streamDelimiter(&line.writer, '\n');
+            self.out.interface.toss(1);
+            if (isAnswer(gpa, line.written())) return line.toOwnedSlice();
+            line.deinit();
+        }
+    }
+};
+
+/// `line` of the MCP server answers what was asked, and asks or says nothing itself.
+fn isAnswer(gpa: Allocator, line: []const u8) bool {
+    const Head = struct { method: ?[]const u8 = null, id: std.json.Value };
+    const head = std.json.parseFromSlice(Head, gpa, line, .{ .ignore_unknown_fields = true }) catch return false;
+    defer head.deinit();
+    return head.value.method == null;
 }
 
 /// The pages of one crane, on a port of its own, and what they say.
@@ -197,6 +294,8 @@ const Site = struct {
     mutex: Io.Mutex = .init,
     /// Each a line or a few, in their order. OWNED.
     said: std.ArrayList([]const u8) = .empty,
+    /// Set before the page that uses it is there.
+    relay: ?Relay = null,
 
     fn start(gpa: Allocator, io: Io, page: []const u8, script: []const u8) !*Site {
         const self = try gpa.create(Site);
@@ -223,6 +322,7 @@ const Site = struct {
         while (self.active.load(.acquire) != 0) std.Thread.yield() catch {};
         for (self.said.items) |line| self.gpa.free(line);
         self.said.deinit(self.gpa);
+        if (self.relay) |*relay| relay.deinit(self.gpa, self.io);
         self.gpa.destroy(self);
     }
 
@@ -271,6 +371,8 @@ const Site = struct {
             }
             return request.respond("", .{});
         }
+        const is_told = std.mem.eql(u8, path, "/tell");
+        if (is_told or std.mem.eql(u8, path, "/ask") or std.mem.startsWith(u8, path, "/ask/")) return self.pass(request, !is_told);
         const kind: []const u8, const bytes: []const u8 = if (std.mem.eql(u8, path, "/hunt")) .{ "text/html; charset=utf-8", self.page } //
             else if (std.mem.eql(u8, path, "/hunt.js")) .{ "text/javascript; charset=utf-8", self.script } //
             // (A service worker that does nothing, and the page and the worker that a client asks.)
@@ -279,6 +381,43 @@ const Site = struct {
             else if (std.mem.eql(u8, path, "/w.js")) .{ "text/javascript; charset=utf-8", "onmessage = (e) => postMessage(e.data); setInterval(() => {}, 1000);" } //
             else return request.respond("", .{ .status = .not_found });
         return request.respond(bytes, .{ .extra_headers = &.{.{ .name = "content-type", .value = kind }} });
+    }
+
+    /// `request` goes on to the program that is asked, and its answer back; 502 where it has none to give any more.
+    fn pass(self: *Site, request: *std.http.Server.Request, waits: bool) !void {
+        const gpa = self.gpa;
+        const method = request.head.method;
+        // (What the head has is gone once the body is read.)
+        const rest = try gpa.dupe(u8, request.head.target[@min("/ask/".len, request.head.target.len)..]);
+        defer gpa.free(rest);
+        var buffer: [4096]u8 = undefined;
+        const body = try request.readerExpectNone(&buffer).allocRemaining(gpa, .limited(1 << 20));
+        defer gpa.free(body);
+        const relay = if (self.relay) |*relay| relay else return request.respond("", .{ .status = .bad_gateway });
+        switch (relay.*) {
+            .lines => |*lines| {
+                const line = Relay.say(lines, gpa, self.io, body, waits) catch return request.respond("", .{ .status = .bad_gateway });
+                defer gpa.free(line);
+                return request.respond(line, .{});
+            },
+            .http => |port_of_it| {
+                const url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/{s}", .{ port_of_it, rest });
+                defer gpa.free(url);
+                var client: std.http.Client = .{ .allocator = gpa, .io = self.io };
+                defer client.deinit();
+                var text: Io.Writer.Allocating = .init(gpa);
+                defer text.deinit();
+                const got = client.fetch(.{
+                    .location = .{ .url = url },
+                    .method = method,
+                    .payload = if (method.requestHasBody()) body else null,
+                    .keep_alive = false,
+                    .response_writer = &text.writer,
+                    .headers = .{ .content_type = .{ .override = "application/json" } },
+                }) catch return request.respond("", .{ .status = .bad_gateway });
+                return request.respond(text.written(), .{ .status = got.status });
+            },
+        }
     }
 
     /// How many lines there are, and copies in `arena` of those from `from` on.
@@ -384,12 +523,66 @@ const Hunt = struct {
         }
     }
 
-    /// A crane that begins, in a group of its own, with `last` behind what every one has.
+    /// A crane that begins, with `last` behind what every one has.
     fn crane(self: *Hunt, arena: Allocator, profile: []const u8, log_path: []const u8, last: []const u8) !std.process.Child {
+        return self.begin(log_path, &.{ self.options.crane, "--remote-debugging-port=0", "--mcp-port=off", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}), last }, false);
+    }
+
+    /// `argv` begins, in a group of its own, and what it says goes to `log_path`; with `is_asked_here` its standard input and output are this tool's.
+    fn begin(self: *Hunt, log_path: []const u8, argv: []const []const u8, is_asked_here: bool) !std.process.Child {
         const file = try Io.Dir.cwd().createFile(self.io, log_path, .{ .truncate = true });
         defer file.close(self.io);
-        const argv = [_][]const u8{ self.options.crane, "--remote-debugging-port=0", "--mcp-port=off", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}), last };
-        return std.process.spawn(self.io, .{ .argv = &argv, .stdin = .ignore, .stdout = .{ .file = file }, .stderr = .{ .file = file }, .pgid = 0 });
+        return std.process.spawn(self.io, .{ .argv = argv, .stdin = if (is_asked_here) .pipe else .ignore, .stdout = if (is_asked_here) .pipe else .{ .file = file }, .stderr = .{ .file = file }, .pgid = 0 });
+    }
+
+    /// The program that is asked by a page of another crane.
+    fn askedOne(self: *Hunt, arena: Allocator, site: *Site, profile: []const u8, log_path: []const u8) !std.process.Child {
+        switch (self.set) {
+            .webdriver => {
+                // (One that nothing listens on now: it says no port that it chose itself.)
+                const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(0) };
+                var listener = try address.listen(self.io, .{});
+                const port = listener.socket.address.getPort();
+                listener.deinit(self.io);
+                site.relay = .{ .http = port };
+                return self.begin(log_path, &.{ self.options.webdriver, "--port", try std.fmt.allocPrint(arena, "{d}", .{port}) }, false);
+            },
+            .mcp => {
+                var child = try self.begin(log_path, &.{
+                    self.options.crane,
+                    "--mcp",
+                    "--memory-debugging",
+                    "--category-network-mocks",
+                    "--categoryExperimentalThirdParty",
+                    "--experimentalVision",
+                    try std.fmt.allocPrint(arena, "--workspace={s}", .{self.options.out}),
+                    try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{profile}),
+                    "--remote-debugging-port=0",
+                }, true);
+                errdefer child.kill(self.io);
+                site.relay = try .ofChild(self.gpa, self.io, &child);
+                return child;
+            },
+            else => return self.crane(arena, profile, log_path, "--remote-allow-origins=*"),
+        }
+    }
+
+    /// What the client's address ends with once `asked`, whose log this is, can be asked; null before.
+    fn whereAsked(self: *Hunt, arena: Allocator, site: *Site, log: []const u8) !?[]const u8 {
+        switch (self.set) {
+            .webdriver => {
+                // (It says where it is before it listens there.)
+                const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(site.relay.?.http) };
+                const stream = address.connect(self.io, .{ .mode = .stream }) catch return null;
+                stream.close(self.io);
+                return "";
+            },
+            .mcp => {
+                const out = try Io.Dir.cwd().realPathFileAlloc(self.io, self.options.out, arena);
+                return try std.fmt.allocPrint(arena, "&dir={s}", .{out});
+            },
+            else => return try std.fmt.allocPrint(arena, "&at={s}", .{addressIn(log) orelse return null}),
+        }
     }
 
     fn copied(arena: Allocator, end: End) Allocator.Error!End {
@@ -398,7 +591,7 @@ const Hunt = struct {
 
     /// How many ms a page waits for a promise of a task. A client waits for its answer, however long: the tool gives up first.
     fn patience(self: *const Hunt) u32 {
-        return if (self.set == .client) 3_600_000 else if (self.set.hasSteps()) 250 else 30;
+        return if (self.set.asksAnother()) 3_600_000 else if (self.set.hasSteps()) 250 else 30;
     }
 
     /// One crane, until it has done its share or does not go on.
@@ -413,8 +606,8 @@ const Hunt = struct {
         var url: Io.Writer.Allocating = .init(arena);
         try url.writer.print("http://127.0.0.1:{d}/hunt?first={d}&share={d}&shares={d}&patience={d}", .{ site.port(), first, share, shares, self.patience() });
         if (only) |task| try url.writer.print("&only={d}", .{task});
-        const is_client = self.set == .client;
-        var child = try self.crane(arena, profile, log_path, if (is_client) "--remote-allow-origins=*" else url.written());
+        const is_client = self.set.asksAnother();
+        var child = if (is_client) try self.askedOne(arena, site, profile, log_path) else try self.crane(arena, profile, log_path, url.written());
         var status: ?u32 = null;
         defer if (status == null) {
             std.posix.kill(-child.id.?, .KILL) catch {};
@@ -432,8 +625,8 @@ const Hunt = struct {
             Io.Dir.cwd().deleteTree(io, client_profile) catch {};
         };
         while (true) {
-            if (is_client and client == null) if (addressIn(Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(1 << 20)) catch "")) |address| {
-                try url.writer.print("&at={s}", .{address});
+            if (is_client and client == null) if (try self.whereAsked(arena, site, Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(1 << 20)) catch "")) |where| {
+                try url.writer.writeAll(where);
                 Io.Dir.cwd().deleteTree(io, client_profile) catch {};
                 client = try self.crane(arena, client_profile, try std.fmt.allocPrint(arena, "{s}/client-{d}.log", .{ self.options.out, share }), url.written());
             };

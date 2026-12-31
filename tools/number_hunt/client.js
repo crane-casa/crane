@@ -2,8 +2,6 @@
 // one, at the address that the page is given, and PROTOCOL is its protocol's own description, so that a new command is asked with no line written for it. A command is sent with the parameters that it must have, and with
 // all of them; what it names (a node, a frame, a script, a stream) is there.
 'use strict';
-// As they stand in the message, for JSON has more than a script's numbers: past every double, and past every integer.
-const SENT = '1e999 -1e999 1.7976931348623157e308 1e300 3.5e38 1e38 3e9 -1e300 5e-324 1e-300 1e-7 -0.0 0 0.5 -0.5 -1 30000 65535 65536 2147483647 2147483648 -2147483648 4294967295 4294967296 9007199254740991 9007199254740992 9223372036854775808 -9223372036854775808 18446744073709551616 1e18 8.64e15 "nan"'.split(' ');
 // What would end the crane or take away what is asked, and one that makes it slow, which is what it is for.
 const LEFT = new Set(['Browser.close', 'Browser.crash', 'Browser.crashGpuProcess', 'Page.crash', 'Page.close', 'Target.closeTarget', 'Target.disposeBrowserContext', 'Emulation.setCPUThrottlingRate']);
 const DOMAINS = Object.fromEntries(PROTOCOL.map((d) => [d.domain, d])), at = location.origin;
@@ -68,11 +66,6 @@ const result = async (...command) => (await send(...command)).result ?? {};
 // An event of `session`, or nothing after two seconds.
 const event = (name, session) => Promise.race([new Promise((r) => heard.set(name, (p, s) => { if (session === undefined || s === session) { heard.delete(name); r(p); } })), rest(2000)]);
 const evaluate = (expression, session = page) => send('Runtime.evaluate', { expression, returnByValue: true }, session);
-
-// What the numbers work on, laid out and watched.
-const PAGE = `document.body.innerHTML = '<div id=box style="overflow:auto;width:50px;height:50px"><p style="width:900px;height:900px">text</p></div><style>p{color:red}</style><canvas id=c></canvas><div id=v style="width:50vw;height:calc(10vh + 1vmin);font-size:2vmax;padding:1%;position:sticky;container-type:inline-size"><i style="width:50cqw;display:block">v</i></div><img id=im sizes="50vw" srcset="data:,a 100w, data:,b 9000w"><svg id=s><path d="M0 0L9 9"/></svg>'; document.body.style.height = '5000px'; window.seen = []; new IntersectionObserver((e) => seen.push(e[0].intersectionRatio), { rootMargin: '10%' }).observe(document.querySelector('#v')); new ResizeObserver((e) => seen.push(e[0].contentRect.width)).observe(document.querySelector('#v')); 1`;
-// What a number may have changed is read behind it.
-const LOOK = `(() => { const box = document.querySelector('#box') ?? document.documentElement; matchMedia('(min-width: 10px) and (min-resolution: 2dppx) and (min-device-aspect-ratio: 1/2)').matches; for (const n of ['wheel', 'pointermove', 'mousemove', 'touchstart', 'touchmove', 'keydown', 'scroll']) window['on' + n] ??= (e) => { window.heard = [e.clientX, e.pageX, e.deltaX, e.width, e.touches?.[0]?.radiusX, e.timeStamp, e.getCoalescedEvents?.().length]; }; const v = document.querySelector('#v') ?? box, vs = getComputedStyle(v); try { navigator.geolocation.getCurrentPosition((p) => seen.push(JSON.stringify(p.coords), p.timestamp), () => {}); } catch {} fetch('/w.js').then((r) => r.text()).then((t) => seen.push(t.length), () => {}); document.cookie; scrollBy(0, 1); return [vs.width, vs.height, vs.fontSize, vs.paddingLeft, v.getBoundingClientRect().height, document.querySelector('#im')?.currentSrc, navigator.hardwareConcurrency, navigator.maxTouchPoints, screen.width, screen.availHeight, screen.orientation?.angle, innerWidth, innerHeight, outerWidth, devicePixelRatio, visualViewport.width, visualViewport.scale, scrollX, scrollY, box.offsetWidth, box.scrollTop, Date.now(), performance.now(), new Date().getTimezoneOffset(), document.elementFromPoint(5, 5)?.id].join(); })()`;
 
 const start = async () => {
   await connect();

@@ -5,18 +5,20 @@ const text = (v) => Object.is(v, -0) ? '-0' : String(v);
 // (A worker has no document: what is laid out here is nothing there.)
 const stage = self.document ? document.body.appendChild(document.createElement('div')) : { offsetWidth: 0, textContent: '' };
 const realTimeout = setTimeout, rest = (ms) => new Promise((r) => realTimeout(r, ms));
-const say = (line) => { const x = new XMLHttpRequest(); x.open('POST', '/said', false); x.send(line); };
+// (A service worker has no XMLHttpRequest: what it says is waited for.)
+const say = self.document === undefined && self.XMLHttpRequest === undefined ? (line) => fetch('/said', { method: 'POST', body: line }) : (line) => { const x = new XMLHttpRequest(); x.open('POST', '/said', false); x.send(line); };
 const asked = new URLSearchParams(location.search);
 
 // The page takes each block of a hundred tasks whose number is `share` by `shares`, from `first` on. It says each task before it does it: what it said last is what ended the browser.
 const run = async (tasks, open = []) => {
   const first = +asked.get('first'), share = +asked.get('share'), shares = +asked.get('shares'), only = asked.get('only'), patience = +asked.get('patience');
-  say('count ' + tasks.length + (open.length ? '\nopen ' + open.join(' ') : ''));
+  await say('count ' + tasks.length + (open.length ? '\nopen ' + open.join(' ') : ''));
   let ran = 0, threw = 0;
   const thrown = {}, note = (e) => { threw++; const what = String(e).slice(0, 80).replace(/-?[\d.]+(e[-+]?\d+)?|NaN|-?Infinity/g, '#'); thrown[what] = (thrown[what] ?? 0) + 1; };
   for (let n = first; n < tasks.length; n++) {
     if (only ? n !== +only : Math.floor(n / 100) % shares !== share) continue;
-    say('try ' + n + ' ' + tasks[n][0]);
+    const told = say('try ' + n + ' ' + tasks[n][0]);
+    if (told) await told;
     ran++;
     try { const r = tasks[n][1](); if (r && typeof r.then === 'function') await Promise.race([r, rest(patience)]).catch(note); } catch (e) { note(e); }
     // What it changed is laid out, and the tasks of its own that it queued have a turn.
@@ -24,8 +26,8 @@ const run = async (tasks, open = []) => {
     if (n % 16 === 0) await rest(0);
   }
   await rest(200);
-  say('ran ' + ran + ' threw ' + threw + Object.entries(thrown).map(([what, n]) => '\n' + n + ' ' + what).join(''));
-  say('done');
+  await say('ran ' + ran + ' threw ' + threw + Object.entries(thrown).map(([what, n]) => '\n' + n + ' ' + what).join(''));
+  await say('done');
 };
 
 // ---- an object of each interface ----
