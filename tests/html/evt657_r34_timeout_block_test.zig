@@ -36,7 +36,7 @@ const Own = struct {
     fn of(timers: *const Timers) Own {
         var own: Own = .{};
         const tomorrow = timers.nowNs() + std.time.ns_per_day;
-        for ([_][]const *runtime.TimerMemory{ timers.heap.items, timers.background.items, timers.unreferenced.items }) |heap| {
+        for ([_][]const *runtime.TimerMemory{ timers.heap.items, timers.unreferenced.items }) |heap| {
             for (heap) |timer| {
                 if (timer.deadline_ns < tomorrow) continue;
                 own.armed += 1;

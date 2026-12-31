@@ -173,13 +173,9 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
             return handleRemoteWith(ctx, session, route.command, std.Uri.percentDecodeInPlace(try arena.dupe(u8, route.id)), std.Uri.percentDecodeInPlace(try arena.dupe(u8, route.id2)));
         }
 
-        // Take Screenshot, Take Element Screenshot (17) and Print Page (18.1).
-        // TODO(#717): the page is not drawn yet for a picture or a print of it.
-        if ((ctx.method == .GET and std.mem.eql(u8, parts[parts.len - 1], "screenshot") and (parts.len == 3 or (parts.len == 5 and std.mem.eql(u8, parts[2], "element")))) or
-            (ctx.method == .POST and parts.len == 3 and std.mem.eql(u8, parts[2], "print")))
-        {
-            return errorResponse(ctx.allocator, .unsupported_operation, "This browser draws no page yet");
-        }
+        // Print Page (18.1).
+        // TODO(#717): there is no PDF of the page yet.
+        if (ctx.method == .POST and parts.len == 3 and std.mem.eql(u8, parts[2], "print")) return errorResponse(ctx.allocator, .unsupported_operation, "This browser prints no page yet");
 
         return errorResponse(ctx.allocator, .unknown_command, "Unknown session command");
     }
@@ -543,6 +539,7 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
     switch (rest.len) {
         1 => {
             if (method == .POST and is(u8, rest[0], "frame")) return .{ .command = .switch_to_frame };
+            if (method == .GET and is(u8, rest[0], "screenshot")) return .{ .command = .take_screenshot };
             if (method == .POST and is(u8, rest[0], "element")) return .{ .command = .find_element };
             if (method == .POST and is(u8, rest[0], "elements")) return .{ .command = .find_elements };
             if (method == .GET and is(u8, rest[0], "source")) return .{ .command = .get_page_source };
@@ -584,6 +581,7 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
                 if (method == .POST and is(u8, rest[2], "click")) return .{ .command = .element_click, .id = id };
                 if (method == .POST and is(u8, rest[2], "clear")) return .{ .command = .element_clear, .id = id };
                 if (method == .POST and is(u8, rest[2], "value")) return .{ .command = .element_send_keys, .id = id };
+                if (method == .GET and is(u8, rest[2], "screenshot")) return .{ .command = .take_element_screenshot, .id = id };
                 const states: std.StaticStringMap(remote_end.Command) = comptime .initComptime(.{
                     .{ "selected", .is_element_selected },
                     .{ "enabled", .is_element_enabled },
@@ -629,6 +627,8 @@ test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.
         .{ .method = .POST, .rest = &.{ "element", "e1", "value" }, .command = .element_send_keys, .id = "e1" },
         .{ .method = .GET, .rest = &.{ "element", "e1", "computedrole" }, .command = .get_computed_role, .id = "e1" },
         .{ .method = .GET, .rest = &.{ "element", "e1", "computedlabel" }, .command = .get_computed_label, .id = "e1" },
+        .{ .method = .GET, .rest = &.{"screenshot"}, .command = .take_screenshot },
+        .{ .method = .GET, .rest = &.{ "element", "e1", "screenshot" }, .command = .take_element_screenshot, .id = "e1" },
         .{ .method = .GET, .rest = &.{ "window", "rect" }, .command = .get_window_rect },
         .{ .method = .POST, .rest = &.{ "window", "rect" }, .command = .set_window_rect },
         .{ .method = .POST, .rest = &.{ "window", "minimize" }, .command = .minimize_window },

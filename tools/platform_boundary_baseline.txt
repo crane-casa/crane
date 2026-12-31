@@ -100,7 +100,6 @@ src/fetch/network/curl_backend.zig curl.CURLINFO_REDIRECT_TIME 1
 src/fetch/network/curl_backend.zig curl.CURLINFO_RESPONSE_CODE 3
 src/fetch/network/curl_backend.zig curl.CURLINFO_STARTTRANSFER_TIME 2
 src/fetch/network/curl_backend.zig curl.CURLINFO_TOTAL_TIME 1
-src/fetch/network/curl_backend.zig curl.CURLOPT_CONNECTTIMEOUT_MS 1
 src/fetch/network/curl_backend.zig curl.CURLOPT_COPYPOSTFIELDS 1
 src/fetch/network/curl_backend.zig curl.CURLOPT_CUSTOMREQUEST 1
 src/fetch/network/curl_backend.zig curl.CURLOPT_ERRORBUFFER 1

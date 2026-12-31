@@ -2312,9 +2312,23 @@ const Breaker = struct {
         result: Lines,
         stack: block.Stack,
         open: []const Index,
+        trims: box_tree.Trims,
+        lead: f64,
+        indents_next: bool,
+        behind_break: bool,
 
         fn of(self: *const Breaker, at: usize) Allocator.Error!Before {
-            return .{ .at = at, .line = self.lines.items.len, .result = self.result, .stack = self.stack, .open = try self.allocator.dupe(Index, self.open.items) };
+            return .{
+                .at = at,
+                .line = self.lines.items.len,
+                .result = self.result,
+                .stack = self.stack,
+                .open = try self.allocator.dupe(Index, self.open.items),
+                .trims = self.trims,
+                .lead = self.lead,
+                .indents_next = self.indents_next,
+                .behind_break = self.behind_break,
+            };
         }
     };
 
@@ -2329,6 +2343,10 @@ const Breaker = struct {
         try self.open.appendSlice(self.allocator, before.open);
         self.result = before.result;
         self.stack = before.stack;
+        self.trims = before.trims;
+        self.lead = before.lead;
+        self.indents_next = before.indents_next;
+        self.behind_break = before.behind_break;
         self.narrow = narrow;
         self.narrow_from = from;
         var at = before.at;

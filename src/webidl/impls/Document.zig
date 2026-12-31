@@ -157,6 +157,11 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
+        // (A drawing in a picture: dom.box_paint.)
+        if (@import("dom").style.placeOf(instance)) |place| {
+            values.width, values.height = .{ place.size.width, place.size.height };
+            if (place.is_dark) values.prefers_color_scheme = .dark;
+        }
         return values;
     };
     const scripting = @import("dom").document_scripts.scriptingEnabled(instance);

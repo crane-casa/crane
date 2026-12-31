@@ -12,7 +12,8 @@ const dl = @import("display_list");
 const shapes = @import("shapes.zig");
 const borders = @import("borders.zig");
 const backgrounds = @import("backgrounds.zig");
-const gradients = @import("gradients.zig");
+pub const cutsBackground = backgrounds.cutsBackground;
+pub const gradients = @import("gradients.zig");
 pub const images = @import("images.zig");
 pub const effects = @import("effects.zig");
 const shadows = @import("shadows.zig");
@@ -27,7 +28,6 @@ pub const Pictures = images.Pictures;
 pub const Picture = images.Picture;
 pub const Image = images.Image;
 pub const Natural = images.Image.Natural;
-pub const isBorderArea = backgrounds.isBorderArea;
 pub const color = @import("colors.zig");
 pub const lengths = @import("lengths.zig");
 /// What a browser draws where the page leaves the look of a control to it, and before a list item.
@@ -41,11 +41,11 @@ pub const lines = @import("lines.zig");
 pub const Filters = struct {
     context: ?*const anyopaque = null,
     /// What the element behind `reference` does; null: it names none.
-    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter,
+    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) Error!?dl.Filter,
 
     pub const none: Filters = .{ .find = noFilter };
 
-    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: *dl.Builder) Error!?dl.Filter {
+    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: bool, _: *dl.Builder) Error!?dl.Filter {
         return null;
     }
 };
@@ -97,14 +97,22 @@ pub const Asked = struct {
     is_root: bool = false,
     /// Its borders are drawn apart (`edge`).
     has_edges: bool = false,
+    /// Its outer shadows are drawn apart (`shadow`).
+    shadow_apart: bool = false,
     /// Where its borders are not seen: behind a legend.
     gap: dl.Rect = .{},
+    /// It is no box, but an element in an SVG drawing.
+    is_drawn: bool = false,
+    /// The viewport that it is in then, from the origin of its coordinates: what `view-box` names (Masking 1 7.6). That of a box is its border box.
+    view_box: ?dl.Rect = null,
+    /// How many px of the page one of these is: a box that is zoomed is painted under a scale.
+    zoom: f32 = 1,
 
     /// Outer shadows, backgrounds, inner shadows, borders (CSS Backgrounds 3 7.1, CSS 2.2 E.2). With `background` where it is not painted elsewhere (`canvas`).
     pub fn decorations(self: *const Asked, background: bool) Error!void {
         const is_cut = try self.box.cut(self.to);
         const own = try shapes.Shapes.of(self);
-        try shadows.outer(self, &own);
+        if (!self.shadow_apart) try shadows.outer(self, &own);
         if (self.is_native and controls.hasOwnFrame(self)) {
             try controls.frame(self, self.is_disabled);
         } else {
@@ -124,6 +132,20 @@ pub const Asked = struct {
             if (has_gap) try self.to.pop();
         }
         if (is_cut) try self.to.pop();
+    }
+
+    /// Its outer shadows alone.
+    pub fn shadow(self: *const Asked) Error!void {
+        const is_cut = try self.box.cut(self.to);
+        const own = try shapes.Shapes.of(self);
+        try shadows.outer(self, &own);
+        if (is_cut) try self.to.pop();
+    }
+
+    /// Its background alone.
+    pub fn ownBackground(self: *const Asked) Error!void {
+        const own = try shapes.Shapes.of(self);
+        return backgrounds.box(self, &own);
     }
 
     /// The backgrounds that the letters of the box cut out (`background-clip: text`): two sheets are open then, and on the inner one the letters are to be drawn. No for a box without.
@@ -155,15 +177,28 @@ pub const Asked = struct {
     }
 
     /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
-    pub fn object(self: *const Asked, image: Image) Error!void {
+    ///
+    /// `view`: the part of it that is seen as all of it (`object-view-box`, Images 5 3.1), of its natural size: that part has the place that all of it would have, and what is beside it in the
+    /// picture is beside it there.
+    ///
+    /// `is_free`: `overflow` says whether it is cut off, which is `clip` in the browser's own rules for such elements (CSS Overflow 4 3.1). Of the others it is.
+    pub fn object(self: *const Asked, image: Image, view: ?dl.Rect, is_free: bool) Error!void {
         const own = try shapes.Shapes.of(self);
         const area = own.content.rect;
         if (area.width <= 0 or area.height <= 0) return;
-        const place = try self.placeOfObject(area, image.natural());
-        // (`overflow: clip` is the browser's own rule for such elements: CSS Overflow 4 3.1.)
-        const is_cut = own.content.isRound() or self.style.keyword(.overflow_x) != .visible and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
+        const natural = image.natural();
+        const place = if (view) |part| all: {
+            const at = try self.placeOfObject(area, .{ .width = part.width, .height = part.height, .ratio = part.width / part.height });
+            const scale = [2]f32{ at.width / part.width, at.height / part.height };
+            break :all dl.Rect{ .x = at.x - part.x * scale[0], .y = at.y - part.y * scale[1], .width = @as(f32, @floatCast(natural.width.?)) * scale[0], .height = @as(f32, @floatCast(natural.height.?)) * scale[1] };
+        } else try self.placeOfObject(area, natural);
+        const is_cut = (!is_free or self.style.keyword(.overflow_x) != .visible) and (own.content.isRound() or place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
         if (is_cut) try own.content.clip(self.to);
+        // (A drawing is on whole pixels, as a picture of pixels is: an icon on a line of text is sharp then.)
+        const snap = if (image == .picture and image.picture.what == .drawing) shapes.toPixels(place, self.zoom) else null;
+        if (snap) |matrix| try self.to.add(.transform, matrix);
         try image.draw(self, place);
+        if (snap != null) try self.to.pop();
         if (is_cut) try self.to.pop();
     }
 
@@ -200,7 +235,21 @@ pub const Asked = struct {
 
     /// Before those are closed: what a clip path and a mask leave.
     pub fn endGroup(self: *const Asked) Error!void {
-        return effects.close(self);
+        for (0..try effects.close(self, false)) |_| try self.to.pop();
+    }
+
+    /// The same of a box in pieces: how many sheets are open for the masks of the pieces.
+    pub fn endGroupOfPieces(self: *const Asked) Error!u32 {
+        return effects.close(self, true);
+    }
+
+    /// The mask of this piece, on a sheet of its own.
+    pub fn maskPiece(self: *const Asked) Error!void {
+        try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) });
+        const is_cut = try self.box.cut(self.to);
+        try backgrounds.mask(self);
+        if (is_cut) try self.to.pop();
+        try self.to.pop();
     }
 };
 

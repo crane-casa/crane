@@ -41,6 +41,8 @@ Ctrl-C (SIGINT), SIGTERM and SIGHUP stop it, `crane --mcp` too, and what its pag
 
 A page of the public web asks the network around this machine, and the machine itself, for nothing without a permission ([Local Network Access](https://wicg.github.io/local-network-access/)): a router, a printer and a developer's database answer whoever is inside. Crane asks nobody, so what is not granted is refused, and the page sees a network error. A client grants the permission `local-network` or `loopback-network`, or `--disable-features=LocalNetworkAccessChecks` lets every page through, as the same switch does in Chrome. A page of the local network or of this machine is not held back, and neither is an address that a client opens. `--ip-address-space-overrides=203.0.113.0/24=local,127.0.0.1:8446=public` says what an address is where the specification's table does not: an intranet on public addresses, a test's server that plays the public web.
 
+`--disable-features=ThirdPartyStoragePartitioning` gives a frame of another site the storage that its site has in a tab of its own: `localStorage` and `sessionStorage`, IndexedDB, caches, broadcast channels, shared and service workers. Without it the frame has a storage of its own under each site that shows it. Playwright passes the switch to every browser that it starts, so a saved log-in is there for the frame of its site too. Cookies that asked to be apart (`Partitioned`), blob URLs and the network's cache stay divided. Chrome has the switch; Firefox and Safari have none.
+
 `--enable-test-utils` exposes the [TestUtils Standard](https://testutils.spec.whatwg.org/)'s `TestUtils` namespace (`TestUtils.gc()`, a full garbage collection a page can ask for) in every window and worker of every Browser crane makes. It is off by default: the Standard keeps it out of a shipping configuration, since a page that can force a collection at will reaches collection-timing bugs from the web. Turn it on to run tests that use it, such as web-platform-tests; Crane's own WPT runs pass it, as Firefox's WPT runs set `dom.testing.testutils.enabled` and Chromium's pass `--js-flags=--expose-gc`. The WebDriver server `crane-webdriver` (`zig build crane-webdriver`) takes the same `--enable-test-utils` for the Browser of every session it makes - what a wptrunner product passes as its `webdriver_args`.
 
 `crane-webdriver --process-per-tab` (Linux and macOS) gives each window of a WebDriver session a process of its own, as `crane --process-per-tab` does for its tabs.
@@ -107,6 +109,7 @@ A client gets all that it asks for, at its own pace: a heap snapshot of any size
 
 ```bash
 crane --dump-dom https://example.com                      # the HTML, as Chrome's headless --dump-dom
+crane --screenshot=page.png https://example.com           # a picture of what the window shows, as Chrome's and Firefox's headless --screenshot (Safari has none)
 crane --html-dump=markdown https://example.com            # the page as Markdown
 crane --html-dump=markdown --html-markdown-mode=fit URL   # the main content only
 crane --html-dump=markdown,links --html-markdown-mode=fit URL   # content and every link, one load
@@ -118,6 +121,10 @@ With `--html-dump=<formats>` (`html`, `markdown` and/or `links`, comma-separated
 A run ends when its output is written. What the page stored is in the profile by then (`--user-data-dir`), and what it and its workers want sent whatever becomes of them has left: `navigator.sendBeacon()`, a `fetch()` with `keepalive`, a `fetchLater()`. The run waits for such a request, not for its answer, and for one second at most. Everything else is given back with the process; `--check-leaks` takes the page apart first and says what is left. A browser that serves ends the same way, by SIGTERM, SIGINT or `Browser.close`.
 
 The exit status is 1 when any page failed to load.
+
+`--screenshot[=<file>]` writes a picture of what the window shows, once the page is ready: a PNG, or a JPEG or a WebP where the file's name ends in `.jpg`, `.jpeg` or `.webp`; `screenshot.png` where no file is named. The window's size is `--window-size=<width>,<height>` or `--viewport=<width>x<height>`. Of several URLs the first has its picture. It goes with the dumps or alone. For a whole page, an element or a part, ask a running Crane: `Page.captureScreenshot` over DevTools, `take_screenshot` over MCP.
+
+A page is drawn with its own fonts and with those that are built into Crane, which stand for Arial, Times, Courier and the others of their measures. Only a character that none of these has - Chinese, Japanese, Korean, Hindi, Thai and most other scripts - is drawn in a font of the machine: on macOS the one that the system names, on Linux one from `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts` and `~/.local/share/fonts` (a container has none until a package such as `fonts-noto-cjk` is installed). What no font has is an empty frame. `--no-system-fonts` asks no font of the machine, for a picture that is the same everywhere.
 
 ### When and how
 

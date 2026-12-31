@@ -148,6 +148,7 @@ src/dom/smil/document_animations.zig animation_steps 1 G H decl:2e606c3bfe010a7c
 src/dom/smil/document_animations.zig svg_steps 1 G H decl:8853db032546469f
 src/dom/storage_events.zig clear_steps 1 G H decl:f6a9ab64463821e5
 src/dom/storage_events.zig fire_steps 1 G H decl:b2ed87ec23cc472f
+src/dom/storage_events.zig write_steps 1 G H decl:589cfa16f58a53e1
 src/dom/streams_transform.zig generic_transform_getters 1 G H decl:b9fe4837d42aceb8
 src/dom/string_lists.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/style/hooks.zig hooks 1 G P-res decl:25197d739fa0326e
@@ -264,7 +265,6 @@ src/runtime/engines/v8/v8_wrapper.cpp weakDataLock.lock 1 C++G P-res decl:e4340c
 src/runtime/exception_text.zig pending 1 TL C decl:7928cdcaf39788f3
 src/runtime/instance.zig TypeIdHolder.marker 1 G P-res decl:f33e1c60fc8c8315
 src/runtime/lifetime.zig hooks 1 G H decl:25197d739fa0326e
-src/webdriver/main.zig main.handler.server_ptr 1 G P-res decl:f033b82c181714a1
 src/webidl/impls/EventTarget.zig next_listener_id 1 G I/engine decl:c14518b5d31b8ea0
 src/webidl/impls/HTMLFormElement.zig next_navigation_token 1 G I/engine decl:c14518b5d31b8ea0
 src/webidl/impls/HTMLIFrameElement.zig next_navigation_id 1 G I/engine decl:c14518b5d31b8ea0

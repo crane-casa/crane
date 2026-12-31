@@ -49,6 +49,8 @@ pub const State = struct {
     /// This session has switched the scripts of its tab off
     /// (setScriptExecutionDisabled): counted once on the tab, as the focus is.
     scripting_disabled: bool = false,
+    /// `setDefaultBackgroundColorOverride`'s.
+    background: ?protocol.DOM.RGBA = null,
     /// This session's CPU throttling rate (Emulation.setCPUThrottlingRate):
     /// 1.0 is unthrottled; cleared when the session detaches.
     cpu_throttling_rate: f64 = 1.0,
@@ -538,18 +540,19 @@ fn disableScripting(session: *PageSession, bc: *frames.BrowsingContext, disabled
     @import("html").emulated_scripting.setDisabled(bc, disabled);
 }
 
-/// Puppeteer's and Playwright's screenshots with `omitBackground` send a transparent
-/// colour, and none after them. Crane draws no page (GitHub #717), and says so: a client
-/// that was answered with success would take the background for the page's.
+/// What is under a page that has no background of its own, in this session's screenshots
+/// (Page.captureScreenshot, GitHub #717); white with no colour. Puppeteer's and Playwright's
+/// screenshots with `omitBackground` send a transparent colour, and none after them.
 pub fn setDefaultBackgroundColorOverride(session: *PageSession, params: E.setDefaultBackgroundColorOverride.Params) !E.setDefaultBackgroundColorOverride.Result {
-    if (params.color != null) return session.fail("Crane does not draw pages: there is no background to give a color to");
+    session.states.Emulation.background = params.color;
     return .{};
 }
 
-/// Puppeteer's `page.emulateVisionDeficiency()`, for the screenshots that come after it;
-/// as with the background, nothing here would show it.
+/// Puppeteer's `page.emulateVisionDeficiency()`, for the screenshots that come after it,
+/// which do not show it yet (GitHub #717): a client that was answered with success would
+/// take a picture as everybody sees it for one that it is not.
 pub fn setEmulatedVisionDeficiency(session: *PageSession, params: E.setEmulatedVisionDeficiency.Params) !E.setEmulatedVisionDeficiency.Result {
-    if (params.type != .none) return session.fail("Crane does not draw pages: there are no colors to show as a vision deficiency has them");
+    if (params.type != .none) return session.fail("Crane does not show the colors of a page as a vision deficiency has them");
     return .{};
 }
 
@@ -637,6 +640,8 @@ pub const Kept = struct {
     time_zone: ?[]const u8 = null,
     locale: ?[]const u8 = null,
     scripting_disabled: bool = false,
+    /// `setDefaultBackgroundColorOverride`'s.
+    background: ?protocol.DOM.RGBA = null,
 
     pub const UserAgent = struct {
         user_agent: ?[]const u8,
@@ -652,6 +657,7 @@ pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
         .device = if (s.device_emulation_enabled) s.device_emulation_params else null,
         .focus_emulated = s.focus_emulated,
         .scripting_disabled = s.scripting_disabled,
+        .background = s.background,
         .cpu_throttling_rate = s.cpu_throttling_rate,
     };
     const bc = tabOf(session) orelse return kept;
@@ -679,6 +685,7 @@ pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
 /// Each override set again, as this session's, on the tab in its next page.
 pub fn restore(session: *PageSession, kept: *const Kept) void {
     if (kept.device) |params| _ = setDeviceMetricsOverride(session, params) catch {};
+    session.states.Emulation.background = kept.background;
     const bc = tabOf(session) orelse return;
     const o = owner(session);
     const overrides = &bc.getTop().host_overrides;

@@ -1,5 +1,5 @@
 //! `font-variant-caps` with the installed fonts, which have no small capitals of their own (CSS Fonts 4 6.6, `font-synthesis-small-caps`), and `font-kerning: none`: how wide a text is with
-//! them, on a line and where a script changes it (GitHub #717).
+//! them, on a line, in a canvas and where a script changes it (GitHub #717).
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
 
@@ -25,6 +25,18 @@ fn capitals() !void {
         \\t.style.fontKerning = 'none'; is('without kerning', 1479 + 1479);
         \\if (!(pair < 1479 + 1479 - 100)) throw new Error('a pair: ' + pair);
         \\t.style.fontKerning = 'normal'; is('with it again', pair);
+    );
+    try page.run(
+        \\{ const c = document.createElement('canvas').getContext('2d'), wide = (text) => Math.round(c.measureText(text).width);
+        \\const is = (what, own, want) => { if (Math.abs(own - want) > 1) throw new Error('canvas, ' + what + ': ' + own + ' and not ' + want); };
+        \\c.font = '2048px serif'; is('as written', wide('Ab'), 1479 + 1024);
+        \\c.fontVariantCaps = 'small-caps'; is('small-caps', wide('Ab'), 1479 + 956);
+        \\c.fontVariantCaps = 'unicase'; is('unicase', wide('Ab'), 1035 + 1024);
+        \\c.fontVariantCaps = 'normal'; is('normal', wide('Ab'), 1479 + 1024);
+        \\c.font = 'small-caps 2048px serif'; is('by the font', wide('Ab'), 1479 + 956);
+        \\c.fontVariantCaps = 'all-small-caps'; is('all', wide('Ab'), 1035 + 956);
+        \\c.fontVariantCaps = 'normal'; c.font = '2048px serif'; c.fontKerning = 'none'; is('without kerning', wide('AV'), 1479 + 1479);
+        \\c.fontKerning = 'auto'; if (!(wide('AV') < 1479 + 1479 - 100)) throw new Error('canvas, a pair: ' + wide('AV')); }
     );
 }
 
