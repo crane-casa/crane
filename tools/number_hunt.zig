@@ -199,7 +199,8 @@ fn pageOf(set: Set) []const u8 {
         // (What the worker throws at its start is said, as a page's own is on its console.)
         .worker, .worker_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>const w = new Worker('/hunt.js' + location.search); w.onerror = (e) => console.log(e.message);</script>",
         .shared, .shared_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>const w = new SharedWorker('/hunt.js' + location.search); w.onerror = (e) => console.log(e.message);</script>",
-        .service, .service_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>navigator.serviceWorker.register('/hunt.js' + location.search).catch((e) => console.log(String(e)));</script>",
+        // (One that nobody says anything to for half a minute is ended.)
+        .service, .service_steps => "<!doctype html><meta charset=utf-8><title>number_hunt</title><script>navigator.serviceWorker.register('/hunt.js' + location.search).then((r) => setInterval(() => (r.active ?? r.waiting ?? r.installing)?.postMessage(0), 1000), (e) => console.log(String(e)));</script>",
     };
 }
 
