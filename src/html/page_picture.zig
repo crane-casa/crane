@@ -111,13 +111,14 @@ pub const Rows = struct {
     /// How many bytes of them are made at a time.
     const at_once = 4 << 20;
 
-    /// `picture` and the memory for its pixels are as `pixels` has them.
-    pub fn init(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})!Rows {
+    /// `picture` and the memory for its pixels are as `pixels` has them. `device_scale`: how many pixels the device has to a CSS pixel, whose sides are whole on those where the
+    /// picture has fewer (raster.Area).
+    pub fn init(picture: *const Picture, area: platform.Rect, scale: f64, device_scale: ?f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})!Rows {
         const width = widthOf(area.width, scale);
         const height = widthOf(area.height, scale);
         if (@as(u64, width) * height > most_pixels) return error.TooLarge;
         return .{
-            .bands = try .init(allocator, &picture.list.list, .{ .width = width, .height = height, .scale = scale, .x = area.x, .y = area.y, .background = picture.under(background) }, @max(1, at_once / 4 / width)),
+            .bands = try .init(allocator, &picture.list.list, .{ .width = width, .height = height, .scale = scale, .device_scale = device_scale, .x = area.x, .y = area.y, .background = picture.under(background) }, @max(1, at_once / 4 / width)),
             .width = width,
             .height = height,
             .is_opaque = background.alpha == 1,

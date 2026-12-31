@@ -217,6 +217,38 @@ pub fn whole(at: f64) i32 {
     return @intFromFloat(std.math.clamp(at, -Box.most, Box.most));
 }
 
+/// Where the whole pixels of the device are in a picture that is smaller than what the device shows: one of them is `grain` of the picture's wide, less than one, and
+/// one begins at `x`, `y`. A side of a box goes to a whole one of them, and what of a pixel of the picture is covered then is painted, so that a line of one pixel is a
+/// third of one in a picture a third as large, wherever it falls: on whole pixels of the picture one such line would be missing, and the next one three times too heavy.
+/// (Chrome 160 and WebKit draw a page so that a phone shows smaller than it is; GitHub #2428.)
+pub const Grid = struct {
+    grain: f64,
+    x: f64 = 0,
+    y: f64 = 0,
+
+    /// What `place` of the device's pixels, from `at`, is of the picture's.
+    fn back(self: Grid, place: f64, at: f64) f64 {
+        return place * self.grain + at;
+    }
+
+    /// And of the picture's, of the device's. (A side in the middle between two of those is not off by its last digit: both sides of a line of one pixel go the same way.)
+    fn to(self: Grid, place: f64, at: f64) f64 {
+        return (place - at) / self.grain + 1.0 / @as(f64, 1 << 20);
+    }
+
+    /// `snapped`, on the device's pixels, in the picture's.
+    pub fn snappedFrom(self: Grid, from: f64, until: f64, at: f64) struct { f64, f64 } {
+        const first, const last = snapped(self.to(from, at), self.to(until, at));
+        return .{ self.back(first, at), self.back(last, at) };
+    }
+
+    /// `holeSnapped`, on the device's pixels, in the picture's.
+    pub fn holeSnappedFrom(self: Grid, outer: [2]f64, inner: [2]f64, at: f64) struct { f64, f64 } {
+        const first, const last = holeSnapped(.{ self.to(outer[0], at), self.to(outer[1], at) }, .{ self.to(inner[0], at), self.to(inner[1], at) });
+        return .{ self.back(first, at), self.back(last, at) };
+    }
+};
+
 /// Two sides at the nearest whole pixels, and a pixel between them where there is more than a sixteenth of one (`dl.Edges.snapped`).
 pub fn snapped(from: f64, to: f64) struct { f64, f64 } {
     const first = @floor(from + 0.5);

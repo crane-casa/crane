@@ -181,6 +181,8 @@ pub const Canvas = struct {
     room: shapes.Room,
     /// So many pixels more has a sheet around what is seen of it that backdrop filters look at, which bring in what is beside them.
     margin: i32 = 0,
+    /// The device's pixels, where they are finer than these: the sides of a box go to those (`dl.Edges.snapped`). Null: to these.
+    grid: ?geometry.Grid = null,
     /// How many bytes the sheets and the masks that are open may have together.
     most: usize = 1 << 30,
     /// A row of what the clip leaves of a mask, and one of a paint's colours.
@@ -283,7 +285,9 @@ pub const Canvas = struct {
     }
 
     pub fn clipRect(self: *Canvas, shape: *const dl.RoundRect, edges: dl.Edges) Allocator.Error!void {
-        if (self.onPixels(shape, edges)) |box| if (!shape.isRound()) {
+        // (Two such clips beside one another share a side: on finer pixels than these it goes to the nearest of these, so that nothing shines through between them.)
+        const on = self.onPixels(shape, edges) orelse if (self.sidesOn(&shape.rect, edges)) |sides| nearest(sides) else null;
+        if (on) |box| if (!shape.isRound()) {
             self.now.clip.box = self.now.clip.box.within(box);
             return;
         };
@@ -379,7 +383,7 @@ pub const Canvas = struct {
     /// What is behind a sheet to come, which is of `sheet`, its backdrop filters done to it; null where nothing of that is seen.
     fn behindOf(self: *Canvas, how: *const sheets.How, sheet: Box) Allocator.Error!?Sheet {
         const rect = &how.behind.rect;
-        const whole = self.onPixels(&.{ .rect = rect.* }, .snapped) orelse Box.ofRect(rect, &self.now.matrix);
+        const whole = self.onPixels(&.{ .rect = rect.* }, .snapped) orelse self.touched(rect);
         // The sheets that it looks at, from the one that it lies on to that of the root.
         var under: std.ArrayList(Sheet) = .empty;
         defer under.deinit(self.allocator);
@@ -491,20 +495,17 @@ pub const Canvas = struct {
             if (all.isEmpty()) return;
             var brush = try self.brushOf(paint, all) orelse return;
             return brush.run(all.top, all.height(), all.left, all.right, 255);
-        } else if (paint == .color and self.now.matrix.keepsRectangles()) return self.fillBetween(&shape.rect, box, paint);
+        } else if (paint == .color and self.now.matrix.keepsRectangles()) return self.fillBetween(self.sidesOn(&shape.rect, edges) orelse self.sidesOf(&shape.rect), box, paint);
         self.scan.begin(box);
         try self.addRoundRect(shape, edges);
         return self.fillScan(.nonzero, paint);
     }
 
-    /// A rectangle whose sides are between pixels, in one colour, as far as it is in `box`: a pixel at a side has as much of it as is on that pixel. The scan would say the same, and
+    /// A rectangle whose `sides` (left, top, right, bottom) are between pixels, in one colour, as far as it is in `box`: a pixel at a side has as much of it as is on that pixel. The scan would say the same, and
     /// needs more for it than for the pixels.
-    fn fillBetween(self: *Canvas, rect: *const dl.Rect, box: Box, paint: Paint) Allocator.Error!void {
-        const m = &self.now.matrix;
-        const a = m.apply(.{ .x = rect.x, .y = rect.y });
-        const b = m.apply(.{ .x = @as(f64, rect.x) + rect.width, .y = @as(f64, rect.y) + rect.height });
-        const columns: Stretches = .between(@min(a.x, b.x), @max(a.x, b.x), box.left, box.right);
-        const rows: Stretches = .between(@min(a.y, b.y), @max(a.y, b.y), box.top, box.bottom);
+    fn fillBetween(self: *Canvas, sides: [4]f64, box: Box, paint: Paint) Allocator.Error!void {
+        const columns: Stretches = .between(sides[0], sides[2], box.left, box.right);
+        const rows: Stretches = .between(sides[1], sides[3], box.top, box.bottom);
         var brush = try self.brushOf(paint, box) orelse return;
         for (rows.all[0..rows.count]) |*down| for (columns.all[0..columns.count]) |*across| {
             const amount = pixels.byteOf(down.much * across.much);
@@ -549,7 +550,7 @@ pub const Canvas = struct {
         if (box.isEmpty() and other.isEmpty()) return;
         self.scan.begin(if (box.isEmpty()) other else if (other.isEmpty()) box else .{ .left = @min(box.left, other.left), .top = @min(box.top, other.top), .right = @max(box.right, other.right), .bottom = @max(box.bottom, other.bottom) });
         try self.addRoundRect(outer, .snapped);
-        try self.addPlaced(inner, self.holeOnPixels(&outer.rect, &inner.rect));
+        try self.addPlaced(inner, self.holeSides(&outer.rect, &inner.rect));
         return self.fillScan(.evenodd, paint);
     }
 
@@ -591,11 +592,8 @@ pub const Canvas = struct {
             const far = matrix.apply(.{ .x = @as(f64, target.x) + target.width, .y = @as(f64, target.y) + target.height });
             var on: [4]f64 = .{ near.x, near.y, far.x, far.y };
             // Where it is on whole pixels, the picture is as large as they are, and turned over as it was.
-            if (own) |o| {
-                const l: f64 = @floatFromInt(o.left);
-                const t: f64 = @floatFromInt(o.top);
-                const r: f64 = @floatFromInt(o.right);
-                const b: f64 = @floatFromInt(o.bottom);
+            if (if (own) |o| sidesOfBox(o) else self.sidesOn(target, edges)) |sides| {
+                const l, const t, const r, const b = sides;
                 on = .{ if (matrix.m[0] > 0) l else r, if (matrix.m[4] > 0) t else b, if (matrix.m[0] > 0) r else l, if (matrix.m[4] > 0) b else t };
             }
             const all = (own orelse box).within(self.now.clip.box);
@@ -609,10 +607,10 @@ pub const Canvas = struct {
         }
         const own = self.onPixels(&shape, edges);
         var place: [4]f64 = .{ target.x, target.y, @as(f64, target.x) + target.width, @as(f64, target.y) + target.height };
-        if (own) |o| {
+        if (if (own) |o| sidesOfBox(o) else self.sidesOn(target, edges)) |sides| {
             const back = matrix.inverse() orelse return;
-            const a = back.apply(.{ .x = @floatFromInt(o.left), .y = @floatFromInt(o.top) });
-            const b = back.apply(.{ .x = @floatFromInt(o.right), .y = @floatFromInt(o.bottom) });
+            const a = back.apply(.{ .x = sides[0], .y = sides[1] });
+            const b = back.apply(.{ .x = sides[2], .y = sides[3] });
             place = .{ @min(a.x, b.x), @min(a.y, b.y), @max(a.x, b.x), @max(a.y, b.y) };
         }
         var brush: Brush = .{ .canvas = self, .source = .{ .aslant = try pictures.Aslant.init(scratch, source.*, place, matrix, sampling, box) orelse return }, .amount = amount };
@@ -629,7 +627,7 @@ pub const Canvas = struct {
         const reach = blurs.reachOf(sigma);
         const is_inside = shadow.inset == .yes;
         const thrown = self.onPixels(&shadow.shape, .snapped);
-        const area = if (is_inside) self.seen(&shadow.box.rect) else (thrown orelse Box.ofRect(&shadow.shape.rect, &self.now.matrix)).wider(reach, reach).within(self.now.clip.box);
+        const area = if (is_inside) self.seen(&shadow.box.rect) else (thrown orelse self.touched(&shadow.shape.rect)).wider(reach, reach).within(self.now.clip.box);
         if (area.isEmpty()) return;
         var own = try self.brushOf(.{ .color = shadow.color }, area) orelse return;
         const scratch = self.scratch.allocator();
@@ -746,6 +744,8 @@ pub const Canvas = struct {
         const r = &shape.rect;
         const a = m.apply(.{ .x = r.x, .y = r.y });
         const b = m.apply(.{ .x = @as(f64, r.x) + r.width, .y = @as(f64, r.y) + r.height });
+        // (On the device's: `sidesOn`.)
+        if (edges == .snapped and self.grid != null) return null;
         if (edges != .snapped) {
             // One that stands on whole pixels as it is, or by so little beside them that no pixel at its edge has another number of 255.
             for ([_]f64{ a.x, a.y, b.x, b.y }) |side| if (!(@abs(@round(side) - side) < 1.0 / 1024.0)) return null;
@@ -757,11 +757,46 @@ pub const Canvas = struct {
 
     /// Its edges on the scan.
     pub fn addRoundRect(self: *Canvas, shape: *const dl.RoundRect, edges: dl.Edges) Allocator.Error!void {
-        return self.addPlaced(shape, self.onPixels(shape, edges));
+        return self.addPlaced(shape, if (self.onPixels(shape, edges)) |box| sidesOfBox(box) else self.sidesOn(&shape.rect, edges));
     }
 
-    /// The whole pixels that the hole `inner` of `outer` is on (`geometry.holeSnapped`), as `onPixels`.
-    fn holeOnPixels(self: *const Canvas, outer: *const dl.Rect, inner: *const dl.Rect) ?Box {
+    /// Where the matrix, which keeps rectangles, has the sides of `rect`: left, top, right, bottom.
+    fn sidesOf(self: *const Canvas, rect: *const dl.Rect) [4]f64 {
+        const m = &self.now.matrix;
+        const a = m.apply(.{ .x = rect.x, .y = rect.y });
+        const b = m.apply(.{ .x = @as(f64, rect.x) + rect.width, .y = @as(f64, rect.y) + rect.height });
+        return .{ @min(a.x, b.x), @min(a.y, b.y), @max(a.x, b.x), @max(a.y, b.y) };
+    }
+
+    /// Where a shape's rectangle has its sides that are to be on whole pixels, where the device's are finer than these and it is one still. Null: `onPixels` says it, or nobody moves them.
+    fn sidesOn(self: *const Canvas, rect: *const dl.Rect, edges: dl.Edges) ?[4]f64 {
+        const grid = self.grid orelse return null;
+        if (edges != .snapped or !self.now.matrix.keepsRectangles()) return null;
+        const sides = self.sidesOf(rect);
+        const left, const right = grid.snappedFrom(sides[0], sides[2], grid.x);
+        const top, const bottom = grid.snappedFrom(sides[1], sides[3], grid.y);
+        return .{ left, top, right, bottom };
+    }
+
+    fn sidesOfBox(box: Box) [4]f64 {
+        return .{ @floatFromInt(box.left), @floatFromInt(box.top), @floatFromInt(box.right), @floatFromInt(box.bottom) };
+    }
+
+    /// The nearest of these pixels to `sides`.
+    fn nearest(sides: [4]f64) Box {
+        const left, const right = geometry.snapped(sides[0], sides[2]);
+        const top, const bottom = geometry.snapped(sides[1], sides[3]);
+        return .{ .left = geometry.whole(left), .top = geometry.whole(top), .right = geometry.whole(right), .bottom = geometry.whole(bottom) };
+    }
+
+    /// All the pixels that a box may be on whose sides are to be on whole ones.
+    fn touched(self: *const Canvas, rect: *const dl.Rect) Box {
+        const box: Box = .ofRect(rect, &self.now.matrix);
+        return if (self.grid == null) box else box.wider(1, 1);
+    }
+
+    /// Where the hole `inner` of `outer` has its sides (`geometry.holeSnapped`), on these pixels or on the device's. Null: the matrix leaves it no rectangle.
+    fn holeSides(self: *const Canvas, outer: *const dl.Rect, inner: *const dl.Rect) ?[4]f64 {
         const m = &self.now.matrix;
         if (!m.keepsRectangles()) return null;
         var x: [2][2]f64 = undefined;
@@ -772,25 +807,26 @@ pub const Canvas = struct {
             across.* = .{ @min(a.x, b.x), @max(a.x, b.x) };
             down.* = .{ @min(a.y, b.y), @max(a.y, b.y) };
         }
-        const left, const right = geometry.holeSnapped(x[0], x[1]);
-        const top, const bottom = geometry.holeSnapped(y[0], y[1]);
-        return .{ .left = geometry.whole(left), .top = geometry.whole(top), .right = geometry.whole(right), .bottom = geometry.whole(bottom) };
+        const left, const right = if (self.grid) |grid| grid.holeSnappedFrom(x[0], x[1], grid.x) else geometry.holeSnapped(x[0], x[1]);
+        const top, const bottom = if (self.grid) |grid| grid.holeSnappedFrom(y[0], y[1], grid.y) else geometry.holeSnapped(y[0], y[1]);
+        const most: f64 = Box.most;
+        return .{ std.math.clamp(left, -most, most), std.math.clamp(top, -most, most), std.math.clamp(right, -most, most), std.math.clamp(bottom, -most, most) };
     }
 
-    /// Its edges on the scan, on the whole pixels `on`, or where it is.
-    fn addPlaced(self: *Canvas, shape: *const dl.RoundRect, on: ?Box) Allocator.Error!void {
+    /// Its edges on the scan, with its sides at `on` (left, top, right, bottom), or where it is.
+    fn addPlaced(self: *Canvas, shape: *const dl.RoundRect, on: ?[4]f64) Allocator.Error!void {
         const m = &self.now.matrix;
         const r = &shape.rect;
         var x0: f64 = r.x;
         var y0: f64 = r.y;
         var x1 = x0 + r.width;
         var y1 = y0 + r.height;
-        if (on) |box| {
-            if (box.isEmpty()) return;
+        if (on) |sides| {
+            if (!(sides[0] < sides[2] and sides[1] < sides[3])) return;
             // The same corners, on the box as it now is: seen back through the matrix, whose scale the radii have.
             const back = m.inverse() orelse return;
-            const a = back.apply(.{ .x = @floatFromInt(box.left), .y = @floatFromInt(box.top) });
-            const b = back.apply(.{ .x = @floatFromInt(box.right), .y = @floatFromInt(box.bottom) });
+            const a = back.apply(.{ .x = sides[0], .y = sides[1] });
+            const b = back.apply(.{ .x = sides[2], .y = sides[3] });
             x0 = @min(a.x, b.x);
             y0 = @min(a.y, b.y);
             x1 = @max(a.x, b.x);
