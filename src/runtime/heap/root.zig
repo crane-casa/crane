@@ -1626,18 +1626,22 @@ pub const Engine = struct {
 
     /// Count the blocks the calling thread frees from here until
     /// `endFreeWatch`: dom.plain_teardown's Debug check that a node's
-    /// destruction chain frees nothing. One watch at a time.
-    pub fn watchFrees(self: *Engine) void {
-        if (comptime !alloc_log_compiled) return;
+    /// destruction chain frees nothing. One watch at a time: false, and
+    /// nothing is counted, while another thread has one - a page and its
+    /// workers, whose objects are one heap's, each check their own.
+    pub fn watchFrees(self: *Engine) bool {
+        if (comptime !alloc_log_compiled) return false;
+        if (self.free_watch.thread.cmpxchgStrong(0, platform.currentThreadToken(), .acquire, .monotonic) != null) return false;
         self.free_watch.frees = 0;
-        self.free_watch.thread.store(platform.currentThreadToken(), .monotonic);
+        return true;
     }
 
-    /// How many it freed.
+    /// How many it freed: for the thread that `watchFrees` answered true.
     pub fn endFreeWatch(self: *Engine) usize {
         if (comptime !alloc_log_compiled) return 0;
-        self.free_watch.thread.store(0, .monotonic);
-        return self.free_watch.frees;
+        const freed = self.free_watch.frees;
+        self.free_watch.thread.store(0, .release);
+        return freed;
     }
 
     pub fn setAllocObserver(self: *Engine, observer: ?AllocObserver) void {
