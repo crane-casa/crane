@@ -527,6 +527,7 @@ INCLUDE = [
     ('css/css-shadow/part/invalidation-change-exportparts-forward.html', '::part() forwarding through exportparts and its invalidation (row 122)'),
     ('css/css-shadow/part/invalidation-change-part-name-forward.html', '::part() forwarding through exportparts and its invalidation (row 122)'),
     ('css/css-shadow/part/invalidation-complex-selector-forward.html', '::part() forwarding through exportparts and its invalidation (row 122)'),
+    ('css/css-shadow/slotted-slot.html', '::slotted() on a slot that is slotted itself; computed colors only (December 31, 2026)'),
     ('css/css-shadow/slotted-parsing.html', 'shadow syntax and value parsing outside the parsing directory'),
     ('css/css-shapes/basic-shape-circle-ellipse-serialization.html', 'shapes value or rule serialization; no rendered boxes'),
     ('css/css-shapes/shape-functions/circle-function-computed.html', 'shapes computed style and inheritance; no rendered box assertions'),

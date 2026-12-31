@@ -8112,6 +8112,7 @@ css/css-shadow/part/serialization.html
 css/css-shadow/part/simple-forward-shorthand.html
 css/css-shadow/part/simple-forward.html
 css/css-shadow/slotted-parsing.html
+css/css-shadow/slotted-slot.html
 css/css-shapes/animation/shape-image-threshold-interpolation.html
 css/css-shapes/animation/shape-margin-composition.html
 css/css-shapes/animation/shape-margin-interpolation.html

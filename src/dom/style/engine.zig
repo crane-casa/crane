@@ -10674,10 +10674,14 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
     // ::slotted() (CSS Scoping 3.2.2): the rules of the tree of each slot
     // the element is assigned to, after flattening - a slot assigned to a
     // slot of an outer shadow tree passes its slottables on - each in that
-    // slot's tree's (inner) context.
+    // slot's tree's (inner) context. A slot of a shadow tree is itself none of
+    // them: DOM 4.2.2.3 "find flattened slottables", step 5.1, takes what it
+    // passes on in its place (Chrome 160, Firefox 162 and Safari 27.3 too; one
+    // of the document's own is a node like another in Chrome and in Safari).
+    const passes_on = isShadowRoot(root) and slot_helpers.isSlot(node);
     var assigned = node;
     var hops: usize = 0;
-    while (true) : (hops += 1) {
+    while (!passes_on) : (hops += 1) {
         if (hops == 64) break;
         // DOM 4.2.2.3 "find a slot": only a shadow host's child has one -
         // the slottable state, behind the element's registry, is read only
