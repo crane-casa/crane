@@ -77,6 +77,7 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
             // (Which ones the rules for syllables lead to nobody knows before there is one.)
             if (has_syllables) for (1..checked.num_glyphs) |glyph| try all.take(@intCast(glyph));
         }
+        self.letters.has_axes = true;
         self.variation = try found.keep(arena, allocator, face, checked, all.list.items);
         for (found.axes[0..found.count]) |axis| if (axis.tag == tag("opsz")) {
             self.letters.has_sizes = true;

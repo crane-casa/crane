@@ -588,6 +588,7 @@ fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, f
 }
 
 const resource_loading = @import("resource_loading.zig");
+const layout_fonts = @import("layout_fonts.zig");
 
 /// One document-owned transport, shared by equivalent font sources. Design:
 /// WebKit CachedFont::beginLoadIfNeeded/didAddClient and CSSFontFaceSource's
@@ -3595,9 +3596,10 @@ pub const Set = struct {
     }
 
     /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
-    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all.
-    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, letter: enum { space, zero }) Allocator.Error!union(enum) {
-        font: struct { metrics: platform.FontMetrics, line: @import("layout_fonts.zig").Line },
+    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all. `zero`: how wide the "0" is that was
+    /// asked for, in ems, where that is not as the font says of itself, and whether it goes by the font size (`layout_fonts.zeroOf`).
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, view: css.font_request.View, letter: enum { space, zero }) Allocator.Error!union(enum) {
+        font: struct { metrics: platform.FontMetrics, line: layout_fonts.Line, zero: ?f64, by_size: bool },
         absent,
         undeclared,
     } {
@@ -3608,13 +3610,14 @@ pub const Set = struct {
         for (described.choose(&described.families[at], request)) |place| {
             if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
-            const metrics = (face.font orelse {
+            const font = face.font orelse {
                 // "The first available font ... is used for font-relative units" (CSS Fonts 4 5.1), in a box without a text too: 10ex of a rule's font has it loaded,
                 // in Chrome (FontFallbackList::PrimarySimpleFontData), in Firefox (gfxFontGroup::GetFirstValidFont) and in Safari (FontCascadeFonts::primaryFont).
                 if (face.status == .unloaded and !face.binary and letter == .space) try self.wantFigures(name, request);
                 continue;
-            }).metrics;
-            return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };
+            };
+            const zero = if (letter == .zero) try layout_fonts.zeroOf(self.allocator, face, font, &described.faces[place].matching, view) else null;
+            return .{ .font = .{ .metrics = font.metrics, .line = .of(face, &font.metrics), .zero = if (zero) |its| its.ems else null, .by_size = if (zero) |its| its.by_size else false } };
         }
         return .absent;
     }
