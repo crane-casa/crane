@@ -1,13 +1,12 @@
 //! What the DevTools protocol's cookies need the jar to keep and do (lane
 //! cookie1, GH #229; [ruling cookie1-1], [ruling cookie1-2]):
 //! - each cookie's source scheme and port, recorded by "Store a Cookie" from
-//!   the URL it arrives from, as Chromium 157.0.8103.78 records them - a
-//!   response's Set-Cookie through CanonicalCookie::Create (a Secure cookie
-//!   from http counts as from https, port 80 as 443), a script's through
-//!   RestrictedCookieManager::SetCanonicalCookie (its origin's scheme and
-//!   port as they are);
+//!   the URL it arrives from, as Chrome tells a client of them - a
+//!   response's Secure cookie from http counts as from https, port 80 as
+//!   443; a script's has its page's scheme and
+//!   port as they are;
 //! - a priority, which only a DevTools client sets: a `Priority` attribute
-//!   stays ignored (Firefox, WebKit and RFC 6265bis against Chromium alone);
+//!   stays ignored (RFC 6265bis has none);
 //! - a partition key's ancestor chain bit, part of the key;
 //! - a snapshot of the whole jar, sorted, that touches no cookie; deletions
 //!   told to the jar's hearers; a replacement no page observes that still
@@ -293,7 +292,7 @@ const v1_record = [_]u8{
     0x70, 0x73, 0x3a, 0x2f, 0x2f, 0x74, 0x6f, 0x70, 0x2e, 0x74, 0x65, 0x73, 0x74,
 };
 
-test "a version 1 record still reads, with Chromium's defaults for what it did not keep" {
+test "a version 1 record still reads, as of a cookie of which the rest is not known" {
     const allocator = testing.allocator;
     var cookie = try cookiestore.storage_integration.decode(allocator, &v1_record);
     defer cookie.deinit();

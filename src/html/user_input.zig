@@ -3083,23 +3083,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             // input"; its default action, updating the DOM, inserts nothing
             // in a single-line field, so no input event follows). A canceled
             // one ends Enter here - no change, no implicit submission, the
-            // edit left pending for the blur to commit:
-            // - Blink EditorCommand::Execute: the key binding's InsertNewline
-            //   ("insertLineBreak" in plain text, InputTypeFromCommandType)
-            //   dispatches beforeinput first and, canceled, returns handled,
-            //   so its textInput "\n" never reaches HTMLInputElement::
-            //   DefaultEventHandler's change and SubmitImplicitly (chromium
-            //   56cbfe1ed4, editor_command.cc, html_input_element.cc);
-            // - Gecko TextEditor::HandleKeyPressEvent NS_VK_RETURN ->
-            //   InsertLineBreakAsAction dispatches it too ("even if we're a
-            //   single line text editor"), but leaves the keypress
-            //   un-prevented, so HTMLInputElement::PostHandleEvent fires
-            //   change and submits whatever the page did (firefox
-            //   cd555a874a, TextEditor.cpp, HTMLInputElement.cpp);
-            // - WebKit dispatches none: executeInsertNewline's textInput "\n"
-            //   goes straight to HTMLInputElement::defaultEventHandler's
-            //   change and submitImplicitly (WebKit acb7e965fd,
-            //   EditorCommand.cpp, HTMLInputElement.cpp).
+            // edit left pending for the blur to commit.
             // Measured (2026-12-17): Chrome 159 and Firefox 161 fire it
             // before change in every text field, and only Chrome stops on a
             // canceled one; Safari 27.3 fires none. Crane
