@@ -107,7 +107,7 @@ pub const Context = struct {
     /// closed. No new tab is placed on it (Server.placeTab).
     crashed: bool = false,
     /// Its process stands in for one that went before it had begun (Server.beginsAgain), and has made no
-    /// tab yet.
+    /// tab yet; or it is one of a site's workers.
     began_again: bool = false,
     /// While crashed (GH #420): the crashed Browser's cookies (browser_side.
     /// CrashKeep.jar) - its Profile's, BORROWED, or a copy of its own,
