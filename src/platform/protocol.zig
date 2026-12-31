@@ -2043,6 +2043,17 @@ pub const TextPlace = extern struct {
     last: usize,
 };
 
+/// What the lines of a node end with (`lineEnds`).
+pub const LineEnds = packed struct(u8) {
+    /// One is cut off where it has no more room (CSS Overflow 4 4.1), in a box that shows nothing beside itself.
+    cut: bool = false,
+    /// The last one that is shown has others behind it that are not (5.1, `max-lines`).
+    last: bool = false,
+    /// One ends within a word.
+    hyphen: bool = false,
+    _: u5 = 0,
+};
+
 /// A piece of a text on a line (`textBoxes`; GitHub #1191).
 pub const TextBox = extern struct {
     /// Where its letters are, as high as they are, in viewport coordinates.
@@ -4067,6 +4078,15 @@ pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]TextBox {
     comptime gate(.layout, "textBoxes");
     return impl.textBoxes(browser, document, node, allocator);
+}
+
+/// What the lines of `node` end with that is in no text of the page (GitHub #2370): of an element, whether one of its own lines
+/// is longer than its room, and whether the last one that it shows has more behind it; of a Text node, whether a line ends
+/// within one of its words. So the fonts of what stands there then - the strings of `text-overflow`, `block-ellipsis` and
+/// `hyphenate-character` - are asked for where it is shown and nowhere else. None with no box.
+pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) LineEnds {
+    comptime gate(.layout, "lineEnds");
+    return impl.lineEnds(browser, document, node);
 }
 
 /// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the

@@ -957,6 +957,9 @@ pub const StyleEngine = struct {
         remembered: ?*remembered_sizes.RememberedSizes = null,
         /// Which of the document's elements snap when they are scrolled, and which they snap to, from the first declaration on that has one snap. Owned.
         snaps: ?*scroll_snaps.ScrollSnaps = null,
+        /// Some style of the document's has had something stand where a line is cut off (`endsLines`): the look for fonts asks each element for it from then on
+        /// (font_loading.UsedFonts).
+        ends_lines: bool = false,
         /// The timelines that the document's elements name, from the first style on that names one. Owned.
         timeline_names: ?*timeline_names.TimelineNames = null,
         /// The texts of counters, quotation marks and list items' numbers, from the
@@ -8324,6 +8327,9 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
     if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
+    if (endsLines(base)) if (res.engine.ensureRare() catch null) |rare| {
+        rare.ends_lines = true;
+    };
     if (timeline_names.mayName(base) or (if (res.engine.rare) |rare| rare.timeline_names != null else false)) res.engine.noteTimelineNames(element, pseudo, base);
     var transitions_changed = false;
     const rendered: element_style.Rendered = blk: {
@@ -13474,6 +13480,21 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
     return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
+}
+
+/// Whether something stands where a line of an element with this style is cut off, or behind the last one that it shows (CSS Overflow 4 4.1, 5.1): a "…" or a string.
+fn endsLines(style: *const ComputedStyle) bool {
+    const cut = style.get(.text_overflow);
+    if (cut != .keyword or cut.keyword != .clip) return true;
+    return style.get(.max_lines) != .keyword and (style.get(.block_ellipsis) != .keyword or style.get(.block_ellipsis).keyword != .no_ellipsis);
+}
+
+/// The same of the style that `element` has now, for as long as one of the document's has been so.
+pub fn mayEndLines(document: *runtime.Instance, element: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    if (!(engine.rare orelse return false).ends_lines) return false;
+    const cached = (element_style.existingOf(element) orelse return false).cached orelse return false;
+    return endsLines(cached.style);
 }
 
 /// Whether the generated text of `element`'s pseudo-elements selects fonts:

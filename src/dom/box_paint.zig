@@ -1166,7 +1166,7 @@ fn addArc(to: *dl.Builder, arc: canvas_path.Arc) Error!void {
 
 /// What `text-overflow` or `block-ellipsis` puts where a line ends: "…" or a string, and nothing for `clip` and `no-ellipsis`. "If two values are specified, the first value applies to the line-left
 /// edge, and the second value to the line-right edge" (CSS Overflow 4 4.1): of a line from right to left the first one is the end.
-fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Error![]const u8 {
+pub fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Allocator.Error![]const u8 {
     const dots = "\u{2026}";
     if (value == .keyword) return if (value.keyword == .ellipsis) dots else "";
     if (value != .text) return "";
