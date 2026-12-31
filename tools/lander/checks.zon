@@ -98,7 +98,8 @@
         .within = 5,
         .minutes = 60,
     },
-    .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 180 },
+    // Every program that a changed test is in, made anew with the checker: over eighteen landings of a day that took three hours.
+    .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 300 },
     .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 5, .minutes = 180 },
     .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).
