@@ -4734,7 +4734,8 @@ fn epochStands(document: *runtime.Instance, state: *const document_internals.Int
 /// How the page around a frame stands (dom.frame_reads; GitHub #2292): what the frame's element answers of its size, of whether it is shown and of its color scheme
 /// is so for as long as this is.
 pub const PageAround = struct {
-    /// The document of the frame's element, and which one of those that were made in its place.
+    /// The frame's element, which a navigable names, and its document, and which one of those that were made in its place.
+    container: *const runtime.Instance,
     document: *const runtime.Instance,
     generation: u64,
     /// Of its read proof: every input of its styles, and its tree.
@@ -4748,13 +4749,17 @@ pub fn pageAround(window: *const runtime.Instance) Error!?PageAround {
     const container = navigable_container.of(@constCast(window)) orelse return null;
     const epoch = (try provenEpoch(container)) orelse return null;
     const document = instance_bridge.getNodeBase(container).?.documentInstance() orelse return null;
-    const layout = layoutNumberOf(document, document_internals.getInternal(document) orelse return null) orelse return null;
-    return .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document), .epoch = epoch, .layout = layout };
+    const layout = layoutNumberOf(document, document_internals.getInternal(document) orelse return null, null) orelse return null;
+    return .{ .container = container, .document = document, .generation = runtime.SlabAllocator.generationOf(document), .epoch = epoch, .layout = layout };
 }
 
 /// Whether that page stands as it did.
 pub fn standsAround(window: *const runtime.Instance, was: *const PageAround) Error!bool {
-    const container = navigable_container.of(@constCast(window)) orelse return false;
+    // The window's navigable shows it, in the element that it was in (as `navigable_container.of`).
+    const navigable: *const @import("../browser_state.zig").BrowsingContext = @ptrCast(@alignCast(window.ctx.navigable orelse return false));
+    if (navigable.orphaned or navigable.is_closed or navigable.active_window != @as(*const anyopaque, window)) return false;
+    if ((navigable.container orelse return false) != @as(*const anyopaque, was.container)) return false;
+    const container: *runtime.Instance = @constCast(was.container);
     const node = instance_bridge.getNodeBase(container) orelse return false;
     if (!node.is_connected) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
@@ -4764,7 +4769,7 @@ pub fn standsAround(window: *const runtime.Instance, was: *const PageAround) Err
     const proof = rare.read_proof orelse return false;
     if (proof.epoch != was.epoch or rare.tree_reader != null or rare.figures_wanted) return false;
     if (!try epochStands(document, state, rare, proof, container)) return false;
-    return (layoutNumberOf(document, state) orelse return false) == was.layout;
+    return (layoutNumberOf(document, state, was.layout) orelse return false) == was.layout;
 }
 
 /// The version of that page's tree.
@@ -4775,15 +4780,19 @@ pub fn treeAround(window: *const runtime.Instance) ?u64 {
     return (document_internals.getInternal(document) orelse return null).refcounts.version.tree;
 }
 
-/// The number of the layout that `document` has now, whose state is `state`, where none is due; null else.
-fn layoutNumberOf(document: *runtime.Instance, state: *const document_internals.InternalState) ?u32 {
+/// The number of the layout that `document` has now, whose state is `state`, where none is due; null else. `was`: the one that it had when its styles stood as they do.
+fn layoutNumberOf(document: *runtime.Instance, state: *const document_internals.InternalState, was: ?u32) ?u32 {
     if (comptime platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         if (!state.refcounts.version.layout_watch) return null;
         const proof = (state.style_engine.rare orelse return null).read_proof orelse return null;
         const environment = if (proof.environment) |*e| e else return null;
-        const number = platform.currentLayout(environment.browser orelse return null, @import("../layout_source.zig").nodeId(document));
+        const browser = environment.browser orelse return null;
+        const id = @import("../layout_source.zig").nodeId(document);
+        // What nobody reports to a layout is what the styles' proof has, but for the elements that it was not told of yet.
+        if (was) |number| if (state.style_engine.untold() == 0 and platform.layoutStands(browser, id, number)) return number;
+        const number = platform.currentLayout(browser, id);
         return if (number == 0) null else number;
     }
 }
@@ -4878,17 +4887,28 @@ pub const WalkedStyles = struct {
 /// is usually proven in its turn. (Where a client has the tab emulate forced colors their
 /// theme says the scheme: one that is not the container's makes no proof.)
 fn frameHolds(window: *runtime.Instance, element: *runtime.Instance, active: *const Active) Error!bool {
-    const container = navigable_container.of(window) orelse return false;
-    if (container == element) return false;
     const read: frame_reads.Read = .begin(window);
     defer read.end();
+    const wanted: frame_reads.Seen = .{ .width = active.media.width, .height = active.media.height, .is_dark = active.media.prefers_color_scheme == .dark };
+    // (They came to this at one look, and the page around stands as it did then.)
+    const agreed = read.sees(wanted);
+    if (agreed and builtin.mode != .debug) return true;
+    const agrees = try frameAgrees(window, element, &wanted);
+    if (agreed) invariant.assert(agrees, @src());
+    if (agrees) read.keepSeen(wanted);
+    return agrees;
+}
+
+fn frameAgrees(window: *runtime.Instance, element: *runtime.Instance, wanted: *const frame_reads.Seen) Error!bool {
+    const container = navigable_container.of(window) orelse return false;
+    if (container == element) return false;
     if (!try frameRendered(window, .boxed)) return false;
     const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return false);
     const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return false);
-    if (active.media.width != width or active.media.height != height) return false;
+    if (wanted.width != width or wanted.height != height) return false;
     return switch (try frameScheme(window) orelse return false) {
-        .light => active.media.prefers_color_scheme == .light,
-        .dark => active.media.prefers_color_scheme == .dark,
+        .light => !wanted.is_dark,
+        .dark => wanted.is_dark,
     };
 }
 

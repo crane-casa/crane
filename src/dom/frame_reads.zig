@@ -41,6 +41,9 @@ pub const Skipped = enum {
 /// The color scheme that a frame's element is shown in (Media Queries 5 12.5), which is what the frame's document is told that the user prefers.
 pub const Scheme = enum { light, dark };
 
+/// What the page around a frame gives the media values of the frame's document, where the frame is shown at all.
+pub const Seen = struct { width: f64, height: f64, is_dark: bool };
+
 /// The reads of the windows of one Browser, which are on its thread.
 pub const Reads = struct {
     pub const scope_slot: runtime.BrowserScope.Slot = .frame_reads;
@@ -71,6 +74,8 @@ pub const Reads = struct {
         viewport: ?Viewport = null,
         rendered: std.enums.EnumArray(Skipped, ?bool) = .initFill(null),
         scheme: ?Scheme = null,
+        /// What these came to for the frame's document, at one look (dom.style.engine `frameHolds`).
+        seen: ?Seen = null,
         /// How the page around it stood at the end of the read that these answers are of; null while that was not asked, or was not to be said.
         around: ?PageAround = null,
         /// The version of that page's tree at the last read. A page that changes between two reads is not asked at all.
@@ -208,6 +213,18 @@ pub const Read = struct {
     pub fn keepScheme(self: Read, answer: Scheme) void {
         const frame = (self.reads orelse return).frameOf(self.window) orelse return;
         frame.scheme = answer;
+    }
+
+    /// Whether the frame's document is shown, and is given what `seen` has: where not, the page around it is to be asked.
+    pub fn sees(self: Read, seen: Seen) bool {
+        const frame = (self.reads orelse return false).current(self.window) orelse return false;
+        const kept = frame.seen orelse return false;
+        return kept.width == seen.width and kept.height == seen.height and kept.is_dark == seen.is_dark;
+    }
+
+    pub fn keepSeen(self: Read, seen: Seen) void {
+        const frame = (self.reads orelse return).frameOf(self.window) orelse return;
+        frame.seen = seen;
     }
 
     /// `viewport` for whether the frame, and what it is in, is rendered.
