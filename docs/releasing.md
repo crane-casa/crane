@@ -214,7 +214,7 @@ Built from the release commit into its own prefix, never the nightly's (`CRANE_S
 ```bash
 export TZ=America/New_York PATH="$HOME/crane-bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 export CRANE_RELEASE_ZIG="$HOME/crane-bin/zig" CRANE_RELEASE_ROOT=/opt/crane CRANE_MAC_HOST=macos-2.local
-export CRANE_CHECK_ARM64=spark-1.local CRANE_CHECK_MAC=macos-3.local CRANE_SPARK_SSH=false
+export CRANE_CHECK_ARM64=spark-1.local CRANE_CHECK_MAC=macos-4.local CRANE_SPARK_SSH=false
 git -C /opt/crane/src fetch --depth 1 origin $SHA && git -C /opt/crane/src reset --hard FETCH_HEAD
 (cd /opt/crane/src && zig build release-tool -j2 --cache-dir "$HOME/crane-release-assets/caches/release-tool" --prefix "$HOME/crane-release-assets/tool-release" --summary line)
 T="$HOME/crane-release-assets/tool-release/bin/crane_release"

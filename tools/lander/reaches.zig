@@ -132,10 +132,14 @@ test "what may hold tests: a test's file, a tool, and the code itself, but not w
 /// Whether a directory has a file that somebody wrote. Where main has it no more, a long-lived checkout still has the
 /// list of tests that the build made in it, which git ignores.
 fn hasOwnFile(arena: Allocator, above: Io.Dir, name: []const u8) !bool {
-    _ = arena;
-    _ = above;
-    _ = name;
-    return true;
+    var dir = try above.openDir(testing.io, name, .{ .iterate = true });
+    defer dir.close(testing.io);
+    var each = try dir.walk(arena);
+    defer each.deinit();
+    while (try each.next(testing.io)) |entry| {
+        if (entry.kind != .directory and !std.mem.eql(u8, entry.basename, ".all_tests.zig")) return true;
+    }
+    return false;
 }
 
 test "a directory in which the build's own list alone is left is none" {

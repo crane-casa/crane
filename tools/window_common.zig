@@ -183,14 +183,17 @@ pub fn sumsProblem(arena: Allocator, io: std.Io, dir: []const u8, required: []co
 /// now. A console frozen before the rename records the old name in
 /// BUILD_INFO's host=, copied_to= and built_on=, and a machine reports
 /// its old name until it is renamed: both are the same machine.
+/// The Air is macos-4 since December 31, 2026 (the user: "I want to rename
+/// macos-3 hostname to macos-4"), and the name macos-3 went to another
+/// machine: a console from before that day that names macos-3 is the Air's.
 const renamed_hosts = [_][2][]const u8{
     .{ "server1", "linux-1" },
     .{ "server2", "linux-2" },
     .{ "chat", "macos-1" },
-    .{ "chat2", "macos-3" },
+    .{ "chat2", "macos-4" },
     .{ "chat3", "macos-2" },
     .{ "chat.local", "macos-1.local" },
-    .{ "chat2.local", "macos-3.local" },
+    .{ "chat2.local", "macos-4.local" },
     .{ "chat3.local", "macos-2.local" },
 };
 
