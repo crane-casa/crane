@@ -3,6 +3,7 @@
 const std = @import("std");
 const testing = std.testing;
 const test_process = @import("test_process.zig");
+const engine = @import("engine");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const sa = v8.sandbox_allocator;
@@ -16,7 +17,7 @@ fn stats() !sa.Stats {
     return out;
 }
 
-test "four bodies at a time, one after the other: the first alone are given new memory" {
+test "four bodies at a time, one after the other: the first alone are given new memory, and at rest it goes back" {
     var agent: test_process.TestAgent = .{};
     const isolate = try agent.open(.{});
     defer agent.close();
@@ -49,4 +50,6 @@ test "four bodies at a time, one after the other: the first alone are given new 
         try testing.expect(moved <= 8);
         try testing.expect(after.retained_bytes >= 3 * mb);
     }
+    engine.releaseFreedBuffers();
+    try testing.expect((try stats()).retained_bytes <= mb);
 }

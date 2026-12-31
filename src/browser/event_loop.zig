@@ -1361,6 +1361,8 @@ pub const EventLoop = struct {
         if (self.heap) |heap| dom.prepared_elements.letGoOfStorage(runtime.BrowserScope.ofHeap(heap.heap));
         // And of its other objects: the agent's, a worker's too.
         if (self.deferred_teardown) |queue| queue.dead_objects.letGo();
+        // And what the engine keeps of the buffers that pages dropped, for the next ones (GitHub #2429).
+        engine.releaseFreedBuffers();
         // The lists queries keep of their documents, first: what they held is
         // returned with the rest ([ruling sel667-49]).
         if (self.scope) |scope| {

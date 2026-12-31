@@ -1962,6 +1962,12 @@ pub inline fn notifyMemoryPressure(agent: *Agent, level: MemoryPressure) void {
     impl.notifyMemoryPressure(agent, level);
 }
 
+/// The process rests (src/browser/memory_release.zig): the memory of freed array buffers that the engine keeps for the next ones goes back to the OS, beside what
+/// the C library's allocator gives back then. Any thread, at any time, before the engine has started and after its end too: nothing then.
+pub inline fn releaseFreedBuffers() void {
+    impl.releaseFreedBuffers();
+}
+
 /// Why a time zone was not set (`setSystemTimeZone`), and nothing changed.
 pub const SystemTimeZoneError = error{
     /// The engine's data has no zone of that name.

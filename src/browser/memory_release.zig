@@ -98,6 +98,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const engine = @import("engine");
 const process_start = @import("dom").process_start;
 
 /// How long a loop has had nothing to run before it asks: 200 ms.
@@ -255,13 +256,15 @@ pub const Source = struct {
 
     /// The release itself: the allocator's call, then the hold-off - and
     /// once more when a critical notice came meanwhile (`ended`). It touches
-    /// the hold-off's atomics and the platform's clock, nothing else - no
-    /// loop, no realm, no Browser.
+    /// the hold-off's atomics, the platform's clock and the engine's allocator
+    /// of buffers, nothing else - no loop, no realm, no Browser.
     fn runRelease(context: ?*anyopaque) callconv(.c) void {
         const hold: *HoldOff = @ptrCast(@alignCast(context.?));
         while (true) {
             const level: platform.MemoryRelease = @fromBackingInt(@intCast(hold.level.load(.acquire)));
             const start = platformNow(null);
+            // What the engine keeps of its freed buffers first: a page that rests holds none of it (GitHub #2429).
+            engine.releaseFreedBuffers();
             const returned = platform.releaseFreeMemory(level);
             const end = platformNow(null);
             if (!ended(hold, end, returned, end - start)) return;

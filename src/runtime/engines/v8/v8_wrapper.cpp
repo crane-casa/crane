@@ -3652,6 +3652,7 @@ CraneSandboxAllocatorState* crane_SandboxAllocator_create(VirtualAddressSpace* s
 void* crane_SandboxAllocator_allocate(CraneSandboxAllocatorState* state, size_t size, bool* zeroed);
 void crane_SandboxAllocator_free(CraneSandboxAllocatorState* state, void* block);
 void crane_SandboxAllocator_releaseRetained(CraneSandboxAllocatorState* state);
+void crane_SandboxAllocator_rest(CraneSandboxAllocatorState* state);
 void crane_SandboxAllocator_stats(const CraneSandboxAllocatorState* state, CraneSandboxAllocatorStats* out);
 
 }  // extern "C"
@@ -3771,6 +3772,13 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ && !ended_) crane_SandboxAllocator_releaseRetained(state_);
         if (own_state_ && !ended_) crane_SandboxAllocator_releaseRetained(own_state_);
+    }
+
+    /// And what was in use before counts no longer (sandbox_allocator.zig).
+    void Rest() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ && !ended_) crane_SandboxAllocator_rest(state_);
+        if (own_state_ && !ended_) crane_SandboxAllocator_rest(own_state_);
     }
 
     /// The reservation: 8 GiB of the sandbox's address space, halved down to
@@ -3928,6 +3936,14 @@ bool v8_test_SandboxAllocator_OwnStats(void* out) {
 #else
     (void)out;
     return false;
+#endif
+}
+
+/// The process rests: the in-sandbox allocator keeps nothing for reuse any longer. Any thread.
+void v8_SandboxAllocator_Rest() {
+#ifdef V8_ENABLE_SANDBOX
+    if (!g_platform.started.load(std::memory_order_acquire) || !g_platform.sandbox_allocator) return;
+    g_platform.sandbox_allocator->Rest();
 #endif
 }
 

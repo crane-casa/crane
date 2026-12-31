@@ -213,6 +213,7 @@ pub fn collectAtPlace(_: *Agent, _: u32, _: bool) u32 {
 // TODO(protocol): JSGarbageCollect(ctx) once the adapter keeps a context per
 // agent; nothing to hint until then.
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
+pub fn releaseFreedBuffers() void {}
 /// Gated: no caller compiles it here.
 pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
     return error.InvalidTimeZone;

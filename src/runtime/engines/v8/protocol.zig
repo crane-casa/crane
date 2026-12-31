@@ -397,6 +397,16 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
     protocol_agents.notifyMemoryPressure(agent, level);
 }
 
+fn keptBufferBytes() u64 {
+    var stats: @import("sandbox_allocator.zig").Stats = .{};
+    return if (@import("sandbox_allocator_exports.zig").v8_test_SandboxAllocator_Stats(&stats)) stats.retained_bytes else 0;
+}
+
+/// engine.releaseFreedBuffers (sandbox_allocator.zig `rest`).
+pub fn releaseFreedBuffers() void {
+    ffi.v8_SandboxAllocator_Rest();
+}
+
 pub fn setSystemTimeZone(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.SystemTimeZoneError!void {
     return @import("tab_region.zig").setSystemTimeZone(agent, tab, identifier);
 }
@@ -2058,6 +2068,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took one that waited;
+/// - `kept_buffer_bytes`: the memory of freed array buffers that the process keeps for the
+///   next ones (releaseFreedBuffers).
 /// - `young_wrappers`: 1 in a build whose wrappers have no handle of V8's until a
 ///   collection finds them alive, 0 with -Dv8-young-objects=false
 ///   (engine_build.zig);
@@ -2191,6 +2203,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
         .{ .name = "young_wrappers", .value = @intFromBool(@import("young_objects.zig").enabled) },
+        .{ .name = "kept_buffer_bytes", .value = @intCast(keptBufferBytes()) },
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
