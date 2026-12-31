@@ -115,6 +115,7 @@ pub fn querySelectorText(scope: *const NodeBase, selectors: *CallText) FoundNode
 /// `DomCall.first` with its buffers: the first match into `first`, which is
 /// null.
 inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, first: *?*NodeBase) error{OutOfMemory}!void {
+    work_counts.add(.searches);
     var matcher = call.matcher(scope_node);
     const narrowing = &plan.narrowing;
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
@@ -184,6 +185,7 @@ pub fn querySelectorAllText(scope: *const NodeBase, selectors: *CallText, room: 
 
 /// `DomCall.every` with its buffers.
 inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
+    work_counts.add(.searches);
     var matcher = call.matcher(scope_node);
     const narrowing = &plan.narrowing;
     var nth_cache = NthIndexCache{ .allocator = allocator };
