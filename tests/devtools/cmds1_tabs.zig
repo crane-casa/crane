@@ -162,8 +162,10 @@ pub const Tab = struct {
     pub fn goOn(self: Tab, to: []const u8) !void {
         const url = if (to[0] == '/') try self.format("{s}{s}", .{ self.fx.origin, to }) else to;
         const from = self.fx.rec.log.items.len;
-        _ = try self.ok("Page.navigate", .{ .url = url });
-        _ = try self.fx.rec.awaitEvent("Page.loadEventFired", self.session, from, &.{});
+        const answer = try self.ok("Page.navigate", .{ .url = url });
+        // Its own load, and not that of the page that it leaves: a new tab's about:blank may load behind all of this (GitHub #2400).
+        const shown = if (cdp.stringAt(answer, "loaderId")) |loader| try self.fx.rec.awaitEvent("Page.frameNavigated", self.session, from, &.{.{ .path = "params.frame.loaderId", .equals = loader }}) else from;
+        _ = try self.fx.rec.awaitEvent("Page.loadEventFired", self.session, shown, &.{});
     }
 
     /// The page takes all the memory that it may (page_events.zig `memory_limit`), and
