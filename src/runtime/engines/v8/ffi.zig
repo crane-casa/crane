@@ -773,19 +773,6 @@ pub extern fn v8_ObjectTemplate_SetAccessor(
     data: ?*Value,
 ) void;
 
-/// Set an accessor property on the ObjectTemplate (creates visible descriptor)
-/// Unlike SetAccessor, this creates property descriptors visible to Object.getOwnPropertyDescriptor
-/// with { get: [Function], set: [Function] }
-///
-/// Uses FunctionCallback signatures (same as methods) - the getter receives no arguments,
-/// the setter receives the new value as first argument. Both can access 'this' via info.getThis().
-pub extern fn v8_ObjectTemplate_SetAccessorProperty(
-    self: *ObjectTemplate,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-) void;
-
 /// CSSOM 6.6.2's CSS property attributes: `count` accessors on `self`, the
 /// i-th named names[i] (lengths[i] bytes), all sharing `getter`, the setter
 /// setters[i * setter_step], each function's data the Integer first + i
@@ -3521,8 +3508,6 @@ pub const FunctionKind = packed struct(u16) {
     fast_answer: FastAnswer = .boolean,
 };
 
-/// The template of a member's `function`. OWNED (v8_FunctionTemplate_Dispose).
-pub extern fn v8_FunctionTemplate_NewMember(isolate: *Isolate, function: *const TemplateFunction) ?*FunctionTemplate;
 pub extern fn v8_FunctionTemplate_GetFunction(function_template: *FunctionTemplate, context: *Context) ?*Function;
 pub extern fn v8_FunctionTemplate_Dispose(tpl: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetClassName(tpl: *FunctionTemplate, name: *String) void;
@@ -6210,8 +6195,13 @@ pub extern fn v8_FunctionCallbackInfo_OwnLocationLink(info: *const FunctionCallb
 pub extern fn v8_Isolate_SetCrossOriginFailedAccessCheck(isolate: *Isolate) void;
 /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
 pub extern fn v8_FunctionTemplate_SetAcceptAnyReceiver(tpl: *FunctionTemplate, value: bool) void;
-/// v8_ObjectTemplate_SetAccessorProperty with what else each function is; null for an attribute with no setter.
-pub extern fn v8_ObjectTemplate_SetMemberAccessor(self: *ObjectTemplate, name: *String, getter: *const TemplateFunction, setter: ?*const TemplateFunction, attributes: c_int) void;
+/// The attribute `name` on `self`: an accessor property of its getter and its setter, null for an attribute with none.
+pub extern fn v8_ObjectTemplate_SetAttribute(isolate: *Isolate, self: *ObjectTemplate, name: [*]const u8, name_length: usize, getter: *const TemplateFunction, setter: ?*const TemplateFunction, attributes: c_int) void;
+/// The constant `name` on `self`, or on `object`, as Web IDL 3.7.5 has it: enumerable alone.
+pub extern fn v8_ObjectTemplate_SetConstant(isolate: *Isolate, self: *ObjectTemplate, name: [*]const u8, name_length: usize, value: f64) void;
+pub extern fn v8_Object_DefineConstant(isolate: *Isolate, context: *Context, object: *Object, name: [*]const u8, name_length: usize, value: f64) void;
+/// The operation `name` on `self`: a function of `function`, of length `arity`.
+pub extern fn v8_ObjectTemplate_SetOperation(isolate: *Isolate, self: *ObjectTemplate, name: [*]const u8, name_length: usize, function: *const TemplateFunction, arity: c_int, attributes: c_int) void;
 /// HTML "Location object setup" steps 3-4: own valueOf (%Object.prototype.valueOf%)
 /// and %Symbol.toPrimitive% (undefined), read-only, non-enumerable, non-configurable.
 /// Borrow target, return the owned HTML Location exotic object identity.

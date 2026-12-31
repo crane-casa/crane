@@ -3384,12 +3384,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     }
                     const getter_name: []const u8 = constant[1];
                     const value = @field(Interface, getter_name)();
-                    const v8_value = v8.v8_Number_New(isolate, @floatFromInt(value));
-                    defer v8.v8_Value_Dispose(@ptrCast(v8_value));
-                    if (v8.v8_String_NewFromUtf8(isolate, const_name.ptr, @intCast(const_name.len))) |const_name_v8| {
-                        defer v8.v8_String_Dispose(const_name_v8);
-                        _ = v8.v8_Object_DefineProperty(target, context, @ptrCast(const_name_v8), @ptrCast(v8_value), false, true, false);
-                    }
+                    v8.v8_Object_DefineConstant(isolate, context, target, const_name.ptr, const_name.len, @floatFromInt(value));
                 }
             }
         }
@@ -4170,33 +4165,8 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Get constant value at comptime
                     const proto_const_value = @field(Interface, proto_getter_name)();
 
-                    // Create V8 number for constant value
-                    const proto_v8_value = v8.v8_Number_New(isolate, @floatFromInt(proto_const_value));
-                    defer v8.v8_Value_Dispose(@ptrCast(proto_v8_value));
-
-                    // Create string for constant name
-                    const proto_name_str = v8.v8_String_NewFromUtf8(
-                        isolate,
-                        proto_const_name.ptr,
-                        @intCast(proto_const_name.len),
-                    );
-
-                    if (proto_name_str) |proto_const_name_v8| {
-                        // ObjectTemplate::Set keeps the key and value itself.
-                        defer v8.v8_String_Dispose(proto_const_name_v8);
-                        // Set constant on prototype template with correct attributes
-                        // V8 PropertyAttribute flags:
-                        //   None = 0, ReadOnly = 1, DontEnum = 2, DontDelete = 4
-                        // Per WebIDL spec, constants must be:
-                        //   writable: false (ReadOnly), enumerable: true (!DontEnum), configurable: false (DontDelete)
-                        // So: ReadOnly (1) | DontDelete (4) = 5
-                        v8.v8_ObjectTemplate_SetWithAttributes(
-                            proto_tmpl,
-                            @ptrCast(proto_const_name_v8),
-                            @ptrCast(proto_v8_value),
-                            5, // ReadOnly | DontDelete (enumerable = true)
-                        );
-                    }
+                    // Per WebIDL spec, constants must be: writable: false, enumerable: true, configurable: false.
+                    v8.v8_ObjectTemplate_SetConstant(isolate, proto_tmpl, proto_const_name.ptr, proto_const_name.len, @floatFromInt(proto_const_value));
                 }
             }
 
@@ -4382,14 +4352,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 if (comptime unforgeable and hasExposureOverride(Interface, prop_name, false)) continue;
                 if (comptime only_unforgeable and !unforgeable) continue;
 
-                const prop_name_str = v8.v8_String_NewFromUtf8(
-                    isolate,
-                    prop_name.ptr,
-                    @intCast(prop_name.len),
-                ).?;
-                // SetAccessorProperty reads it as a Local; the template keeps its own.
-                defer v8.v8_String_Dispose(prop_name_str);
-
                 // Check if this property has [PutForwards] extended attribute
                 // Per WebIDL spec §4.3.10: setting the attribute forwards to a property on the value
                 const put_forwards_target: ?[]const u8 = comptime blk: {
@@ -4415,10 +4377,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 // This makes the getter/setter appear in Object.getOwnPropertyDescriptor.
                 // Each function runs WebIDL's security check for a
                 // cross-origin `this` unless HTML lists it (cross_origin.zig).
+                // ("get " or "set " and its name are put together in 128 bytes: v8_wrapper.cpp, accessorOf.)
+                comptime std.debug.assert(prop_name.len <= 124);
                 const Getter = PropertyGetterCallback(interface_name, prop[1]);
                 binding_plumbing.registerAttribute(
+                    isolate,
                     if (unforgeable) instance_tmpl else proto_tmpl,
-                    prop_name_str,
+                    prop_name,
                     template,
                     Getter.callback,
                     comptime .{
