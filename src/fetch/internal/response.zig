@@ -496,6 +496,10 @@ pub const NetError = enum(u8) {
     /// password that nobody gave.
     tunnel_connection_failed,
     invalid_auth_credentials,
+    /// The proxy was not reached; and a SOCKS proxy that is there did not
+    /// connect to the site.
+    proxy_connection_failed,
+    socks_connection_failed,
     /// HTTP fetch step 4.4's opaque-response-safelist check blocked the
     /// response (algorithms/orb.zig; Chromium's ERR_BLOCKED_BY_ORB).
     blocked_by_orb,
@@ -540,6 +544,8 @@ pub const NetError = enum(u8) {
             error.InvalidChunkedEncoding => .invalid_chunked_encoding,
             error.LocalNetworkAccess => .blocked_by_local_network_access_checks,
             error.TunnelFailed => .tunnel_connection_failed,
+            error.ProxyConnectionFailed => .proxy_connection_failed,
+            error.SocksConnectionFailed => .socks_connection_failed,
             error.OutOfMemory, error.Unknown => .failed,
         };
     }
@@ -570,6 +576,8 @@ pub const NetError = enum(u8) {
             .invalid_chunked_encoding => "net::ERR_INVALID_CHUNKED_ENCODING",
             .tunnel_connection_failed => "net::ERR_TUNNEL_CONNECTION_FAILED",
             .invalid_auth_credentials => "net::ERR_INVALID_AUTH_CREDENTIALS",
+            .proxy_connection_failed => "net::ERR_PROXY_CONNECTION_FAILED",
+            .socks_connection_failed => "net::ERR_SOCKS_CONNECTION_FAILED",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
             .blocked_by_csp => "net::ERR_BLOCKED_BY_CSP",

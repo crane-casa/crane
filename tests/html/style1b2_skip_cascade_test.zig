@@ -1,7 +1,6 @@
 //! Lane style1 batch 2 (S2): an element whose matched declarations and
 //! parent another element had already gets that element's style without a
-//! cascade (Blink MatchedPropertiesCache, WebKit MatchedDeclarationsCache;
-//! dom/style/matched_properties_cache.zig), and every element whose cascade
+//! cascade (dom/style/matched_properties_cache.zig), and every element whose cascade
 //! reads an input of its own still runs it - with the values the browsers
 //! answer.
 //!

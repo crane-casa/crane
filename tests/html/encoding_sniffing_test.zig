@@ -185,6 +185,36 @@ test "sniff: the prescan is tentative, then the parent's, then the default" {
     try testing.expectEqual(sniffing.Confidence.tentative, default.confidence);
 }
 
+test "sniff: a guess from the text comes behind the parent's encoding, and only where it is asked for" {
+    const russian = "\xC2\xF1\xE5 \xEB\xFE\xE4\xE8";
+    const guessed = sniffing.sniff(russian, .{ .guess_from = .{} });
+    try testing.expectEqualStrings("windows-1251", sniffing.canonicalName(guessed.encoding));
+    try testing.expectEqual(sniffing.Confidence.tentative, guessed.confidence);
+    try testing.expectEqualStrings("GBK", sniffing.canonicalName(sniffing.sniff(russian, .{ .parent = sniffing.lookup("gbk"), .guess_from = .{} }).encoding));
+    try testing.expectEqualStrings("windows-1252", sniffing.canonicalName(sniffing.sniff(russian, .{}).encoding));
+}
+
+test "where a page is from: the top-level domain of its host, or a file" {
+    const Case = struct { []const u8, ?[]const u8 };
+    for ([_]Case{
+        .{ "http://example.ru/", "ru" },
+        .{ "https://user@example.gr:8080/a.com?b.net#c.org", "gr" },
+        .{ "https://example.co.jp.", "jp" },
+        .{ "http://localhost:3000/", "localhost" },
+        .{ "http://xn--e1afmkfd.xn--p1ai/", "xn--p1ai" },
+        .{ "http://127.0.0.10/", null },
+        .{ "http://[::1]:80/", null },
+        .{ "data:text/html,a.ru", null },
+        .{ "about:blank", null },
+        .{ "", null },
+    }) |case| {
+        const from: sniffing.Origin = .of(case[0]);
+        try testing.expect(!from.is_file);
+        if (case[1]) |label| try testing.expectEqualStrings(label, from.top_level_domain.?) else try testing.expect(from.top_level_domain == null);
+    }
+    try testing.expect(sniffing.Origin.of("file:///tmp/a.ru").is_file);
+}
+
 // --- decoding ----------------------------------------------------------------
 
 fn expectDecode(bytes: []const u8, label: []const u8, expected: []const u8) !void {

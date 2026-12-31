@@ -17,6 +17,15 @@ const cases = [_]Case{
     .{ .html = "မြန်မာဘာသာစကားသည်မြန်မာနိုင်ငံ၏ရုံးသုံးဘာသာ", .begins = "0 10 14 17" },
     // The words are "forbidden ... except where opportunities exist due to Lexical Word Breaking" under keep-all.
     .{ .css = "word-break: keep-all", .html = thai, .begins = "0 4 7 11 15 18 20 25" },
+    // `manual`: "Lexical Word Breaking must not be performed", and a line ends only where the page says so (CSS Text 4 6.1; GitHub #2361). The three browsers do not know the value, and break the words.
+    .{ .css = "word-break: manual", .html = thai, .begins = "0" },
+    .{ .css = "word-break: manual", .html = "ພາສາລາວເປັນພາສາທີ່ມີວັນນະຍຸດ", .begins = "0" },
+    .{ .css = "word-break: manual", .html = "ភាសាខ្មែរគឺជាភាសាផ្លូវការរបស់ប្រទេសកម្ពុជា", .begins = "0" },
+    .{ .css = "word-break: manual", .html = "မြန်မာဘာသာစကားသည်မြန်မာနိုင်ငံ၏ရုံးသုံးဘာသာ", .begins = "0" },
+    .{ .css = "word-break: manual", .html = "ᥖᥭᥖᥬᥑᥨ", .begins = "0" },
+    .{ .css = "word-break: manual", .html = "ภาษา<wbr>ไทย\u{200B}เป็น ภาษา", .begins = "0 4 8 13" },
+    .{ .css = "word-break: manual", .html = "日本語 ab-c", .begins = "0 1 2 4 7" },
+    .{ .css = "word-break: manual; overflow-wrap: anywhere", .html = "ไทย", .begins = "0 1 2" },
     .{ .css = "white-space: nowrap", .html = thai, .begins = "0" },
     // Signs and other letters beside them are as beside any letter (LB28, LB30), and a sign for a repeated word stays with what it repeats.
     .{ .html = "ภาษาไทย(เป็น)ภาษาABCที่มี12ระดับ“เสียง”ๆไป", .begins = "0 4 23" },

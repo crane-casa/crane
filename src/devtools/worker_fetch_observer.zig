@@ -919,8 +919,9 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     });
     var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
     defer arena_state.deinit();
-    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, "") catch null;
+    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, relay.script_url) catch null;
     const failure: Failure = .of(request, error_text, canceled, refused, refusal);
+    if (refusal) |told| if (told.said) |said| @import("domains/worker_log.zig").refused(relay, arena_state.allocator(), said);
     var sessions = sessionsOn(relay);
     while (sessions.next()) |s| {
         s.emit(N.loadingFailed, .{

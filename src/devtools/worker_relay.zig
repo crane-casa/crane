@@ -44,6 +44,7 @@ const html = @import("html");
 const inspection = html.worker_inspection;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
+const worker_log = @import("domains/worker_log.zig");
 const worker_runtime = @import("domains/worker_runtime.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const fetch_domain = @import("domains/fetch.zig");
@@ -597,6 +598,8 @@ pub const WorkerRelay = struct {
     /// Its realm and its agent's inspector, for its sessions' Runtime domain
     /// (domains/worker_runtime.zig).
     runtime: worker_runtime.Worker = .{},
+    /// What the browser said of it, and who hears it (domains/worker_log.zig).
+    log: worker_log.Worker = .{},
 
     fn create(door: *WorkerDoor, opening: inspection.Opening) Allocator.Error!*WorkerRelay {
         const allocator = door.allocator;
@@ -875,6 +878,7 @@ pub const WorkerRelay = struct {
             }
         }
         worker_runtime.realmMade(self, realm, name, url);
+        worker_log.realmMade(self, realm);
     }
 
     /// The worker's thread: its script is about to run. Held when
@@ -986,6 +990,7 @@ pub const WorkerRelay = struct {
         self.messages.close();
         self.script_abort.retire();
         @import("worker_session.zig").detachAllOn(self);
+        worker_log.workerEnded(self);
         worker_runtime.workerEnded(self);
         _ = self.postEvent(.{ .destroyed = self.retain() });
         // The link goes back now, on the worker's thread, before its

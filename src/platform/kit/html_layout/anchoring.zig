@@ -151,10 +151,11 @@ const Scroller = struct {
         return if (self.turn.crosses) self.at.x else self.at.y;
     }
 
-    /// Where `rect`, on the page as the layout has it, begins for its blocks, from the corner `corner` of what is scrolled.
-    fn startOf(self: *const Scroller, rect: Rect, corner: platform.Point) f64 {
-        if (!self.turn.crosses) return (if (self.turn.from_below) rect.y + rect.height else rect.y) - corner.y;
-        return (if (self.turn.from_right) rect.x + rect.width else rect.x) - corner.x;
+    /// Where `rect`, on the page as the layout has it, begins for its blocks, from the side of its scrollport `seen` at which they begin: that is the right one with `writing-mode: vertical-rl`, and moves
+    /// where the container gets another width (GitHub #2360).
+    fn startOf(self: *const Scroller, rect: Rect, seen: Rect) f64 {
+        if (!self.turn.crosses) return if (self.turn.from_below) rect.y + rect.height - (seen.y + seen.height) else rect.y - seen.y;
+        return if (self.turn.from_right) rect.x + rect.width - (seen.x + seen.width) else rect.x - seen.x;
     }
 
     /// Its scrollport on the page, as the layout has it: with nothing scrolled.
@@ -283,7 +284,7 @@ fn stepOf(anchors: *const Anchors, tree: *const Tree, frame: fragments.Frame, do
     if (box != index or k != anchor.path.len) return null;
     if (flowMoved(anchors, tree, index)) return null;
     const port = scroller.port(tree, frame.viewport);
-    const start = scroller.startOf(rectOf(tree, at), .{ .x = port.x, .y = port.y });
+    const start = scroller.startOf(rectOf(tree, at), port);
     const by = start - anchor.at;
     anchor.at = start;
     if (@abs(by) <= hair) return .{};
@@ -345,7 +346,7 @@ fn choose(anchors: *Anchors, tree: *Tree, frame: fragments.Frame, scroller: Scro
     errdefer allocator.free(steps);
     try anchors.held.put(allocator, scroller.node.id, .{
         .node = tree.get(found).node,
-        .at = scroller.startOf(rectOf(tree, found), .{ .x = port.x, .y = port.y }),
+        .at = scroller.startOf(rectOf(tree, found), port),
         .path = steps,
         .instead = gone.len != 0,
     });

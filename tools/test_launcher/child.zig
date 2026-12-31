@@ -123,6 +123,8 @@ pub const Executor = struct {
     /// writes its own.
     tests_of: []Largest.Process,
     largest_of: []Largest,
+    /// What each worker's next processes add to the seed of `argv` (`sched.Executor.VTable.seed`).
+    seed_offsets: []u32,
     /// Children that exited non-zero after `exit` (Chromium marks such a
     /// batch TEST_FAILURE_ON_EXIT).
     exit_failures: std.atomic.Value(u32) = .init(0),
@@ -150,8 +152,11 @@ pub const Executor = struct {
         const tests_of = try gpa.alloc(Largest.Process, procs.len);
         errdefer gpa.free(tests_of);
         const largest_of = try gpa.alloc(Largest, procs.len);
+        errdefer gpa.free(largest_of);
         @memset(largest_of, .{});
-        return .{ .gpa = gpa, .io = io, .argv = argv, .test_timeout_ns = test_timeout_ns, .procs = procs, .held = held, .held_heavy = held_heavy, .tests_of = tests_of, .largest_of = largest_of, .spawner = .init(io) };
+        const seed_offsets = try gpa.alloc(u32, procs.len);
+        @memset(seed_offsets, 0);
+        return .{ .gpa = gpa, .io = io, .argv = argv, .test_timeout_ns = test_timeout_ns, .procs = procs, .held = held, .held_heavy = held_heavy, .tests_of = tests_of, .largest_of = largest_of, .seed_offsets = seed_offsets, .spawner = .init(io) };
     }
 
     /// The environment of a process that will run `tests`: without the busy
@@ -178,10 +183,32 @@ pub const Executor = struct {
         e.gpa.free(e.held_heavy);
         e.gpa.free(e.tests_of);
         e.gpa.free(e.largest_of);
+        e.gpa.free(e.seed_offsets);
     }
 
     pub fn executor(e: *Executor) sched.Executor {
-        return .{ .ptr = e, .vtable = &.{ .start = start, .run = run, .stop = stop } };
+        return .{ .ptr = e, .vtable = &.{ .start = start, .run = run, .stop = stop, .seed = seed } };
+    }
+
+    fn seed(ptr: *anyopaque, w: u32, offset: u32) void {
+        const e: *Executor = @ptrCast(@alignCast(ptr));
+        e.seed_offsets[w] = offset;
+    }
+
+    /// `argv` with another seed, for `freeArgv`.
+    pub fn argvOf(e: *const Executor, gpa: Allocator, offset: u32) ![]const []const u8 {
+        const argv = try gpa.dupe([]const u8, e.argv);
+        errdefer gpa.free(argv);
+        for (argv) |*arg| if (std.mem.cutPrefix(u8, arg.*, "--seed=")) |text| {
+            arg.* = try std.fmt.allocPrint(gpa, "--seed=0x{x}", .{try std.fmt.parseUnsigned(u32, text, 0) +% offset});
+            return argv;
+        };
+        return error.NoSeed;
+    }
+
+    pub fn freeArgv(e: *const Executor, gpa: Allocator, argv: []const []const u8) void {
+        for (argv, e.argv) |arg, own| if (arg.ptr != own.ptr) gpa.free(arg);
+        gpa.free(argv);
     }
 
     fn start(ptr: *anyopaque, w: u32, tests: []const u32, diag: *Io.Writer) anyerror!void {
@@ -207,8 +234,12 @@ pub const Executor = struct {
         }
         const p = try e.gpa.create(Proc);
         errdefer e.gpa.destroy(p);
+        const offset = e.seed_offsets[w];
+        const argv = if (offset == 0) e.argv else try e.argvOf(e.gpa, offset);
+        // The process has them when it has begun.
+        defer if (offset != 0) e.freeArgv(e.gpa, argv);
         p.child = e.spawner.spawn(.{
-            .argv = e.argv,
+            .argv = argv,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .pipe,
@@ -1407,6 +1438,8 @@ test "real processes: the Crane test runner fails a test that leaves process sta
         // A failure's output names its error, though the error began on
         // another thread and its trace there is lost (lane flakes9).
         .{ .name = "fails with an error its own thread returned", .first = .fail, .says = "the test failed: error.ReturnedByItsOwnThread" },
+        // Verify mode runs it again (verify.zig).
+        .{ .name = "draws something else each time that it runs in a process", .first = .pass, .says = null },
     };
     try testing.expectEqual(cases.len, md.names.len);
     var all: [cases.len]u32 = undefined;

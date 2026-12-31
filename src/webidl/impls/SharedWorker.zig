@@ -300,7 +300,9 @@ const owner_steps: worker_host.OwnerSteps = .{
 
 /// A shared worker's errors stay in it ("report an exception" step 7 is a
 /// dedicated worker's): never called.
-fn errorReported(_: *runtime.Instance, _: *const worker_host.ErrorReport.Info) void {}
+fn errorReported(_: *runtime.Instance, _: *const worker_host.ErrorReport.Info) bool {
+    return false;
+}
 
 /// "Run a worker" onComplete step 1.1, and the manager's step 4.1: "queue a
 /// global task on the DOM manipulation task source given worker's relevant

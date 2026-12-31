@@ -1,13 +1,8 @@
 //! Lane style1 batch 3: equal computed data converges to ONE object, so the
 //! matched-properties cache - keyed on the parent's custom-property record
-//! and inherited groups by address (WebKit MatchedDeclarationsCache hashes
-//! &inheritedCustomProperties) - finds the children of equal parents.
+//! and inherited groups by address - finds the children of equal parents.
 //!
-//! The browsers converge equal data by construction: a cache hit hands the
-//! element the cached style's data (Blink StyleResolver::ApplyMatchedCache
-//! InitStyle from the cached style; WebKit inheritFrom/copyNonInheritedFrom),
-//! and Blink's StyleVariables::operator== rewrites two equal tries to one
-//! pointer. Crane's miss path adopts, after the cascade, an entry's record and
+//! Crane's miss path adopts, after the cascade, an entry's record and
 //! groups that hold the same values (S1's adoption, by value: Value.eql and
 //! the custom properties' names and values).
 //!

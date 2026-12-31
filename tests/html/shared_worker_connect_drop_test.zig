@@ -46,7 +46,7 @@ const DroppingLoop = struct {
 /// The SharedWorker's steps: never reached, since the task never runs.
 const unreachable_steps: html.worker_host.OwnerSteps = .{
     .error_reported = struct {
-        fn f(_: *runtime.Instance, _: *const html.worker_host.ErrorReport.Info) void {
+        fn f(_: *runtime.Instance, _: *const html.worker_host.ErrorReport.Info) bool {
             unreachable;
         }
     }.f,

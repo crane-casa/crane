@@ -27,7 +27,7 @@ const Fixture = struct {
     server: *http.Server,
     browser: *Browser,
     font: []const u8,
-    routes: [7]http.Route,
+    routes: [9]http.Route,
     proxy: [64]u8 = undefined,
 
     fn start() !*Fixture {
@@ -40,6 +40,10 @@ const Fixture = struct {
             .{ .path = "/page", .content_type = "text/html", .body = markup, .cache_control = "no-store" },
             .{ .path = "/other", .content_type = "text/html", .body = markup, .cache_control = "no-store" },
             .{ .path = "/preloads", .content_type = "text/html", .body = "<!doctype html><link rel=preload as=font crossorigin href=/brought>" ++ markup[15..], .cache_control = "no-store" },
+            // (As two sheets of a page name one font, of which one has it asked for.)
+            .{ .path = "/units", .content_type = "text/html", .body = "<!DOCTYPE html>\n<title>t</title>\n<link rel=stylesheet href=/sheet>\n<style>\n@font-face { font-family: one; src: url(/font); }\n" ++
+                "div { font-family: one, monospace; font-size: 20px; white-space: pre; } div.ws { word-spacing: 1ch; }\n</style>\n<body>\n  <p>Text</p>\n  <div class=ws> a</div>\n  <div>  a</div>\n</body>\n", .cache_control = "no-store" },
+            .{ .path = "/sheet", .content_type = "text/css", .body = "@font-face { font-family: one; src: url(/font); }" },
             .{ .path = "/font", .content_type = "font/ttf", .body = self.font },
             // (Which no cache may keep: the document has it for the one who asks.)
             .{ .path = "/brought", .content_type = "font/ttf", .body = self.font, .cache_control = "no-store" },
@@ -254,4 +258,23 @@ fn figures() !void {
 
 test "a length made of a font's figures is that of a font at hand from the first read, and no script sees it change" {
     try helpers.onFreshThread(figures);
+}
+
+fn settles() !void {
+    if (!isTestingPlatform()) return error.SkipZigTest;
+    const page: *Fixture = try .start();
+    defer page.stop();
+    // The first time the font comes over the network. From then on it is at hand, and the look for fonts that has it loaded makes a length of its figures too.
+    for (0..3) |_| {
+        try page.browser.navigate("http://first.test/units", .window);
+        // Its frames go by before a script asks: one that asks is looked at itself.
+        for (0..20) |_| _ = try page.browser.runEventLoopBlocking(1);
+        try page.run("globalThis.said = ''; document.fonts.ready.then((set) => { said = set.status + ' ' + [...set].map((f) => f.status); })");
+        try page.until("said !== ''");
+        try page.expectSays("loaded unloaded,loaded", "said");
+    }
+}
+
+test "fonts: the set is ready on every visit of a page whose lengths are made of its font's figures" {
+    try helpers.onFreshThread(settles);
 }
