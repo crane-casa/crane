@@ -143,6 +143,39 @@ test "a screenshot has the pixels of the device" {
     try clip.expect(50, 50, .{ .{ 14, 14, red }, .{ 16, 16, green } });
 }
 
+test "a line of one pixel is as much of one in a picture that is smaller than the page, wherever it falls" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    // Twenty lines, each a little further from the last than a whole number of what the picture has: some were missing, and the others black (GitHub #2428).
+    try page.run("document.write('<!doctype html><title>lines</title><style>body{margin:0;width:980px;height:400px}div{position:absolute;left:0;width:900px;height:1px;background:#000}</style>' + Array.from({ length: 20 }, (_, i) => `<div style=\"top:${10 + 19 * i}px\"></div>`).join('')); document.close()");
+    // As a clip says, and as a phone shows a page that says nothing of its width: 320 of its pixels for 980.
+    const half = try shot(page, .{ .clip = Clip{ .x = 0, .y = 0, .width = 900, .height = 400, .scale = 0.5 } });
+    defer half.deinit();
+    try expectLines(&half, 0.5);
+    _ = try page.ok("Emulation.setDeviceMetricsOverride", .{ .width = 320, .height = 480, .deviceScaleFactor = 1, .mobile = true });
+    try page.expect("980", "innerWidth");
+    const phone = try shot(page, .{});
+    defer phone.deinit();
+    try expectLines(&phone, 320.0 / 980.0);
+}
+
+/// Down the middle of `picture`, whose pixels are `scale` to one of the page's: each line has made it darker by so much of one pixel, over two at the most.
+fn expectLines(picture: *const Picture, scale: f64) !void {
+    const width: usize = picture.image.width;
+    for (0..20) |i| {
+        const at: usize = @intFromFloat(@floor((10 + 19 * @as(f64, @floatFromInt(i))) * scale));
+        var ink: f64 = 0;
+        for (at - 1..at + 3) |y| {
+            const dark = 1 - @as(f64, @floatFromInt(picture.image.pixels.slice()[4 * (y * width + 100)])) / 255;
+            try testing.expect(dark <= scale + 0.02);
+            ink += dark;
+        }
+        errdefer std.debug.print("line {d}, scale {d}: {d}\n", .{ i, scale, ink });
+        try testing.expectApproxEqAbs(scale, ink, 0.03);
+    }
+}
+
 test "a screenshot of nothing is refused" {
     var fx: events.Fixture = .{};
     const page = try start(&fx);
