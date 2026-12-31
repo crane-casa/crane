@@ -193,8 +193,8 @@ test "a link is all of its boxes, with what stands on its lines, and its place i
     try testing.expectEqual(6, printed.begun);
 }
 
-test "a fixed box that is higher than a sheet is cut off at its end, and is on the next one from its own beginning alone" {
-    try expect("<div t=f style=\"position:fixed;top:80px;width:10px;height:90px\"></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,80,10,30 f=1:0,80,10,30 2");
+test "a fixed box that goes over the end of a sheet is cut off there, and is on the next one from its own beginning alone" {
+    try expect("<div t=f style=\"position:fixed;top:80px;width:10px;height:90px\"></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,80,10,20 f=1:0,80,10,20 2");
 }
 
 test "a page that is wider than the paper is on larger sheets, if it may be" {

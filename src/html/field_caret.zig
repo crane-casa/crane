@@ -116,9 +116,14 @@ const Shown = struct {
     }
 
     fn at(self: *const Shown, offset: u32, upstream: bool) ?Place {
+        return self.ask(.{ .kind = .offset, .offset = self.shownAt(offset), .upstream = upstream });
+    }
+
+    /// Where `offset`, in the units of the DOM, is in bytes of what the layout has.
+    fn shownAt(self: *const Shown, offset: u32) usize {
         const text = self.text.asSlice();
         const byte = infra.wtf8.positionOfCodeUnit(text, offset).byte;
-        return self.ask(.{ .kind = .offset, .offset = if (self.is_password) codePoints(text[0..byte]) * dot.len else byte, .upstream = upstream });
+        return if (self.is_password) codePoints(text[0..byte]) * dot.len else byte;
     }
 
     fn near(self: *const Shown, x: f64, y: f64) ?Place {
@@ -246,6 +251,30 @@ fn selected(field: *Instance, what: enum { caret, all }) ?scrolling.Area {
     if (what == .caret or selection.start == selection.end) return area;
     const its = areaOf(&(shown.at(if (selection.backward) selection.end else selection.start, false) orelse return area));
     return .{ .left = @min(area.left, its.left), .top = @min(area.top, its.top), .right = @max(area.right, its.right), .bottom = @max(area.bottom, its.bottom) };
+}
+
+/// What is selected in `field` and where its caret is, for whoever draws them: in bytes of what the layout has of its text.
+pub const Marked = struct {
+    from: u32,
+    to: u32,
+    caret: u32,
+    /// Where the letter behind the caret ends; the caret's own place where there is none.
+    behind: u32,
+    /// The caret is at the end of a line that wraps there.
+    upstream: bool,
+};
+
+/// Null: `field` has no text that a user can go through.
+pub fn marked(field: *Instance) ?Marked {
+    const selection = dom.form_controls.editorSelection(field) orelse return null;
+    var shown = Shown.of(field) orelse return null;
+    defer shown.deinit();
+    const unit = if (selection.backward) selection.start else selection.end;
+    const caret = shown.shownAt(unit);
+    const text = shown.text.asSlice();
+    const byte = infra.wtf8.positionOfCodeUnit(text, unit).byte;
+    const long = if (byte >= text.len or text[byte] == '\n') 0 else if (shown.is_password) Shown.dot.len else std.unicode.utf8ByteSequenceLength(text[byte]) catch 1;
+    return .{ .from = @intCast(shown.shownAt(selection.start)), .to = @intCast(shown.shownAt(selection.end)), .caret = @intCast(caret), .behind = @intCast(caret + long), .upstream = isUpstream(field, unit) };
 }
 
 fn areaOf(place: *const Place) scrolling.Area {

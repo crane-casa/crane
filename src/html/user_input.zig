@@ -788,6 +788,9 @@ pub const Pointer = struct {
     standing: ?*still_pointer.Standing = null,
     /// Which layouts and scroll positions `hit` was found in.
     found_in: u64 = 0,
+    /// What lay over the element that a driver put it on (`hitTest`: "whatever lies over it"): while
+    /// that is what is at the point, the pointer is over its element still (still_pointer.zig).
+    lies_over: ?Weak = null,
     /// Pointer Events 4, 3.1.3 "needsOverEvent": the element that it was over
     /// has left the page, and `hit` is what was around that.
     needs_over: bool = false,
@@ -1448,6 +1451,7 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
+    pointer.lies_over = if (target == hit) still_pointer.coverOf(pointer, hit) else null;
     moveOver(pointer, target, modifiers);
     if (how == .found) return;
     const current = pointer.currentTarget() orelse return;

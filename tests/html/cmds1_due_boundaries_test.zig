@@ -45,42 +45,71 @@ const cases = [_][]const Step{
     &.{ .{ .run = "child.addEventListener('mousedown', () => document.body.append('more'))" }, .down, .up, .{ .heard = "pointerdown child mousedown child pointerup child mouseup child click child | outer child" } },
 };
 
+/// What a driver puts the mouse on whatever lies over it (user_input.hitTest) is what it presses, though the page's boxes change; until something else comes there (GitHub #2382).
+const covered = [_]Step{
+    .{ .run = "document.body.append('more')" },
+    .down,
+    .{ .run = "document.body.append(' and more')" },
+    .up,
+    .{ .heard = "pointerdown child mousedown child pointerup child mouseup child click child | outer child" },
+    .{ .run = "document.body.append(Object.assign(over.cloneNode(), { id: 'next' }))" },
+    .down,
+    .up,
+    .{ .heard = "pointerout child(next,1,shift) pointerover next(child,1,shift) mouseout child(next,1,shift) mouseover next(child,1,shift) pointerdown next mousedown next pointerup next mouseup next click next | next" },
+};
+const cover = "document.body.append(Object.assign(document.createElement('div'), { id: 'over', style: 'position: absolute; left: 0; top: 0; width: 100%; height: 100px' }))";
+
 fn presses() !void {
     if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     for (cases, 0..) |steps, i| {
         errdefer std.debug.print("case {d}\n", .{i});
-        const page = try Page.open();
-        defer page.close();
-        try page.run(markup);
-        const document = page.browser.current_context.?.document_instance.?;
-        const child = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("child"))) orelse return error.NoChild;
-        var mouse: user_input.Pointer = .{ .stays = true };
-        defer user_input.pointerGone(&mouse);
-        mouse.place(.{ .origin = user_input.Weak.of(child), .x = 0, .y = 0 });
-        const shift: user_input.Modifiers = .{ .shift = true };
-        user_input.pointerMove(&mouse, user_input.hitTest(child, 0, 0), .{});
-        mouse.click_count = 1;
-        try page.run("said.length = 0");
-        for (steps) |step| switch (step) {
-            .down => user_input.pointerDown(&mouse, 0, shift),
-            .up => user_input.pointerUp(&mouse, 0, shift),
-            .move => |by| {
-                const at = mouse.point.?;
-                const to = html.pointer_point.fromPage(document, .{ .x = at.x, .y = at.y + by });
-                const under = html.pointer_point.elementAt(document, .{ .x = at.x, .y = at.y + by }) orelse return error.NothingThere;
-                mouse.place(.{ .origin = user_input.Weak.of(under), .x = to.x, .y = to.y, .from_viewport = true });
-                user_input.pointerMove(&mouse, under, .{});
-            },
-            .run => |script| try page.run(script),
-            .heard => |expected| {
-                const got = try page.evaluate("heard()");
-                defer testing.allocator.free(got);
-                try testing.expectEqualStrings(expected, got);
-            },
-        };
+        try runCase("", steps);
     }
+}
+
+fn pressesUnderCover() !void {
+    if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try runCase(cover, &covered);
+}
+
+/// `steps`, with a mouse that a driver has put on `child` once `first` has run.
+fn runCase(first: []const u8, steps: []const Step) !void {
+    const page = try Page.open();
+    defer page.close();
+    try page.run(markup);
+    try page.run(first);
+    const document = page.browser.current_context.?.document_instance.?;
+    const child = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("child"))) orelse return error.NoChild;
+    var mouse: user_input.Pointer = .{ .stays = true };
+    defer user_input.pointerGone(&mouse);
+    mouse.place(.{ .origin = user_input.Weak.of(child), .x = 0, .y = 0 });
+    const shift: user_input.Modifiers = .{ .shift = true };
+    user_input.pointerMove(&mouse, user_input.hitTest(child, 0, 0), .{});
+    mouse.click_count = 1;
+    try page.run("said.length = 0");
+    for (steps) |step| switch (step) {
+        .down => user_input.pointerDown(&mouse, 0, shift),
+        .up => user_input.pointerUp(&mouse, 0, shift),
+        .move => |by| {
+            const at = mouse.point.?;
+            const to = html.pointer_point.fromPage(document, .{ .x = at.x, .y = at.y + by });
+            const under = html.pointer_point.elementAt(document, .{ .x = at.x, .y = at.y + by }) orelse return error.NothingThere;
+            mouse.place(.{ .origin = user_input.Weak.of(under), .x = to.x, .y = to.y, .from_viewport = true });
+            user_input.pointerMove(&mouse, under, .{});
+        },
+        .run => |script| try page.run(script),
+        .heard => |expected| {
+            const got = try page.evaluate("heard()");
+            defer testing.allocator.free(got);
+            try testing.expectEqualStrings(expected, got);
+        },
+    };
 }
 
 test "a press, a release and a move find the boundary events that are due sent before them" {
     try helpers.onFreshThread(presses);
+}
+
+test "a press goes to what a driver put the mouse on, whatever lay over it then" {
+    try helpers.onFreshThread(pressesUnderCover);
 }

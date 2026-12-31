@@ -166,10 +166,10 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     const by_ratio: ?f64 = if (style.aspect_ratio > 0 and !block.holdsTable(tree, index)) block.ratioWidth(style, line, extra[0], extra[1]) else null;
     var question: box_tree.Item.Across = .{ .available_width = by_ratio orelse 0, .available_height = block.optional(of_table), .height = line, .definite = by_ratio != null, .asked = tree.itemOf(own).?.across.asked, .tracks = tree.subgridNumber(own) };
     if (asked) |one| {
-        // (One that is as wide as its contents has said where its line is with how wide it is.)
+        // (One that is as wide as its contents has said where its line is with how wide it is. One that says its width was asked for that as if it said none, and what is in it may be a part of it.)
         const last = &tree.itemOf(own).?.across;
         question.asked = one.baseline;
-        if (of_table == null and (last.available_width != 0 or !(@abs(last.width - one.width) < 0.01))) question.available_width = one.width;
+        if (of_table == null and (last.available_width != 0 or !(@abs(last.width - one.width) < 0.01) or style_mod.resolve(style, style.width, null) != null)) question.available_width = one.width;
     }
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         // (As `layout` offers it to one of that width.)

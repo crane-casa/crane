@@ -311,7 +311,7 @@ pub const element_name = @import("element_name.zig");
 pub const attribute_names = @import("attribute_names.zig");
 pub const attribute_values = @import("attribute_values.zig");
 /// A Document's shared attribute blocks: the cache its parsers share
-/// through, gone a while after its parse (lane nd2 batch 5).
+/// through (lane nd2 batch 5).
 pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// A node's rare data - the fields few nodes use, in one sparse block made
 /// on first use that MOVES when it grows (Blink's NodeRareData since
@@ -544,6 +544,7 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+pub const box_paint = @import("box_paint.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.

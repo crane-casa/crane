@@ -29,6 +29,11 @@ perf.add('dom.find-all', {
   ops: 2000,
   run(n) { let k = 0; for (let i = 0; i < n; i++) k += list.querySelectorAll('*').length; this.sink = k; },
 });
+// The same with something changed between two searches, so that each looks again.
+perf.add('dom.find-all-changed', {
+  ops: 2000,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) { list.title = i & 1 ? 'a' : 'b'; k += list.querySelectorAll('*').length; } this.sink = k; },
+});
 // Every element that a search finds is taken out of the page, 1,000 of them, and then put back for the next round.
 perf.add('dom.find-remove-each', {
   ops: 40,

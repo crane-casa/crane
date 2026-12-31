@@ -230,6 +230,7 @@ pub const platform_state = @import("platform_state.zig");
 /// An element's box, read from the renderer (6.9): the one read Element,
 /// IntersectionObserver and ResizeObserver ask (GitHub #281, #320).
 pub const layout_reads = @import("layout_reads.zig");
+pub const page_picture = @import("page_picture.zig");
 pub const relevant_contents = @import("relevant_contents.zig");
 pub const scroll_progress = @import("scroll_progress.zig");
 pub const scroll_snap = @import("scroll_snap.zig");
@@ -363,7 +364,6 @@ pub const page_press = @import("page_press.zig");
 pub const page_text = @import("page_text.zig");
 /// The lines of a page, for a caret that goes over them.
 pub const line_axes = @import("line_axes.zig");
-/// The lines of a page, for a caret that goes over them.
 pub const page_lines = @import("page_lines.zig");
 /// The rectangles of a Range.
 pub const range_rects = @import("range_rects.zig");

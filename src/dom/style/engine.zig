@@ -801,6 +801,8 @@ pub const StyleEngine = struct {
         /// user-agent sheet is matched only then (`observeFullscreen`).
         fullscreen_rules: bool = false,
         fullscreen_revision: u64 = 0,
+        /// How large the paper is that a document is for which no window shows (`setPicture`).
+        paper: ?Paper = null,
         /// What is known of the frame that the document is in (`observeFrame`).
         frame: enum(u8) {
             /// Nobody has asked: no animation is declared, or the document has no view yet.
@@ -1543,7 +1545,11 @@ pub const StyleEngine = struct {
     }
 
     pub fn ensureRare(self: *StyleEngine) Error!*Rare {
-        if (self.rare) |rare| return rare;
+        return self.rare orelse self.makeRare();
+    }
+
+    /// (Beside it, for each change of a page that is used asks for the one that is there.)
+    noinline fn makeRare(self: *StyleEngine) Error!*Rare {
         const rare = try self.allocator.create(Rare);
         // Nobody wrote down until now what changed.
         rare.* = .{ .changed = .{ .all = if (self.active) |*active| active.sheets_version != self.sheets_version else true } };
@@ -4146,9 +4152,13 @@ pub fn repeatedStyle(element: *runtime.Instance) Error!?HeldStyle {
 }
 
 /// The color scheme that the element whose frame shows `window` is shown in; null for a window in no frame, and for an element without a style. Asked once in
-/// a read (dom.frame_reads).
+/// a read (dom.frame_reads). One that a client emulates for the tab is every frame's, whatever its element says, as in Chrome 160 (GitHub #2372).
 pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
     const container = navigable_container.of(window) orelse return null;
+    if (@import("../browser_state.zig").browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| if (media.color_scheme) |emulated| return switch (emulated) {
+        .light => .light,
+        .dark => .dark,
+    };
     const read: frame_reads.Read = .begin(window);
     defer read.end();
     if (read.scheme()) |known| return known;
@@ -6033,6 +6043,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             false;
         // What came of the last one that was as it is, which an update asks for itself (`UpdateWalk.update`).
         var known: if (builtin.mode == .debug) ?Known else void = if (builtin.mode == .debug) null else {};
+        defer if (builtin.mode == .debug) if (known) |*it| Known.compared(&it.outcome);
         var is_taken = false;
         const is_candidate = must_resolve and Known.isCandidate(state);
         if (is_candidate) if (reader) |r| if (i != 0 or !(res.in_walk or known_asked)) {
@@ -6318,6 +6329,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     var known: ?restyle_memo.Outcome = null;
+    defer if (known) |*outcome| Known.compared(outcome);
     if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
         if (try Known.readPseudo(&res, r, prepared, node, element, state, part, &forced, &known)) |style| return style;
     };
@@ -6560,6 +6572,17 @@ const Known = struct {
         return if (builtin.mode == .debug) engine.rare.?.takes_known else true;
     }
 
+    /// Debug builds: `outcome` is compared (`checkKnown`) once the element was made the full way, and that writes its outcome down anew, in the
+    /// place of this one, whose style may have no other holder than the table: it is held until then (`compared`).
+    fn toCompare(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.retain();
+    }
+
+    /// `toCompare`'s end, on every path.
+    fn compared(outcome: *const restyle_memo.Outcome) callconv(hot) void {
+        if (builtin.mode == .debug) outcome.style.release();
+    }
+
     /// Debug: something is asked, or written down, that only an element can have use of which had a style before.
     fn noteAsked(engine: *StyleEngine) callconv(hot) void {
         if (builtin.mode == .debug) if (engine.rare) |rare| {
@@ -6614,7 +6637,10 @@ const Known = struct {
     /// hand out what is known, to be compared.
     noinline fn takeOnTheWay(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, forced: *?script_timing.StyleWork, place: *Place, out: if (builtin.mode == .debug) *?Known else void) Error!bool {
         const known = try below(reader, prepared, node, element) orelse return false;
-        if (builtin.mode == .debug) out.* = known;
+        if (builtin.mode == .debug) {
+            toCompare(&known.outcome);
+            out.* = known;
+        }
         if (!isTaken(prepared.engine)) return false;
         beginForced(prepared.document, reader, forced);
         try known.takeByRead(reader, prepared, node, element);
@@ -6633,6 +6659,7 @@ const Known = struct {
         res.pseudo_path = at.path;
         out.* = ofPseudo(prepared, element, state, part, at.path);
         const outcome = if (out.*) |*known| known else return null;
+        toCompare(outcome);
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
         try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
@@ -7054,10 +7081,12 @@ fn isWithoutHints(kinds: match_sharing.HintKinds, data: element_data.View) bool 
     return true;
 }
 
-/// How many outcomes there may be: two for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// How many outcomes there may be: some for each style that the document's cache of them makes room for, once it found that they are asked for again.
+/// (Three, so that a table for a cache that is nearly full has four places for each, a power of two: with two of them one in sixteen found the four of
+/// its row taken.)
 fn outcomeRoom(engine: *const StyleEngine) usize {
     const cache = engine.matched_properties orelse return 0;
-    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 2 * @as(usize, cache.room) else 0;
+    return if (cache.room > matched_properties_cache.MatchedPropertiesCache.limit) 3 * @as(usize, cache.room) else 0;
 }
 
 /// What the rules are kept by, with the values of their conditions (`cascadeOrHit`'s generation).
@@ -12525,6 +12554,8 @@ const UpdateWalk = struct {
             reader.at = null;
         };
         const known: ?Known = if (self.reader) |reader| try Known.of(reader, node, element) else null;
+        if (known) |*it| Known.toCompare(&it.outcome);
+        defer if (known) |*it| Known.compared(&it.outcome);
         if (known) |*it| if (Known.isTaken(self.reader.?.prepared.?.engine)) {
             const reader = self.reader.?;
             it.take(reader, &reader.prepared.?, node, element, .update);
@@ -12592,6 +12623,8 @@ const UpdateWalk = struct {
                 if (!Known.isEntered(reader, reader.prepared.?.engine.rare.?)) break :known null;
                 break :known Known.ofPseudo(&reader.prepared.?, element, state, restyle_memo.Key.Part.of(n) orelse break :known null, reader.of_pseudos.path);
             } else null;
+            if (known) |*outcome| Known.toCompare(outcome);
+            defer if (known) |*outcome| Known.compared(outcome);
             _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
                 if (err == error.Unsized) return err;
                 continue;
@@ -13098,14 +13131,14 @@ fn containerRendered(container: *runtime.Instance, comptime skipped: Skipped) Er
 /// Whether `document` has boxes at all: not that of a frame that has none, or is in
 /// one. (What something skips has boxes, for who asks for them.)
 pub fn documentHasBoxes(document: *runtime.Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return paperOf(document) != null;
     return frameRendered(window, .boxed) catch true;
 }
 
 /// Whether anything in `document` may be seen, for all that the frames around it are:
 /// not in a frame without a box, nor in one that something skips.
 pub fn documentIsShown(document: *runtime.Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return paperOf(document) != null;
     return frameRendered(window, .hidden) catch true;
 }
 
@@ -13596,15 +13629,6 @@ pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visi
     };
 }
 
-/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (APPROXIMATION: none of a shadow tree.)
-pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime visit: fn (context: @TypeOf(context), rule: *style_rules.Rule) Error!void) Error!void {
-    const engine = hooks.engineOf(document) orelse return;
-    const active = try engine.ensureActive(document);
-    for (active.sheets.items) |sheet| for (sheet.contents.page_rules.items) |entry| {
-        if (sheet.contents.conditionHolds(entry.condition, &active.media)) try visit(context, entry.rule);
-    };
-}
-
 /// Whether some sheet of the document has a rule for a font.
 pub fn hasFontRules(document: *runtime.Instance) bool {
     const Found = struct {
@@ -13642,6 +13666,43 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
             std.debug.assert(active.contentsCurrent());
         }
     };
+}
+
+/// `document`, which no window shows, is a drawing in a picture of `page`'s that has HTML in it, and is laid out as a page of `size` for that (dom.box_paint `DrawingFile`). Its fonts are its own.
+pub fn setPicture(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page };
+}
+
+/// `document`, which no window shows, is a drawing in a picture that is as large as `size` now, on a page or a part of one that is dark or is not: its lengths of the viewport and its media queries are of that
+/// (Media Queries 5 11.5: `prefers-color-scheme` of an SVG image is the used color scheme of the element that shows it).
+pub fn setDrawing(document: *runtime.Instance, size: @import("platform").Size, is_dark: bool, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    const paper = &(try engine.ensureRare()).paper;
+    if (paper.*) |*own| {
+        if (!own.is_laid_out) own.size = size;
+        own.is_dark = is_dark;
+    } else paper.* = .{ .size = size, .page = page, .is_laid_out = false, .is_dark = is_dark };
+}
+
+pub const Paper = struct {
+    size: @import("platform").Size,
+    page: *runtime.Instance,
+    /// It has boxes, as a page has.
+    is_laid_out: bool = true,
+    is_dark: bool = false,
+};
+
+/// How large the page is that `document` is laid out as, which no window shows; null for any other.
+pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
+    const paper = placeOf(document) orelse return null;
+    return if (paper.is_laid_out) paper.size else null;
+}
+
+/// Where `document` is shown that no window shows, but a picture; null for any other.
+pub fn placeOf(document: *runtime.Instance) ?Paper {
+    const engine = hooks.engineOf(document) orelse return null;
+    return (engine.rare orelse return null).paper;
 }
 
 /// CSSOM View 4.2 "evaluate media queries and report changes" for

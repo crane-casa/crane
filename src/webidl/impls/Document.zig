@@ -157,6 +157,11 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
+        // (A drawing in a picture: dom.box_paint.)
+        if (@import("dom").style.placeOf(instance)) |place| {
+            values.width, values.height = .{ place.size.width, place.size.height };
+            if (place.is_dark) values.prefers_color_scheme = .dark;
+        }
         return values;
     };
     const scripting = @import("dom").document_scripts.scriptingEnabled(instance);
@@ -3140,7 +3145,7 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     internal.load_aborted = internal.in_load_event or internal.iframe_load_in_progress;
 
     // Step 15: "Set document to no-quirks mode."
-    internal.mode = .no_quirks;
+    try @import("dom").document_internals.setMode(instance, .no_quirks);
 
     // Steps 16-17: create a parser that waits for document.close()'s EOF,
     // with its insertion point just before its empty stream's end.
