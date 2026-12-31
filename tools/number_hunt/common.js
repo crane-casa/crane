@@ -254,16 +254,13 @@ Object.assign(make,{window:()=>self,
   userActivation:()=>navigator.userActivation,
   idle:()=>new IdleDetector(),
   videoframe:()=>new VideoFrame(canvas(),{timestamp:0}),
-  // Those that come from a longer way. (WebGLRenderingContext and WebGL2RenderingContext have none: no canvas of Crane's gives one.)
-  'effects':()=>new GroupEffect([new KeyframeEffect(null,{opacity:[0,1]},1)]).children,
+  // Those that come from a longer way. (Of these a page of Crane's has none to give: WebGLRenderingContext and WebGL2RenderingContext, no canvas makes one;
+  // AnimationNodeList and CSSPseudoElement, there is no GroupEffect and no Element.pseudo(); HTMLInstallElement and HTMLModelElement, their tags are unknown elements.)
   'audio tracks':()=>make['<video>']().audioTracks,
   'video tracks':()=>make['<video>']().videoTracks,
   'unload event':()=>document.createEvent('BeforeUnloadEvent'),
   'feature values':()=>{const s=document.createElement('style');s.textContent='@font-feature-values x{@styleset{a:1}}';stage.append(s);return s.sheet.cssRules[0].styleset;},
-  pseudo:()=>div().pseudo('::before'),
   all:()=>document.all,
-  install:()=>stage.appendChild(document.createElement('install')),
-  model:()=>stage.appendChild(document.createElement('model')),
   'math a':()=>stage.appendChild(document.createElementNS('http://www.w3.org/1998/Math/MathML','a')),
   plugin:()=>navigator.plugins[0],
   registration:()=>navigator.serviceWorker.register('/sw.js'),

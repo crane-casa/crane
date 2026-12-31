@@ -617,7 +617,7 @@ pub fn main(init: std.process.Init) !void {
         for (threads) |thread| thread.join();
         if (hunt.failure) |err| return err;
         try w.print("{t}: {d} tasks, {d} asked\n", .{ set, hunt.count orelse 0, hunt.asked });
-        if (hunt.open.len != 0) try w.print("  not asked, for the page can make no object of them: {s}\n", .{hunt.open});
+        if (hunt.open.len != 0) try w.print("  not asked, for {s}: {s}\n", .{ if (set == .client) "they would end the crane, or are none of its own" else "the page can make no object of them", hunt.open });
         try writeThrown(arena, w, hunt.ran.items);
     }
     try w.print("\n{d} did not come back\n", .{hunt.findings.items.len});

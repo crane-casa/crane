@@ -45,7 +45,7 @@ const object = (domain, props, path, form, depth = 0) => '{' + props.filter((p) 
 
 // ---- the crane that is asked ----
 let socket, last = 0, key, page, worker, target, known = {}, told = {};
-const waiting = new Map(), heard = new Map(), lacks = new Set();
+const waiting = new Map(), heard = new Map();
 const connect = () => new Promise((open, no) => {
   socket = new WebSocket(asked.get('at'));
   socket.onopen = open;
@@ -135,14 +135,12 @@ const ready = async (method, on) => {
 let stood;
 const ask = async (on, method, command, path, form) => {
   const [domain] = method.split('.'), session = { page, worker }[on], place = on + method + path;
-  if (lacks.has(on + method)) return;
   if (stood !== place) await fresh();
   stood = place;
   const over = await ready(method, on);
   const answer = await send(method, object(domain, command.parameters, path, form), session);
   await over?.();
   const made = answer.result ?? {};
-  if (answer.error?.code === -32601) { lacks.add(on + method); throw new Error('not in this crane'); }
   if (method === 'Target.createTarget' && made.targetId) {
     const other = (await result('Target.attachToTarget', { targetId: made.targetId, flatten: true })).sessionId;
     await evaluate(LOOK, other);
@@ -160,11 +158,21 @@ const ask = async (on, method, command, path, form) => {
   if (answer.error) throw new Error(answer.error.message ?? answer.error.code);
 };
 
-const tasks = [];
-for (const on of ['page', 'worker', 'browser']) for (const { domain, commands = [] } of PROTOCOL) for (const command of commands) {
-  const method = domain + '.' + command.name;
-  if (LEFT.has(method)) continue;
-  for (const path of places(domain, command.parameters ?? [])) for (let turn = 0; turn < (domain === 'Input' ? 4 : 1); turn++) for (const every of [false, true]) for (const number of SENT)
-    tasks.push([`${on} ${method} {${path.join('.')}}${every ? ' with all' : ''}${turn ? ' ' + turn : ''} with ${number}`, () => ask(on, method, command, path, { number, every, turn })]);
-}
-start().then(() => run(tasks, [...LEFT]), (e) => say('open ' + e));
+// The tasks of every command that this crane has where it is sent to: each is sent once without a parameter, for its own description of the protocol has those too that it does not have.
+const tasksOf = async () => {
+  const tasks = [];
+  let absent = 0;
+  for (const on of ['page', 'worker', 'browser']) for (const { domain, commands = [] } of PROTOCOL) for (const command of commands) {
+    const method = domain + '.' + command.name, its = LEFT.has(method) ? [] : places(domain, command.parameters ?? []);
+    if (its.length === 0) continue;
+    if ((await send(method, '{}', { page, worker }[on])).error?.code === -32601) { absent++; continue; }
+    for (const path of its) for (let turn = 0; turn < (domain === 'Input' ? 4 : 1); turn++) for (const every of [false, true]) for (const number of SENT)
+      tasks.push([`${on} ${method} {${path.join('.')}}${every ? ' with all' : ''}${turn ? ' ' + turn : ''} with ${number}`, () => ask(on, method, command, path, { number, every, turn })]);
+  }
+  return [tasks, absent];
+};
+(async () => {
+  await start();
+  const [tasks, absent] = await tasksOf();
+  run(tasks, [...LEFT, `and ${absent} commands of a page, a worker or the browser that this crane does not have there`]);
+})().catch((e) => say('open ' + e));
