@@ -41,8 +41,8 @@ fn parsedCharacterSet(bytes: []const u8) ![]u8 {
 
 test "a navigation's document keeps the scan's encoding when a later meta declares another" {
     const a = testing.allocator;
-    // after-head-after-1kb.html as a document: windows-1252, the default.
-    const late = try padded(a, "<!DOCTYPE html>\n<head>\n<link rel=\"mismatch\" href=\"r.html\">\n", 1016, "</head>\n" ++ meta ++ "\n<body><p>Test: \xE6</p>");
+    // after-head-after-1kb.html as a document: windows-1252, by its word.
+    const late = try padded(a, "<!DOCTYPE html>\n<head>\n<link rel=\"mismatch\" href=\"r.html\">\n", 1016, "</head>\n" ++ meta ++ "\n<body><p>Test: caf\xE9</p>");
     defer a.free(late);
     const late_name = try parsedCharacterSet(late);
     defer a.free(late_name);
@@ -52,7 +52,7 @@ test "a navigation's document keeps the scan's encoding when a later meta declar
 test "a meta in a script's text does not declare the document's encoding" {
     const a = testing.allocator;
     // in-script.html as a document.
-    const in_script = try parsedCharacterSet("<!DOCTYPE html>\n<head>\n<script>" ++ meta ++ "</script>\n</head>\n<body><p>Test: \xE6</p>");
+    const in_script = try parsedCharacterSet("<!DOCTYPE html>\n<head>\n<script>" ++ meta ++ "</script>\n</head>\n<body><p>Test: caf\xE9</p>");
     defer a.free(in_script);
     try testing.expectEqualStrings("windows-1252", in_script);
 }

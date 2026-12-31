@@ -23,7 +23,7 @@ const russian: Text = .{ .charset = "windows-1251", .bytes = "\xC2\xF1\xE5 \xEB\
 const texts = [_]Text{
     russian,
     .{ .charset = "KOI8-U", .bytes = "\xF7\xD3\xC5 \xCC\xC0\xC4\xC9 \xD2\xCF\xD6\xC4\xC1\xC0\xD4\xD3\xD1 \xD3\xD7\xCF\xC2\xCF\xC4\xCE\xD9\xCD\xC9", .text = "Все люди рождаются свободными" },
-    .{ .charset = "ISO-8859-7", .bytes = "\xBC\xEB\xEF\xE9 \xEF\xE9 \xDC\xED\xE8\xF1\xF9\xF0\xEF\xE9 \xE3\xE5\xED\xED\xE9\xEF\xFD\xED\xF4\xE1\xE9 \xE5\xEB\xE5\xFD\xE8\xE5\xF1\xEF\xE9", .text = "Όλοι οι άνθρωποι γεννιούνται ελεύθεροι" },
+    .{ .charset = "windows-1253", .bytes = "\xBC\xEB\xEF\xE9 \xEF\xE9 \xDC\xED\xE8\xF1\xF9\xF0\xEF\xE9 \xE3\xE5\xED\xED\xE9\xEF\xFD\xED\xF4\xE1\xE9 \xE5\xEB\xE5\xFD\xE8\xE5\xF1\xEF\xE9", .text = "Όλοι οι άνθρωποι γεννιούνται ελεύθεροι" },
     .{ .charset = "windows-1255", .bytes = "\xEB\xEC \xE1\xF0\xE9 \xE4\xE0\xE3\xED \xF0\xE5\xEC\xE3\xE5 \xE1\xF0\xE9 \xE7\xE5\xF8\xE9\xEF", .text = "כל בני האדם נולדו בני חורין" },
     .{ .charset = "windows-1256", .bytes = "\xED\xE6\xE1\xCF \xCC\xE3\xED\xDA \xC7\xE1\xE4\xC7\xD3 \xC3\xCD\xD1\xC7\xD1\xC7\xF0 \xE3\xCA\xD3\xC7\xE6\xED\xE4", .text = "يولد جميع الناس أحراراً متساوين" },
     .{ .charset = "windows-874", .bytes = "\xC1\xB9\xD8\xC9\xC2\xEC\xB7\xD1\xE9\xA7\xCB\xC5\xD2\xC2\xE0\xA1\xD4\xB4\xC1\xD2\xC1\xD5\xCD\xD4\xCA\xC3\xD0", .text = "มนุษย์ทั้งหลายเกิดมามีอิสระ" },
@@ -34,8 +34,33 @@ const texts = [_]Text{
     .{ .charset = "Big5", .bytes = "\xA4H\xA4H\xA5\xCD\xA6\xD3\xA6\xDB\xA5\xD1,\xA6b\xB4L\xC4Y\xA9M\xC5v\xA7Q\xA4W\xA4@\xAB\xDF\xA5\xAD\xB5\xA5", .text = "人人生而自由,在尊嚴和權利上一律平等" },
 };
 
+const eleven_times = blk: {
+    var all: []const u8 = "";
+    for (0..11) |_| all = all ++ russian.text;
+    break :blk all;
+};
+
 /// Behind it the parser's scan for a `<meta>` is over.
 const past_the_scan = "<!doctype html><title>t</title><p id=before>before</p><!--" ++ @as([1200]u8, @splat(0x61)) ++ "-->";
+
+/// An event loop with other things to do: it is never idle here.
+const BusyLoop = struct {
+    fn queueTask(_: *anyopaque, task: runtime.EventLoopTask) void {
+        if (task.drop) |drop| drop(task.context);
+    }
+    fn queueMicrotask(_: *anyopaque, _: runtime.EventLoopMicrotask) void {}
+    fn runMicrotasks(_: *anyopaque) void {}
+    fn runOnce(_: *anyopaque) bool {
+        return false;
+    }
+    fn promiseAllocator(_: *anyopaque) std.mem.Allocator {
+        return testing.allocator;
+    }
+    const vtable: runtime.EventLoop.VTable = .{ .queueTask = queueTask, .queueMicrotask = queueMicrotask, .runMicrotasks = runMicrotasks, .runOnce = runOnce, .promiseAllocator = promiseAllocator };
+};
+
+const nothing: u8 = 0;
+const busy_loop: runtime.EventLoop = .{ .ptr = @constCast(&nothing), .vtable = &BusyLoop.vtable };
 
 /// A document whose bytes come from the test.
 const Page = struct {
@@ -120,8 +145,10 @@ test "the text may come late: nothing in front of it waits, and it is read right
         page.push(past_the_scan);
         try page.expectText("before", "before");
         try page.expectCharset("windows-1252");
+        page.ctx.event_loop = busy_loop;
         page.push("<p id=p>");
         page.push(text.bytes);
+        page.ctx.event_loop = null;
         page.finish();
         try page.expectCharset(text.charset);
         try page.expectText("p", text.text);
@@ -156,12 +183,33 @@ test "more text changes the encoding where what is there is the same in both" {
     try page.expectText("p", "© 2003 “A”");
     try page.expectCharset("windows-1252");
     page.push("<p id=q>");
-    // (Byte by byte: the first letter alone says little.)
-    for (russian.bytes) |*byte| page.push(byte[0..1]);
+    page.push(russian.bytes);
     page.finish();
     try page.expectText("p", "© 2003 “A”");
     try page.expectText("q", russian.text);
     try page.expectCharset("windows-1251");
+}
+
+test "one letter is no text: it waits for more of it, and what is in front of it in an earlier piece does not" {
+    // Where the network cuts a page is chance: behind the first letter of the text too, which alone could be of any language.
+    var page: Page = undefined;
+    try page.open("http://example.com/", .{ .content_type = "text/html" });
+    defer page.close();
+    page.ctx.event_loop = busy_loop;
+    page.push(past_the_scan);
+    try page.expectText("before", "before");
+    page.push("<p id=p>\xC2");
+    try testing.expectError(error.NoSuchElement, page.expectText("p", ""));
+    for (russian.bytes[1..]) |*byte| page.push(byte[0..1]);
+    try testing.expectError(error.NoSuchElement, page.expectText("p", ""));
+    // Enough of it.
+    for (0..10) |_| page.push(russian.bytes);
+    page.push("</p>");
+    try page.expectCharset("windows-1251");
+    try page.expectText("p", eleven_times);
+    page.ctx.event_loop = null;
+    page.finish();
+    try page.expectText("p", eleven_times);
 }
 
 test "wherever a page is cut, characterSet is what all of it was decoded with" {

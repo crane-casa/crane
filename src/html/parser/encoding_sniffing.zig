@@ -4,8 +4,8 @@
 //! Spec: https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding
 //!
 //! - `sniff`: the encoding sniffing algorithm (§13.2.3.2) - BOM, the
-//!   transport layer, the prescan, a same-origin parent's encoding, the
-//!   default - with its confidence.
+//!   transport layer, the prescan, a same-origin parent's encoding, a guess
+//!   from the text (`guess`), the default - with its confidence.
 //! - `MetaAttributes`: the prescan's steps for a meta element's attributes
 //!   (the "<meta" branch, steps 6-16), `utf16XmlDeclaration` (the prescan's
 //!   step 2) and `getXmlEncoding` ("get an XML encoding").
@@ -64,7 +64,67 @@ pub const Inputs = struct {
     /// to prescan ("loading a text document" leaves the conversion to the
     /// type's own rules: a BOM, its charset, the default).
     prescanned: ?Encoding = null,
+    /// Step 8: where the document is from, for a guess from its text. Null
+    /// where nothing is guessed: the bytes are of no page.
+    guess_from: ?Origin = null,
 };
+
+/// What step 8 heeds of a document's address: "such algorithms may use
+/// information about the resource other than the resource's contents,
+/// including the address of the resource".
+pub const Origin = struct {
+    /// The last label of the host's name; null for an address and where there
+    /// is no host.
+    top_level_domain: ?[]const u8 = null,
+    /// A page of the local file system.
+    is_file: bool = false,
+
+    /// Of `url`, serialized, from which the label is borrowed.
+    pub fn of(url: []const u8) Origin {
+        if (std.mem.startsWith(u8, url, "file:")) return .{ .is_file = true };
+        if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return .{};
+        const authority = url[std.mem.indexOfScalar(u8, url, '/').? + 2 ..];
+        var host = authority[0 .. std.mem.indexOfAny(u8, authority, "/?#") orelse authority.len];
+        if (std.mem.lastIndexOfScalar(u8, host, '@')) |at| host = host[at + 1 ..];
+        if (std.mem.startsWith(u8, host, "[")) return .{};
+        host = std.mem.trimEnd(u8, host[0 .. std.mem.indexOfScalar(u8, host, ':') orelse host.len], ".");
+        const label = host[if (std.mem.lastIndexOfScalar(u8, host, '.')) |dot| dot + 1 else 0..];
+        // The last number of an IPv4 address is no domain.
+        if (label.len == 0 or std.ascii.isDigit(label[0])) return .{};
+        return .{ .top_level_domain = label };
+    }
+};
+
+/// Step 8: "The user agent may attempt to autodetect the character encoding
+/// from applying frequency analysis or other algorithms to the data stream."
+/// The encoding that `bytes`, a text from its start, are guessed to be in
+/// (src/encoding/guess.zig), or null; `complete`: nothing comes after them.
+///
+/// Chrome 160 and Firefox 162 guess, Safari 27.3 does not (asked on December
+/// 30, 2026). A page of old in Greek, Russian or Japanese that says nothing
+/// is nonsense without it.
+///
+/// UTF-8 is guessed for a file alone, as in Chrome and Firefox (Safari: not
+/// asked): nobody serves it, and "files from the local file system that
+/// contain bytes with values greater than 0x7F which match the UTF-8 pattern
+/// are very likely to be UTF-8". A page from the network that is UTF-8 and
+/// does not say so stays in the default, as in all three: its author has to
+/// see that it is wrong, not find it right in one browser.
+pub fn guess(bytes: []const u8, complete: bool, from: Origin) ?Encoding {
+    if (from.is_file and !isAscii(bytes) and encoding_mod.guess.startsAsUtf8(bytes, complete)) return utf_8;
+    return encoding_mod.guess.guess(bytes, complete, from.top_level_domain);
+}
+
+/// How many bytes of a text, from the first that is not ASCII on, a guess
+/// reads.
+pub const guess_window = encoding_mod.guess.window;
+
+/// How many of `bytes` are ASCII before the first that is not.
+pub const asciiPrefix = encoding_mod.guess.countAsciiPrefix;
+
+fn isAscii(bytes: []const u8) bool {
+    return asciiPrefix(bytes) == bytes.len;
+}
 
 /// Step 9: the implementation-defined default - windows-1252, the table's
 /// "all other locales" row (the locale Crane assumes is en).
@@ -146,8 +206,11 @@ pub fn sniff(bytes: []const u8, inputs: Inputs) Result {
     if (inputs.parent) |parent| {
         if (!isUtf16(parent)) return .{ .encoding = parent, .confidence = .tentative };
     }
-    // Steps 7-8 (history, autodetection) are optional; Crane does neither,
-    // as the spec discourages autodetecting network resources.
+    // Step 7 (history) is optional: Crane has none to ask.
+    // Step 8: a guess from the text - tentative.
+    if (inputs.guess_from) |from| {
+        if (guess(bytes, true, from)) |guessed| return .{ .encoding = guessed, .confidence = .tentative };
+    }
     // Step 9: the default.
     return .{ .encoding = default_encoding, .confidence = .tentative };
 }
