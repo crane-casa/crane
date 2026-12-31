@@ -1951,7 +1951,7 @@ pub fn answerKept(comptime Interface: type, comptime checked: Receiver, comptime
 
 /// Whether `first`, `firstOf` an attribute, can say that the first read put the object's wrapper into the owner's (`inOwner`).
 fn inReceiver(comptime first: type) bool {
-    // hasdecl: codegen writes no such part, and the one impl that has it (AbortController's `first_signal`) declares it pub
+    // hasdecl: codegen writes no such part, and the impls that have it (AbortController's `first_signal`, MessageChannel's ports) declare it pub
     return first != void and @hasDecl(first, "inOwner");
 }
 
