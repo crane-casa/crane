@@ -308,17 +308,11 @@ const Language = enum {
             inline else => |language| @field(data, @tagName(language)),
         };
     }
-};
-
-/// `SingleByteData`: an encoding of one byte a character, by the classes of its bytes above 0x7F.
-const SingleByte = struct {
-    upper: *const [128]u8,
-    language: Language,
 
     /// The points of a byte of class `current` behind one of class `previous`. (`SingleByteData::score`; `arabic`: windows-1256.)
-    fn score(self: *const SingleByte, current: u8, previous: u8, arabic: bool) i32 {
-        const ascii, const non_ascii = self.language.classes();
-        const stored: u8 = ascii + non_ascii;
+    fn score(comptime self: Language, comptime arabic: bool, current: u8, previous: u8) i32 {
+        const ascii, const non_ascii = comptime self.classes();
+        const stored = ascii + non_ascii;
         if (current < stored and previous < stored) {
             // `compute_index`: pairs of ASCII are not in the table.
             const index: usize = if (current >= ascii)
@@ -327,7 +321,7 @@ const SingleByte = struct {
                 @as(usize, current) * non_ascii + previous - ascii
             else
                 return 0;
-            const points = self.language.probabilities()[index];
+            const points = (comptime self.probabilities())[index];
             return if (points == 255) implausibility_penalty else points;
         }
         if (current >= stored and previous >= stored) return if (current == ascii_digit or previous == ascii_digit) 0 else implausibility_penalty;
@@ -347,10 +341,16 @@ const SingleByte = struct {
         return if (plausible) 0 else implausibility_penalty;
     }
 
-    fn isLetter(self: *const SingleByte, class: u8, above: u8) bool {
-        const ascii, const non_ascii = self.language.classes();
+    fn isLetter(comptime self: Language, class: u8, comptime above: u8) bool {
+        const ascii, const non_ascii = comptime self.classes();
         return class > above and class < ascii + non_ascii;
     }
+};
+
+/// `SingleByteData`: an encoding of one byte a character, by the classes of its bytes above 0x7F.
+const SingleByte = struct {
+    upper: *const [128]u8,
+    language: Language,
 };
 
 /// The bytes of a text and, where it is whole, a space behind it.
@@ -370,7 +370,8 @@ const LatinCase = enum { space, upper, lower, all_caps };
 
 /// `LatinCandidate`: an alphabet that shares ASCII's letters.
 fn readLatin(comptime windows_1252: bool, comptime encoding: *const SingleByte, text: []const u8, last: bool) ?Result {
-    const lower = comptime encoding.language.lower();
+    const language = comptime encoding.language;
+    const lower = comptime language.lower();
     var score: i32 = 0;
     var previous: u8 = 0;
     var case: LatinCase = .space;
@@ -392,7 +393,7 @@ fn readLatin(comptime windows_1252: bool, comptime encoding: *const SingleByte, 
             else => -200,
         };
 
-        if (!encoding.isLetter(caseless, 0)) {
+        if (!language.isLetter(caseless, 0)) {
             case = .space;
         } else if (class >> 7 == 0) {
             // A small letter behind two capitals: keeps windows-1250 from being taken for windows-1252 (byte 0x9F).
@@ -409,7 +410,7 @@ fn readLatin(comptime windows_1252: bool, comptime encoding: *const SingleByte, 
 
         // What is space-like need not be ASCII. Beside ASCII it counts nothing either: else an English "I’" would be Turkish.
         const as_good_as_ascii = ascii_pair or (ascii and previous == 0) or (caseless == 0 and non_ascii_before == 0);
-        if (!as_good_as_ascii) score += encoding.score(caseless, previous, false);
+        if (!as_good_as_ascii) score += language.score(false, caseless, previous);
 
         if (windows_1252) score += ordinal.next(byte, caseless);
 
@@ -488,7 +489,8 @@ const WordCase = enum { space, upper, lower, upper_lower, all_caps, mix };
 
 /// `NonLatinCasedCandidate`: Cyrillic and Greek. The case of a whole word gives points or takes them: it keeps Greek from being taken for Cyrillic.
 fn readCased(comptime kind: enum { koi8_u, ibm866, other }, comptime encoding: *const SingleByte, text: []const u8, last: bool) ?Result {
-    const lower = comptime encoding.language.lower();
+    const language = comptime encoding.language;
+    const lower = comptime language.lower();
     var score: i32 = 0;
     var previous: u8 = 0;
     var case: WordCase = .space;
@@ -502,7 +504,7 @@ fn readCased(comptime kind: enum { koi8_u, ibm866, other }, comptime encoding: *
         const class = if (ascii) lower[byte] else encoding.upper[byte - 0x80];
         if (class == 255) return null;
         const caseless = class & 0x7F;
-        const letter = encoding.isLetter(caseless, 1);
+        const letter = language.isLetter(caseless, 1);
 
         if (caseless == latin_letter) {
             case = .mix;
@@ -541,8 +543,8 @@ fn readCased(comptime kind: enum { koi8_u, ibm866, other }, comptime encoding: *
         if (!(ascii_before and ascii)) {
             // 0xA0 is the space that does not break in most encodings: beside another, or a space, it gives IBM866 nothing.
             const spaces = kind == .ibm866 and ((a0 and (a0_before or previous == 0)) or (caseless == 0 and a0_before));
-            if (!spaces) score += encoding.score(caseless, previous, false);
-            if ((previous == latin_letter and letter) or (caseless == latin_letter and encoding.isLetter(previous, 1))) score += latin_adjacency_penalty;
+            if (!spaces) score += language.score(false, caseless, previous);
+            if ((previous == latin_letter and letter) or (caseless == latin_letter and language.isLetter(previous, 1))) score += latin_adjacency_penalty;
         }
         ascii_before = ascii;
         previous = caseless;
@@ -554,7 +556,8 @@ fn readCased(comptime kind: enum { koi8_u, ibm866, other }, comptime encoding: *
 /// `CaselessCandidate`, `ArabicFrenchCandidate` (windows-1256, which has the letters of French too, with their case), and the two orders of Hebrew,
 /// `LogicalCandidate` and `VisualCandidate`.
 fn readWords(comptime kind: enum { caseless, arabic_french, logical, visual }, comptime encoding: *const SingleByte, text: []const u8, last: bool) ?Result {
-    const lower = comptime encoding.language.lower();
+    const language = comptime encoding.language;
+    const lower = comptime language.lower();
     const arabic = kind == .arabic_french;
     // The classes up to this one are not letters of the script.
     const above: u8 = if (arabic) zwnj else 1;
@@ -592,7 +595,7 @@ fn readWords(comptime kind: enum { caseless, arabic_french, logical, visual }, c
             }
         }
 
-        const letter = encoding.isLetter(caseless, above);
+        const letter = language.isLetter(caseless, above);
         if (letter) word += 1 else {
             result.longest_word = @max(result.longest_word, word);
             word = 0;
@@ -603,8 +606,8 @@ fn readWords(comptime kind: enum { caseless, arabic_french, logical, visual }, c
             else => false,
         };
         if (!ascii_pair) {
-            score += encoding.score(caseless, previous, arabic);
-            const letter_before = encoding.isLetter(previous, above);
+            score += language.score(arabic, caseless, previous);
+            const letter_before = language.isLetter(previous, above);
             switch (kind) {
                 .logical => if (punctuation and letter_before) {
                     result.plausible_punctuation += 1;
