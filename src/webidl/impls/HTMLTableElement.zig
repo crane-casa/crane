@@ -35,7 +35,7 @@ pub const InternalState = struct {
     /// (dom.plain_teardown).
     pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .insertion_when = &insertionStepsAreFor };
 
     /// What the state owns, with no element, realm or engine call: the
     /// final sweep's (`sweepRemaining`).
@@ -47,14 +47,19 @@ pub const InternalState = struct {
 
 const Own = runtime.OwnState(State, InternalState);
 
+/// The first table of a document has something to do where it comes to: a page with many of them, which its parser puts there one by one, pays for one.
+fn insertionStepsAreFor(node: *const dom.node_base.NodeBase) bool {
+    return if (node.documentBase()) |document| !document.documentBits().table_seen else false;
+}
+
 /// Quirks Mode 3.12: from the first table on that comes into a document in quirks mode, its style engine asks for the color of the body (dom.style.engine `settleTableColor`).
 fn insertionSteps(node: *dom.node_base.NodeBase) bool {
+    // (One that comes to a tree of no document says so when that tree comes to one.)
     if (node.node_type != dom.node_base.NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     if ((node.registeredInstance() orelse return false).stateAs(State) == null) return false;
-    const document = node.documentInstance() orelse return false;
-    if (dom.document_internals.getMode(document) != .quirks) return false;
-    const engine = dom.style.hooks.engineOf(document) orelse return false;
-    engine.quirkTableCame();
+    const document = node.documentBase() orelse return false;
+    if (document.documentBits().table_seen) return false;
+    document.documentBits().table_seen = true;
     return true;
 }
 
