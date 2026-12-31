@@ -510,6 +510,8 @@ const Hunt = struct {
     open: []const u8 = "",
     ran: std.ArrayList([]const u8) = .empty,
     failure: ?anyerror = null,
+    /// How many ports were looked at (`freePort`).
+    ports: std.atomic.Value(u32) = .init(0),
 
     /// So many findings of one share end it: what they have in common is to be looked at first.
     const most_findings = 40;
@@ -564,15 +566,24 @@ const Hunt = struct {
         return std.process.spawn(self.io, .{ .argv = argv, .stdin = if (is_asked_here) .pipe else .ignore, .stdout = if (is_asked_here) .pipe else .{ .file = file }, .stderr = .{ .file = file }, .pgid = 0 });
     }
 
+    /// A port that nothing listens on, for a program that cannot say which one it chose. It is below those that a system gives to connections, so that none of the thousands that a hunt makes has it before the program does.
+    fn freePort(self: *Hunt) !u16 {
+        const own: u32 = @intCast(std.c.getpid());
+        for (0..1000) |_| {
+            const port: u16 = @intCast(20_000 + (own *% 101 +% self.ports.fetchAdd(1, .monotonic)) % 12_000);
+            const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(port) };
+            var listener = address.listen(self.io, .{}) catch continue;
+            listener.deinit(self.io);
+            return port;
+        }
+        return error.NoPort;
+    }
+
     /// The program that is asked by a page of another crane.
     fn askedOne(self: *Hunt, arena: Allocator, site: *Site, profile: []const u8, log_path: []const u8) !std.process.Child {
         switch (self.set) {
             .webdriver => {
-                // (One that nothing listens on now: it says no port that it chose itself.)
-                const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(0) };
-                var listener = try address.listen(self.io, .{});
-                const port = listener.socket.address.getPort();
-                listener.deinit(self.io);
+                const port = try self.freePort();
                 site.relay = .{ .http = port };
                 return self.begin(log_path, &.{ self.options.webdriver, "--port", try std.fmt.allocPrint(arena, "{d}", .{port}) }, false);
             },
