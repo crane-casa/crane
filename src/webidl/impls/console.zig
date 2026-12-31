@@ -447,12 +447,19 @@ pub fn call_dirxml(ctx: runtime.Context, data: []const runtime.JSValue) anyerror
 // ============================================================================
 
 /// console.timeStamp(data): a marker on the developer tools' performance
-/// timeline. V8's console hands it to the inspector client's timestamp
-/// hook (V8Console::TimeStamp); Runtime.consoleAPICalled has no type for
-/// it, and Chrome sends none. Chrome's extensibility arguments (start, end,
+/// timeline. V8's console hands it to a hook of the inspector client's
+/// (V8Console::TimeStamp) that Crane has nothing for, so it is not told;
+/// Runtime.consoleAPICalled has no type for it, and Chrome sends none: a client with the Performance domain on gets
+/// Performance.metrics with the label for its title (dom.console_stamps),
+/// "default" without one. Chrome's extensibility arguments (start, end,
 /// track, track group, color) are extra arguments, which WebIDL ignores.
 pub fn call_timeStamp(ctx: runtime.Context, data: webidl.Opt(runtime.JSValue)) anyerror!void {
-    if (data.wasPassed()) toInspector(ctx, "timeStamp", &.{data.value}) else toInspector(ctx, "timeStamp", &.{});
+    const listener, const window = @import("dom").console_stamps.heardIn(ctx) orelse return;
+    if (!data.wasPassed() or data.value.isUndefined()) return listener.stamped(listener.context, window, "default");
+    // (The protocol's JSON has no half of a surrogate pair.)
+    const label = try engine.convertToUSVString(ctx, data.value, ctx.allocator);
+    defer ctx.allocator.free(label);
+    listener.stamped(listener.context, window, label);
 }
 
 /// console.profile(data...): starts a JavaScript CPU profile in the

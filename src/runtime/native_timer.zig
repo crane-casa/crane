@@ -27,25 +27,14 @@
 //! Every turn of a loop asks what is due: the next deadline (how long to
 //! wait), a poll, the live count. They used to walk the whole id map, and a
 //! map never gives capacity back, so one page's burst of 5,000 timers left
-//! every later turn of that loop walking 8,192 slots three times (lane
-//! timerheap1: 24 slots a turn before the burst, 24,576 after). Timers are
-//! now kept as the engines keep them, in a binary min-heap in firing order
-//! (`firesBefore`) with each timer's place stored in it, so the next
-//! deadline is the top, a poll pops what is due, and clearTimeout takes a
-//! timer out in O(log n):
-//! - WebKit, Source/WebCore/platform/Timer.cpp and ThreadTimers.cpp: one
-//!   heap per thread ordered by (fire time, insertionOrder); each item keeps
-//!   its heapIndex (TimerHeapReference::updateHeapIndex), `stop` removes it
-//!   by that index (heapDelete); sharedTimerFiredInternal pops while the top
-//!   is due at one `fireTime` read before the first callback.
-//! - Chromium, base/task/sequence_manager/task_queue_impl.cc: the delayed
-//!   incoming queue is an IntrusiveHeap ordered by (latest_delayed_run_time,
-//!   sequence_num), and Blink's TimerBase::Stop cancels through its
-//!   DelayedTaskHandle, which removes the task by its HeapHandle
-//!   (RemoveCancelableTask). Chromium also sweeps cancelled tasks lazily
-//!   (SweepCancelledTasks), for closures cancelled by a weak pointer; every
-//!   cancellation here is an explicit clearTimeout, so nothing stale is
-//!   ever left in the heap.
+//! every later turn of that loop walking 8,192 slots three times (24 slots a
+//! turn before the burst, 24,576 after). Timers are now in a binary min-heap in
+//! firing order (`firesBefore`) with each timer's place stored in it: the next
+//! deadline is the top, a poll pops what was due at one reading of the clock, and
+//! clearTimeout takes a timer out in O(log n), so that nothing stale is ever left
+//! in the heap. (Such a heap is in WebKit's Source/WebCore/platform/Timer.cpp and
+//! ThreadTimers.cpp and in Chromium's base/task/sequence_manager/
+//! task_queue_impl.cc too: THIRD_PARTY_NOTICES.md.)
 //! The id map stays for clearTimeout and remainingMs, which look a timer up
 //! by the id script holds (`TimerIdMap`).
 //!
@@ -259,9 +248,7 @@ const Heap = std.ArrayListUnmanaged(*Entry);
 /// start plus its milliseconds) is <= B's, equal only when both read the
 /// same clock and have the same milliseconds - and then A's id is the
 /// smaller. One order for every global on the loop serves each global's,
-/// since it is a linear extension of each. It is WebKit's (fire time, then
-/// insertionOrder, TimerHeapLessThanFunction) and Chromium's
-/// (latest_delayed_run_time, then sequence_num) too.
+/// since it is a linear extension of each.
 fn firesBefore(a: *const Entry, b: *const Entry) bool {
     if (a.deadline_ns != b.deadline_ns) return a.deadline_ns < b.deadline_ns;
     return a.id < b.id;
@@ -484,7 +471,7 @@ pub const NativeTimerManager = struct {
         if (builtin.is_test) self.probe.polls += 1;
 
         // What was due, and armed, when the poll began: the clock is read
-        // once, before the first callback (WebKit's fireTime), and a timer
+        // once, before the first callback, and a timer
         // armed by a callback - its id is past `armed_before` - waits for
         // the next poll however short its timeout. Nothing due can sit
         // behind such a timer at the top: its deadline is at least `now`.
@@ -625,8 +612,7 @@ pub const NativeTimerManager = struct {
     /// How long until the pending timer `id` is due, in whole milliseconds
     /// rounded up, 0 when it is due already; null for an id that fired, was
     /// cancelled, or was never this manager's. What a suspension keeps of a
-    /// timer (the back/forward cache: WebKit's SuspendableTimer saves its
-    /// next-fire interval the same way, m_savedNextFireInterval).
+    /// timer (the back/forward cache).
     pub fn remainingMs(self: *Self, id: TimerId) ?u64 {
         if (!self.initialized or id == 0) return null;
         // A fired timer left the map before its callback ran (`pollEach`).

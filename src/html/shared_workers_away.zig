@@ -6,7 +6,8 @@
 //! - The SharedWorker constructor's step 11 is said to that process (`connect`), with the port and all that a new worker takes of the page's settings
 //!   (OutsideSettings): the worker's own thread fetches its script there, under its creator's policies. What breaks them is reported at home.
 //! - A Document that has asked for a worker is one of the owners there, by its process's number and its own. Its end, its rest in the back/forward cache
-//!   and its return are said to every home that its process has asked.
+//!   and its return are said to every home that its process has asked. A worker stands still, and goes on, as the home hears of the last two, and not as its
+//!   Browser's thread comes to them: what a client says to the worker next takes another way (GitHub #2392).
 //! - How the worker's start ends is said once to each SharedWorker that waits for it.
 //! - A page's process that ends takes its Documents out of the owner sets.
 //! - What a client gives a tab for its workers as they run - a time zone, a locale, no network - is said to every home that its process has asked, in the
@@ -360,12 +361,22 @@ pub const SharedWorkerChannel = struct {
     last_number: u64 = 0,
 
     // -- What others have asked for of this one, a home -----------------------
-    /// The Documents of other processes that own a worker here. The key's copy is what the manager knows one by.
+    /// Protects the two tables below. Taken before the manager's lock and the registry's.
+    home_mutex: std.Io.Mutex = .init,
+    /// The Documents of other processes that own a worker here. The key's copy is what the manager knows one by. Changed by the Browser's thread.
     away_owners: std.AutoArrayHashMapUnmanaged(AwayOwner, *AwayOwner) = .empty,
+    /// What was heard last of such a Document, for as long as a word of it waits for the Browser's thread: a `connect` ahead of that may bring it a
+    /// worker which has to hear it too.
+    shown: std.AutoArrayHashMapUnmanaged(AwayOwner, Shown) = .empty,
+    last_shown: u64 = 0,
     /// How often it was asked.
     connects: u64 = 0,
 
     const AwayOwner = struct { client: u64, owner: u64 };
+    /// Whether its page is shown, or in the back/forward cache; and the number of the word that said so.
+    const Shown = struct { is: bool, number: u64 };
+    /// The workers whose extended lifetime begins with a word, each a reference (`countTime`).
+    const Later = std.ArrayListUnmanaged(SharedWorkerManager.Inactive);
 
     /// Before `channel` runs.
     pub fn create(allocator: Allocator, ports: *PortLink, channel: *ipc.Channel) Allocator.Error!*SharedWorkerChannel {
@@ -382,6 +393,7 @@ pub const SharedWorkerChannel = struct {
         self.owners.deinit(self.allocator);
         for (self.away_owners.values()) |owner| self.allocator.destroy(owner);
         self.away_owners.deinit(self.allocator);
+        self.shown.deinit(self.allocator);
         if (self.sink.load(.acquire)) |sink| sink.release();
         self.allocator.destroy(self);
     }
@@ -517,10 +529,15 @@ pub const SharedWorkerChannel = struct {
             },
             .connect, .owner, .given, .client_gone, .evict => {
                 const sink = self.sink.load(.acquire) orelse return error.Malformed;
-                // Those that run have it now, ahead of what their page posts to them next, and so has each whose `connect` waits there, from its
+                // Those that run have it now, ahead of what their page or a client says to them next, and so has each whose `connect` waits there, from its
                 // beginning on. The task behind those says no more than that they are there.
-                const number = if (said == .given) try self.giveHere(said.given.frame_token, &said.given.what) else 0;
-                try AskedTask.post(self, sink, message.bytes, if (said == .connect) try self.ports.unpackPort(said.connect.what.port) else null, number);
+                var later: Later = .empty;
+                const number = switch (said) {
+                    .given => |*its| try self.giveHere(its.frame_token, &its.what),
+                    .owner => |its| if (its.state == .gone) 0 else try self.showHere(.{ .client = its.client, .owner = its.owner }, its.state == .restored, &later),
+                    else => 0,
+                };
+                try AskedTask.post(self, sink, message.bytes, if (said == .connect) try self.ports.unpackPort(said.connect.what.port) else null, number, later);
             },
         }
     }
@@ -550,15 +567,19 @@ pub const SharedWorkerChannel = struct {
         /// OWNED, both.
         bytes: []u8,
         end: ?*End,
-        /// Of a `given` (WorkerRegistry.giveAhead).
+        /// Of a `given` (WorkerRegistry.giveAhead), and of a page that was kept or shown again (`showHere`), which have been done.
         number: u64,
+        /// OWNED.
+        later: Later,
 
-        fn post(away: *SharedWorkerChannel, sink: *runtime.TaskSink, bytes: []const u8, end: ?*End, number: u64) Allocator.Error!void {
+        fn post(away: *SharedWorkerChannel, sink: *runtime.TaskSink, bytes: []const u8, end: ?*End, number: u64, later: Later) Allocator.Error!void {
+            var its_later = later;
+            errdefer away.forget(&its_later);
             errdefer if (end) |its| its.discard();
             const copy = try away.allocator.dupe(u8, bytes);
             errdefer away.allocator.free(copy);
             const self = try away.allocator.create(AskedTask);
-            self.* = .{ .away = away, .bytes = copy, .end = end, .number = number };
+            self.* = .{ .away = away, .bytes = copy, .end = end, .number = number, .later = later };
             // (A closed inbox drops it: the Browser ends, and the process.)
             _ = sink.post(.{ .run = run, .drop = drop, .data = self, .source = .dom_manipulation });
         }
@@ -580,13 +601,16 @@ pub const SharedWorkerChannel = struct {
                     away.connects += 1;
                     away.connectHere(arena.allocator(), its.client, its.number, &its.what, end.?);
                 },
-                .owner => |its| away.ownerElsewhere(.{ .client = its.client, .owner = its.owner }, its.state),
+                .owner => |its| if (its.state == .gone) away.ownerLeft(.{ .client = its.client, .owner = its.owner }) else {
+                    away.countTime(&self.later);
+                    away.hasShown(.{ .client = its.client, .owner = its.owner }, self.number);
+                },
                 .given => |*its| if (away.scope.?.existing(WorkerRegistry)) |registry| registry.settled(its.what.tab, its.frame_token, self.number),
                 .client_gone => |client| {
                     var i = away.away_owners.count();
                     while (i > 0) {
                         i -= 1;
-                        if (i < away.away_owners.count() and away.away_owners.keys()[i].client == client) away.ownerElsewhere(away.away_owners.keys()[i], .gone);
+                        if (i < away.away_owners.count() and away.away_owners.keys()[i].client == client) away.ownerLeft(away.away_owners.keys()[i]);
                     }
                 },
                 .evict => |its| return away.evictHere(its.owner, its.reason),
@@ -599,6 +623,7 @@ pub const SharedWorkerChannel = struct {
             const self: *AskedTask = @ptrCast(@alignCast(data.?));
             const allocator = self.away.allocator;
             if (self.end) |end| end.discard();
+            self.away.forget(&self.later);
             allocator.free(self.bytes);
             allocator.destroy(self);
         }
@@ -630,11 +655,47 @@ pub const SharedWorkerChannel = struct {
         };
         defer ask.discardEnd();
         if (!ask.connect(self.manager.?)) saidOf(self, client, number, .start_failed);
+        self.hasShown(owner.*, null);
     }
 
     /// The channel's thread.
     fn giveHere(self: *SharedWorkerChannel, frame_token: ?u64, given: *const Given) Allocator.Error!u64 {
         return (try self.scope.?.of(WorkerRegistry)).giveAhead(given.tab, frame_token, given.value());
+    }
+
+    /// The channel's thread: the page of `key` is shown from here on, or is not. Its workers here stand still at once if no other page needs them, or go on.
+    /// The word's number, for the task behind it (`hasShown`), and the workers whose time that has counted.
+    fn showHere(self: *SharedWorkerChannel, key: AwayOwner, is: bool, later: *Later) Allocator.Error!u64 {
+        std.Io.Threaded.mutexLockUncancelable(&self.home_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.home_mutex);
+        try self.shown.put(self.allocator, key, .{ .is = is, .number = self.last_shown + 1 });
+        self.last_shown += 1;
+        if (self.away_owners.get(key)) |owner| later.* = worker_host.sharedWorkerOwnerElsewhereIs(self.manager.?, self.allocator, owner, is);
+        return self.last_shown;
+    }
+
+    /// The Browser's thread: what was heard last of `key`'s page is true of the workers that it has got meanwhile. `number`: it has come to that word, and
+    /// nothing waits behind the last one.
+    fn hasShown(self: *SharedWorkerChannel, key: AwayOwner, number: ?u64) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.home_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.home_mutex);
+        const shown = self.shown.get(key) orelse return;
+        if (self.away_owners.get(key)) |owner| {
+            var later = worker_host.sharedWorkerOwnerElsewhereIs(self.manager.?, self.allocator, owner, shown.is);
+            self.countTime(&later);
+        }
+        if (number == shown.number) _ = self.shown.swapRemove(key);
+    }
+
+    /// The Browser's thread, whose loop has the timers.
+    fn countTime(self: *SharedWorkerChannel, later: *Later) void {
+        worker_host.suspendOnceTimeIsUp(self.manager.?, later.items);
+        later.clearAndFree(self.allocator);
+    }
+
+    fn forget(self: *SharedWorkerChannel, later: *Later) void {
+        for (later.items) |item| item.link.release();
+        later.clearAndFree(self.allocator);
     }
 
     /// The page of a Document of this process has a worker elsewhere that is given up with it.
@@ -679,6 +740,8 @@ pub const SharedWorkerChannel = struct {
     }
 
     fn awayOwner(self: *SharedWorkerChannel, key: AwayOwner) Allocator.Error!*AwayOwner {
+        std.Io.Threaded.mutexLockUncancelable(&self.home_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.home_mutex);
         if (self.away_owners.get(key)) |known| return known;
         const owner = try self.allocator.create(AwayOwner);
         errdefer self.allocator.destroy(owner);
@@ -687,18 +750,15 @@ pub const SharedWorkerChannel = struct {
         return owner;
     }
 
-    fn ownerElsewhere(self: *SharedWorkerChannel, key: AwayOwner, state: SharedWorkerManager.OwnerState) void {
-        const owner = self.away_owners.get(key) orelse return;
-        const manager = self.manager.?;
-        switch (state) {
-            .gone => {
-                worker_host.sharedWorkerOwnerLeft(manager, owner, null);
-                _ = self.away_owners.swapRemove(key);
-                self.allocator.destroy(owner);
-            },
-            .stored => worker_host.sharedWorkerOwnerInactive(manager, owner, null),
-            .restored => worker_host.sharedWorkerOwnerActive(manager, owner, null),
-        }
+    fn ownerLeft(self: *SharedWorkerChannel, key: AwayOwner) void {
+        const owner = owner: {
+            std.Io.Threaded.mutexLockUncancelable(&self.home_mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.home_mutex);
+            _ = self.shown.swapRemove(key);
+            break :owner (self.away_owners.fetchSwapRemove(key) orelse return).value;
+        };
+        worker_host.sharedWorkerOwnerLeft(self.manager.?, owner, null);
+        self.allocator.destroy(owner);
     }
 
     /// (`OwnerWorker.Elsewhere.said`: any thread.)

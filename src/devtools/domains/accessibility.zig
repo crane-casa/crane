@@ -650,11 +650,21 @@ const Serializer = struct {
             const object = self.tree.node(child);
             // Blink follows ignored objects and those with no DOM node. A
             // select's pop-up has one in Chrome (a user-agent shadow
-            // element) and none in Crane: it is followed as Chrome does.
-            const nodeless = object.source == .nodeless and object.role != .MenuListPopup;
+            // element) and none in Crane: it is followed as Chrome does. So
+            // have a text field's inner editor and the text in it.
+            const nodeless = object.source == .nodeless and object.role != .MenuListPopup and !self.isOfTextField(child);
             if (object.ignored or nodeless) try pushReversed(self.arena, &stack, object.children.items);
             try out.append(self.arena, try self.build(child, false));
         }
+    }
+
+    /// Whether `index` is a text field's inner editor, or the text in one.
+    fn isOfTextField(self: *Serializer, index: Index) bool {
+        const object = self.tree.node(index);
+        if (object.source != .nodeless) return false;
+        // (What the text of a generated quote is in is ignored.)
+        if (object.role == .GenericContainer) return !object.ignored;
+        return object.role == .StaticText and self.isOfTextField(object.parent orelse return false);
     }
 
     fn pushReversed(arena: Allocator, stack: *std.ArrayListUnmanaged(Index), items: []const Index) !void {
