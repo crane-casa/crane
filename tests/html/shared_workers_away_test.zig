@@ -348,20 +348,11 @@ const Home = struct {
 
 /// Documents of pages in other processes, which own workers of a home's, as its Browser's thread leaves them when they have connected.
 const Owners = struct {
-    const Known = @FieldType(away.SharedWorkerChannel, "away_owners");
-    const Key = @FieldType(Known.KV, "key");
-
     home: *Home,
 
     /// The Document `owner` of the process 1 owns the worker of `link` from here on, `name`d in the manager.
     fn joins(self: Owners, owner: u64, link: *html.WorkerLink, name: []const u8, extended_lifetime: bool) !void {
-        const key: Key = .{ .client = 1, .owner = owner };
-        const known = self.home.shared.away_owners.get(key) orelse made: {
-            const made = try allocator.create(Key);
-            made.* = key;
-            try self.home.shared.away_owners.put(allocator, key, made);
-            break :made made;
-        };
+        const known = try self.home.shared.awayOwner(.{ .client = 1, .owner = owner });
         const options: Home.Manager.Options = .{ .worker_type = .classic, .credentials = .same_origin, .extended_lifetime = extended_lifetime };
         const at: Home.Manager.Key = .{ .storage_key = "https://a.test", .url = "https://a.test/shared.js", .name = name };
         if (try self.home.manager.connect(at, options, .{ .realm = known })) |found| {
