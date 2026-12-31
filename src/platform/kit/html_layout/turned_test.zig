@@ -812,6 +812,40 @@ test "a colgroup whose display is another than that of a column has the lines th
     });
 }
 
+test "a float is of the contents of a cell whose lines run in another way than those of its table, which stand in its middle or at its end (GitHub #2341)" {
+    // Chrome 159, Firefox 162 and Safari 27.3 are alike on all four.
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a float with a part of its height",
+            .page =
+            \\<table style="writing-mode:vertical-rl;border-spacing:0"><tr><td t=c style="padding:0;writing-mode:vertical-lr;width:100px;height:60px;vertical-align:middle"><div t=a style="float:left;width:40px;height:50%"></div></td></tr></table>
+            ,
+            .browser = "c=0,0,100,60 | a=30,0,40,30",
+        },
+        .{
+            .what = "a float with a height",
+            .page =
+            \\<table style="writing-mode:vertical-rl;border-spacing:0"><tr><td t=c style="padding:0;writing-mode:vertical-lr;width:100px;height:60px;vertical-align:middle"><div t=a style="float:left;width:40px;height:30px"></div></td></tr></table>
+            ,
+            .browser = "c=0,0,100,60 | a=30,0,40,30",
+        },
+        .{
+            .what = "at the end, with something that is a part of the cell beside it",
+            .page =
+            \\<table style="writing-mode:vertical-rl;border-spacing:0"><tr><td t=c style="padding:0;writing-mode:vertical-lr;width:100px;height:60px;vertical-align:bottom"><div t=a style="float:left;width:40px;height:30px"></div><div style="width:10%"></div></td></tr></table>
+            ,
+            .browser = "c=0,0,100,60 | a=60,0,40,30",
+        },
+        .{
+            .what = "by align-content",
+            .page =
+            \\<table style="writing-mode:vertical-rl;border-spacing:0"><tr><td t=c style="padding:0;writing-mode:vertical-lr;width:100px;height:60px;align-content:center"><div t=a style="float:left;width:40px;height:50%"></div></td></tr></table>
+            ,
+            .browser = "c=0,0,100,60 | a=30,0,40,30",
+        },
+    });
+}
+
 // Chrome 159, whose widths are those of css/CSS2/text/text-indent-intrinsic-003 and -004. (Firefox 162 and Safari 27.3 have a picture that is hidden take nothing, as a word: docs/deviations.md.)
 test "behind an indent of less than nothing a picture or an inline block takes its own width in how wide a box is by its contents, and a word that is hidden takes none (CSS Sizing 3 2.1; GitHub #2362)" {
     try test_page.expectBrowser(&.{
