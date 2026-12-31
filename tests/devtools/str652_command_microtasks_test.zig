@@ -40,6 +40,12 @@ fn expectEvaluation(fx: *Fixture, params: []const u8, logged: usize, json: []con
     return expectAnswer(fx, "Runtime.evaluate", params, logged, json);
 }
 
+/// The start of a script whose command has a `timeout`, a time by the clock: the first time that is over while the script itself runs, and it never comes to
+/// its microtasks. On a busy machine that happens now and then (GitHub #2444), and here for sure. `name`: the page's note that it has been so.
+fn heldBackOnce(comptime name: []const u8) []const u8 {
+    return "if (!window." ++ name ++ ") { window." ++ name ++ " = true; for (;;); } ";
+}
+
 test "#803: the microtasks of a command's script run before its answer, which sees what they did" {
     var gpa = fixture.LeakChecked.init;
     defer testing.expectEqual(.ok, gpa.deinit()) catch {};
@@ -64,12 +70,12 @@ test "#803: a command's timeout ends a loop its microtasks come to, and the page
     var fx = try open(gpa.allocator());
     defer fx.close();
     // Awaited: its promise never settles, so it has no answer.
-    const stopped = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"(async () => { await 0; window.ran = 9; for (;;); })()\",\"timeout\":40,\"awaitPromise\":true}", fx.page_session);
+    const stopped = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("one") ++ "(async () => { await 0; window.ran = 9; for (;;); })()\",\"timeout\":40,\"awaitPromise\":true}", fx.page_session);
     try expectEvaluation(&fx, "{\"expression\":\"ran\"}", 0, "9");
     try testing.expect(!try fx.answered(stopped));
     // Not awaited: its value is the answer. What was queued before the loop
     // ran, and what was queued behind it never does.
-    try expectEvaluation(&fx, "{\"expression\":\"Promise.resolve().then(() => console.log('before')); Promise.resolve().then(() => { for (;;); }); Promise.resolve().then(() => console.log('behind')); 'x'\",\"timeout\":40}", 1, "\"x\"");
+    try expectEvaluation(&fx, "{\"expression\":\"" ++ comptime heldBackOnce("two") ++ "Promise.resolve().then(() => console.log('before')); Promise.resolve().then(() => { for (;;); }); Promise.resolve().then(() => console.log('behind')); 'x'\",\"timeout\":40}", 1, "\"x\"");
     try expectEvaluation(&fx, "{\"expression\":\"'y'\"}", 0, "\"y\"");
 }
 
@@ -80,7 +86,7 @@ test "#803: a mutation observer whose notification was queued behind a loop that
     defer fx.close();
     // The browser's own bookkeeping outlives the script that was stopped, as
     // when Runtime.terminateExecution stops it: Chrome tells both changes too.
-    try expectEvaluation(&fx, "{\"expression\":\"window.seen = 0; new MutationObserver((r) => { seen += r.length; }).observe(document, { childList: true, subtree: true }); Promise.resolve().then(() => { document.body.append('x'); for (;;); }); 'x'\",\"timeout\":40}", 0, "\"x\"");
+    try expectEvaluation(&fx, "{\"expression\":\"" ++ comptime heldBackOnce("three") ++ "window.seen = 0; new MutationObserver((r) => { seen += r.length; }).observe(document, { childList: true, subtree: true }); Promise.resolve().then(() => { document.body.append('x'); for (;;); }); 'x'\",\"timeout\":40}", 0, "\"x\"");
     try expectEvaluation(&fx, "{\"expression\":\"document.body.append('y'); 'y'\"}", 0, "\"y\"");
     try expectEvaluation(&fx, "{\"expression\":\"seen\"}", 0, "2");
 }
