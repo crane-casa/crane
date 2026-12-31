@@ -3839,6 +3839,17 @@ class CraneInSandboxAllocator final : public v8::Allocator {
     bool ended_ = false;
 };
 
+/// What the array buffers of one isolate hold (young_rounds.zig `Buffers`, field for field):
+/// now, on whatever thread one is made or freed, and what the agent has noted of it.
+struct CraneBufferCount {
+    std::atomic<size_t> held{0};
+    size_t after = 0;
+    size_t before = 0;
+    size_t grown = 0;
+    size_t due = 0;
+};
+static_assert(sizeof(std::atomic<size_t>) == sizeof(size_t));
+
 /// An isolate's ArrayBuffer allocator: the process's in-sandbox allocator,
 /// zero-filling only where V8 asks for zeroes (gin's ArrayBufferAllocator
 /// does the same over PartitionAlloc, chromium gin/array_buffer.cc; V8's
@@ -3850,12 +3861,17 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     explicit CraneArrayBufferAllocator(CraneInSandboxAllocator* memory)
         : memory_(memory), v8_default_(ArrayBuffer::Allocator::NewDefaultAllocator()) {}
 
-    void* Allocate(size_t length) override { return memory_->Allocate(length, CraneInSandboxAllocator::For::kBuffer); }
+    void* Allocate(size_t length) override { return counted(memory_->Allocate(length, CraneInSandboxAllocator::For::kBuffer), length); }
     void* AllocateUninitialized(size_t length) override {
         const bool small = length <= CraneInSandboxAllocator::kMaxOnHeapTypedArray;
-        return memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer);
+        return counted(memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer), length);
     }
-    void Free(void* data, size_t) override { memory_->Free(data, CraneInSandboxAllocator::For::kBuffer); }
+    void Free(void* data, size_t length) override {
+        if (data) count_.held.fetch_sub(length, std::memory_order_relaxed);
+        memory_->Free(data, CraneInSandboxAllocator::For::kBuffer);
+    }
+    /// BORROWED: this one's, which its isolate and each of its stores keep.
+    CraneBufferCount* count() { return &count_; }
     /// No buffer can have more: V8 refuses a larger one at once, and collects the whole heap four times and more
     /// before it gives up one that this allocator refuses (src/heap/heap.cc AllocateExternalBackingStore).
     size_t MaxAllocationSize() const override { return std::min(CraneInSandboxAllocator::kMaxReservation, v8_default_->MaxAllocationSize()); }
@@ -3864,8 +3880,14 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     PageAllocator* GetPageAllocator() override { return v8_default_->GetPageAllocator(); }
 
  private:
+    void* counted(void* block, size_t length) {
+        if (block) count_.held.fetch_add(length, std::memory_order_relaxed);
+        return block;
+    }
+
     /// The process's allocator: never deleted, so valid for any BackingStore.
     CraneInSandboxAllocator* memory_;
+    CraneBufferCount count_;
     std::unique_ptr<ArrayBuffer::Allocator> v8_default_;
 };
 
@@ -3878,6 +3900,7 @@ static ArrayBuffer::Allocator* newArrayBufferAllocator() {
 #ifdef V8_ENABLE_SANDBOX
     if (g_platform.sandbox_allocator) return new CraneArrayBufferAllocator(g_platform.sandbox_allocator);
 #endif
+    // (That one counts nothing.)
     return ArrayBuffer::Allocator::NewDefaultAllocator();
 }
 
@@ -12719,6 +12742,15 @@ extern "C" const size_t* v8_Isolate_SetRoundHooks(Isolate* isolate, const CraneR
     record->round_hooks = hooks ? *hooks : CraneRoundHooks{};
     record->round_agent = agent;
     return &record->instance_bytes_young;
+}
+
+/// What the array buffers of `isolate` hold (young_rounds.zig `Buffers`): BORROWED for the
+/// isolate's life; null where nobody counts them.
+extern "C" CraneBufferCount* v8_Isolate_BufferCount(Isolate* isolate) {
+#ifdef V8_ENABLE_SANDBOX
+    if (g_platform.sandbox_allocator && isolateData(isolate)) return static_cast<CraneArrayBufferAllocator*>(isolate->GetArrayBufferAllocator())->count();
+#endif
+    return nullptr;
 }
 
 /// What the agent's objects that are no nodes hold which were made since the last collection

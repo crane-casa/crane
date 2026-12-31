@@ -113,6 +113,15 @@ pub const InternalState = struct {
     /// The guard its Headers object gets, when it was given one with its
     /// request (`adoptRequest`); null: the constructor's, from the mode.
     headers_guard: ?fetch.internal.HeaderGuard = null,
+
+    /// What the engine is told of beside the block, as a Response says it.
+    pub fn outsideBytes(self: *const InternalState) usize {
+        const body = self.request.body orelse return 0;
+        return switch (body) {
+            .bytes => |bytes| bytes.len,
+            .body => |its| its.heldBytes(),
+        };
+    }
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start,
