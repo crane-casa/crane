@@ -28,6 +28,8 @@
 # ---- WIDE: the runner, its list and its build ----
 tests/wpt_runner/**/*_test.zig	none	the runner's unit tests: no runner links them
 tests/wpt_runner/ab.zig	none	wpt_ab, the A/B tool: no runner links it
+tests/wpt_runner/guard_list.zig	none	wpt_guard, which writes the second list: no runner links it
+tests/wpt_guard.txt	none	the second list: each comparison runs it, and it is no part of the first
 tests/wpt_runner/**	*	the runner itself
 tests/wpt_0_1_worklist.txt	*	the list
 tests/wpt_0_1_crashtests.txt	*	the list's crashtest index
