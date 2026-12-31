@@ -151,7 +151,8 @@ pub const SizeKeyword = enum(u4) {
 pub const Animated = packed struct(u8) {
     moves: bool = false,
     filters: bool = false,
-    _: u6 = 0,
+    fades: bool = false,
+    _: u5 = 0,
 
     pub fn any(self: Animated) bool {
         return self != Animated{};

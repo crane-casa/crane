@@ -54,6 +54,7 @@ const platform = @import("platform");
 const runtime = @import("runtime");
 const ffi = @import("ffi.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const waiting_agent = @import("waiting_agent.zig");
 
 const log = std.log.scoped(.script_stream);
 
@@ -291,7 +292,7 @@ pub const EndReport = struct {
 
 /// engine.scriptStreamBegin.
 pub fn scriptStreamBegin(agent: *engine.Agent, kind: engine.ScriptStreamKind, ended: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.isolateOf(agent) orelse return error.NotSupported;
     const record = protocol_agents.recordOf(isolate) orelse return error.NotSupported;
     const list = &record.script_streams;
     // The agent's turn may not have come since a parse stopped.
@@ -346,7 +347,7 @@ pub fn scriptStreamState(handle: *engine.ScriptStream) engine.ScriptStreamState 
 /// engine.scriptStreamFinish.
 pub fn scriptStreamFinish(agent: *engine.Agent, handle: *engine.ScriptStream, source_text: []const u8) error{OutOfMemory}!bool {
     const native = takeEnded(handle) orelse return false;
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return false;
     const entered = ffi.v8_Isolate_GetCurrent() != isolate;
     if (entered) ffi.v8_Isolate_Enter(isolate);
     defer if (entered) ffi.v8_Isolate_Exit(isolate);
@@ -391,8 +392,7 @@ pub fn scriptStreamRelease(agent: *engine.Agent, handle: *engine.ScriptStream) v
 /// How many streams `agent` keeps - its owners' and the released ones still
 /// running (tests).
 pub fn liveStreams(agent: *engine.Agent) usize {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
-    const record = protocol_agents.recordOf(isolate) orelse return 0;
+    const record = protocol_agents.recordOf(agent) orelse return 0;
     return record.script_streams.count;
 }
 
@@ -409,7 +409,7 @@ pub fn bytesHeld() usize {
 /// What the agent's end does first, for a test to read its report: every
 /// stream of `agent` ended (`Streams.endAll`).
 pub fn endAllOf(agent: *engine.Agent) EndReport {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = waiting_agent.existingIsolate(agent) orelse return .{};
     const record = protocol_agents.recordOf(isolate) orelse return .{};
     const entered = ffi.v8_Isolate_GetCurrent() != isolate;
     if (entered) ffi.v8_Isolate_Enter(isolate);

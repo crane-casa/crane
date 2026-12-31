@@ -323,6 +323,10 @@ pub const Budget = struct {
     asks: std.atomic.Value(usize) = .init(0),
     /// Nudges sent (each to every other live agent), cumulative.
     nudges: std.atomic.Value(usize) = .init(0),
+    /// The isolates that have taken their grants, cumulative (memory_limit.install):
+    /// each that an agent got, at its start or since. engine.diagnosticCounters'
+    /// `engine_agents_made`.
+    isolates: std.atomic.Value(usize) = .init(0),
     /// Moves at every give (`wake`), for the futex wait of an admission and of an
     /// agent that needs more.
     changes: std.atomic.Value(u32) = .init(0),

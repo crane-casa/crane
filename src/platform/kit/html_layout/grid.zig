@@ -2348,7 +2348,8 @@ pub const Grid = struct {
             const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (asked == .yes and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
             return frame + block.within(style, own, area, extra[0], sizes, own);
         }
-        if (asked == .inside) return frame + own;
+        // (What is in it is laid out in what the limit that is known before them, and not of them, lets it be: GitHub #2352.)
+        if (asked == .inside) return frame + block.withinHeight(style, own, area, extra[1], null);
         const contents = tree.itemOf(item.box).?.measured.contents;
         const itself: ?f64 = if (asked == .yes and block.isHeldHigh(style) and !std.math.isNan(contents)) contents else null;
         return frame + block.withinHeight(style, own, area, extra[1], itself);

@@ -40,6 +40,8 @@ const registry_mod = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
 const effect_values = @import("effect_values.zig");
 const layout_source = @import("../layout_source.zig");
+const element_style = @import("../style/element_style.zig");
+const hot = invariant.hot;
 const work_counts = @import("../work_counts.zig");
 
 const Allocator = std.mem.Allocator;
@@ -100,6 +102,8 @@ pub const TargetIndex = struct {
         /// since which that is the same.
         made_from: u64 = 0,
         since: u64 = 0,
+        /// The part of `made_from` that the time does not move from one frame of an effect to the next.
+        set: u64 = 0,
     };
 
     const scan_max = 8;
@@ -249,10 +253,31 @@ fn madeBy(effect: *model.Effect) model.Effect.Layer {
     if (effect.layer.known) return effect.layer;
     var made: model.Effect.Layer = .{ .known = true };
     for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
-        const found = css.properties.lookup(property.name) orelse continue;
-        if (found == .longhand) made.meets(found.longhand);
+        // (Any property may be made from a custom one, of any element in this one.)
+        if (std.mem.startsWith(u8, property.name, "--")) made.boxes = true;
+        meets(&made, css.properties.lookup(property.name) orelse continue);
     };
     effect.layer = made;
+    return made;
+}
+
+fn meets(made: *model.Effect.Layer, property: css.properties.Property) void {
+    const longhands: []const Longhand = switch (property) {
+        .longhand => |*l| l[0..1],
+        .shorthand => |s| s.longhands(),
+    };
+    if (property == .longhand) made.meets(property.longhand);
+    for (longhands) |l| switch (layout_source.madeBy(l)) {
+        .boxes => made.boxes = true,
+        .place => made.places = true,
+        .nothing => {},
+    };
+}
+
+/// What a transition of `property`, or of a custom one (null), makes of the box of its element.
+pub fn layerOf(property: ?css.properties.Property) model.Effect.Layer {
+    var made: model.Effect.Layer = .{ .known = true };
+    if (property) |known| meets(&made, known) else made.boxes = true;
     return made;
 }
 
@@ -277,18 +302,69 @@ fn committing(registry: *registry_mod.Registry, effect: *const model.Effect) ?*C
 /// `registry.updateAnimationsAndSendEvents`. Gecko asks for another style where
 /// the last two moved: KeyframeEffect::NotifyAnimationTimingUpdated,
 /// HasComputedTimingChanged.)
-fn madeFrom(effects: []const model.Link) u64 {
-    var number: u64 = effects.len;
+fn madeFrom(effects: []const model.Link) struct { all: u64, set: u64 } {
+    var set: u64 = effects.len;
+    var times: u64 = 0;
     for (effects) |link| {
         const effect = hooks.effectOf(link.instance).?;
         const place = effect.place();
         const at: u64 = if (place.at) |at| @bitCast(at) else std.math.maxInt(u64);
-        for ([_]u64{ @intFromPtr(link.instance), link.generation, effect.given, @backingInt(place.phase), at, @bitCast(place.iteration) }) |part| {
-            number = (number ^ part) *% 0x9e37_79b9_7f4a_7c15;
-            number ^= number >> 32;
-        }
+        for ([_]u64{ @intFromPtr(link.instance), link.generation, effect.given, @backingInt(place.phase) }) |part| set = mixed(set, part);
+        set = mixed(set, @intFromBool(place.at == null) | @as(u64, @intFromBool(effect.isCurrent())) << 1);
+        for ([_]u64{ at, @bitCast(place.iteration) }) |part| times = mixed(times, part);
     }
-    return if (number == 0) 1 else number;
+    const all = mixed(set, times);
+    return .{ .all = if (all == 0) 1 else all, .set = set };
+}
+
+fn mixed(number: u64, part: u64) callconv(hot) u64 {
+    const out = (number ^ part) *% 0x9e37_79b9_7f4a_7c15;
+    return out ^ out >> 32;
+}
+
+/// The effects of `key`'s target are not where they were when `stack` was made of them, or are others: the layout hears of it, and
+/// `component` says so. (A commit's stack is evaluated for the commit, and again after it.)
+fn stackMoves(registry: *const registry_mod.Registry, key: TargetIndex.Key, stack: *TargetIndex.Stack) void {
+    if (registry.commit) |commit| if (keyOf(commit.target).address == key.address) {
+        stack.made_from = 0;
+        stack.set = 0;
+        stack.since = registry.values_revision;
+        return layoutHears(key, .boxes);
+    };
+    const made = madeFrom(stack.effects.items);
+    if (made.all == stack.made_from) return;
+    const has_moved_alone = stack.made_from != 0 and made.set == stack.set;
+    stack.made_from = made.all;
+    stack.set = made.set;
+    stack.since = registry.values_revision;
+    layoutHears(key, if (has_moved_alone) movedBy(key, stack.effects.items) else .boxes);
+}
+
+/// What the time of `effects`, all those of `key`'s target, moves for a layout from one frame of them to the next. Nobody reads the
+/// style that they make for one that they move nothing of: a page of placeholders that pulse had 156 made in each frame (GitHub #1269).
+///
+/// A picture of the page is made anew each time that somebody asks for one, and reads the styles as it is made (html.page_picture). One
+/// that is kept would have to hear of every move, which `registry.valuesMoved` is.
+fn movedBy(key: TargetIndex.Key, effects: []const Link) layout_source.Made {
+    var out: layout_source.Made = .nothing;
+    var is_of_element = false;
+    var is_one_picture = false;
+    for (effects) |link| {
+        const effect = liveEffect(link) orelse return .boxes;
+        is_of_element = is_of_element or effect.pseudo == null;
+        const made = madeBy(effect);
+        if (made.boxes) return .boxes;
+        if (made.places) out = .place;
+        is_one_picture = is_one_picture or made.stacks;
+    }
+    // (Nothing that has a box is in a pseudo-element, and takes a value from it.)
+    if (!is_of_element) return out;
+    // Not where another element's box is made from the same value, or what is in this one is flat by it and in space without it.
+    const link: Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
+    const state = element_style.existingOf(link.get() orelse return out) orelse return .boxes;
+    const cached = if (state.cached) |*its| its else return .boxes;
+    if (cached.child_explicit_inheritance) return .boxes;
+    return if (is_one_picture and cached.style.get(.transform_style).isKeyword(.preserve_3d)) .boxes else out;
 }
 
 fn linkLessThan(_: void, a: model.Link, b: model.Link) bool {
@@ -322,18 +398,10 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     }
     // Before those that no effect targets any more leave it.
     var gone = index.map.iterator();
-    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) layoutHears(entry.key_ptr.*);
+    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) layoutHears(entry.key_ptr.*, .boxes);
     index.finish(registry.allocator, {}, linkLessThan) catch return null;
     var stacks = index.map.iterator();
-    while (stacks.next()) |entry| {
-        const stack = entry.value_ptr;
-        // A commit's stack is evaluated for the commit, and again after it.
-        const made_from = if (registry.commit != null and keyOf(registry.commit.?.target).address == entry.key_ptr.address) 0 else madeFrom(stack.effects.items);
-        if (made_from != 0 and made_from == stack.made_from) continue;
-        stack.made_from = made_from;
-        stack.since = registry.values_revision;
-        layoutHears(entry.key_ptr.*);
-    }
+    while (stacks.next()) |entry| stackMoves(registry, entry.key_ptr.*, entry.value_ptr);
     index.revision = registry.values_revision;
     // (A commit's own stack is not what the next read finds.)
     index.whole = registry.commit != null;
@@ -375,15 +443,11 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
         const stack = index.map.getPtr(key) orelse continue;
         if (stack.effects.items.len == 0) {
             index.drop(registry.allocator, key);
-            layoutHears(key);
+            layoutHears(key, .boxes);
             continue;
         }
         if (stack.effects.items.len > 1) sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
-        const made_from = madeFrom(stack.effects.items);
-        if (made_from == stack.made_from) continue;
-        stack.made_from = made_from;
-        stack.since = registry.values_revision;
-        layoutHears(key);
+        stackMoves(registry, key, stack);
     }
     return true;
 }
@@ -466,9 +530,15 @@ pub const Applying = struct {
 /// (GitHub #1598). (The browsers push it: Blink's KeyframeEffect::ApplyEffects
 /// calls the target's SetNeedsAnimationStyleRecalc(), Gecko's EffectCompositor::
 /// RequestRestyle, WebKit's KeyframeEffect::invalidate.)
-fn layoutHears(key: TargetIndex.Key) void {
+///
+/// Where the time of its effects has moved and nothing else, it hears of what they move (`movedBy`).
+fn layoutHears(key: TargetIndex.Key, what: layout_source.Made) void {
     const link: model.Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
-    if (link.get()) |element| layout_source.changed(element, .style);
+    if (link.get()) |element| layout_source.changed(element, switch (what) {
+        .nothing => return,
+        .place => .transform,
+        .boxes => .style,
+    });
 }
 
 /// The layout of a document of `realm` is about to be read: what the
@@ -1261,7 +1331,7 @@ pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *con
 
 /// What those of an element's `effects` that are on it or on its `pseudo` make of the box by the properties that they are on, whatever the values of these are: "the user agent must act as if the will-change property ... on the element
 /// additionally includes all the properties animated by the animation" (CSS Animations 1 3; Web Animations 1 5.6). What is fixed in it it holds, as `will-change: transform` does, while one is current: a fixed
-/// box does not jump in the frames whose value is `none`. That it is a stacking context too moves nothing, and no style says it: who paints the page, or looks for what is at a point, asks for all of those at
+/// box does not jump in the frames whose value is `none`. That it is a stacking context too moves nothing, and no style says it, nor by the value of an `opacity` or a `filter` that moves: who paints the page, or looks for what is at a point, asks for all of those at
 /// once (`makesLayer`). A page that lets a thousand items fade is not laid out for it (GitHub #1543).
 ///
 /// One that is over and fills holds nothing by that, as in Chrome 160, Firefox 162 and Safari 27.3, for all that it is in effect: a card that has come in with `transform: none` and `forwards` opens what covers the
@@ -1271,7 +1341,8 @@ pub fn animated(effects: []const Link, pseudo: ?[]const u8) css.computed_style.A
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
         const made = madeBy(effect);
-        if (!made.holds() or !samePseudo(effect, pseudo) or !effect.isCurrent()) continue;
+        if (!(made.holds() or made.fades) or !samePseudo(effect, pseudo) or !effect.isCurrent()) continue;
+        out.fades = out.fades or made.fades;
         out.moves = out.moves or made.moves;
         out.filters = out.filters or made.filters;
     }

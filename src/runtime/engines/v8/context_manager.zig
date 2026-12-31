@@ -335,6 +335,12 @@ pub fn endAgentRealms(isolate: *v8.Isolate) void {
     endRealms(state, protocol_agents.deferredTeardownOf(isolate));
 }
 
+/// `endAgentRealms` for an agent that never got its isolate, whose realms are `state`:
+/// none of them has a context, nor a world realm beside it.
+pub fn endWaitingRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
+    endRealms(state, queue);
+}
+
 /// `queue`: the agent's deferred teardown queue, drained before the realms'
 /// records are freed (below).
 fn endRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
@@ -386,7 +392,7 @@ fn endRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
         const kv = it.next().?;
         // Never through the context handle, which may be its maker's and
         // let go: the entry knows its Window and its global's anchor.
-        removeContextByKey(kv.key_ptr.*, .freed);
+        removeRealm(state, queue, kv.key_ptr.*, .freed);
     }
 
     // What the realms' ends left garbage - a node a platform object their
@@ -503,7 +509,7 @@ pub fn getOrCreateWithExternalEventLoop(
     // The realm's agent: the isolate the context was just made in, which is
     // the current one. Operations that enter the realm from outside it enter
     // this (engine.enterRealm) - a worker's is never the page's.
-    ctx_data.agent = @ptrCast(v8.v8_Isolate_GetCurrent());
+    ctx_data.agent = currentAgent();
     // And its agent's host state, for the realm to answer with one load
     // (runtime.ContextData.host_state): the context was made in the current
     // isolate, so its record is the one load protocol_agents.callbackRecordOf
@@ -538,8 +544,9 @@ pub fn getOrCreateWithExternalEventLoop(
 /// A realm's record without a context, which it gets later (`giveContext`): in
 /// its agent's map under a key of its own (`waitingKey`) until then, so that
 /// the agent's end finds it as it finds any other. On the agent's own thread.
-pub fn createWaiting(waiting: *waiting_realm.WaitingRealm, timer: ?runtime.TimerInterface, event_loop: ?@import("event_loop").EventLoop, allocator: std.mem.Allocator) !runtime.Context {
-    const state = currentRealms() orelse return error.NotInitialized;
+/// The agent, of `record`, may wait for its isolate itself.
+pub fn createWaiting(record: *protocol_agents.AgentRecord, waiting: *waiting_realm.WaitingRealm, timer: ?runtime.TimerInterface, event_loop: ?@import("event_loop").EventLoop, allocator: std.mem.Allocator) !runtime.Context {
+    const state = &record.realms;
     var ctx_data = try runtime.ContextData.init(allocator, .{
         .colored = false,
         .show_timestamp = false,
@@ -550,8 +557,8 @@ pub fn createWaiting(waiting: *waiting_realm.WaitingRealm, timer: ?runtime.Timer
     errdefer ctx_data.deinit();
     ctx_data.engine_waits = &waiting_realm.make;
     // As in getOrCreateWithExternalEventLoop.
-    ctx_data.agent = @ptrCast(v8.v8_Isolate_GetCurrent());
-    ctx_data.host_state = agentHostStateOf(ctx_data.agent);
+    ctx_data.agent = record.name;
+    ctx_data.host_state = @ptrCast(record.host_state);
 
     const entry = try state.alloc().create(ContextEntry);
     errdefer state.alloc().destroy(entry);
@@ -720,7 +727,7 @@ pub fn getOrCreateWithIsolate(v8_ctx: *v8.Context, isolate: ?*v8.Isolate, alloca
     // The realm's agent: the isolate the context was just made in, which is
     // the current one. Operations that enter the realm from outside it enter
     // this (engine.enterRealm) - a worker's is never the page's.
-    ctx_data.agent = @ptrCast(v8.v8_Isolate_GetCurrent());
+    ctx_data.agent = currentAgent();
     // And its agent's host state, for the realm to answer with one load
     // (runtime.ContextData.host_state): the context was made in the current
     // isolate, so its record is the one load protocol_agents.callbackRecordOf
@@ -736,7 +743,7 @@ pub fn getOrCreateWithIsolate(v8_ctx: *v8.Context, isolate: ?*v8.Isolate, alloca
     if (isolate) |iso| {
         realm = try runtime.Realm.init(allocator, .{
             .engine_realm = @ptrCast(entry_ctx),
-            .agent = @ptrCast(iso),
+            .agent = protocol_agents.nameOf(iso),
             .context_type = .window, // Main context is a window
             .global_object = null, // Set by the realm's creator once it binds its global
         });
@@ -1098,7 +1105,21 @@ pub const Garbage = enum {
 /// touches the context, which the collector may already have taken: the
 /// entry knows its Window and its global's anchor.
 pub fn removeContextByKey(key: usize, garbage: Garbage) void {
-    const state = currentRealms() orelse return;
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return;
+    const state = protocol_agents.realmsOf(isolate) orelse return;
+    // Asked once: a realm's end leaves its agent as it is.
+    removeRealm(state, protocol_agents.deferredTeardownOf(isolate), key, garbage);
+}
+
+/// `removeContextByKey` for a realm that waits for its context, of an agent that may
+/// wait for its isolate too: `record`'s.
+pub fn removeWaiting(record: *protocol_agents.AgentRecord, realm: runtime.Context, garbage: Garbage) void {
+    removeRealm(&record.realms, record.deferred_teardown, keyOfWaiting(realm), garbage);
+}
+
+/// `removeContextByKey` in the agent whose realms are `state` and whose queue of
+/// teardowns is `agent_queue`.
+fn removeRealm(state: *Realms, agent_queue: ?*runtime.gc.DeferredTeardown, key: usize, garbage: Garbage) void {
 
     // The garbage this realm's trees left - trees whose counts reached zero
     // (refcount step 7, dom.refcount_teardown; a collected wrapper's
@@ -1262,12 +1283,7 @@ pub fn removeContextByKey(key: usize, garbage: Garbage) void {
 
             // The agent's deferred teardown queue, which the realm's garbage
             // is queued on (the realm's end runs with its agent entered).
-            const garbage_queue: ?*runtime.gc.DeferredTeardown = if (garbage == .queued)
-                null
-            else if (v8.v8_Isolate_GetCurrent()) |isolate|
-                protocol_agents.deferredTeardownOf(isolate)
-            else
-                null;
+            const garbage_queue: ?*runtime.gc.DeferredTeardown = if (garbage == .queued) null else agent_queue;
             // What the Window's end let go of - its document, its close
             // watchers, its parser, its document's tasks - left garbage
             // wherever nothing else holds it: freed now, inside this
@@ -2006,7 +2022,12 @@ pub fn registerExternalReferences() void {
 /// (AgentOptions.host_state), for a realm made in it to cache
 /// (runtime.ContextData.host_state); null for none.
 fn agentHostStateOf(agent: ?*runtime.Agent) ?*anyopaque {
-    const isolate: *v8.Isolate = @ptrCast(@alignCast(agent orelse return null));
-    const record = @import("protocol_agents.zig").callbackRecordOf(isolate) orelse return null;
+    const isolate = @import("waiting_agent.zig").existingIsolate(agent orelse return null) orelse return null;
+    const record = protocol_agents.callbackRecordOf(isolate) orelse return null;
     return @ptrCast(record.host_state orelse return null);
+}
+
+/// The agent whose isolate is current, by the name that its host has for it.
+fn currentAgent() ?*runtime.Agent {
+    return protocol_agents.nameOf(v8.v8_Isolate_GetCurrent() orelse return null);
 }
