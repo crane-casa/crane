@@ -776,7 +776,18 @@ fn generatedId(arena: Allocator, id: []const u8) ![]const u8 {
 const UserAgent = std.AutoHashMapUnmanaged(i64, bool);
 
 /// What some answer of a page says of a node.
-const Said = struct { role: []const u8, parent: ?i64, is_ignored: bool };
+const Said = struct {
+    role: []const u8,
+    parent: ?i64,
+    is_ignored: bool,
+    children: []const i64,
+
+    fn isTextField(self: Said) bool {
+        return for ([_][]const u8{ "textbox", "searchbox", "spinbutton", "combobox" }) |field| {
+            if (std.mem.eql(u8, self.role, field)) break true;
+        } else false;
+    }
+};
 
 /// Into `said`, each node of `value`, an answer, that has a DOM node.
 fn hearNodes(arena: Allocator, value: std.json.Value, said: *std.AutoHashMapUnmanaged(i64, Said)) !void {
@@ -786,7 +797,9 @@ fn hearNodes(arena: Allocator, value: std.json.Value, said: *std.AutoHashMapUnma
             if (object.get("backendDOMNodeId")) |id| if (object.get("nodeId") != null) {
                 const role = if (object.get("role")) |role| (if (role.object.get("value")) |name| name.string else "") else "";
                 const parent = if (object.get("parentId")) |parent| std.fmt.parseInt(i64, parent.string, 10) catch null else null;
-                try said.put(arena, id.integer, .{ .role = try arena.dupe(u8, role), .parent = parent, .is_ignored = object.get("ignored").?.bool });
+                var children: std.ArrayList(i64) = .empty;
+                if (object.get("childIds")) |ids| for (ids.array.items) |child| try children.append(arena, std.fmt.parseInt(i64, child.string, 10) catch continue);
+                try said.put(arena, id.integer, .{ .role = try arena.dupe(u8, role), .parent = parent, .is_ignored = if (object.get("ignored")) |is| is.bool else false, .children = children.items });
             };
             var fields = object.iterator();
             while (fields.next()) |field| try hearNodes(arena, field.value_ptr.*, said);
@@ -798,7 +811,13 @@ fn hearNodes(arena: Allocator, value: std.json.Value, said: *std.AutoHashMapUnma
 /// Whether Crane has a nodeless object for user-agent node `id`: a menu-list
 /// select's pop-up, a text field's inner editor, and the text in one.
 fn isShown(ua: *const UserAgent, said: *const std.AutoHashMapUnmanaged(i64, Said), id: i64) bool {
-    const own = said.get(id) orelse return false;
+    const own = said.get(id) orelse {
+        // One that only its field names is its inner editor.
+        var each = said.valueIterator();
+        return while (each.next()) |other| {
+            if (other.isTextField() and std.mem.indexOfScalar(i64, other.children, id) != null) break true;
+        } else false;
+    };
     if (std.mem.eql(u8, own.role, "MenuListPopup")) return true;
     if (own.is_ignored) return false;
     if (std.mem.eql(u8, own.role, "StaticText")) return if (own.parent) |parent| ua.contains(parent) and !std.mem.eql(u8, said.get(parent).?.role, "StaticText") and isShown(ua, said, parent) else false;
@@ -807,9 +826,7 @@ fn isShown(ua: *const UserAgent, said: *const std.AutoHashMapUnmanaged(i64, Said
     var at = own.parent;
     while (at) |parent| {
         const its = said.get(parent) orelse return false;
-        if (!ua.contains(parent)) return for ([_][]const u8{ "textbox", "searchbox", "spinbutton", "combobox" }) |field| {
-            if (std.mem.eql(u8, its.role, field)) break true;
-        } else false;
+        if (!ua.contains(parent)) return its.isTextField();
         if (!its.is_ignored) return false;
         at = its.parent;
     }

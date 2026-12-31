@@ -1831,7 +1831,8 @@ pub fn nameSources(tree: *Tree, index: Index) !?[]const NameSource {
         .pseudo, .nodeless => {
             try list.add(.{ .type = .relatedElement, .attribute = "aria-labelledby" });
             try list.add(.{ .type = .attribute, .attribute = "aria-label" });
-            try list.add(.{ .type = .attribute, .attribute = "title" });
+            // (A text field's inner editor cannot have one: a generic is not named by its title, Chrome 157 and 160.)
+            if (object.role != .GenericContainer) try list.add(.{ .type = .attribute, .attribute = "title" });
             return list.items.items;
         },
     };
