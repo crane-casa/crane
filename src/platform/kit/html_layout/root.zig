@@ -1067,6 +1067,8 @@ pub const Layout = struct {
         if (ranOutOfMemory(src, document)) return;
         self.verifications += 1;
         if (doc.tree.strayPlace()) |name| std.debug.panic("html_layout: the place of a box that is gone is kept in {s}", .{name});
+        // (Such a box would be taken for one that somebody lays out: by the next pass, for the positioned boxes and for what is around it.)
+        for (doc.tree.boxes.items) |*box| if (!box.flags.free and box.flags.needs_layout and box.flags.laid_out) std.debug.panic("html_layout: node {d} is to be laid out still, after all has been", .{box.node.id});
         var message: [512]u8 = undefined;
         var at: verify.At = .{};
         if (verify.differsAt(&doc.tree, &whole.tree, &message, &at)) |difference| {
