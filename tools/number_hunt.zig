@@ -294,8 +294,9 @@ fn overHttp(gpa: Allocator, io: Io, port: u16, method: std.http.Method, path: []
     try writer.interface.flush();
     var in: [4096]u8 = undefined;
     var reader = stream.reader(io, &in);
-    const whole = try reader.interface.allocRemaining(gpa, .unlimited);
+    const whole = reader.interface.allocRemaining(gpa, .unlimited) catch |err| return if (err == error.ReadFailed) error.HasEnded else err;
     errdefer gpa.free(whole);
+    if (whole.len == 0) return error.HasEnded;
     const status, const at = try headOf(whole);
     return .{ .whole = whole, .status = status, .body = whole[at..] };
 }
@@ -438,8 +439,8 @@ const Site = struct {
             },
             .http => |port_of_it| {
                 const answered = overHttp(gpa, self.io, port_of_it, method, rest, body) catch |err| {
-                    // (Once the hunt is over the program has been ended, and what it was asked last has no answer.)
-                    if (!self.stopping.load(.acquire)) std.debug.print("number_hunt: no answer for {s}: {t}\n", .{ rest, err });
+                    // (One that ends says nothing more, and the hunt sees by itself that it ended, or ended it.)
+                    if (err != error.HasEnded) std.debug.print("number_hunt: no answer for {s}: {t}\n", .{ rest, err });
                     return request.respond("", .{ .status = .bad_gateway });
                 };
                 defer gpa.free(answered.whole);
