@@ -27,6 +27,7 @@ const layout_source = @import("layout_source.zig");
 const Clip = canvas_2d.Clip;
 const Color = canvas_2d.Color;
 const Context2D = canvas_2d.Context2D;
+const KeptDrawing = @import("kept_drawing.zig").KeptDrawing;
 const OutputBitmap = image_sources.OutputBitmap;
 const Transform = canvas_path.Transform;
 
@@ -928,6 +929,8 @@ pub const Painter = struct {
         rect: dl.Rect,
         line: struct { along: raster.Path, how: raster.Line },
         image: Image,
+        /// An SVG picture: the part `from` of it.
+        drawing: struct { of: *const KeptDrawing, from: dl.Rect, on: dl.Rect },
         /// Their matrix is one more, in the look's.
         letters: struct { commands: dl.Range, line: ?raster.Line, placed: Transform },
     };
@@ -943,6 +946,7 @@ pub const Painter = struct {
         const shape: Shape = switch (op.kind) {
             .image => {
                 const image = &drawing.images.items[op.what];
+                if (image.of.image.drawing) |own| return self.putDrawing(look, own, &image.from, &image.on, dl.some(drawing.filters.items, look.filters));
                 const source = image.of.source() orelse return;
                 return self.putImage(look, &source, &image.from, &image.on, dl.some(drawing.filters.items, look.filters));
             },
@@ -1058,6 +1062,22 @@ pub const Painter = struct {
         return self.put(look, &shape, null, filters);
     }
 
+    fn putDrawing(self: *Painter, look: *const Look, drawing: *const KeptDrawing, from: *const dl.Rect, on: *const dl.Rect, filters: []const dl.Filter) Allocator.Error!void {
+        const space = self.bitmap.space();
+        if (space == .srgb) return self.put(look, &.{ .drawing = .{ .of = drawing, .from = from.*, .on = on.* } }, null, filters);
+        // A list's colours are sRGB's: for a canvas in another space it is pixels first, as many as there are where it goes.
+        const width = sideOf(on.width, look.transform.a, look.transform.b, self.bitmap.width);
+        const height = sideOf(on.height, look.transform.c, look.transform.d, self.bitmap.height);
+        const pixels = try drawing.pixels(self.arena.allocator(), from, width, height);
+        const source: image_sources.ImageSource = .{ .width = width, .height = height, .pixels = pixels, .alpha = .premultiplied, .origin_clean = true };
+        return self.putImage(look, &source, &.of(0, 0, @floatFromInt(width), @floatFromInt(height)), on, filters);
+    }
+
+    /// How many pixels so long a side has under a matrix that takes one unit of it to `x`, `y`: no more than twice as many as the canvas `has`.
+    fn sideOf(long: f32, x: f64, y: f64, has: u32) u32 {
+        return @intFromFloat(std.math.clamp(@ceil(long * std.math.hypot(x, y)), 1, 2 * @as(f64, @floatFromInt(@max(1, has)))));
+    }
+
     /// The drawing model (4.12.5.1.21), from its second step on. `paint` is null for a picture, which has its own colours.
     fn put(self: *Painter, look: *const Look, shape: *const Shape, paint: ?raster.Paint, given: []const dl.Filter) Allocator.Error!void {
         const mode = modes[look.operator];
@@ -1118,6 +1138,7 @@ pub const Painter = struct {
             .rect => |*rect| canvas.fillRect(rect, .exact, paint.?),
             .line => |*line| canvas.strokePath(line.along, &line.how, paint.?),
             .image => |*its| canvas.drawImage(&its.source, &its.target, its.sampling, .exact, @floatCast(look.alpha)),
+            .drawing => |*its| its.of.draw(canvas, &its.from, &its.on, @floatCast(look.alpha)),
             .letters => |*letters| {
                 const writing = self.writing.?;
                 const list = &writing.list.list;

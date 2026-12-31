@@ -26,7 +26,9 @@ const canvas_drawing = @import("canvas_drawing.zig");
 const canvas_filters = @import("canvas_filters.zig");
 const canvas_path = @import("canvas_path.zig");
 const platform = @import("platform");
+const KeptDrawing = @import("kept_drawing.zig").KeptDrawing;
 const available_images = @import("style/available_images.zig");
+const svg_resources = @import("style/svg_resources.zig");
 pub const Encoded = available_images.Encoded;
 
 /// Pixels a context can draw: `width` x `height`, RGBA8, rows top down.
@@ -51,6 +53,8 @@ pub const ImageSource = struct {
     /// The file that a decoded image is of, where its numbers mean something else than
     /// sRGB there: they were made sRGB's, or `space` says what they are (GitHub #2011).
     file: ?*const available_images.Encoded = null,
+    /// An SVG picture's own drawing, for who wants it in another size than `pixels` have it (GitHub #1798).
+    drawing: ?*const KeptDrawing = null,
 };
 
 /// When somebody wants the pixels of a picture: a drawing that nobody looks at yet needs none of them.
@@ -80,7 +84,7 @@ pub const Later = struct {
     fn sourceOf(self: Later) ?ImageSource {
         const image = self.image;
         if (!image.decodeNow(self.scope) or image.pixels.len == 0) return null;
-        return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .file = if (image.converted or image.space != .srgb) image.encoded else null };
+        return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .drawing = image.drawing, .file = if (image.converted or image.space != .srgb) image.encoded else null };
     }
 };
 
@@ -426,6 +430,8 @@ pub const Implementation = struct {
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// HTMLImageElement: its dimension attribute source, where that is not the element itself.
     dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
+    /// Makes the drawing that a canvas has of an SVG picture (html/image_drawings.zig): of `image`, whose URL is `url`, for `element`, which shows it.
+    image_drawing: ?*const fn (image: *available_images.Image, url: []const u8, element: *runtime.Instance) void = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture: ?*const fn (image: *runtime.Instance) ?*const available_images.Image = null,
     /// ... and its usability as an image source.
@@ -557,6 +563,23 @@ pub fn dimensionSource(image: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// SVGImageElement's installHooks.
+pub fn installImageDrawings(make: *const fn (*available_images.Image, []const u8, *runtime.Instance) void) void {
+    implementation.installField("image_drawing", make);
+}
+
+/// `usability`, of a picture that `element` shows, for a call of a page's script that draws it: an SVG picture has the drawing itself first.
+fn drawable(usability: Usability, element: *runtime.Instance, when: When) Usability {
+    const later = if (usability == .good) usability.good.later orelse return usability else return usability;
+    if (later.image.vector) makeDrawing(later.image, element);
+    if (when == .later) return usability;
+    return if (later.source()) |source| .{ .good = source } else .bad;
+}
+
+noinline fn makeDrawing(image: *available_images.Image, element: *runtime.Instance) void {
+    const make = implementation.read().image_drawing orelse return;
+    make(image, if (imageFile(element)) |file| file.url else svg_resources.href(element) orelse "", element);
+}
+
 pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*const available_images.Image, usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability) void {
     implementation.installField("svg_picture", picture);
     implementation.installField("svg_usability", usability);
@@ -756,8 +779,8 @@ pub fn canvasUsability(canvas: *runtime.Instance) Usability {
 pub fn canvasImageUsability(image: typedefs.CanvasImageSource, space: canvas_colors.Space, when: When) ?Usability {
     return switch (image) {
         .htmlor_svgimage_element => |element| switch (element) {
-            .htmlimage_element => |img| imageUsability(img, space, when),
-            .svgimage_element => |svg| if (implementation.read().svg_usability) |usability| usability(svg, space, when) else .bad,
+            .htmlimage_element => |img| drawable(imageUsability(img, space, .later), img, when),
+            .svgimage_element => |svg| if (implementation.read().svg_usability) |usability| drawable(usability(svg, space, .later), svg, when) else .bad,
         },
         .htmlcanvas_element => |canvas| canvasUsability(canvas),
         .image_bitmap => |image_bitmap| imageBitmapUsability(image_bitmap),

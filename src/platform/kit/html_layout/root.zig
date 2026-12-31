@@ -1873,6 +1873,14 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return true;
         }
 
+        pub fn withLetterWriter(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), to: *platform.display_list.Builder, context: *anyopaque, draw: *const fn (context: *anyopaque, writer: *const platform.LetterWriter) callconv(.c) bool) bool {
+            const files = &layoutOf(browser).font_files;
+            var arena = std.heap.ArenaAllocator.init(files.allocator);
+            defer arena.deinit();
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            return draw(context, &.{ .context = &writer, .write = &text_writer.Writer.writeLetters });
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
