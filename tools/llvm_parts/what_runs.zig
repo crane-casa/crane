@@ -21,6 +21,11 @@ const Allocator = std.mem.Allocator;
 
 pub const Error = error{BadList} || Allocator.Error;
 
+/// What the name of an entrance has after that of its function: a cold part calls a function of the
+/// first one by it (split.zig, `Splitter.entered`), and it stands where its function does
+/// (tools/release/by_use.zig).
+pub const of_entrance = ".entrance";
+
 /// What the functions of a program are made of.
 pub const Index = struct {
     names: []const []const u8,

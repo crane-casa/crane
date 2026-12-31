@@ -214,7 +214,7 @@ pub const Counts = struct {
 pub const in_place_of_at = '#';
 
 /// What the name of an entrance (`Splitter.entered`) has after that of its function.
-pub const of_entrance = ".entrance";
+pub const of_entrance = what_runs.of_entrance;
 
 /// Each part, the name in them of each of the file's variables, functions and aliases, and
 /// what is there for what.

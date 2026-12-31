@@ -46,6 +46,7 @@ const elf = std.elf;
 const testing = std.testing;
 const counted_profile = @import("counted_profile.zig");
 const taken_symbols = @import("taken_symbols.zig");
+const what_runs = @import("what_runs");
 
 /// When a function runs: the earlier, the further in front.
 pub const Use = enum(u4) {
@@ -459,8 +460,10 @@ fn markObject(arena: Allocator, wanted: *Wanted, object: Object) Error!void {
         // One that shares its section with others would take them along: the
         // engine's built-in functions, say, 2 MB in one.
         if (its.sh_type != elf.SHT_PROGBITS or its.sh_flags & elf.SHF_EXECINSTR == 0 or symbol.it.st_size * 2 < its.sh_size) continue;
-        const i = try wanted.at(arena, symbol.name) orelse continue;
-        wanted.found[i] = true;
+        const own = try wanted.at(arena, symbol.name);
+        if (own) |i| wanted.found[i] = true;
+        // A cold part's way into a function runs when that function is called from there.
+        const i = own orelse try wanted.at(arena, std.mem.cutSuffix(u8, symbol.name, what_runs.of_entrance) orelse continue) orelse continue;
         // One function may have several names.
         if (raise(its, wanted.list[i].use)) try todo.append(arena, symbol.section);
     }
