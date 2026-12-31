@@ -84,6 +84,8 @@ pub const Entry = struct {
         of_main,
         /// The tag of a nightly is made.
         tagged,
+        /// A nightly is made of a commit that not every check has passed.
+        for_the_night,
         /// What a landing costs by itself (single.zig).
         alone,
         /// It lost something that the measurement which it shared did not show.
@@ -727,6 +729,7 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .chance => "by chance",
         .of_main => "main's own fault",
         .tagged => "the nightly's tag is made",
+        .for_the_night => "the nightly gets a commit without all of its checks",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
     }});
