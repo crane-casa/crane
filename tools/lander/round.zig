@@ -262,7 +262,12 @@ const Judging = struct {
             left = still;
         }
 
-        if (kind == .@"test") {
+        // A test that its own run asked again twice, alone, and that failed each time, has failed three times. On December
+        // 31, 2026 a round waited 20 minutes to hear that a second time.
+        const is_sure = for (left.items) |f| {
+            if (!results.failedEachTime(f)) break false;
+        } else true;
+        if (kind == .@"test" and !is_sure) {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
