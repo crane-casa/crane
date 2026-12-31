@@ -311,7 +311,6 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
             _ = try r.git.run(r.arena, &.{ "worktree", "remove", "--force", left });
         } else |_| {}
     }
-    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
 }
 
@@ -472,7 +471,20 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
-    try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
+    const of_mine = try std.fmt.allocPrint(arena, "{s}/last/{s}", .{ r.settings.runs, place });
+    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(of_mine).?);
+    // Held until this call ends, however it ends. On December 31, 2026 a second branch was proven in the same checkout
+    // while the first one's jobs ran, and ended them, for they looked like what a stopped call had left.
+    const under_way: ?Io.File = Io.Dir.cwd().createFile(r.io, try std.fmt.allocPrint(arena, "{s}.lock", .{of_mine}), .{ .lock = .exclusive, .lock_nonblocking = true }) catch |err| switch (err) {
+        error.WouldBlock => null,
+        else => return err,
+    };
+    defer if (under_way) |file| file.close(r.io);
+    if (under_way == null) {
+        const theirs = Io.Dir.cwd().readFileAlloc(r.io, try std.fmt.allocPrint(arena, "{s}.txt", .{of_mine}), arena, .limited(1 << 16)) catch "";
+        if (std.mem.find(u8, theirs, tip) == null)
+            return refuse(r, "another proof is under way in this checkout, at {s}, and this one would end its jobs: wait until it has ended, stop it if nobody needs it, or prove {s} in a checkout of its own", .{ theirs[0..@min(9, theirs.len)], branch });
+    } else try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
     // For each commit its own: another command may be under way for the same tree.
     const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
@@ -1005,6 +1017,35 @@ test "a call ends what an earlier one left at another commit of the same checkou
     lane.tip = try lane.repository.commit("best", 1_700_000_500);
     _ = try lane.prove_(&fake, .{ .no_red = "x" });
     try testing.expectEqual(2, fake.ended.items.len);
+}
+
+test "a call in a checkout where another one is under way for another commit is refused, and ends none of its jobs" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const first = lane.tip;
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{first} };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    // The first one goes on: it has this until it ends, however it ends.
+    const place = std.fs.path.basename((try lane.repository.git.run(arena, &.{ "rev-parse", "--show-toplevel" })).?);
+    const under_way = try Io.Dir.cwd().createFile(testing.io, try std.fmt.allocPrint(arena, "{s}/last/{s}.lock", .{ lane.settings.runs, place }), .{ .lock = .exclusive });
+    // Whoever asks about the same commit finds its jobs, and needs nothing ended.
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try lane.write("src/csp/a.zig", "// better\n");
+    lane.tip = try lane.repository.commit("better", 1_700_000_400);
+    const started = fake.started.items.len;
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = lane.red }));
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "another proof is under way in this checkout, at {s}", .{first[0..9]}));
+    try testing.expectEqual(0, fake.ended.items.len);
+    try testing.expectEqual(started, fake.started.items.len);
+    under_way.close(testing.io);
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try testing.expectEqualStrings(first, fake.ended.items[0]);
 }
 
 test "a failing test whose machine ended it has not been seen to fail, and is asked again" {
