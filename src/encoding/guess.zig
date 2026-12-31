@@ -359,7 +359,7 @@ const Bytes = struct {
     last: bool,
     at: usize = 0,
 
-    inline fn next(self: *Bytes) ?u8 {
+    fn next(self: *Bytes) ?u8 {
         defer self.at += 1;
         if (self.at < self.text.len) return self.text[self.at];
         return if (self.at == self.text.len and self.last) ' ' else null;
