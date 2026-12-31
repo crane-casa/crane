@@ -10787,7 +10787,8 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         assigned = slot;
     }
     // CSS Shadow Parts §5.1: start with this element's part names, match
-    // each host in its own scope, then forward ONLY its exportparts names.
+    // each host from inside and in its own scope, then forward ONLY its
+    // exportparts names.
     if (isShadowRoot(root)) if (data.findAttribute(null, "part")) |part| part: {
         const parts = css.shadow_parts;
         var buffers = [_]parts.NameBuffer{ parts.nameBuffer(res.allocator), parts.nameBuffer(res.allocator) };
@@ -10799,6 +10800,18 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         while (names.items.len != 0 and isShadowRoot(part_root)) {
             const host = interfaces.ShadowRoot.get_host(instanceOf(part_root) orelse break :part) catch break :part;
             const host_node = instance_bridge.getNodeBase(host) orelse break :part;
+            // The rules of its own tree name it through their host, `:host::part(x)`: those of the tree that it is in, and none of a tree that it is handed on to by
+            // exportparts, though CSS Shadow 1 5's "part element map" of that one has it too. Chrome 160, Firefox 162 and Safari 27.3 leave these out, and a component
+            // that has a part and a component with one of that name was made with that (docs/deviations.md).
+            if (part_root == root) if (res.active.scopeOf(root)) |scope| {
+                var own_matcher: ?selector_matching.StyleMatcher = null;
+                for (scope.sheets.items) |*s| {
+                    if (s.contents.buckets.part.items.len == 0) continue;
+                    if (own_matcher == null) own_matcher = selector_matching.StyleMatcher.initForHost(host, instanceOf(root) orelse break :part, reads, res.has_cache) orelse break :part;
+                    generated = generated.with(s.facts.of_part);
+                    try matchAroundRules(res, &own_matcher.?, .host_part, element, host, names.items, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(root) } }, s);
+                }
+            };
             var host_root = host_node;
             while (host_root.parent_node) |p| host_root = p;
             var part_matcher = selector_matching.StyleMatcher.init(host, reads, res.has_cache) orelse break :part;
@@ -11077,22 +11090,30 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
     }
 }
 
-const AroundKind = enum { slotted, part };
+const AroundKind = enum { slotted, part, host_part };
 
 /// A sheet's ::slotted() or ::part() rules that match `element` through
-/// `outer` - the slot it is assigned to, the host whose part it is.
+/// `outer` - the slot it is assigned to, the host whose part it is; `host_part`:
+/// those of the host's own shadow tree, which see it from inside.
 fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, exposed: []const []const u8, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
     const candidates = switch (kind) {
         .slotted => contents.buckets.slotted.items,
-        .part => contents.buckets.part.items,
+        .part, .host_part => contents.buckets.part.items,
     };
     // A scoped ::slotted() or ::part() rule: the slot or host - the element
     // its selector's combinators start from, in the sheet's tree - is what
     // must be in scope, and its proximity is the rule's.
     var subject: ScopeRoot = undefined;
     if (contents.scopes.items.len != 0) {
-        subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
-        try beginScopes(res, contents, active_sheet, subject.node);
+        if (kind == .host_part) {
+            // (As in `matchHostRules`.)
+            subject = selector_matching.StyleMatcher.hostSubject(outer) orelse return;
+            const shadow = custom_elements.shadowRootOf(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
+        } else {
+            subject = selector_matching.StyleMatcher.elementSubject(outer) orelse return;
+            try beginScopes(res, contents, active_sheet, subject.node);
+        }
     }
     const Args = struct { kind: AroundKind, element: *runtime.Instance, outer: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8, exposed: []const []const u8 };
     const Scoped = struct {
@@ -11100,6 +11121,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             return switch (args.kind) {
                 .slotted => m.matchesSlotted(args.element, args.outer, args.complex, args.pseudo),
                 .part => m.matchesPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
+                .host_part => m.matchesHostPart(args.element, args.outer, args.complex, args.pseudo, args.exposed),
             };
         }
     };
@@ -11119,11 +11141,12 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             const matched = switch (kind) {
                 .slotted => matcher.matchesSlotted(element, outer, rule.complex, pseudo),
                 .part => matcher.matchesPart(element, outer, rule.complex, pseudo, exposed),
+                .host_part => matcher.matchesHostPart(element, outer, rule.complex, pseudo, exposed),
             };
             if (!matched) continue;
         }
         var source = base;
-        source.tree_count_allowed = kind != .part;
+        if (kind == .part) source.tree_count_allowed = false;
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;
