@@ -10,8 +10,7 @@
 //! That is libuv's unreferenced handle (uv_unref) and Node's
 //! `timeout.unref()` exactly: it keeps no loop alive, but a loop that polls
 //! for other reasons still waits for it (uv_backend_timeout reads every
-//! armed timer). A BACKGROUND timer (tests/runtime/background_timer_test.zig)
-//! is not that: no loop waits for it or moves a clock to it. So an
+//! armed timer). So an
 //! unreferenced timer is read by what a loop's wait reads
 //! (`getNextTimerDeadline`, `nextDeadlineNs`: it wakes a loop blocked in its
 //! wait and moves a virtual clock, and fires in firing order with every
@@ -100,7 +99,6 @@ test "an armed unreferenced timer is no pending work, yet it is the deadline a w
     // (EventLoop.runOnceBlocking step 3a, in a turn that worked).
     try testing.expectEqual(@as(?i128, null), mgr.nextReferencedDeadlineNs());
     try testing.expectEqual(@as(usize, 1), mgr.getUnreferencedTimerCount());
-    try testing.expectEqual(@as(usize, 0), mgr.getBackgroundTimerCount());
     try testing.expectEqual(@as(?u64, 500), timers.remainingMs(id));
     try testing.expect(mgr.isConsistent());
 
@@ -126,7 +124,7 @@ test "an armed unreferenced timer is no pending work, yet it is the deadline a w
     try testing.expectEqual(@as(usize, 0), log.drops);
 }
 
-test "one poll fires unreferenced, ordinary and background timers in one firing order" {
+test "one poll fires unreferenced and ordinary timers in one firing order" {
     var log: Log = .{};
     var manual: ManualClock = .{};
     var mgr = try NativeTimerManager.initWithClock(testing.allocator, manual.timerClock());
@@ -139,13 +137,12 @@ test "one poll fires unreferenced, ordinary and background timers in one firing 
     // do c and f.
     _ = timers.setUnreferencedTimeout(30, Mark.fire, &marks[0], Mark.drop); // a
     _ = timers.setTimeout(10, Mark.fire, &marks[1]); // b
-    _ = timers.setBackgroundTimeout(20, Mark.fire, &marks[2], Mark.drop); // c
+    _ = timers.setUnreferencedTimeout(20, Mark.fire, &marks[2], Mark.drop); // c
     _ = timers.setUnreferencedTimeout(10, Mark.fire, &marks[3], Mark.drop); // d
     _ = timers.setTimeout(40, Mark.fire, &marks[4]); // e
     _ = timers.setUnreferencedTimeout(20, Mark.fire, &marks[5], Mark.drop); // f
     try testing.expectEqual(@as(usize, 2), mgr.getActiveTimerCount());
-    try testing.expectEqual(@as(usize, 3), mgr.getUnreferencedTimerCount());
-    try testing.expectEqual(@as(usize, 1), mgr.getBackgroundTimerCount());
+    try testing.expectEqual(@as(usize, 4), mgr.getUnreferencedTimerCount());
     try testing.expect(mgr.isConsistent());
 
     manual.advance(35);
@@ -157,7 +154,7 @@ test "one poll fires unreferenced, ordinary and background timers in one firing 
     manual.advance(5);
     try testing.expect(mgr.poll());
     try testing.expectEqualSlices(u8, "bdcfae", log.fired());
-    try testing.expectEqual(@as(usize, 0), mgr.getActiveTimerCount() + mgr.getUnreferencedTimerCount() + mgr.getBackgroundTimerCount());
+    try testing.expectEqual(@as(usize, 0), mgr.getActiveTimerCount() + mgr.getUnreferencedTimerCount());
 }
 
 test "an unreferenced timer due before a referenced one fires first when one poll finds both due: the heaps merge by deadline" {
