@@ -7383,3 +7383,11 @@ test "fuzz: transformed boxes whose place is one in what contains them, in colum
         for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
     }
 }
+
+test "a fuzz round that once differed (version 53): how far down the last line of a vertical item of a grid is was taken from when it was asked how wide its contents make it, though it says its width (GitHub #2368)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0x4eac0f31348e220a, 53, .{ .marks = marks, .changes = 1 });
+}
+
+test "a fuzz round that once differed (version 32): a subgrid with other lines than the grid that it is in was laid out by itself after a change in it (GitHub #2369)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xa12b74ead5709c91, 32, .{ .subgrids = true, .marks = marks, .changes = 1 });
+}
