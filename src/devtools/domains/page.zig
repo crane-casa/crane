@@ -1178,7 +1178,8 @@ fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const
     const document = @import("dom.zig").topDocument(session) orelse return session.fail(unable);
     const m = metricsOf(document);
     const seen = visualViewport(session, .{ .width = m.width, .height = m.height, .scale = 1 });
-    var scale = if (interfaces.Document.get_defaultView(document) catch null) |window| interfaces.Window.get_devicePixelRatio(window) catch 1 else 1;
+    const device_scale = if (interfaces.Document.get_defaultView(document) catch null) |window| interfaces.Window.get_devicePixelRatio(window) catch 1 else 1;
+    var scale = device_scale;
     // Of the viewport, as the picture is asked for.
     var area: platform.Rect = .{ .width = seen.width, .height = seen.height };
     if (params.clip) |clip| {
@@ -1210,6 +1211,7 @@ fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const
     const file = browser_page_picture.ofTraversable(browser, session.tab, session.allocator, .{
         .area = area,
         .scale = scale,
+        .device_scale = device_scale,
         .background = background,
         .mime_type = switch (format) {
             .png => "image/png",

@@ -261,7 +261,7 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
             // 6, img / canvas / ImageBitmap / OffscreenCanvas: "a copy of
             //    image's media data (bitmap data), cropped to the source
             //    rectangle with formatting", origin-clean as image is.
-            if (colors == .as_in_file) if (good.file) |file| {
+            if (colors == .as_in_file and good.drawing == null) if (good.file) |file| {
                 const image_as_in_file = file.decode(allocator, colors) catch |err| return switch (err) {
                     error.OutOfMemory => error.OutOfMemory,
                     else => error.InvalidStateError,

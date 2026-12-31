@@ -171,6 +171,11 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             return !record.reactions.isEmpty();
         }
 
+        /// `waitsFor`, in the current element queue (Reactions.waitsHere).
+        pub fn waitsHere(self: *Self, element: Element) bool {
+            return self.queues.waitsHere(self.recordOf(element) orelse return false);
+        }
+
         /// `element`'s record, unless it was cancelled: another object can be
         /// at that address by now.
         fn recordOf(self: *Self, element: Element) ?*Record {

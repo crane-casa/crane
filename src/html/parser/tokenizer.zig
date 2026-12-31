@@ -231,7 +231,7 @@ pub const Tokenizer = struct {
     /// list of active formatting elements copies.
     pub fn lendStartTag(self: *Tokenizer, id: tag_name_intern.TagId, attributes: anytype) !*const TagToken {
         const tag = self.newTag(false);
-        self.tag.id = id;
+        self.tag.setId(id);
         self.tag.lent_name = tag_name_intern.tree_tag_names[id];
         for (attributes) |attribute| try self.tag.attributes.append(.{ .name = attribute.name, .value = attribute.value });
         return tag;
@@ -766,7 +766,7 @@ pub const Tokenizer = struct {
                 attribute.value = copy[value_at..][0..attribute.value.len];
             }
         }
-        tag.id = id;
+        tag.setId(id);
         tag.lent_name = if (id != tag_name_intern.unknown_tag) tag_name_intern.tree_tag_names[id] else name;
         tag.is_end_tag = is_end_tag;
         tag.self_closing = self_closing;
@@ -3533,7 +3533,7 @@ pub const Tokenizer = struct {
     fn emitCurrentTag(self: *Tokenizer) !Token {
         if (self.current_token) |token| {
             switch (token) {
-                .start_tag, .end_tag => self.tag.id = tokenTagId(self.tag.tag_name.toSlice()),
+                .start_tag, .end_tag => self.tag.setId(tokenTagId(self.tag.tag_name.toSlice())),
                 else => {},
             }
             // Finish any pending attribute
