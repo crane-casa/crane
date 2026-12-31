@@ -28,14 +28,10 @@ pub fn mapCurlError(code: curl.CURLcode) NetworkError {
         return NetworkError.DnsResolutionFailed;
     }
 
-    // The proxy's own: its name has no address, or its SOCKS handshake
-    // failed. (One that refuses the connection has the code of a site that
-    // does, below: `LibcurlBackend.Transfer` knows which it was.)
+    // (What else of a proxy's fails has no code of its own or none here:
+    // `LibcurlBackend.Transfer` asks the kit's `proxyFailure` first.)
     if (code == curl.CURLE_COULDNT_RESOLVE_PROXY) {
         return NetworkError.ProxyConnectionFailed;
-    }
-    if (code == curl.CURLE_PROXY) {
-        return NetworkError.SocksConnectionFailed;
     }
 
     // Connection Refused
@@ -203,9 +199,8 @@ test "mapCurlError - DNS errors" {
     );
 }
 
-test "mapCurlError - the proxy's own errors" {
+test "mapCurlError - a proxy without an address" {
     try std.testing.expectEqual(NetworkError.ProxyConnectionFailed, mapCurlError(curl.CURLE_COULDNT_RESOLVE_PROXY));
-    try std.testing.expectEqual(NetworkError.SocksConnectionFailed, mapCurlError(curl.CURLE_PROXY));
 }
 
 test "mapCurlError - connection errors" {

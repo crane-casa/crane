@@ -87,8 +87,6 @@ pub const CURLE_RECV_ERROR = c.CURLE_RECV_ERROR;
 pub const CURLE_SEND_ERROR = c.CURLE_SEND_ERROR;
 /// Server returned nothing
 pub const CURLE_GOT_NOTHING = c.CURLE_GOT_NOTHING;
-/// The handshake with a SOCKS proxy failed (curl_proxy_socks.c).
-pub const CURLE_PROXY = c.CURLE_PROXY;
 
 // Protocol errors
 /// Unsupported protocol

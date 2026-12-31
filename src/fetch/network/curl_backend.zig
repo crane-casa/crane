@@ -1388,7 +1388,7 @@ pub const Transfer = struct {
         const message = curl.errorBufferMessage(&self.error_buf, result);
         // Chromium's name for it: a body cut short, or a chunked body that
         // does not parse, is told by curl's message (refineTransferError).
-        const net_err = self.failureOf(result, message);
+        const net_err = proxysError(kit_curl.multi.proxyFailure(self.handle, result)) orelse refineTransferError(curl_error.mapCurlError(result), message);
         log.warn("{s} {s} failed: curl error {d}: {s} ({s})", .{
             self.method,
             self.url,
@@ -1397,14 +1397,6 @@ pub const Transfer = struct {
             @errorName(net_err),
         });
         return net_err;
-    }
-
-    /// What failed, by curl's code and message: of a connection that nobody
-    /// took, whether that was the site or its proxy. (Behind a SOCKS proxy the
-    /// site's refusal is the proxy's answer, CURLE_PROXY.)
-    fn failureOf(self: *const Transfer, result: curl.CURLcode, message: []const u8) NetworkError {
-        const err = refineTransferError(curl_error.mapCurlError(result), message);
-        return if (err == NetworkError.ConnectionRefused and kit_curl.multi.isProxied(self.handle)) NetworkError.ProxyConnectionFailed else err;
     }
 
     fn tunnelRefused(self: *const Transfer) NetworkError {
@@ -1460,7 +1452,7 @@ pub const Transfer = struct {
                 // failure, a refused connection and a TLS handshake error all
                 // printed exactly nothing.
                 const message = curl.errorBufferMessage(&self.error_buf, result);
-                const net_err = self.failureOf(result, message);
+                const net_err = proxysError(kit_curl.multi.proxyFailure(self.handle, result)) orelse refineTransferError(curl_error.mapCurlError(result), message);
                 log.warn("{s} {s} failed: curl error {d}: {s} ({s})", .{
                     self.method,
                     self.url,
@@ -1616,6 +1608,15 @@ fn codingsOfBlock(block: []const u8) content_coding.Plan {
         else => {},
     };
     return content_coding.plan(BlockFields{ .lines = headerLines(block), .name = "content-encoding" });
+}
+
+/// Chromium's name for what the transfer's proxy did not do, null where that
+/// is not what failed.
+fn proxysError(failure: ?kit_curl.multi.ProxyFailure) ?NetworkError {
+    return switch (failure orelse return null) {
+        .connection => NetworkError.ProxyConnectionFailed,
+        .socks => NetworkError.SocksConnectionFailed,
+    };
 }
 
 /// A transfer's failure as Chromium names it (net_error_list.h), where curl's
