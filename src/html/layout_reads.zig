@@ -589,6 +589,14 @@ pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQu
     }
 }
 
+/// What the lines of `node`, an element or a text, end with (protocol 6.9 lineEnds), for whoever asks for the page's fonts (dom.style.font_loading `selectLineEnds`). Lays the page out
+/// where that is to do.
+pub fn lineEnds(node: *runtime.Instance) platform.LineEnds {
+    if (platform.capabilities.layout == .unsupported) return .{};
+    const browser, const document = laidOut(node, .size) orelse return .{};
+    return platform.lineEnds(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node));
+}
+
 /// CSS Sizing 4 5.2.1, "at the time that ResizeObserver events are determined and
 /// delivered": each element of `document` whose `contain-intrinsic-size` says `auto`
 /// remembers how large its content box is, where it has one that is shown and does

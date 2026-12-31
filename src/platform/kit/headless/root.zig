@@ -181,6 +181,11 @@ pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return allocator.alloc(platform.TextBox, 0);
 }
 
+pub fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.LineEnds {
+    _ = .{ browser, document, node };
+    return .{};
+}
+
 pub fn textMetrics(browser: *BrowserPlatform, family: Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
     _ = .{ browser, family, generic, request };
     return null;

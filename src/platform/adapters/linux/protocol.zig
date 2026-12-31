@@ -386,6 +386,7 @@ pub const protocol = struct {
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
     pub const textBoxes = layout_ops.textBoxes;
+    pub const lineEnds = layout_ops.lineEnds;
     pub const displayList = layout_ops.displayList;
     pub const printList = layout_ops.printList;
     pub const textMetrics = layout_ops.textMetrics;
