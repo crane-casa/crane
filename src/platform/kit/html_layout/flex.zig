@@ -545,6 +545,8 @@ const Flex = struct {
     /// The cross size of the only line, where the container's is definite (9.4 step
     /// 2).
     line_cross: ?f64 = null,
+    /// Its items are asked for their heights all the same, for they may be higher than that line, and hold the container (`block.isHeldInside`, GitHub #2352).
+    is_held: bool = false,
     /// What `justify-content` puts between two items of the line that is placed
     /// now, and each automatic margin in it; whether nothing is free behind its last
     /// item then.
@@ -1184,6 +1186,13 @@ const Flex = struct {
         return frame + @max(0, room - self.axes.crossOf(&item.margin) - frame);
     }
 
+    /// The border box of an item of a row for what is in it, where its contents hold it on one side (`block.isHeldInside`): the other limit is known before them,
+    /// and no percentage is of more than that lets it be (GitHub #2352). `stretch` is the line here, so that such a limit holds nothing.
+    fn insideAcross(self: *const Flex, item: *const Item, room: f64) f64 {
+        const own = self.filledAcross(item, room) - item.frame_height;
+        return item.frame_height + block.withinHeight(self.ctx.tree.get(item.box).style, own, self.height, item.extra_height, null);
+    }
+
     /// The border box across its line of an item that is not stretched, where its least or its
     /// largest size there is `stretch`: no less, or no more, than the line has room for, once
     /// that is known (Chrome). Until then it was what the container has room for. NaN where that
@@ -1458,6 +1467,8 @@ const Flex = struct {
             // One that has its height by its aspect ratio is as high as its lines need,
             // too.
             if (!self.wraps and level.ratio_height == null) self.line_cross = self.height;
+            // (One that its contents hold is as high as its items at the least, where the line that it is given is lower.)
+            self.is_held = self.line_cross != null and if (self.ctx.tree.itemOf(self.index)) |record| record.offered.held and !std.math.isNan(record.offered.height) else false;
         } else {
             // A height that its container gives, if no definite one.
             // (One that its contents hold asks them for that, once they are on lines.)
@@ -1589,7 +1600,7 @@ const Flex = struct {
     /// line, it is aligned by its baseline, or it is stretched in a row no further than its
     /// contents let it be.
     fn asksCross(self: *const Flex, item: *const Item) bool {
-        return self.line_cross == null or item.place == .first_baseline or item.place == .last_baseline or
+        return self.line_cross == null or self.is_held or item.place == .first_baseline or item.place == .last_baseline or
             (self.axes.across and item.stretches and block.isHeldHigh(self.ctx.tree.get(item.box).style));
     }
 
@@ -1602,6 +1613,7 @@ const Flex = struct {
         for (self.lines.items, 0..) |*line, i| {
             const own = self.crossOfLine(line);
             line.cross = self.line_cross orelse own;
+            if (self.is_held) line.cross = @max(line.cross, own);
             sum += line.cross + if (i == 0) 0 else self.line_gap;
         }
         // An empty editing host has a line of its own (LayoutStyle.line_if_empty).
@@ -1664,7 +1676,7 @@ const Flex = struct {
         for (self.items[line.first..][0..line.count]) |*item| {
             largest = @max(largest, item.strut);
             const by_baseline = item.place == .first_baseline or item.place == .last_baseline;
-            if (!by_baseline and self.line_cross != null) continue;
+            if (!by_baseline and self.line_cross != null and !self.is_held) continue;
             const measured_as = &tree.itemOf(item.box).?.measured;
             if (self.asksCross(item) and item.across != .known) item.cross = if (axes.across) measured_as.height else measured_as.width;
             // (What says `stretch` fills the container, before it is as large as its line.)
@@ -1828,7 +1840,7 @@ const Flex = struct {
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
         const record = self.ctx.tree.itemOf(item.box).?;
         const is_held = item.stretches and self.axes.across and block.isHeldInside(self.ctx.tree, item.box);
-        record.offered = self.givenTo(item, if (is_held) self.filledAcross(item, line.cross) else if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
+        record.offered = self.givenTo(item, if (is_held) self.insideAcross(item, line.cross) else if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
         record.offered.held = is_held;
         self.offer.baseline = self.baselineAsked(item);
     }
