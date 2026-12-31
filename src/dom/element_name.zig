@@ -657,26 +657,11 @@ pub const Table = struct {
         if (live == 0) {
             if (capacity > kept_capacity) self.records.clearAndFree(self.allocator) else self.records.clearRetainingCapacity();
             self.tombstones.reset();
-        } else if (capacity > kept_capacity and live * 6 < capacity) {
-            self.shrink();
+        } else if (infra.spare_slots.giveBack(&self.records, self.allocator)) {
+            self.tombstones.reset();
         } else {
             self.tombstones.noteRemoval(&self.records);
         }
-    }
-
-    /// The live records into a map their own size, which has no tombstones.
-    /// Out of memory, the map keeps its size and counts the removal.
-    fn shrink(self: *Table) void {
-        var smaller: Map = .empty;
-        smaller.ensureTotalCapacity(self.allocator, self.records.count()) catch {
-            self.tombstones.noteRemoval(&self.records);
-            return;
-        };
-        var keys = self.records.keyIterator();
-        while (keys.next()) |record| smaller.putAssumeCapacityNoClobber(record.*, {});
-        self.records.deinit(self.allocator);
-        self.records = smaller;
-        self.tombstones.reset();
     }
 };
 

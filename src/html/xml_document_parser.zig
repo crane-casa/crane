@@ -85,7 +85,7 @@ pub fn parseInto(document: *runtime.Instance, source: []const u8, options: Optio
         .allocator = allocator,
         .document = document,
         .options = options,
-        .attribute_run = if (options.fragment_context_document) |context_document| .begin(context_document, .fragment) else .begin(document, .document),
+        .attribute_run = if (options.fragment_context_document) |context_document| .begin(context_document) else .begin(document),
     };
     defer builder.deinit();
     var parser = xml.Parser.init(allocator, .{ .xhtml_entities = htmlNamedReference });
@@ -409,7 +409,7 @@ pub const PageInput = struct {
                 .allocator = allocator,
                 .document = owner.document,
                 .options = options,
-                .attribute_run = .begin(owner.document, .document),
+                .attribute_run = .begin(owner.document),
                 .page = self,
             },
         };
