@@ -90,10 +90,10 @@ pub fn decodeImage(allocator: std.mem.Allocator, mime: platform.Str, bytes: plat
 fn convert(allocator: std.mem.Allocator, image: *platform.DecodedImage, said: image_colors.Said.Finder, file: []const u8, takes: platform.ImageLimits.Colors) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    var plan = try image_colors.planOf(arena.allocator(), try said(arena.allocator(), file), takes == .srgb_or_p3);
+    const plan = try image_colors.planOf(arena.allocator(), try said(arena.allocator(), file), takes == .srgb_or_p3);
     image.space = plan.space;
     image.converted = plan.change != null;
-    if (plan.change) |*change| change.apply(@ptrCast(@constCast(image.pixels.slice())));
+    if (plan.change) |change| change.apply(@ptrCast(@constCast(image.pixels.slice())));
 }
 
 /// A JPEG, whose rows are in four inks where it has a profile for those (GitHub #2437).

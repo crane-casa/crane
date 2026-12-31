@@ -143,14 +143,14 @@ fn curveOf(element: []const u8) Error![256]f64 {
 
 /// Makes a picture's numbers those of sRGB, or of Display P3.
 pub const Change = union(enum) {
-    primaries: Primaries,
-    /// (Its memory is the arena's that the plan was made in.)
+    // (Their memory is the arena's that the plan was made in.)
+    primaries: *Primaries,
     table: *Table,
 
     /// `pixels`, not multiplied by their alpha.
-    pub fn apply(self: *Change, pixels: [][4]u8) void {
-        switch (self.*) {
-            .primaries => |*own| own.apply(pixels),
+    pub fn apply(self: Change, pixels: [][4]u8) void {
+        switch (self) {
+            .primaries => |own| own.apply(pixels),
             .table => |table| table.apply(pixels),
         }
     }
@@ -162,8 +162,8 @@ const Primaries = struct {
     matrix: [3][3]f32,
     brightness: tables.Brightness,
     /// The last pixel: most have one like it before them.
-    last: u32 = 0,
-    was: u32 = 0,
+    last: u32,
+    was: u32,
 
     fn apply(self: *Primaries, pixels: [][4]u8) void {
         for (pixels) |*pixel| {
@@ -206,7 +206,8 @@ pub fn planOf(arena: std.mem.Allocator, said: Said, takes_p3: bool) error{OutOfM
         if (@abs(encoded(y) - @as(f64, @floatFromInt(byte)) / 255) > 0.75 / 255.0) is_so = false;
     };
     if (is_so) return .{ .space = space };
-    var change: Primaries = .{ .light = undefined, .matrix = undefined, .brightness = undefined };
+    const change = try arena.create(Primaries);
+    change.last = 0;
     for (&change.light, colors.light) |*to, from| for (to, from) |*y, own| {
         y.* = @floatCast(own);
     };
@@ -457,7 +458,7 @@ test "a grey picture has the curve that its profile says" {
     var profile = TestProfile.of(TestProfile.srgb, TestProfile.gamma);
     @memcpy(profile.bytes[16..20], "GRAY");
     @memcpy(profile.bytes[132 + 12 * 3 ..][0..4], "kTRC");
-    var change = (try planOf(arena, profile.said(), true)).change.?;
+    const change = (try planOf(arena, profile.said(), true)).change.?;
     var pixels = [_][4]u8{.{ 50, 50, 50, 255 }};
     change.apply(&pixels);
     try testing.expect(pixels[0][0] < 50 and pixels[0][0] == pixels[0][2]);
@@ -485,7 +486,7 @@ test "a profile that is cut short or wrong anywhere says nothing, or something, 
         }
         _ = arena_state.reset(.retain_capacity);
         const plan = try planOf(arena, .{ .icc = damaged.bytes[0..damaged.len] }, random.boolean());
-        var change = plan.change orelse continue;
+        const change = plan.change orelse continue;
         var pixels = [_][4]u8{ .{ 0, 1, 254, 255 }, .{ random.int(u8), random.int(u8), random.int(u8), random.int(u8) } };
         change.apply(&pixels);
     }
@@ -565,7 +566,7 @@ const TestTable = struct {
 
 fn expectOne(plan: ?Plan, own: [4]u8, want: [4]u8) !void {
     var pixels = [_][4]u8{ own, own };
-    var change = plan.?.change.?;
+    const change = plan.?.change.?;
     change.apply(&pixels);
     for (pixels) |pixel| for (want, pixel) |a, b| if (@max(a, b) - @min(a, b) > 1) {
         std.debug.print("{any}, not {any}\n", .{ pixel, want });
@@ -622,7 +623,7 @@ test "a table's curves and matrix, and a colour that is wider than sRGB" {
     const near = try planOf(arena, .{ .icc = profile }, false);
     try testing.expectEqual(Space.srgb, near.space);
     var pixels = [_][4]u8{.{ 5, 5, 5, 255 }};
-    var change = near.change.?;
+    const change = near.change.?;
     change.apply(&pixels);
     try testing.expectEqual(0, pixels[0][0]);
 }
@@ -680,7 +681,7 @@ test "a table that is cut short or wrong anywhere says nothing, or something, an
             };
             const said: Said = .{ .icc = damaged };
             const plan = (if (channels == 3) try planOf(arena, said, random.boolean()) else try planOfInks(arena, said, random.boolean())) orelse continue;
-            var change = plan.change orelse continue;
+            const change = plan.change orelse continue;
             var pixels = [_][4]u8{ .{ 0, 1, 254, 255 }, .{ 255, 255, 255, 255 }, .{ random.int(u8), random.int(u8), random.int(u8), random.int(u8) } };
             change.apply(&pixels);
         }
