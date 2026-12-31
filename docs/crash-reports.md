@@ -17,7 +17,7 @@ A failed check inside V8, the JavaScript engine, says nothing itself: the proces
 | macOS | `~/Library/Logs/Crane/crashes.log` | `~/Library/Logs/Crane Nightly/crashes.log` |
 | Linux | `$XDG_STATE_HOME/crane/crashes.log` (default `~/.local/state/crane/crashes.log`) | `$XDG_STATE_HOME/crane-nightly/crashes.log` |
 
-Each entry is one header line (the time in UTC, the process id, the binary, its version and commit, the build, OS and architecture, and the cause - a panic's message, or a signal and its address), then the stack trace, then a blank line. Only you can read the file. It keeps about the newest 512 KiB of entries: a start that finds it over 1 MiB drops the oldest ones. The stderr banner names the file (`Crash log:`). In a bug report, include the crash's entry. On macOS, Console.app also lists the file under Log Reports.
+Each entry is one header line (the time in UTC, the process id, the binary, its version and commit, the build, OS and architecture, and the cause - a panic's message, or a signal and its address), then the stack's frames as offsets inside each module, then a blank line. Behind it stands a second entry with the same time and process id and the word `trace:`, the names of those frames; when several crashes come at once, another's entry can stand between the two. A trace of more than 256 KiB is cut at a line, and says so. Only you can read the file. It keeps about the newest 512 KiB of entries: a start that finds it over 1 MiB drops the oldest ones. The stderr banner names the file (`Crash log:`). In a bug report, include both entries of the crash. On macOS, Console.app also lists the file under Log Reports.
 
 ## Sending crash reports (opt-in, off by default)
 
