@@ -356,8 +356,10 @@ pub const RemoteRenderer = struct {
     ends: std.atomic.Value(bool) = .init(false),
     /// When it was asked to end itself (`leave`; the monotonic clock, ns). 0: it was not.
     asked_to_leave_ns: std.atomic.Value(u64) = .init(0),
-    /// It has a site's shared or service workers (`beWorkersHome`). Under `lines_lock`.
+    /// It has a site's shared or service workers, or is to have them (`beWorkersHome`). Under `lines_lock`.
     is_home: bool = false,
+    /// The home (html.worker_processes) that it is as soon as its process says something. Under `lines_lock`.
+    home_to_be: ?u64 = null,
     /// Set once the process has gone and was waited for.
     gone: runtime.task_sink.Signal = .{},
     /// How it went, for whoever saw `gone`.
@@ -625,7 +627,7 @@ pub const RemoteRenderer = struct {
     /// Page.crash: as `kill`, and it is told as a crash whatever the system says of it.
     pub fn crash(self: *RemoteRenderer) void {
         self.crashed_by_client.store(true, .release);
-        self.begins();
+        self.forgetTold();
         self.kill();
     }
 
@@ -650,17 +652,22 @@ pub const RemoteRenderer = struct {
         if (self.answers) self.relays.cookies.grant(count);
     }
 
-    /// The process has the shared workers that `home` stands for (html.worker_processes). False:
-    /// nobody waits for them any more, or it has gone already.
+    /// The process is to have the workers that `home` stands for (html.worker_processes). It is asked for a word here, and hears of them behind
+    /// that: the list keeps them until then, so a process that goes without a word has lost none, and the next one hears of them
+    /// (Server.beginsAgain, `takeOver`). False: it has gone, and no other one can stand in for it.
     pub fn beWorkersHome(self: *RemoteRenderer, home: u64) bool {
-        lock(&self.lines_lock);
-        defer unlock(&self.lines_lock);
-        const relay = self.relays.shared_workers;
-        self.is_home = true;
-        if (self.answers) return relay.processes.began(home, relay);
-        relay.processes.failed(home);
-        return false;
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            self.is_home = true;
+            self.home_to_be = home;
+        }
+        self.tell(.{ .marker = .{ .number = nobodys_marker, .tab = 0 } }) catch return false;
+        return true;
     }
+
+    /// No line's and no marker's number (`last_line`).
+    const nobodys_marker = 0;
 
     /// Whether it is no end that the browser gave it that a process comes to which has taken no message
     /// (`tell`): it goes, or it has gone, and the devtools thread hears of the crash.
@@ -703,7 +710,7 @@ pub const RemoteRenderer = struct {
         invariant.assert(self.reader == null, @src());
         self.dropLines();
         self.lines.deinit(self.allocator);
-        self.begins();
+        self.forgetTold();
         for (self.held.values()) |*held| held.deinit(self.allocator);
         self.held.deinit(self.allocator);
         self.markers.deinit(self.allocator);
@@ -755,11 +762,25 @@ pub const RemoteRenderer = struct {
         return false;
     }
 
-    /// Its process has said something, or nothing is to be said for it again.
-    fn begins(self: *RemoteRenderer) void {
+    /// Nothing is to be said for it again.
+    fn forgetTold(self: *RemoteRenderer) void {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         self.dropTold();
+    }
+
+    /// Its process has said something. The channel's thread.
+    fn begins(self: *RemoteRenderer) void {
+        const home = home: {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            self.dropTold();
+            defer self.home_to_be = null;
+            break :home self.home_to_be orelse return;
+        };
+        const relay = self.relays.shared_workers;
+        // (Where nobody asks for them any more, the server has been told to end it: WorkerProcesses.endIfIdle.)
+        _ = relay.processes.began(home, relay);
     }
 
     /// (Under `lines_lock`.)
@@ -794,6 +815,8 @@ pub const RemoteRenderer = struct {
         std.mem.swap(@TypeOf(self.to_come), &self.to_come, &gone.to_come);
         std.mem.swap(@TypeOf(self.holders), &self.holders, &gone.holders);
         self.last_line = gone.last_line;
+        self.is_home = gone.is_home;
+        std.mem.swap(?u64, &self.home_to_be, &gone.home_to_be);
         if (gone.waiters) |waiters| self.waiters = waiters;
         // (One that takes none of it goes too, and is heard of.)
         for (said.items) |bytes| {

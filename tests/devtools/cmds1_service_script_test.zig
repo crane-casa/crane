@@ -72,6 +72,10 @@ const Registered = struct {
     }
 };
 
+fn naming(comptime script: []const u8) []const u8 {
+    return "Failed to register a ServiceWorker for scope ('/') with script ('" ++ script ++ "'): ";
+}
+
 fn refused(comptime script: []const u8, status: i64, reason: []const u8, said: []const u8) !void {
     for (events.forms) |own_processes| try refusedIn(own_processes, script, status, reason, said);
 }
@@ -93,24 +97,25 @@ fn refusedIn(own_processes: bool, comptime script: []const u8, status: i64, reas
     _ = try Tab.browser(&fx).hears("Target.detachedFromTarget", its.from, &.{.{ .path = "params.sessionId", .equals = worker.session }});
     const entry = fx.rec.at(try its.page.hears("Log.entryAdded", its.from, &.{.{ .path = "params.entry.source", .equals = "network" }}));
     try testing.expectEqualStrings(reason, cdp.stringAt(entry, "params.entry.text").?);
-    try its.page.expect(said, "said");
+    // The page is told which registration it was too.
+    try its.page.expect(said, "said.then((text) => text.replaceAll(location.origin, ''))");
     try its.page.expect("0", "navigator.serviceWorker.getRegistrations().then((all) => String(all.length))");
 }
 
 test "a client hears of a service worker's script that has the wrong type, and the page why" {
     const reason = "The script's MIME type ('text/html') is not JavaScript's";
-    try refused("/type.js", 200, reason, "SecurityError: " ++ reason);
+    try refused("/type.js", 200, reason, "SecurityError: " ++ comptime naming("/type.js") ++ reason);
 }
 
 test "a client hears of a service worker's script that is behind a redirect, and the page why" {
     const reason = "The script is behind a redirect";
     // (Where the specification has a TypeError: [ruling cmds1-71].)
-    try refused("/moved.js", 302, reason, "SecurityError: " ++ reason);
+    try refused("/moved.js", 302, reason, "SecurityError: " ++ comptime naming("/moved.js") ++ reason);
 }
 
 test "a client hears of a service worker's script that is not there, and the page why" {
     const reason = "The server answered 404 for the script";
-    try refused("/none.js", 404, reason, "TypeError: " ++ reason);
+    try refused("/none.js", 404, reason, "TypeError: " ++ comptime naming("/none.js") ++ reason);
 }
 
 test "a client that holds a service worker's requests answers for its script, on the worker's session" {
@@ -154,7 +159,7 @@ fn failedIn(own_processes: bool) !void {
     const held = fx.rec.at(try hearsBefore(its.page, worker, "Fetch.requestPaused", its.from, &.{}));
     _ = try worker.ok("Fetch.failRequest", .{ .requestId = cdp.stringAt(held, "params.requestId").?, .errorReason = "Failed" });
     _ = try worker.hears("Network.loadingFailed", its.from, &.{});
-    try its.page.expect("TypeError: The script could not be fetched", "said");
+    try its.page.expect("TypeError: " ++ comptime naming("/good.js") ++ "The script could not be fetched", "said.then((text) => text.replaceAll(location.origin, ''))");
     try its.expectAsked("");
 }
 
@@ -193,7 +198,7 @@ fn unawaitedIn(own_processes: bool) !void {
     try register(page, "/none.js");
     const made = fx.rec.at(try hearsBefore(page, client, "Target.targetCreated", from, &.{.{ .path = "params.targetInfo.type", .equals = "service_worker" }}));
     _ = try client.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = cdp.stringAt(made, "params.targetInfo.targetId").? }});
-    try page.expect("TypeError: The server answered 404 for the script", "said");
+    try page.expect("TypeError: " ++ comptime naming("/none.js") ++ "The server answered 404 for the script", "said.then((text) => text.replaceAll(location.origin, ''))");
 }
 
 test "a client that asks for the worker's requests once its script is on its way hears of the script whole" {

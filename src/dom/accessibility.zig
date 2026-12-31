@@ -15,6 +15,7 @@ const custom = @import("custom_elements.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
+const css = @import("css");
 const generated_text = @import("style/generated_text.zig");
 const layout_source = @import("layout_source.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -778,11 +779,12 @@ const Name = struct {
         // the text as it is, and "Part 2: Methods" is what the heading says.)
         if (value.content.alternate == null and generated_text.isCounted(value)) {
             const texts = (try self.countedTexts(node)) orelse return;
-            return out.letters(texts.textOf(layout_source.idOf(node, std.meta.stringToEnum(layout_source.Pseudo, pseudo).?).id));
+            return out.letters(try generatedAsShown(self.allocator, node, computed, texts.textOf(layout_source.idOf(node, std.meta.stringToEnum(layout_source.Pseudo, pseudo).?).id), null));
         }
         var written: std.ArrayList(u8) = .empty;
         try value.content.appendAccessible(&written, self.allocator);
-        try out.letters(written.items);
+        // (An alternative is told as it is written: it is not on the screen.)
+        try out.letters(if (value.content.alternate == null) try generatedAsShown(self.allocator, node, computed, written.items, null) else written.items);
     }
 
     /// The document of `node`'s, as they are now: no script runs while names are computed.
@@ -1054,14 +1056,32 @@ pub fn transformedText(allocator: Allocator, text_node: *Instance, bytes: []cons
     const element = parent(text_node) orelse return allocator.dupe(u8, bytes);
     const computed_hold = (try style.computedStyle(element, null)) orelse return allocator.dupe(u8, bytes);
     defer computed_hold.release();
-    var transform = computed_hold.style.textTransform();
-    transform.full_width = false;
-    transform.full_size_kana = false;
+    const transform = caseOf(computed_hold.style);
     if (transform.isNone()) return allocator.dupe(u8, bytes);
     const language = @import("selector_matching.zig").languageOf(bridge.getNodeBase(element).?);
     var shown: shown_text.Shown = .{};
     try shown.of(allocator, bytes, transform, language, if (transform.case == .capitalize) shown_text.wordBefore(node, shown_text.Styles{}) else .{});
     return shown.text.items;
+}
+
+/// `bytes`, which a pseudo-element of `element` generates, in the case that its style `computed` has them shown in, as Chrome 160 and Firefox 162 tell them (GitHub #2387).
+/// `word`: what of a word stands before them in the pseudo-element, which goes on behind them; null where they are all of it. In `allocator`, or `bytes` itself.
+pub fn generatedAsShown(allocator: Allocator, element: *Instance, computed: *const css.computed_style.ComputedStyle, bytes: []const u8, word: ?*shown_text.WordState) ![]const u8 {
+    const transform = caseOf(computed);
+    if (transform.isNone()) return bytes;
+    const language = @import("selector_matching.zig").languageOf(bridge.getNodeBase(element).?);
+    var shown: shown_text.Shown = .{};
+    try shown.of(allocator, bytes, transform, language, if (word) |state| state.* else .{});
+    if (word) |state| state.advance(bytes);
+    return shown.text.items;
+}
+
+/// What of `text-transform` a name goes by: the case, and not how wide or how large a letter is.
+fn caseOf(computed: *const css.computed_style.ComputedStyle) shown_text.TextTransform {
+    var transform = computed.textTransform();
+    transform.full_width = false;
+    transform.full_size_kana = false;
+    return transform;
 }
 
 /// AccName's flattening of a computed text alternative: runs of white

@@ -347,6 +347,9 @@ pub const Route = struct {
     proxy: ?ProxyConfig = null,
     /// How the server's certificate is looked at, and by whose roots.
     cert_options: CertVerifyOptions = .{},
+    /// Where its connection goes in place of the URL's host (host_rules.zig),
+    /// unless a proxy makes it. BORROWED from the network context.
+    connect_to: ?*const @import("kit_curl_share").options.ConnectTo = null,
     /// The network context of the Browser the request is made for: the
     /// connection share its transfer joins. Null: a transfer of its own (a
     /// unit test's). BORROWED: the Browser outlives its requests.

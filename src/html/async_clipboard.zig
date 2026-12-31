@@ -617,9 +617,10 @@ fn failedPrecondition(clipboard: *Instance, comptime what: []const u8) !?JSValue
         .ok => return null,
         .detached => return try rejectedNow(clipboard.ctx, "NotAllowedError", "The document is not fully active"),
         // 9.1.1 / 9.2.1 false: "queue a global task on the permission task
-        // source ... to reject p with NotAllowedError". The messages are
-        // Firefox's (Clipboard.cpp).
-        .no_activation => return try rejectedInTask(clipboard, .permissions, "NotAllowedError", "Clipboard " ++ what ++ " was blocked due to lack of user activation."),
+        // source ... to reject p with NotAllowedError". "Denied" is the word
+        // that scripts look for (GitHub #2374; Chrome 160: "Read permission
+        // denied."; Firefox 162: "... was blocked due to lack of user activation.").
+        .no_activation => return try rejectedInTask(clipboard, .permissions, "NotAllowedError", what ++ " permission denied for lack of user activation."),
     }
 }
 
@@ -665,7 +666,7 @@ fn refusedWrite(clipboard: *Instance, permission: PermissionState) !?JSValue {
 /// clipboard-write permission.
 pub fn writeText(clipboard: *Instance, data: []const u8, permission: PermissionState) !JSValue {
     // 1-2 (the promise), 3.1-3.2: the write permission.
-    if (try failedPrecondition(clipboard, "write")) |rejected| return rejected;
+    if (try failedPrecondition(clipboard, "Write")) |rejected| return rejected;
     if (try refusedWrite(clipboard, permission)) |rejected| return rejected;
     // 3.3. A global task on the clipboard task source: write the text and
     // resolve p.
@@ -707,7 +708,7 @@ pub fn write(clipboard: *Instance, data: []const *Instance, permission: Permissi
         if (item_hooks.itemOf(object) == null) return error.TypeError;
     }
     // 3.1-3.2: the write permission.
-    if (try failedPrecondition(clipboard, "write")) |rejected| return rejected;
+    if (try failedPrecondition(clipboard, "Write")) |rejected| return rejected;
     if (try refusedWrite(clipboard, permission)) |rejected| return rejected;
     // 3.3.3. More than one item where "the current operating system does not
     // support multiple native clipboard items": the spec writes data[0];
@@ -1014,7 +1015,7 @@ fn appendJsonString(arena: Allocator, out: *std.ArrayListUnmanaged(u8), text: []
 /// permission state the Browser's store holds.
 pub fn readText(clipboard: *Instance, permission: PermissionState) !JSValue {
     // 3.1-3.2: the read permission.
-    if (try failedPrecondition(clipboard, "read request")) |rejected| return rejected;
+    if (try failedPrecondition(clipboard, "Read")) |rejected| return rejected;
     return startRead(clipboard, .text, false, permission);
 }
 
@@ -1031,7 +1032,7 @@ pub fn read(clipboard: *Instance, unsanitized: ?[]const runtime.DOMString, permi
         }
     }
     // 4.1-4.2: the read permission.
-    if (try failedPrecondition(clipboard, "read request")) |rejected| return rejected;
+    if (try failedPrecondition(clipboard, "Read")) |rejected| return rejected;
     return startRead(clipboard, .items, unsanitized_html, permission);
 }
 
@@ -1207,7 +1208,7 @@ const ReadOp = struct {
         if (!self.delivered) return rejectWith(&self.capability, self.realm, "NotAllowedError", "The clipboard could not be read.") catch {};
         // 9.1.1 and [ruling clip1-1] R3 (readAllowed).
         if (!readAllowed(self.permission, self.contents.origin, self.reader_origin)) {
-            return rejectWith(&self.capability, self.realm, "NotAllowedError", "Clipboard read was blocked: the paste prompt cannot be shown.") catch {};
+            return rejectWith(&self.capability, self.realm, "NotAllowedError", if (self.permission == .denied) "Read permission denied." else "Read permission denied: the paste prompt cannot be shown.") catch {};
         }
         switch (self.kind) {
             .text => self.resolveText(),
