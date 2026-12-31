@@ -379,6 +379,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how a cookie that a client describes is made or refused, and which cookies a command reads and deletes, function by function.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`network_handler.cc`), Copyright 2012 The Chromium Authors (`cookie_util.cc`), Copyright 2021 The Chromium Authors (`cookie_partition_key.cc`).
 
+### `src/cookiestore/storage_integration.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19` (commit `5a8465c2f0d8a642643ed08b19b7070c354b5cad`)
+- Upstream file: `net/extras/sqlite/sqlite_persistent_cookie_store.cc`: `SQLitePersistentCookieStore::Backend`: `BatchOperation`, `Commit`, `DoCommit`, `Flush`
+- What was derived: the design of the queue of changes to the cookies on disk: they are held by cookie, a deletion makes what came before it void, the first change of a batch starts its timer, a commit takes the whole queue, and a failure is logged and forgotten. No line of it was copied.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2012 The Chromium Authors.
+
 ### `src/devtools/domains/permissions.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
@@ -543,6 +551,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - Upstream file: `src/raster.rs`: `Raster::draw_line`
 - What was derived: how one side of an outline adds to the pixels of its rows. Translated into Zig, and changed: it keeps within the field, and counts downwards and upwards by one sign.
 - License: Apache-2.0, text G below. Copyright line: Copyright 2015 Google Inc. All rights reserved. The project has no NOTICE file.
+
+### `src/encoding/guess.zig`, `src/encoding/guess_data.zig`
+
+- Upstream project: chardetng, https://github.com/hsivonen/chardetng
+- Revision: `4a53a99e07e418ceb91e0049580e6bbcb2df0591` (1.0.0)
+- Upstream files: `src/lib.rs`, `src/data.rs`, `src/tld.rs`
+- What was derived: the guess of a text's encoding, candidate by candidate, translated from Rust, over Crane's own decoders; its statistics, whose bytes were copied; and the languages of the top-level domains.
+- License: Apache-2.0 or MIT, taken here under MIT (chardetng), text BC below. Copyright line: Copyright Mozilla Foundation. The statistics (`src/data.rs`) and the list of top-level domains (`src/tld.rs`) are given to the public domain by their own heads: CC0 1.0 Universal, text K below; "Any copyright is dedicated to the Public Domain. https://creativecommons.org/publicdomain/zero/1.0/"
 
 ## Compiled into Crane
 
@@ -778,13 +794,13 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 - Nine fonts made of the Liberation Fonts 2.1.5 (https://github.com/liberationfonts/liberation-fonts), compiled in for the letters of a page that brings no font (`src/picture/glyphs/faces/serif*.ttf.gz`, `sans*.ttf.gz` and `mono.ttf.gz`): Crane Serif, Regular, Bold, Italic and Bold Italic, of Liberation Serif; Crane Sans, the same four, of Liberation Sans; and Crane Mono, Regular, of Liberation Mono. `tools/fonts/make_built_in_faces.zig` makes them: fewer characters, no hints and no rules for letters side by side. They are Modified Versions, so they have names of their own and none of the Reserved Font Names, and they stay under the same license.
 - Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
-- License: SIL Open Font License 1.1: the Liberation Fonts' LICENSE (text BC below; `src/picture/glyphs/faces/OFL.txt`).
+- License: SIL Open Font License 1.1: the Liberation Fonts' LICENSE (text BD below; `src/picture/glyphs/faces/OFL.txt`).
 
 ### DejaVu Fonts
 
 - Five fonts made of the DejaVu Fonts 2.37 (https://dejavu-fonts.github.io/), compiled in for the symbols and the scripts that those have not, by the same tool and in the same way (`src/picture/glyphs/faces/dejavu_*.ttf.gz`): Crane DejaVu Serif, Regular and Bold; Crane DejaVu Sans, Regular and Bold; and Crane DejaVu Sans Mono, Regular. None of their names has a word that the license keeps for the original fonts ("Bitstream", "Vera", "Tavmjong Bah", "Arev").
 - Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Bitstream Vera is a trademark of Bitstream, Inc. Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved. DejaVu changes are in public domain.
-- License: The DejaVu Fonts' LICENSE (text BD below; `src/picture/glyphs/faces/DEJAVU-LICENSE.txt`).
+- License: The DejaVu Fonts' LICENSE (text BE below; `src/picture/glyphs/faces/DEJAVU-LICENSE.txt`).
 
 ### The W3C's standards
 
@@ -4773,7 +4789,37 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
 
-### BC. SIL Open Font License 1.1: the Liberation Fonts' LICENSE
+### BC. MIT (chardetng), chardetng's `LICENSE-MIT`
+
+```
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### BD. SIL Open Font License 1.1: the Liberation Fonts' LICENSE
 
 Source: `LICENSE` in the Liberation Fonts 2.1.5.
 
@@ -4881,7 +4927,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER
 DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### BD. The DejaVu Fonts' LICENSE
+### BE. The DejaVu Fonts' LICENSE
 
 Source: `LICENSE` in the DejaVu Fonts 2.37.
 

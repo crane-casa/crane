@@ -215,6 +215,29 @@ pub fn isProxied(easy: *CURL) bool {
     return curl_easy_getinfo(easy, CURLINFO_USED_PROXY, &proxied) == 0 and proxied != 0;
 }
 
+/// What a proxy did not do for a transfer that failed.
+pub const ProxyFailure = enum {
+    /// Nobody took the connection to it, or its name has no address.
+    connection,
+    /// Its SOCKS handshake failed: it is another kind of server, it wants a
+    /// password, or it did not reach the site.
+    socks,
+};
+
+/// Whether `easy`'s transfer, which ended with `code`, failed for its proxy.
+/// (One that nobody listens at has the code of a site where that is so.)
+pub fn proxyFailure(easy: *CURL, code: c_uint) ?ProxyFailure {
+    return switch (code) {
+        CURLE_COULDNT_RESOLVE_PROXY => .connection,
+        CURLE_COULDNT_CONNECT => if (isProxied(easy)) .connection else null,
+        CURLE_PROXY => .socks,
+        else => null,
+    };
+}
+const CURLE_COULDNT_RESOLVE_PROXY = 5;
+const CURLE_COULDNT_CONNECT = 7;
+const CURLE_PROXY = 97;
+
 /// The id of the connection `easy`'s transfer is on now (CURLINFO_CONN_ID),
 /// -1 when it has none. Read from its callbacks, as its pre-request callback
 /// does.

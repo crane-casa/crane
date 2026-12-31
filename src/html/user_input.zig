@@ -1412,23 +1412,38 @@ pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
 
 /// `hit` is under `pointer`, which did not move: the page did
 /// (still_pointer.zig).
-pub fn pointerIsOver(pointer: *Pointer, hit: *Instance) void {
+pub fn pointerIsOver(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
     if (pointer.currentTarget() == hit and !pointer.needs_over) return still_pointer.placed(pointer, hit);
-    pointerMoveSteps(pointer, hit, .{}, .found);
+    pointerMoveSteps(pointer, hit, modifiers, .found);
 }
 
-fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
+/// `pointer`, which was moved onto `hit`, was over something that has left its page: what is there now hears of it first, for the pointer was over that before
+/// it went on (Chrome 160, whether a frame came in between or not). What it is over at its new place then.
+fn leavesWhatCame(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) ?*Instance {
+    const at = Weak.of(hit);
+    const document = nodeDocument(hit) orelse return hit;
+    const top = Weak.of(focus.topLevelDocumentOf(document));
+    const now = pointer.point;
+    pointer.point = pointer.previous_point orelse return hit;
+    still_pointer.lookBefore(pointer, modifiers);
+    pointer.point = now;
+    if (at.get()) |still| if (isConnected(still)) return still;
+    return pointer_point.elementAt(top.get() orelse return null, now orelse return null);
+}
+
+fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
     // A pointer cannot be moved onto an element of a document that is not
     // fully active: nothing of it is shown, so no hit test finds it
     // (`Pointer.currentTarget` says what the engines do). WebDriver refuses
     // such an origin before any action ("get a known element": a stale
     // element reference when its node document is not the active document);
     // an embedder that passes one all the same moves nothing.
-    if (nodeDocument(hit)) |document| if (!isFullyActive(document)) return;
+    if (nodeDocument(onto)) |document| if (!isFullyActive(document)) return;
     // HTML 6.11.5: a drag in progress takes the move; the pointer's own events
     // are suppressed.
-    if (drag_and_drop.moved(pointer, hit, modifiers)) return;
+    if (drag_and_drop.moved(pointer, onto, modifiers)) return;
     if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
+    const hit = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
     const there = Weak.of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
@@ -1515,9 +1530,19 @@ pub fn pointerDown(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     pointerDownSteps(pointer, button, modifiers);
 }
 
+/// Before a press or a release of `button` is told, what the pointer is over by now (still_pointer.zig). The events of that say which buttons are down as
+/// the event does that they come before (Chrome 160).
+fn findWhatIsDue(pointer: *Pointer, button: u3, is_down: bool, modifiers: Modifiers) void {
+    const before = pointer.buttons;
+    defer pointer.buttons = before;
+    pointer.buttons = if (is_down) before | buttonBit(button) else before & ~buttonBit(button);
+    if (pointer.buttons != before) still_pointer.lookBefore(pointer, modifiers);
+}
+
 fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // HTML 6.11.5: during a drag "device input events ... must be suppressed".
     if (pointer.drag != null) return;
+    findWhatIsDue(pointer, button, true, modifiers);
     const hit = pointer.eventsGoTo() orelse return;
     noteDiscreteInput(hit);
     const bit = buttonBit(button);
@@ -1863,6 +1888,7 @@ pub fn pointerUp(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const bit = buttonBit(button);
     if (pointer.buttons & bit == 0) return;
+    findWhatIsDue(pointer, button, false, modifiers);
     // Whatever becomes of the release, the control is not held after it.
     defer if (button == 0) letGoOfControl(pointer);
     const selecting = if (button == 0) pointer.selecting else null;
@@ -3083,23 +3109,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             // input"; its default action, updating the DOM, inserts nothing
             // in a single-line field, so no input event follows). A canceled
             // one ends Enter here - no change, no implicit submission, the
-            // edit left pending for the blur to commit:
-            // - Blink EditorCommand::Execute: the key binding's InsertNewline
-            //   ("insertLineBreak" in plain text, InputTypeFromCommandType)
-            //   dispatches beforeinput first and, canceled, returns handled,
-            //   so its textInput "\n" never reaches HTMLInputElement::
-            //   DefaultEventHandler's change and SubmitImplicitly (chromium
-            //   56cbfe1ed4, editor_command.cc, html_input_element.cc);
-            // - Gecko TextEditor::HandleKeyPressEvent NS_VK_RETURN ->
-            //   InsertLineBreakAsAction dispatches it too ("even if we're a
-            //   single line text editor"), but leaves the keypress
-            //   un-prevented, so HTMLInputElement::PostHandleEvent fires
-            //   change and submits whatever the page did (firefox
-            //   cd555a874a, TextEditor.cpp, HTMLInputElement.cpp);
-            // - WebKit dispatches none: executeInsertNewline's textInput "\n"
-            //   goes straight to HTMLInputElement::defaultEventHandler's
-            //   change and submitImplicitly (WebKit acb7e965fd,
-            //   EditorCommand.cpp, HTMLInputElement.cpp).
+            // edit left pending for the blur to commit.
             // Measured (2026-12-17): Chrome 159 and Firefox 161 fire it
             // before change in every text field, and only Chrome stops on a
             // canceled one; Safari 27.3 fires none. Crane

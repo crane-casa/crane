@@ -166,6 +166,9 @@ const Args = struct {
     /// of another module there has none of its tests - the executable of the
     /// module that owns the file verifies it.
     verify_may_miss: bool = false,
+    /// `--verify-touched=`: what the change itself adds or changes among them, by `written.idOf`
+    /// of a test's title, with commas. Null: nobody said it, and every test counts as such.
+    verify_touched: ?[]const u8 = null,
     /// Groups that keep their own batching (`--group=PREFIX=B`): one
     /// executable holding several suites' tests (build.zig's one-binary
     /// layout) batches each suite as its own executable was - B tests per
@@ -292,6 +295,8 @@ const Args = struct {
                 a.verify_batched = try std.fmt.parseUnsigned(u32, v, 10);
             } else if (value(arg, "--verify-alone=")) |v| {
                 a.verify_alone = try std.fmt.parseUnsigned(u32, v, 10);
+            } else if (value(arg, "--verify-touched=")) |v| {
+                a.verify_touched = v;
             } else if (std.mem.eql(u8, arg, "--verify-may-miss")) {
                 a.verify_may_miss = true;
             } else if (value(arg, "--group=")) |v| {
@@ -460,6 +465,9 @@ const usage =
     \\                    test-verify passes one per changed file, "<file>.test."), each run
     \\                    --verify-batched times in one process and --verify-alone times alone;
     \\                    any run that is not a pass fails (defaults 10 and 5)
+    \\  --verify-touched=IDS  with --verify: the tests that the change adds or changes themselves, by the numbers
+    \\                    of their titles, or \"none\"; another one that takes over a second is run twice in one
+    \\                    process and once alone (without it every test counts as changed)
     \\  --verify-may-miss with --verify: a prefix no test of this executable starts with is not a failure
     \\                    (a src/ module root's executable: build.zig hands it every verify file under its
     \\                    root's directory, and the module that owns a file verifies it)
@@ -1135,7 +1143,7 @@ pub fn main(init: std.process.Init) !void {
     if (slots) |*s| executor.slots = s;
 
     if (args.verify.len != 0) {
-        const status = try runVerify(gpa, io, arena, out, name, md, args, &executor, jobs);
+        const status = try runVerify(gpa, io, arena, out, name, md, args, &executor, jobs, plan_mod.childSeed(seed));
         try out.flush();
         if (status != 0) std.process.exit(status);
         return;
@@ -1304,7 +1312,7 @@ fn declaredIn(list: []const Declared, test_name: []const u8) ?Declared {
     return null;
 }
 
-fn runVerify(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, out: *Io.Writer, name: []const u8, md: child_mod.Metadata, args: Args, executor: *child_mod.Executor, jobs: u32) !u8 {
+fn runVerify(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, out: *Io.Writer, name: []const u8, md: child_mod.Metadata, args: Args, executor: *child_mod.Executor, jobs: u32, seed: u32) !u8 {
     var tests: std.ArrayList(u32) = .empty;
     var unmatched: u32 = 0;
     for (args.verify) |prefix| {
@@ -1327,7 +1335,12 @@ fn runVerify(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, out: *Io.
             });
         }
     }
-    const options: verify_mod.Options = .{ .batched = args.verify_batched, .alone = args.verify_alone, .jobs = jobs };
+    const touched: ?[]const bool = if (args.verify_touched) |ids| blk: {
+        const all = try arena.alloc(bool, tests.items.len);
+        for (tests.items, all) |t, *is| is.* = written_mod.isTouched(ids, md.names[t]);
+        break :blk all;
+    } else null;
+    const options: verify_mod.Options = .{ .batched = args.verify_batched, .alone = args.verify_alone, .jobs = jobs, .touched = touched, .seed = seed };
     try out.print("test_launcher: {s}{s}{s}: verify {d} tests from {d} files: each file's {d} times in one process, {d} times each alone\n", .{
         name,            if (args.sanitize_thread) " [ThreadSanitizer]" else "", if (args.held_loop != null) " [held loop]" else "",
         tests.items.len, args.verify.len,                                        options.batched,
@@ -1349,7 +1362,7 @@ fn runVerify(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, out: *Io.
             try aw.writer.writeAll("{\"test\":");
             try std.json.Stringify.value(md.names[t], .{}, &aw.writer);
             try aw.writer.print(",\"verify\":\"{s}\",\"batched\":[{d},{d}],\"alone\":[{d},{d}]", .{
-                if (o.passed(options)) "PASS" else "FAIL", o.batched_ok, options.batched, o.alone_ok, options.alone,
+                if (o.passed(options)) "PASS" else "FAIL", o.batched_ok, options.batched - o.batched_left, o.alone_ok, options.alone - o.alone_left,
             });
             if (o.first_bad) |bad| try aw.writer.print(",\"first_failure\":{{\"phase\":\"{t}\",\"run\":{d},\"status\":\"{t}\"}}", .{ bad.phase, bad.run, bad.status });
             try aw.writer.writeAll("}\n");

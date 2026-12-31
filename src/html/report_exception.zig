@@ -61,8 +61,10 @@ pub fn reportErrorInfo(global: *runtime.Instance, info: *const runtime.ErrorInfo
     const world = @import("dom").fire_event.reportWorldOf(realm);
     const not_handled = reportExtracted(global, info, options.omit_error, world);
     // Step 7's other consumer: an exception no handler canceled reaches the
-    // agent's inspector too, in the realm that threw.
-    if (not_handled and !options.no_script) reportToInspector(realm, info, options.omit_error);
+    // agent's inspector too, in the realm that threw. (Whoever reports for a
+    // realm of its own tells it itself: only a worker's host knows what became
+    // of it.)
+    if (not_handled and !options.no_script and !info.of_a_worker and global.ctx.report_exception == null) reportToInspector(realm, info, options.omit_error);
     return not_handled;
 }
 
@@ -177,11 +179,31 @@ pub fn reportToInspector(realm: runtime.Context, info: *const runtime.ErrorInfo,
         const value: runtime.JSValue = if (omit_error) runtime.JSValue.jsUndefined else info.error_value orelse runtime.JSValue.jsUndefined;
         const text = consoleText(realm, info.message);
         defer if (text.ptr != info.message.ptr) realm.allocator.free(text);
-        // Blink passes "Uncaught" as the message (exceptionDetails.text) and
-        // the error event's console message as the detailed one
-        // (MainThreadDebugger::ExceptionThrown, main_thread_debugger.cc).
-        _ = engine.inspectorExceptionThrown(realm, value, &.{ .message = "Uncaught", .detailed_message = text, .url = info.filename, .line = info.lineno, .column = info.colno, .thrown_at = info.thrown_at });
+        _ = engine.inspectorExceptionThrown(realm, value, &detailsOf(info, text));
     }
+}
+
+/// Blink passes "Uncaught" as the message (exceptionDetails.text) and
+/// the error event's console message as the detailed one
+/// (MainThreadDebugger::ExceptionThrown, main_thread_debugger.cc).
+fn detailsOf(info: *const runtime.ErrorInfo, text: []const u8) engine.InspectorExceptionDetails {
+    return .{ .message = "Uncaught", .detailed_message = text, .url = info.filename, .line = info.lineno, .column = info.colno, .thrown_at = info.thrown_at };
+}
+
+/// What `reportToInspector` would tell of an exception in `realm`, for who does not know yet whether it is handled (engine.inspectorKeepException).
+/// OWNED. Null: there is nobody to tell.
+pub fn keepForInspector(realm: runtime.Context, info: *const runtime.ErrorInfo) ?*engine.InspectorException {
+    if (engine.capabilities.inspector_protocol == .unsupported) return null;
+    const text = consoleText(realm, info.message);
+    defer if (text.ptr != info.message.ptr) realm.allocator.free(text);
+    return engine.inspectorKeepException(realm, info.error_value orelse runtime.JSValue.jsUndefined, &detailsOf(info, text));
+}
+
+/// Tell the inspector of `kept`, or not, and let go of it.
+pub fn settleKept(kept: *engine.InspectorException, tell: bool) void {
+    if (engine.capabilities.inspector_protocol == .unsupported) return;
+    if (tell) _ = engine.inspectorTellException(kept);
+    engine.inspectorReleaseException(kept);
 }
 
 /// Steps 1 and 4-7, given steps 2-3's error information.

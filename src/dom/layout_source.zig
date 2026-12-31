@@ -4050,6 +4050,8 @@ noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculatio
         .break_all => .break_all,
         .keep_all => .keep_all,
         .break_word => .break_word,
+        .manual => .manual,
+        // (`auto-phrase` too: "must behave as normal" where nobody "know[s] how to detect phrase boundaries", CSS Text 4 6.1.)
         else => .normal,
     };
     out.line_break = switch (computed.keyword(.line_break)) {

@@ -7,12 +7,17 @@ const ascii = @import("ascii.zig");
 
 /// Whether `bytes` are valid UTF-8: std.unicode.utf8ValidateSlice's answer.
 pub fn utf8ValidateSlice(bytes: []const u8) bool {
+    return utf8PrefixLength(bytes) == bytes.len;
+}
+
+/// How many of `bytes` are valid UTF-8 before the first character that is not whole or not valid.
+pub fn utf8PrefixLength(bytes: []const u8) usize {
     var i: usize = 0;
     while (true) {
         i += ascii.countAsciiPrefix(bytes[i..]);
-        if (i == bytes.len) return true;
+        if (i == bytes.len) return i;
         // Until there is ASCII again.
-        while (i < bytes.len and bytes[i] >= 0x80) i += sequenceLength(bytes[i..]) orelse return false;
+        while (i < bytes.len and bytes[i] >= 0x80) i += sequenceLength(bytes[i..]) orelse return i;
     }
 }
 

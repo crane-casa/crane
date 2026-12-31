@@ -21,10 +21,9 @@
 4 8 src/browser/rendering.zig
 0 2 src/browser/viewport.zig
 0 1 src/cookiestore/away.zig
-2 2 src/cookiestore/cookie.zig
+0 1 src/cookiestore/cookie.zig
 1 1 src/cookiestore/domain_matching.zig
-3 5 src/cookiestore/http_integration.zig
-2 1 src/cookiestore/storage_integration.zig
+0 1 src/cookiestore/http_integration.zig
 2 7 src/credentials/authenticator.zig
 0 1 src/credentials/automation.zig
 0 1 src/credentials/base64url.zig
@@ -39,9 +38,9 @@
 0 1 src/css/block_text.zig
 1 1 src/css/box_overflow_values.zig
 0 4 src/css/box_transform_values.zig
-10 5 src/css/cascade.zig
+5 5 src/css/cascade.zig
 0 1 src/css/color_values.zig
-1 1 src/css/computed_style.zig
+0 1 src/css/computed_style.zig
 0 1 src/css/container_queries.zig
 1 0 src/css/counter_representation.zig
 1 1 src/css/counter_style_descriptors.zig
@@ -125,7 +124,6 @@
 1 2 src/dom/animations/css_events.zig
 0 1 src/dom/animations/easing.zig
 3 1 src/dom/animations/registry.zig
-2 0 src/dom/attribute_block_cache.zig
 3 0 src/dom/attribute_names.zig
 8 3 src/dom/attribute_values.zig
 1 4 src/dom/bfcache.zig
@@ -224,11 +222,10 @@
 2 0 src/dom/style/custom_carry.zig
 1 0 src/dom/style/custom_names.zig
 3 0 src/dom/style/designations.zig
-17 7 src/dom/style/engine.zig
+16 7 src/dom/style/engine.zig
 5 0 src/dom/style/font_loading.zig
 14 11 src/dom/style/invalidation.zig
 2 0 src/dom/style/match_sharing.zig
-3 0 src/dom/style/matched_properties_cache.zig
 3 0 src/dom/style/media_texts.zig
 0 1 src/dom/style/member_values.zig
 3 0 src/dom/style/remembered_sizes.zig
@@ -396,7 +393,7 @@
 0 1 src/html/upgrade.zig
 5 0 src/html/user_activation.zig
 0 3 src/html/user_agent_override.zig
-9 0 src/html/user_input.zig
+5 0 src/html/user_input.zig
 0 1 src/html/user_scroll.zig
 0 2 src/html/web_locks/away.zig
 0 3 src/html/web_locks/registry.zig
@@ -564,7 +561,7 @@
 0 1 src/runtime/engines/v8/worker_realm.zig
 1 1 src/runtime/engines/v8/world_members.zig
 1 1 src/runtime/engines/v8/world_node_wrap.zig
-5 2 src/runtime/engines/v8/world_records.zig
+0 1 src/runtime/engines/v8/world_records.zig
 0 14 src/runtime/engines/v8/wrapper_cache.zig
 0 10 src/runtime/engines/v8/young_generation.zig
 2 1 src/runtime/engines/v8/young_objects.zig
@@ -573,7 +570,7 @@
 3 10 src/runtime/gc_integration.zig
 1 17 src/runtime/heap/root.zig
 1 0 src/runtime/instance.zig
-1 4 src/runtime/native_timer.zig
+0 4 src/runtime/native_timer.zig
 0 1 src/runtime/object_hold.zig
 4 0 src/runtime/own_state.zig
 0 1 src/runtime/serialization_record.zig

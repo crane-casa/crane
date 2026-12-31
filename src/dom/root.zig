@@ -311,8 +311,7 @@ pub const element_name = @import("element_name.zig");
 pub const attribute_names = @import("attribute_names.zig");
 pub const attribute_values = @import("attribute_values.zig");
 /// A Document's shared attribute blocks: the cache its parsers share
-/// through, gone 10 s after its parse (lane nd2 batch 5; Blink's
-/// Document::element_data_cache_).
+/// through, gone a while after its parse (lane nd2 batch 5).
 pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// A node's rare data - the fields few nodes use, in one sparse block made
 /// on first use that MOVES when it grows (Blink's NodeRareData since

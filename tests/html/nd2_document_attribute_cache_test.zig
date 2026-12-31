@@ -2,12 +2,8 @@
 //! hands a parser one block per distinct attribute set is its DOCUMENT's,
 //! not one parser run's - every run of the document shares through it (the
 //! page's own parse, document.write, innerHTML and the other fragment
-//! parsers, an XML parse) - and it goes 10 s after the run that left it
-//! last, by a one-shot timer that is not pending work: Blink's
-//! Document::element_data_cache_ (made by Document::SetParsingState, dropped
-//! by element_data_cache_clear_timer_, which Document::FinishedParsing starts
-//! for 10 s and no access restarts) and WebKit's Document::m_sharedObjectPool
-//! (Document::setParsing, m_sharedObjectPoolClearTimer). Unlike theirs, a
+//! parsers, an XML parse) - and it goes a while (`keep_ms`) after the run that left it
+//! last, by a one-shot timer that is not pending work. A
 //! parse after the cache has gone makes a new one (see
 //! dom.attribute_block_cache).
 //!
