@@ -67,6 +67,7 @@ const custom_elements = @import("../custom_elements.zig");
 const tree_scope = @import("../tree_scope.zig");
 const navigable_container = @import("../navigable_container.zig");
 const frame_reads = @import("../frame_reads.zig");
+const platform = @import("platform");
 const container_sizes = @import("container_sizes.zig");
 const remembered_sizes = @import("remembered_sizes.zig");
 const scroll_snaps = @import("scroll_snaps.zig");
@@ -4182,12 +4183,22 @@ pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
     };
     const read: frame_reads.Read = .begin(window);
     defer read.end();
-    if (read.scheme()) |known| return known;
-    const held = (try repeatedStyle(container)) orelse return null;
-    defer held.release();
-    const scheme: frame_reads.Scheme = if (held.style.flags.used_color_scheme == .dark) .dark else .light;
+    if (read.scheme()) |known| {
+        if (read.check(.scheme)) |checking| {
+            defer checking.end();
+            invariant.assert(known == try schemeOf(container), @src());
+        }
+        return known;
+    }
+    const scheme = (try schemeOf(container)) orelse return null;
     read.keepScheme(scheme);
     return scheme;
+}
+
+fn schemeOf(container: *runtime.Instance) Error!?frame_reads.Scheme {
+    const held = (try repeatedStyle(container)) orelse return null;
+    defer held.release();
+    return if (held.style.flags.used_color_scheme == .dark) .dark else .light;
 }
 
 /// The names of the custom properties `style`, a computed style of `element`
@@ -4698,20 +4709,83 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool, asked: ?*?*StyleE
     const slot = proof.slotOf(own) orelse return null;
     if ((walk or proof.in_containers.isSet(slot)) and containersMove(rare, document)) return null;
     if (walk and proof.walks[slot] != .styles_alone) return null;
-    const stamp = if (proof.stamp) |*s| s else return null;
-    const environment = if (proof.environment) |*e| e else return null;
-    // The move a page makes between two reads, before the rest.
-    if (state.refcounts.version.tree -% rare.invalidation.unread != stamp.dom_version) return null;
-    if (!environment.holds(state, document.ctx)) return null;
-    if (environment.framed) {
-        // One that animates, and whose frame was not shown when that was looked at, or was not looked at yet: `observeFrame` does.
-        if (rare.animations.declares and rare.frame != .shown) return null;
-        if (!try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
-    }
-    if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
+    if (!try epochStands(document, state, rare, proof, element)) return null;
     const cached = if (own.cached) |*c| c else return null;
     if (cached.invalidated or cached.@"volatile") return null;
     return cached.style;
+}
+
+/// Whether every input of `document`'s styles is where the reads that `proof` has found it: its epoch goes on. `element`: who asks.
+fn epochStands(document: *runtime.Instance, state: *const document_internals.InternalState, rare: *const StyleEngine.Rare, proof: *const ReadProof, element: *runtime.Instance) callconv(hot) Error!bool {
+    const engine = &state.style_engine;
+    const stamp = if (proof.stamp) |*s| s else return false;
+    const environment = if (proof.environment) |*e| e else return false;
+    // The move a page makes between two reads, before the rest.
+    if (state.refcounts.version.tree -% rare.invalidation.unread != stamp.dom_version) return false;
+    if (!environment.holds(state, document.ctx)) return false;
+    if (environment.framed) {
+        // One that animates, and whose frame was not shown when that was looked at, or was not looked at yet: `observeFrame` does.
+        if (rare.animations.declares and rare.frame != .shown) return false;
+        if (!try frameHolds(environment.window, element, if (engine.active) |*a| a else return false)) return false;
+    }
+    return engine.unmoved(rare, state, document, stamp, environment);
+}
+
+/// How the page around a frame stands (dom.frame_reads; GitHub #2292): what the frame's element answers of its size, of whether it is shown and of its color scheme
+/// is so for as long as this is.
+pub const PageAround = struct {
+    /// The document of the frame's element, and which one of those that were made in its place.
+    document: *const runtime.Instance,
+    generation: u64,
+    /// Of its read proof: every input of its styles, and its tree.
+    epoch: u32,
+    /// Of its layout (platform.currentLayout), which has other boxes for more than that: a picture that came, a field that its user made larger.
+    layout: u32,
+};
+
+/// The page around the frame that shows `window`, which was just asked; null where nothing says how it stands.
+pub fn pageAround(window: *const runtime.Instance) Error!?PageAround {
+    const container = navigable_container.of(@constCast(window)) orelse return null;
+    const epoch = (try provenEpoch(container)) orelse return null;
+    const document = instance_bridge.getNodeBase(container).?.documentInstance() orelse return null;
+    const layout = layoutNumberOf(document, document_internals.getInternal(document) orelse return null) orelse return null;
+    return .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document), .epoch = epoch, .layout = layout };
+}
+
+/// Whether that page stands as it did.
+pub fn standsAround(window: *const runtime.Instance, was: *const PageAround) Error!bool {
+    const container = navigable_container.of(@constCast(window)) orelse return false;
+    const node = instance_bridge.getNodeBase(container) orelse return false;
+    if (!node.is_connected) return false;
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
+    if (document != was.document or runtime.SlabAllocator.generationOf(document) != was.generation) return false;
+    const state = document_internals.getInternal(document) orelse return false;
+    const rare = state.style_engine.rare orelse return false;
+    const proof = rare.read_proof orelse return false;
+    if (proof.epoch != was.epoch or rare.tree_reader != null or rare.figures_wanted) return false;
+    if (!try epochStands(document, state, rare, proof, container)) return false;
+    return (layoutNumberOf(document, state) orelse return false) == was.layout;
+}
+
+/// The version of that page's tree.
+pub fn treeAround(window: *const runtime.Instance) ?u64 {
+    const container = navigable_container.of(@constCast(window)) orelse return null;
+    const node = instance_bridge.getNodeBase(container) orelse return null;
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+    return (document_internals.getInternal(document) orelse return null).refcounts.version.tree;
+}
+
+/// The number of the layout that `document` has now, whose state is `state`, where none is due; null else.
+fn layoutNumberOf(document: *runtime.Instance, state: *const document_internals.InternalState) ?u32 {
+    if (comptime platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        if (!state.refcounts.version.layout_watch) return null;
+        const proof = (state.style_engine.rare orelse return null).read_proof orelse return null;
+        const environment = if (proof.environment) |*e| e else return null;
+        const number = platform.currentLayout(environment.browser orelse return null, @import("../layout_source.zig").nodeId(document));
+        return if (number == 0) null else number;
+    }
 }
 
 /// GitHub #598: whether a walk of the subtree of `root` - innerText's, which
@@ -13167,7 +13241,13 @@ fn frameRendered(window: *runtime.Instance, comptime skipped: Skipped) Error!boo
     const container = navigable_container.of(window) orelse return true;
     const read: frame_reads.Read = .begin(window);
     defer read.end();
-    if (read.rendered(skipped)) |known| return known;
+    if (read.rendered(skipped)) |known| {
+        if (read.check(.rendered)) |checking| {
+            defer checking.end();
+            invariant.assert(known == try containerRendered(container, skipped), @src());
+        }
+        return known;
+    }
     const found = try containerRendered(container, skipped);
     read.keepRendered(skipped, found);
     return found;
