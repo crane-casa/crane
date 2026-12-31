@@ -1323,6 +1323,7 @@ pub fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
             .normal, .break_word => .normal,
             .break_all => .break_all,
             .keep_all => .keep_all,
+            .manual => .manual,
         },
         .strictness = switch (style.line_break) {
             .auto, .strict => .strict,
@@ -2311,9 +2312,23 @@ const Breaker = struct {
         result: Lines,
         stack: block.Stack,
         open: []const Index,
+        trims: box_tree.Trims,
+        lead: f64,
+        indents_next: bool,
+        behind_break: bool,
 
         fn of(self: *const Breaker, at: usize) Allocator.Error!Before {
-            return .{ .at = at, .line = self.lines.items.len, .result = self.result, .stack = self.stack, .open = try self.allocator.dupe(Index, self.open.items) };
+            return .{
+                .at = at,
+                .line = self.lines.items.len,
+                .result = self.result,
+                .stack = self.stack,
+                .open = try self.allocator.dupe(Index, self.open.items),
+                .trims = self.trims,
+                .lead = self.lead,
+                .indents_next = self.indents_next,
+                .behind_break = self.behind_break,
+            };
         }
     };
 
@@ -2328,6 +2343,10 @@ const Breaker = struct {
         try self.open.appendSlice(self.allocator, before.open);
         self.result = before.result;
         self.stack = before.stack;
+        self.trims = before.trims;
+        self.lead = before.lead;
+        self.indents_next = before.indents_next;
+        self.behind_break = before.behind_break;
         self.narrow = narrow;
         self.narrow_from = from;
         var at = before.at;
@@ -3933,12 +3952,14 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     const indents: Indents = .of(collector.ctx.tree, index, 0);
     var indent = indents.first;
     var letters: Collector.Letters = .{};
-    // Behind an indent of less than nothing the words, pictures and letters of the first line go on as long as they need no room at all: `run` has them all then,
-    // and is less than nothing. What is seen in part is on that line too, and takes the part.
+    // Behind an indent of less than nothing the words and letters of the first line go on as long as they need no room at all: `run` has them all then, and is less
+    // than nothing. What is seen in part is on that line too, and takes the part.
     // (By the letter - "Typically, the inline size that would fit around its contents if all soft wrap opportunities within the box were taken", CSS Sizing 3 2.1 -
-    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. So is one with pictures in Firefox 162 and
-    // Safari 27.3; in Chrome 160 it is as wide as the widest of them: docs/deviations.md, GitHub #2127.)
+    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. One with pictures or inline blocks is as wide
+    // as the widest of them, by the letter and in Chrome 159; in Firefox 162 and Safari 27.3 they are as words: docs/deviations.md, GitHub #2127, #2362.)
     var is_under = indent < 0;
+    // The line might have ended behind one of these.
+    var might_end = false;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -3992,6 +4013,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 if (is_under and run + width <= 0) {
                     run += width;
                     run_space = trailing_space;
+                    might_end = might_end or p.break_after;
                     continue;
                 }
                 is_under = false;
@@ -4013,6 +4035,13 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 // has one with no edges before the indent. GitHub #1157.)
                 const width = if (p.rare.tab) tabsIn(collector.ctx.tree, index, p.box, tabs).widthAt(line + indent) else if (p.kind == .open or p.kind == .close) p.width + p.hyphen else p.width;
                 line += indent + width;
+                if (is_under and p.kind == .atomic) {
+                    is_under = false;
+                    if (might_end) {
+                        out.min = @max(out.min, run - run_space);
+                        run = frames;
+                    }
+                }
                 run += indent;
                 indent = 0;
                 // Where a line ends at a soft hyphen there is room for the hyphen,
@@ -4054,7 +4083,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         framed = frames;
                     }
                 }
-                if (is_under and run <= 0) continue;
+                if (is_under and run <= 0) {
+                    might_end = might_end or p.break_after;
+                    continue;
+                }
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     is_under = false;
                     out.min = @max(out.min, run + hyphen + p.gives);

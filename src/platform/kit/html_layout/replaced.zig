@@ -112,9 +112,9 @@ fn usualSize(natural: *const platform.NaturalSize, space: turn.Turn) [2]f64 {
 /// natural size"; Chrome. Firefox takes no limit of the other one into account, and lets a
 /// height have none of these: WPT css-sizing/replaced-max-height-min-content.html).
 noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64, axis: usize) f64 {
-    // ("Compressible replaced elements", CSS Sizing 3 5.2.2: one of a part of its place's width needs none of its own. Chrome 160 has it so for other controls too, and Firefox 162 and Safari 27.3 for this
+    // ("Compressible replaced elements", CSS Sizing 3 5.2.2: one of a part of its place's width, or held to one, needs none of its own. Chrome 160 has it so for other controls too, and Firefox 162 and Safari 27.3 for this
     // one alone.)
-    if (axis == 0 and box.replaced == .range and box.style.width.has_percent) return 0;
+    if (axis == 0 and box.replaced == .range and (box.style.width.has_percent or box.style.max_width.has_percent)) return 0;
     var style = box.style.*;
     if (axis == 0) {
         style.width = .{};
@@ -394,7 +394,8 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
-        .checkbox, .radio => sized(13, 13),
+        // (The mark is as large as that where there is one: with `appearance: none` there is nothing of it, in Chrome 160, Firefox 162 and Safari 27.3.)
+        .checkbox, .radio => if (box.style.appearance_none) sized(0, 0) else sized(13, 13),
         .range => sized(129, 16),
         .color => sized(44, 23),
         .meter => sized(80, 16),
@@ -425,7 +426,7 @@ pub const date_fields = struct {
 const scrollbar = 15;
 /// What a drop-down box has before its label, and after it with the arrow.
 pub const drop_down_start = 4;
-const drop_down_end = 16;
+pub const drop_down_end = 16;
 
 /// How wide the widest of `labels` is, those of the options and groups of the
 /// drop-down box `box` as the source says them (LayoutSource.text, shownText), in its own font:

@@ -30,6 +30,7 @@ const Allocator = std.mem.Allocator;
 
 const usage =
     \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
+    \\                    [--web='<which web tests ran beside main, and what they said, or why none>']
     \\       lander prove --rides --message=<file>
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
@@ -94,6 +95,8 @@ const Options = struct {
                 o.prove.base = value;
             } else if (std.mem.eql(u8, name, "--no-red")) {
                 o.prove.no_red = value;
+            } else if (std.mem.eql(u8, name, "--web")) {
+                o.prove.web = value;
             } else if (std.mem.eql(u8, name, "--tests")) {
                 try o.tests.append(arena, value);
             } else if (std.mem.eql(u8, name, "--settings")) {
@@ -248,13 +251,8 @@ fn run(lander: *land.Lander, gpa: Allocator, w: *Io.Writer, checks_of_main: bool
                 return 1;
             };
         }
-        if (take_out) if (behind.step(lander, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
         lander.makeNightTags(arena) catch |err| try w.print("lander, the nightly's tags: {t}\n", .{err});
-        const next = lander.step(arena) catch |err| blk: {
-            // What git or the network did not do now it may do later. It is said, and tried again.
-            try w.print("lander: {t}\n", .{err});
-            break :blk .idle;
-        };
+        const next = try behind.turn(lander, arena, w, take_out);
         for ((try lander.journal(arena))[told..]) |e| try land.writeEntry(w, e);
         try w.flush();
         switch (next) {
@@ -342,5 +340,5 @@ test "the command line: what is unknown is refused, and a red and its absence do
     try std.testing.expect((try Options.parse(arena, &.{ "run", "--land", "--take-out" })).?.take_out);
     try std.testing.expectEqualStrings("lane/x", (try Options.parse(arena, &.{ "run", "--only=lane/x" })).?.only.?);
     try std.testing.expectEqual(14, (try Options.parse(arena, &.{ "single", "--days=14" })).?.single.days);
-    for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "run", "--push" }, &.{ "run", "--take-out" }, &.{ "single", "--count=many" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);
+    for ([_][]const [:0]const u8{ &.{ "prove", "--red=1", "--no-red=x" }, &.{ "prove", "--red=" }, &.{ "prove", "--reds=1" }, &.{ "prove", "--web=" }, &.{ "run", "--push" }, &.{ "run", "--take-out" }, &.{ "single", "--count=many" } }) |bad| try std.testing.expect((try Options.parse(arena, bad)) == null);
 }

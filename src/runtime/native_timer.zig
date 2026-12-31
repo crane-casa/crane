@@ -52,9 +52,7 @@
 //! ## Background timers
 //!
 //! A background timer (`setBackgroundTimeout`, runtime.TimerVTable) is the
-//! engine's own housekeeping: a Document dropping its shared attribute
-//! blocks 10 s after its parse, as Blink's and WebKit's Documents do
-//! (dom.attribute_block_cache). It fires as any timer does - in firing
+//! engine's own housekeeping, which nothing waits for. It fires as any timer does - in firing
 //! order with the others, when a poll finds it due - but an armed one is not
 //! pending work. So it is kept in a heap of its own (`background`), which the
 //! questions an event loop asks to decide whether it is idle and how long to
@@ -112,6 +110,7 @@ const TimerMemory = runtime.TimerMemory;
 
 const log = std.log.scoped(.native_timer);
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
+const spare_slots = @import("infra").spare_slots;
 
 // ============================================================================
 // HTML §8.6 timer initialisation: nesting and the 4ms clamp
@@ -135,18 +134,8 @@ pub const nesting_threshold = runtime.timer.nesting_threshold;
 pub const clampTimeout = runtime.timer.clampTimeout;
 
 // ============================================================================
-// Giving back what a burst took
+// Giving back what a burst took (infra.spare_slots)
 // ============================================================================
-
-/// The load below which a table is rebuilt smaller: WTF's HashTable shrinks
-/// when keyCount * minLoad < tableSize, minLoad 6 (Source/WTF/wtf/HashTable.h,
-/// `shouldShrink`, called from `remove`). With std's growth at 80% that
-/// leaves a wide band where neither happens, so a table never ping-pongs.
-const min_load = 6;
-/// No table is shrunk to fewer slots than this, nor shrunk at all at this
-/// size or below: small tables cost little, and a page arming and clearing a
-/// few timers should not rebuild one every time.
-const shrink_floor = 64;
 
 /// A map keyed by timer id that keeps itself fast and small while timers
 /// come and go: the manager's map of armed timers, a window's map of active
@@ -161,13 +150,12 @@ const shrink_floor = 64;
 /// - It keeps the capacity its biggest moment needed: after a burst of
 ///   5,000 timers, 8,192 slots that every walk reads (a window's end, unload,
 ///   the back/forward cache) and that stay allocated. It is rebuilt smaller
-///   once fewer than a sixth of its slots are in use (`min_load`).
+///   once few of its slots are in use (infra.spare_slots).
 ///
 /// Both act only BEFORE AN INSERT - in `ensureUnusedCapacity` and `put`, the
 /// points where std's map may grow - never on removal: owners remove entries
 /// while they iterate, and an insert during an iteration is already invalid,
-/// since it can grow the map. Unlike WTF, which shrinks on removal: its
-/// iterators are invalidated by any mutation. A shrink is a fresh table, so
+/// since it can grow the map. A shrink is a fresh table, so
 /// it resets the guard; a failed allocation skips it.
 ///
 /// The operations are std's AutoHashMapUnmanaged's, by name and signature,
@@ -192,8 +180,8 @@ pub fn TimerIdMap(comptime V: type) type {
         }
 
         /// Room for `additional` more entries, as std's: the inserts that
-        /// follow (`putAssumeCapacityNoClobber`) cannot fail. A table at
-        /// less than a sixth of its slots is rebuilt smaller first; a removal
+        /// follow (`putAssumeCapacityNoClobber`) cannot fail. A table with
+        /// few of its slots in use is rebuilt smaller first; a removal
         /// between this and the insert keeps the room (removals never shrink).
         pub fn ensureUnusedCapacity(self: *Self, allocator: Allocator, additional: Size) Allocator.Error!void {
             self.shrinkIfSparse(allocator);
@@ -257,23 +245,10 @@ pub fn TimerIdMap(comptime V: type) type {
             self.guard.reset();
         }
 
-        /// Rebuild the table for twice its entries (at least `shrink_floor`
-        /// slots) once fewer than a sixth of its slots are in use. Each one
-        /// at least halves the table, so a burst's slots come back in a few
-        /// steps whose cost the burst's own inserts paid for.
+        /// A shorter table where few of its slots are in use (infra.spare_slots).
         fn shrinkIfSparse(self: *Self, allocator: Allocator) void {
-            const slots = self.map.capacity();
-            const live = self.map.count();
-            if (slots <= shrink_floor or @as(usize, live) * min_load >= slots) return;
-            var smaller: Map = .empty;
-            // 32 entries fit std's smallest table of `shrink_floor` slots.
-            smaller.ensureTotalCapacity(allocator, @max(live * 2, shrink_floor / 2)) catch return;
-            var entries = self.map.iterator();
-            while (entries.next()) |kv| smaller.putAssumeCapacityNoClobber(kv.key_ptr.*, kv.value_ptr.*);
-            self.map.deinit(allocator);
-            self.map = smaller;
             // A fresh table: no tombstones.
-            self.guard = .{};
+            if (spare_slots.giveBack(&self.map, allocator)) self.guard = .{};
         }
     };
 }
@@ -875,13 +850,13 @@ pub const NativeTimerManager = struct {
         return due;
     }
 
-    /// Room for one more timer in `heap`. An array at less than a sixth of
-    /// its capacity is copied into a smaller one first, as `TimerIdMap`
+    /// Room for one more timer in `heap`. An array with little of
+    /// its capacity in use is copied into a smaller one first, as `TimerIdMap`
     /// rebuilds its table: positions, and so `heap_index`es, stay.
     fn reserveHeapSlot(self: *Self, heap: *Heap) Allocator.Error!void {
         const len = heap.items.len;
-        if (heap.capacity > shrink_floor and len * min_load < heap.capacity) {
-            if (self.allocator.alloc(*Entry, @max(len * 2, shrink_floor))) |smaller| {
+        if (spare_slots.isTooLong(len, heap.capacity)) {
+            if (self.allocator.alloc(*Entry, spare_slots.slotsFor(len))) |smaller| {
                 @memcpy(smaller[0..len], heap.items);
                 heap.deinit(self.allocator);
                 heap.* = .{ .items = smaller[0..len], .capacity = smaller.len, .pointer_stability = .{} };

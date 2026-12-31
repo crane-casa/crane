@@ -557,6 +557,47 @@ pub const Row = struct {
 
 /// One pass of the pair: every workload both sides ran, in the journal's
 /// order.
+/// How many processes the launches of a side had at their last marks (journal.zig `Memory.processes`), and with that the form
+/// that Crane ran in: `--single-process`, or a process for each page, with the browser's beside it (GitHub #691).
+const Processes = struct {
+    /// 0: no launch has said it.
+    least: u32 = 0,
+    most: u32 = 0,
+
+    fn add(self: *Processes, count: u32) void {
+        if (count == 0) return;
+        self.least = if (self.least == 0) count else @min(self.least, count);
+        self.most = @max(self.most, count);
+    }
+
+    fn with(self: Processes, other: Processes) Processes {
+        var both = self;
+        both.add(other.least);
+        both.add(other.most);
+        return both;
+    }
+
+    const Form = enum {
+        one,
+        each,
+        /// Not all launches ran in the same.
+        mixed,
+
+        fn words(self: Form) []const u8 {
+            return switch (self) {
+                .one => "every page in one process",
+                .each => "a process for each page",
+                .mixed => "BOTH FORMS among its launches",
+            };
+        }
+    };
+
+    fn form(self: Processes) ?Form {
+        if (self.least == 0) return null;
+        return if (self.most == 1) .one else if (self.least > 1) .each else .mixed;
+    }
+};
+
 pub const Pass = struct {
     rows: []Row,
     tip_version: []const u8 = "",
@@ -567,6 +608,8 @@ pub const Pass = struct {
     /// The most launches a row has, per side.
     tip_launches: u32 = 0,
     base_launches: u32 = 0,
+    tip_processes: Processes = .{},
+    base_processes: Processes = .{},
     /// Peak readings from the kernel's high-water mark, and from the
     /// sampler (`figureOf`, .peak).
     peak_hw: u32 = 0,
@@ -626,6 +669,8 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
         const side: *SideRuns = if (is_tip) &rows.items[at].tip else &rows.items[at].base;
         if (r.status != .ok) continue;
         side.launches += 1;
+        // (Some programs side by side have a process each in either form.)
+        if (r.kind != .instances) if (r.memory) |its| (if (is_tip) &pass.tip_processes else &pass.base_processes).add(its.processes);
         inline for (@typeInfo(Measure).@"enum".field_values) |fv| {
             const m: Measure = @fromBackingInt(@intCast(fv));
             if (try figureOf(arena, r, m)) |v| try side.values[@backingInt(m)].append(arena, v);
@@ -1772,6 +1817,23 @@ fn writePressureHeader(w: W, gpa: Allocator, memory: *const Pass, pressure: *con
     try w.writeByte('\n');
 }
 
+/// Which form each side ran in, as its records have it: rows of two forms are no change's cost.
+fn writeForms(w: W, default: *const Pass, memory: ?*const Pass) !void {
+    var tip = default.tip_processes;
+    var base = default.base_processes;
+    if (memory) |p| {
+        tip = tip.with(p.tip_processes);
+        base = base.with(p.base_processes);
+    }
+    const tip_form = tip.form() orelse return;
+    const base_form = base.form() orelse return;
+    try w.print("  forms: the tip ran with {s}, the base with {s}{s}\n", .{
+        tip_form.words(),
+        base_form.words(),
+        if (tip_form == base_form and tip_form != .mixed) "" else " - NOT ONE FORM: a row is what the form costs, with what the change does",
+    });
+}
+
 pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, options: Options) !Summary {
     var summary: Summary = .{};
     const bar = options.bar;
@@ -1779,6 +1841,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
     if (options.memory_only) {
         try w.writeAll("  default pass: none - TIME AND INSTRUCTIONS ARE NOT JUDGED (a memory pass alone: its times are not read)\n");
     } else try w.print("  default pass{s}{s}: {d} rows, {d} launches of the tip and {d} of the base\n", .{ if (options.default_name.len > 0) " " else "", options.default_name, default.rows.len, default.tip_launches, default.base_launches });
+    try writeForms(w, default, memory);
     if (memory) |p| {
         try w.print("  memory pass{s}{s}: {d} rows, {d} launches of the tip and {d} of the base; the collected figure {s}", .{ if (options.memory_name.len > 0) " " else "", options.memory_name, p.rows.len, p.tip_launches, p.base_launches, if (p.readCollected()) "was read" else "was not read (no --collected)" });
         // Which peak the bar read ([ruling tools3-2]).
@@ -2293,6 +2356,42 @@ test "a pass: both sides' launches per row, read as the report's cells read them
     try testing.expectError(error.NoTip, passOf(a, records.items[1..2]));
     try records.append(a, try testRecord(a, .crane, "tip2", "streams.reader", 4, 1, 1, 1, 1, null));
     try testing.expectError(error.TwoTips, passOf(a, records.items));
+}
+
+test "the verdict names the form that each side ran in: every page in one process, or a process for each page (GitHub #691)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const Case = struct {
+        /// How many processes the two launches of a side had.
+        tip: [2]u32,
+        base: [2]u32,
+        says: []const u8,
+    };
+    for ([_]Case{
+        .{ .tip = .{ 1, 1 }, .base = .{ 1, 1 }, .says = "  forms: the tip ran with every page in one process, the base with every page in one process\n" },
+        .{ .tip = .{ 3, 2 }, .base = .{ 3, 3 }, .says = "  forms: the tip ran with a process for each page, the base with a process for each page\n" },
+        .{ .tip = .{ 3, 3 }, .base = .{ 1, 1 }, .says = "  forms: the tip ran with a process for each page, the base with every page in one process - NOT ONE FORM: a row is what the form costs, with what the change does\n" },
+        // One that lost its processes, or never had any.
+        .{ .tip = .{ 3, 1 }, .base = .{ 3, 3 }, .says = "  forms: the tip ran with BOTH FORMS among its launches, the base with a process for each page - NOT ONE FORM: a row is what the form costs, with what the change does\n" },
+    }) |case| {
+        var records: std.ArrayList(journal.Record) = .empty;
+        for ([_]journal.EngineName{ .crane, .crane_base }, [_][2]u32{ case.tip, case.base }) |engine, processes| for (processes, 0..) |count, run| {
+            var one = try testRecord(a, engine, @tagName(engine), "streams.reader", @intCast(run), 10, 1_000_000, 300 * mib, 400 * mib, null);
+            one.memory.?.processes = count;
+            try records.append(a, one);
+            // Some programs side by side have as many processes, whatever the form.
+            var several = try testRecord(a, engine, @tagName(engine), "memory.instances", @intCast(run), 10, 1_000_000, 300 * mib, 400 * mib, null);
+            several.kind = .instances;
+            several.memory.?.processes = 4 * count;
+            try records.append(a, several);
+        };
+        const pass = try passOf(a, records.items);
+        var out: Io.Writer.Allocating = .init(a);
+        _ = try write(&out.writer, a, &pass, null, .{});
+        errdefer std.debug.print("{s}\n", .{out.written()[0..@min(out.written().len, 600)]});
+        try testing.expect(std.mem.indexOf(u8, out.written(), case.says) != null);
+    }
 }
 
 test "the cost table: the rule's verdict stays the medians'; the levels and the collected figure stand beside it" {

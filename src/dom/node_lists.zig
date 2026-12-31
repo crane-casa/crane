@@ -16,6 +16,7 @@ const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const kept_lists = @import("kept_lists.zig");
+const Answer = @import("selector").answer.Answer;
 
 /// What the NodeList impl supplies.
 pub const Implementation = struct {
@@ -24,6 +25,10 @@ pub const Implementation = struct {
     set_static: *const fn (list: *runtime.Instance, nodes: []const *runtime.Instance) anyerror!void,
     /// `set_static` of the elements that a search of `searched` found below it (`setFound`).
     set_found: *const fn (list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) anyerror!void,
+    /// What can be remembered of what `list` was given by that, or null for nothing.
+    lend: *const fn (list: *runtime.Instance) ?Answer,
+    /// The same as `set_found` of what is remembered of such a search (`setAgain`).
+    set_again: *const fn (list: *runtime.Instance, searched: *NodeBase, answer: *const Answer) anyerror!void,
     labels: *const fn (list: *runtime.Instance, element: *runtime.Instance) anyerror!void,
     elements_by_name: *const fn (list: *runtime.Instance, document: *runtime.Instance, name: kept_lists.Name) anyerror!void,
     /// Whether `list` is getElementsByName()'s of the document and the name that are asked.
@@ -49,10 +54,21 @@ pub fn setStatic(list: *runtime.Instance, nodes: []const *runtime.Instance) !voi
     try (implementation.get() orelse return error.NotSupported).set_static(list, nodes);
 }
 
-/// `setStatic` of what querySelectorAll() found below `searched`, in tree order. `list` may take the array of `found`, made with the
+/// `setStatic` of what querySelectorAll() found below `searched`, in tree order, behind the places that node_holds.ListNodes.take asks
+/// for. `list` may take the array of `found`, made with the
 /// allocator of its Browser (runtime.allocatorOf), but for one that is `borrowed`: the caller's own.
 pub fn setFound(list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) !void {
     try (implementation.get() orelse return error.NotSupported).set_found(list, searched, found, borrowed);
+}
+
+/// What can be remembered of what `list` was given by `setFound`, or null for nothing.
+pub fn lend(list: *runtime.Instance) ?Answer {
+    return (implementation.get() orelse return null).lend(list);
+}
+
+/// `setFound` of what `answer` remembers of a search of `searched`.
+pub fn setAgain(list: *runtime.Instance, searched: *NodeBase, answer: *const Answer) !void {
+    try (implementation.get() orelse return error.NotSupported).set_again(list, searched, answer);
 }
 
 pub fn labels(list: *runtime.Instance, element: *runtime.Instance) !void {

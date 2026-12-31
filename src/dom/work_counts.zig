@@ -85,6 +85,9 @@ pub const Counts = struct {
     post_connection_walks: u64 = 0,
     /// Changes of a document, and elements of what came or went, that its query lists looked at (query_index.zig `mayLook`).
     query_looks: u64 = 0,
+    /// querySelector() and querySelectorAll() calls that looked at the tree or at a list of the query index for their answer
+    /// (selector_matching.zig `findFirst`, `findEvery`).
+    searches: u64 = 0,
     /// Styles that the looks for pictures and fonts read (style/resource_loading.zig `State.last_selection_reads`).
     picture_styles: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).

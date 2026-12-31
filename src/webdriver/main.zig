@@ -71,9 +71,9 @@ pub fn main(init: std.process.Init) !void {
     const page_processes = comptime @import("platform").capabilities.page_processes != .unsupported;
     if (!page_processes or !has(rest, "--process-per-tab")) engine.initializeBeforeThreadCreation();
     // This program again, as a window's process: it ends with its session, or with its page.
-    if (comptime page_processes) if (rest.len == 1 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument)) {
+    if (comptime page_processes) if (rest.len != 0 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument) and (rest.len == 1 or rest.len == 2 and std.mem.eql(u8, rest[1], devtools.renderer_process.without_system_fonts))) {
         // direct-allocator: a page's process has one page, whose memory is the system's when it ends; init's gpa in a Debug build has one lock for all of its threads
-        devtools.renderer_process.main(std.heap.c_allocator, .{}) catch |err| {
+        devtools.renderer_process.main(std.heap.c_allocator, .{ .system_fonts = rest.len == 1 }) catch |err| {
             std.debug.print("crane-webdriver: {s} is for crane-webdriver itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
             std.process.exit(2);
         };
@@ -121,8 +121,8 @@ pub fn main(init: std.process.Init) !void {
         \\
     , .{ webdriver.crane_version, config.host, config.port });
 
-    // The process with what the command line says of it, before the first session's Browser starts one.
-    try @import("browser").Process.ensureStarted(.{ .system_fonts = config.system_fonts });
+    // The process with what the command line says of it, before the first session's Browser starts one; where each window is a process, that is told it instead.
+    if (!config.process_per_tab) try @import("browser").Process.ensureStarted(.{ .system_fonts = config.system_fonts });
 
     // Start server
     var server = Server.init(allocator, config);

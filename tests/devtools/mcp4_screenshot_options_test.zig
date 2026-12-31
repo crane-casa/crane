@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform");
 const Harness = @import("mcp1_harness.zig").Harness;
 
 fn formatProperty(h: *Harness) !std.json.ObjectMap {
@@ -33,7 +34,9 @@ test "take_screenshot's format default follows --screenshotFormat" {
     try testing.expectEqualStrings("Type of format to save the screenshot as. Default is \"webp\"", format.get("description").?.string);
     // The enum and the other properties are untouched.
     try testing.expectEqual(@as(usize, 3), format.get("enum").?.array.items.len);
-    const r = try h.tool("take_screenshot", "{\"pageId\":1}");
-    try testing.expect(r.is_error);
-    try testing.expect(std.mem.indexOf(u8, r.text, "has no renderer") != null);
+    // And a call without a format is of that one (cmds1_screenshot_test.zig has the rest).
+    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return;
+    const answer = try h.send("tools/call", "{\"name\":\"take_screenshot\",\"arguments\":{\"pageId\":1}}");
+    const content = answer.object.get("result").?.object.get("content").?.array.items;
+    try testing.expectEqualStrings("image/webp", content[1].object.get("mimeType").?.string);
 }

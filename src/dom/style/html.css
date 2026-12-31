@@ -545,9 +545,13 @@ select:-internal-list-box {
 /* The rows of a list box, whose look is the user agent's: Chrome's values, which
  * the box's width and height are of too (GitHub #1050, #1403). Firefox has a
  * padding of 2px 4px, and of 20px before an option in a group as Chrome; in Safari
- * a row is as high as a line, and four spaces are before an option in a group. */
+ * a row is as high as a line, and four spaces are before an option in a group.
+ * A row is as long as its text, as in Firefox, so that what is chosen is seen on
+ * the ground of its colors however far the list box is scrolled: in Chrome it is as
+ * wide as the list box, and in Safari, whose list boxes do not go sideways, too. */
 select:-internal-list-box option {
  min-block-size: -internal-auto-base(1.2em, revert-rule);
+ min-inline-size: -internal-auto-base(max-content, revert-rule);
  padding-block: -internal-auto-base(0 1px, revert-rule);
  padding-inline: -internal-auto-base(2px, revert-rule);
 }

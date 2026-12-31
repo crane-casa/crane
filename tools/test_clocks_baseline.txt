@@ -41,14 +41,13 @@ tests/devtools/oom418_target_crashed_test.zig host-clock 4
 tests/devtools/oom418_target_crashed_test.zig js-clock 2
 tests/fetch/async_fetch_test.zig host-clock 15
 tests/fetch/benchmark_test.zig host-clock 4
-tests/fetch/dns1_resolver_test.zig host-clock 12
+tests/fetch/dns1_resolver_test.zig host-clock 10
 tests/fetch/fw2_chunked_errors_test.zig host-clock 2
 tests/fetch/gs4_fetch_client_last_word_test.zig host-clock 4
-tests/fetch/load119_connect_caps_test.zig host-clock 7
+tests/fetch/load119_connect_caps_test.zig host-clock 5
 tests/fetch/loopback_listener_test.zig host-clock 4
 tests/fetch/mock_server.zig host-clock 1
 tests/fetch/net2_h2_fingerprint_test.zig host-clock 6
-tests/fetch/net2_h2_first_contact_test.zig host-clock 4
 tests/fetch/net2_header_order_test.zig host-clock 2
 tests/fetch/net_nav1_empty_response_retry_test.zig host-clock 2
 tests/fetch/netthread1_progress_test.zig host-clock 4

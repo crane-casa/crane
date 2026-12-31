@@ -918,6 +918,68 @@ pub fn inspectorExceptionThrown(realm: Context, exception: JSValue, details: *co
     return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.page_url.ptr, details.page_url.len, details.line, details.column, stack, thrown);
 }
 
+/// What engine.inspectorKeepException hands out.
+const KeptException = struct {
+    realm: Context,
+    /// Its own Global of the thrown value; null for none.
+    value: ?*ffi.Value,
+    /// The script that threw and the stack there, alone.
+    thrown: ?*ffi.V8ErrorInfo,
+    /// Its texts are in `texts`.
+    details: engine.InspectorExceptionDetails,
+    texts: []u8,
+};
+
+/// engine.inspectorKeepException.
+pub fn inspectorKeepException(realm: Context, exception: JSValue, details: *const engine.InspectorExceptionDetails) ?*engine.InspectorException {
+    if (!mayBeRegistered(realm)) return null;
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    const inspector = existingOfRealm(realm) orelse return null;
+    if (inspector.ended or inspector.registeredOf(realm) == null) return null;
+    // A stack that was captured is the caller's; nobody who keeps an exception has one.
+    invariant.assert(details.stack == null, @src());
+    const entered = support.enter(realm) catch return null;
+    defer entered.leave();
+    const allocator = realm.allocator;
+    const detailed = details.detailed_message orelse details.message;
+    const texts = std.mem.concat(allocator, u8, &.{ details.message, detailed, details.url, details.page_url }) catch return null;
+    const kept = allocator.create(KeptException) catch {
+        allocator.free(texts);
+        return null;
+    };
+    const site: ?*const ffi.V8ErrorInfo = if (details.thrown_at) |site| @ptrCast(@alignCast(site)) else null;
+    kept.* = .{
+        .realm = realm,
+        .value = support.ownGlobal(entered, exception) catch null,
+        .thrown = if (site) |its| ffi.v8_ErrorInfo_KeepSite(isolate, its) else null,
+        .details = details.*,
+        .texts = texts,
+    };
+    var at: usize = 0;
+    inline for (.{ "message", "detailed_message", "url", "page_url" }, .{ details.message, detailed, details.url, details.page_url }) |name, text| {
+        @field(kept.details, name) = texts[at..][0..text.len];
+        at += text.len;
+    }
+    kept.details.thrown_at = if (kept.thrown) |its| @ptrCast(its) else null;
+    return @ptrCast(kept);
+}
+
+/// engine.inspectorTellException.
+pub fn inspectorTellException(exception: *const engine.InspectorException) u32 {
+    const kept: *const KeptException = @ptrCast(@alignCast(exception));
+    return inspectorExceptionThrown(kept.realm, if (kept.value) |value| .{ .handle = .{ .ptr = value } } else .undefined, &kept.details);
+}
+
+/// engine.inspectorReleaseException.
+pub fn inspectorReleaseException(exception: *engine.InspectorException) void {
+    const kept: *KeptException = @ptrCast(@alignCast(exception));
+    const allocator = kept.realm.allocator;
+    if (kept.value) |value| ffi.v8_Global_Dispose(value);
+    ffi.v8_FreeErrorInfo(kept.thrown);
+    allocator.free(kept.texts);
+    allocator.destroy(kept);
+}
+
 /// What engine.inspectorCaptureStack hands out: V8's stack (C++, freed by
 /// v8_InspectorStack_Delete) in a record of the realm's allocator, so a
 /// capture its holder never releases is the allocator's leak - the Browser's

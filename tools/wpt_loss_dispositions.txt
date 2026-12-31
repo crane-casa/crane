@@ -3123,3 +3123,31 @@ control = crane/sel667-ahem-trailing-space-before-block-in-inline-001.html
 at_once = 2
 subtest.1 = Trailing white space before a block level box collapses (nested)
 subtest.2 = Trailing white space before a block level box collapses (sibling)
+
+[html/webappapis/dynamic-markup-insertion/html-unsafe-methods/Document-parseHTMLUnsafe-url-base.html]
+generation = 291
+kind = user-ruling
+why = 6 -> 0 in generation 291 (main 71a349efa), as Document-parseHTMLUnsafe-url.html in generation 283: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function", which is what this run said; lost in none of three re-runs. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
+date = 2026-12-30
+decision = as for generation 283, main's ruling train-243 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 293
+kind = user-ruling
+why = 244 -> 242 in generation 293 (main 63a1fc6ec): "Underlying connection is closed when aborting after receiving response - no-cors" in two of its pages, lost in none of three re-runs: the race of the web tests' own server, as in generations 258, 261 and 288 (web-platform-tests/wpt#67022, GitHub #738).
+date = 2026-12-31
+decision = as for generation 288, main's ruling train-248 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[html/semantics/forms/the-select-element/customizable-select/select-events-2.optional.html]
+generation = 294
+kind = user-ruling
+why = 6 -> 5 in generation 294 (main af0814608), lost again in three of three: "<select> should fire input and change events when option in listbox is clicked". Crane's own, by #2335, and no fault of the test: GitHub #2382, in work since the day it was seen.
+date = 2026-12-31
+decision = main, December 31, 7:46 AM ET: it is repaired, not accepted; the line goes with #2382
+
+[crane/sel3-picker-contents.html]
+generation = 294
+kind = user-ruling
+why = 4 -> 3 in generation 294 (main af0814608), lost again in three of three: "Only a first-element-child button occupies the select button slot". The same cause as the one above, GitHub #2382.
+date = 2026-12-31
+decision = main, December 31, 7:46 AM ET: it is repaired, not accepted; the line goes with #2382

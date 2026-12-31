@@ -627,6 +627,18 @@ pub fn inspectorExceptionRevoked(realm: Context, exception_id: u32, message: []c
     protocol_inspector.inspectorExceptionRevoked(realm, exception_id, message);
 }
 
+pub fn inspectorKeepException(realm: Context, exception: JSValue, details: *const engine.InspectorExceptionDetails) ?*engine.InspectorException {
+    return protocol_inspector.inspectorKeepException(realm, exception, details);
+}
+
+pub fn inspectorTellException(kept: *const engine.InspectorException) u32 {
+    return protocol_inspector.inspectorTellException(kept);
+}
+
+pub fn inspectorReleaseException(kept: *engine.InspectorException) void {
+    protocol_inspector.inspectorReleaseException(kept);
+}
+
 pub fn inspectorCaptureStack(realm: Context) ?*engine.InspectorStack {
     return protocol_inspector.inspectorCaptureStack(realm);
 }

@@ -24,8 +24,11 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const parser = @import("parser.zig");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const debug_checks = @import("builtin").mode == .debug;
 const SelectorList = parser.SelectorList;
+const Answer = @import("answer.zig").Answer;
+const Shared = @import("answer.zig").Shared;
 
 // ============================================================================
 // Selector Query Cache
@@ -94,6 +97,8 @@ pub const SelectorQueryCache = struct {
     /// nobody may keep an entry then.
     stamp: u64 = no_stamp,
     stamps: ?*Stamps = null,
+    /// The words of the arrays that the entries' answers hold (`remember`).
+    answer_words: usize = 0,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
@@ -178,7 +183,39 @@ pub const SelectorQueryCache = struct {
         self.recent = null;
     }
 
+    /// The answer of `entry` is `answer` from now on. One that has an array
+    /// holds it, and the arrays of all entries take `most_words` or fewer:
+    /// what was found for any text is let go before they take more.
+    pub fn remember(self: *SelectorQueryCache, entry: *Entry, answer: Answer, most_words: usize) void {
+        self.forget(entry);
+        if (answer.isShared()) {
+            const words = Shared.wordsOf(answer.found.shared);
+            if (words > most_words) return;
+            if (self.answer_words + words > most_words) self.forgetAnswers();
+            Shared.hold(answer.found.shared);
+            self.answer_words += words;
+        }
+        entry.plan.answer = answer;
+    }
+
+    /// `entry` has no answer from now on.
+    fn forget(self: *SelectorQueryCache, entry: *Entry) callconv(hot) void {
+        const answer = &entry.plan.answer;
+        if (answer.stamp != 0 and answer.isShared()) {
+            self.answer_words -= Shared.wordsOf(answer.found.shared);
+            Shared.letGo(answer.found.shared, self.allocator);
+        }
+        answer.stamp = 0;
+    }
+
+    /// No entry has an answer from now on, and nothing of one is held.
+    pub fn forgetAnswers(self: *SelectorQueryCache) void {
+        for (self.slots) |slot| if (slot.entry) |entry| self.forget(entry);
+        invariant.assert(self.answer_words == 0, @src());
+    }
+
     fn destroyEntry(self: *SelectorQueryCache, entry: *Entry) void {
+        self.forget(entry);
         entry.list.deinit();
         self.allocator.free(entry.source);
         self.allocator.destroy(entry);
@@ -525,6 +562,12 @@ pub const QueryPlan = struct {
     /// for a list at once, since one of them met more than a few elements: none,
     /// and it looks through a few first, which most often are all.
     many_below: u8 = 0,
+    /// Whether what the list matches is another only when the tree or an
+    /// attribute is: what was found stands as long as the document's version
+    /// does (`asksTheTree`).
+    lasts: bool,
+    /// What was found last for this text (dom.selector_matching `remember`).
+    answer: Answer = .{},
 
     pub fn of(list: *const SelectorList, source: []const u8) QueryPlan {
         const fast = FastPath.of(list);
@@ -533,7 +576,34 @@ pub const QueryPlan = struct {
             .keeps_has = list.keepsHasResults(),
             .attribute_operands = std.mem.indexOfScalar(u8, source, '[') != null,
             .narrowing = .of(list, fast),
+            .lasts = asksTheTree(list),
         };
+    }
+
+    /// Whether every part of `list` asks for names, attributes and places in
+    /// the tree. A pseudo-class that is not named here can be true or untrue
+    /// of an element with no change of those: checked, focused, the target, a
+    /// date that is in range today.
+    fn asksTheTree(list: *const SelectorList) bool {
+        for (list.selectors) |*complex| {
+            if (!compoundAsksTheTree(&complex.compound)) return false;
+            for (complex.combinators) |*pair| if (!compoundAsksTheTree(&pair.compound)) return false;
+        }
+        return true;
+    }
+
+    fn compoundAsksTheTree(compound: *const parser.CompoundSelector) bool {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Universal, .Type, .Class, .Id, .Attribute, .NamespaceURI, .NamespacedAttribute => {},
+            .Nesting, .PseudoElement => return false,
+            .PseudoClass => |*pseudo| switch (pseudo.kind) {
+                .FirstChild, .LastChild, .OnlyChild, .FirstOfType, .LastOfType, .OnlyOfType, .Empty, .Root, .Scope => {},
+                .NthChild, .NthLastChild, .NthOfType, .NthLastOfType => |nth| if (nth.of) |of_list| if (!asksTheTree(of_list)) return false,
+                .Not, .Is, .Where, .Has => |inner| if (!asksTheTree(inner)) return false,
+                else => return false,
+            },
+        };
+        return true;
     }
 };
 

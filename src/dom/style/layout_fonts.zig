@@ -161,11 +161,6 @@ pub const longhands = [_]css.properties.Longhand{
     .font_variant_position,  .font_kerning,
 };
 
-/// Whether the document of `node` has a font of its own at all.
-pub fn areThere(node: *NodeBase) bool {
-    return (setOf(node) orelse return false).members.items.len != 0;
-}
-
 /// The fonts of the document that `node` is in or is.
 pub fn setOf(node: *NodeBase) ?*Set {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return null;
@@ -193,6 +188,51 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void 
     const features = font_features.of(set.allocator, style) catch return;
     defer set.allocator.free(features);
     take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style }) catch return, out);
+}
+
+/// The characters whose letters in `style` nobody sees yet, since a face that has them is in its block period (CSS Fonts 4 3.2; `node`: as of `fill`). They have the
+/// room that they have in the next font of the list, whose letters are not drawn: so in Chrome 160 and in Safari 27.3 with `block` (Firefox 162 draws no line at them
+/// either, and nothing of the letters of the text's other faces). `keep` has them.
+pub fn waitsOf(keep: Allocator, node: *NodeBase, style: *const ComputedStyle) Allocator.Error![]const platform.TextWait {
+    const set = setOf(node) orelse return &.{};
+    if (!set.isWaitedFor()) return &.{};
+    const view = css.font_request.fromComputed(style) orelse return &.{};
+    const document = set.liveDocument() orelse return &.{};
+    const described = try set.takeDescribed();
+    defer set.giveDescribed(described);
+    var waits: std.ArrayList(platform.TextWait) = .empty;
+    var before: u32 = 0;
+    for (view.families) |family| {
+        const name = switch (family) {
+            .named => |named| named.name,
+            .generic => |generic| if (generic.isEverywhere()) break else generic.name(),
+        };
+        const at = (if (family == .named) described.familyNamed(name) else null) orelse {
+            // One that is installed has nearly every letter that a text asks for, and what comes behind it is waited for by none.
+            if (hooks.knowsFamily(document, name)) break;
+            continue;
+        };
+        const first = before;
+        for (described.choose(at, requestOf(view))) |place| {
+            const face = described.faceAt(place) orelse continue;
+            if (face.font != null) before += 1;
+            if (face.isWaitedFor()) for (described.faces[place].ranges) |range| try waits.append(keep, .{ .first = range.first, .last = range.last, .before = first });
+        }
+    }
+    return waits.items;
+}
+
+fn requestOf(view: css.font_request.View) font_loading.MatchRequest {
+    var request: font_loading.MatchRequest = .{ .width = view.stretch_pct, .weight = view.weight };
+    switch (view.style) {
+        .normal => {},
+        .italic => request.style = .italic,
+        .oblique => |angle| {
+            request.style = .oblique;
+            request.angle = angle;
+        },
+    }
+    return request;
 }
 
 /// What a style asks of its fonts.
@@ -292,15 +332,7 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
     var faces: std.ArrayList(platform.LayoutFace) = .empty;
     var loaded: std.ArrayList(*LoadedFont) = .empty;
     errdefer record.loaded = loaded.items;
-    var request: font_loading.MatchRequest = .{ .width = view.stretch_pct, .weight = view.weight };
-    switch (view.style) {
-        .normal => {},
-        .italic => request.style = .italic,
-        .oblique => |angle| {
-            request.style = .oblique;
-            request.angle = angle;
-        },
-    }
+    const request = requestOf(view);
     const document = set.liveDocument();
     const described = try set.takeDescribed();
     defer set.giveDescribed(described);

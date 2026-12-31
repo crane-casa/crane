@@ -2761,7 +2761,8 @@ pub const LayoutStyle = extern struct {
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
-    pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
+    /// `manual`: `normal`, but where a language has no spaces between its words no line ends between two of them (CSS Text 4 6.1).
+    pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3, manual = 4 };
     pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
     pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
@@ -3359,6 +3360,8 @@ pub const LayoutSource = extern struct {
     wordsIn: ?*const fn (context: ?*anyopaque, text: Str, out: [*]u32, capacity: u32) callconv(.c) u32 = null,
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
+    /// The caret of the page; false where it shows none. Asked once for a picture. Optional: there is none.
+    caret: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: *TextCaret) callconv(.c) bool = null,
     /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
     /// what `paint` has for it are asked as those of any node. Asked as `paint` is; and of a ::before or an ::after that is a list item when its box is made, for which `children`
     /// has nothing. Optional.
@@ -3567,11 +3570,29 @@ pub const LayoutPalette = extern struct {
     colour_count: u32 = 0,
     /// Those that are others than the font's.
     colours: ?[*]const Colour = null,
+    /// It is made of several (`palette-mix()`), and the rest says nothing.
+    mix: ?*const Mix = null,
 
     /// `light` and `dark`: the first one that the font says is for such a ground.
     pub const Base = enum(u8) { number, light, dark, _ };
     pub const Colour = extern struct { number: u16, color: display_list.Color };
+    pub const Mix = extern struct {
+        parts: [*]const Part,
+        part_count: u32,
+        /// How much is seen of what they make.
+        alpha: f32 = 1,
+        context: *const anyopaque,
+        /// `one` with `share` of `other` in it, from 0 to 1.
+        blend: *const fn (context: *const anyopaque, one: display_list.Color, other: display_list.Color, share: f64) callconv(.c) display_list.Color,
+
+        /// Of `palettes` the font has the one that it would have of a text's (`TextLook.palettes`); `weight` is beside the others'.
+        pub const Part = extern struct { palettes: [*]const LayoutPalette, palette_count: u32, weight: f64 };
+    };
 };
+
+/// Characters whose letters nobody sees yet: a face of the page's own that has them is waited for (CSS Fonts 4 3.2, "render with an invisible fallback font face"). Those are seen
+/// that one of the first `before` faces of the style (`LayoutFonts.faces`) has.
+pub const TextWait = extern struct { first: u32, last: u32, before: u32 = 0 };
 
 /// How letters look (LayoutSource.textLook). What it points to stands until the next read.
 pub const TextLook = extern struct {
@@ -3603,6 +3624,9 @@ pub const TextLook = extern struct {
     part_count: u32 = 0,
     /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
     language: Str = .empty,
+    /// The letters that are not drawn yet. The lines at them, their shadows and what is behind them are, and all has its room.
+    waits: ?[*]const TextWait = null,
+    wait_count: u32 = 0,
     palette_count: u32 = 0,
     /// `font-palette`.
     palettes: ?[*]const LayoutPalette = null,
@@ -3616,6 +3640,23 @@ pub const TextLook = extern struct {
         all,
         _,
     };
+};
+
+/// The caret of a page (LayoutSource.caret), which stands at a letter, at the edge of a picture or in a block that is empty.
+pub const TextCaret = extern struct {
+    /// The Text or the field that it is in, or the element that it is beside or in.
+    node: LayoutNode = .none,
+    where: Where = .in_text,
+    /// At the end of its line, which wraps there, and not at the start of the next one.
+    upstream: bool = false,
+    shape: Shape = .bar,
+    /// In bytes of the text, and where the letter ends that is behind it: the same for none.
+    offset: u32 = 0,
+    until: u32 = 0,
+    color: display_list.Color = .black,
+
+    pub const Where = enum(u8) { in_text, before, behind, inside, _ };
+    pub const Shape = enum(u8) { bar, block, underscore, _ };
 };
 
 /// A part of a text, from one of its bytes to another one, on a background of its own.

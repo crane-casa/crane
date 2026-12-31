@@ -279,6 +279,7 @@ touched: both its sides run the harness of one tree.
 | `dom.list-for-of` | `for (const item of list)` over the same list | |
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
+| `dom.find-all-changed` | the same, and an attribute changed before each | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
 | `dom.live-class-each` | `className =` of each element of a `getElementsByClassName()` of 200, in a page of 2,200, with the list's `length` read before each: another class than the list's comes and goes (this and the three below: `workloads/live-lists.html`, GitHub #1112) | |
 | `dom.live-tag-each` | the same for a `getElementsByTagName('a')`, and `href =` | |
@@ -1281,6 +1282,12 @@ BUILD_INFO; a native or unsaid CPU target (crane.modes or a retired console's re
 dir); a perf_bench not built for the portable model (`tools_cpu=`) to a host with another CPU; a
 destination closed for a timed window; another dir of the same name there (`--replace` overwrites it).
 Its dry self-test is a section of `crane-pool.sh selftest`.
+
+**A pair in another form: `--both-args`** (GitHub #691). `perf_bench window --both-args=--single-process` runs both
+sides with these flags, so a change is held against its base with every page in one process, as programs that build
+Crane in have it; `--tip-args` changes the tip alone, and its rows are what the flag costs. The verdict says which form
+each side ran in ("forms: ..."), read from how many processes its launches had and not from the flags, and marks a pair
+of two forms: its rows are no change's cost.
 
 **A change that touches no console byte: `--same-console`** ([ruling build435-7]). A diff that changes
 only the harness - tools/perf_bench, or how build.zig builds perf_bench - leaves the console's bytes as

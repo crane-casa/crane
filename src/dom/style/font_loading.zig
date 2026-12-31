@@ -287,6 +287,11 @@ pub const Face = struct {
         return self.status == .failure or self.status == .loading and self.period() == .failure;
     }
 
+    /// Whether the texts that need it are not seen yet: it is in its block period.
+    pub fn isWaitedFor(self: *const Face) bool {
+        return self.status == .loading and !self.retired and !self.binary and self.period() == .block;
+    }
+
     /// Whether a text that needs it says something new: nobody asked for the file, or only a script did, and no period has begun.
     fn isNewToTexts(self: *const Face) bool {
         if (self.binary) return false;
@@ -995,13 +1000,14 @@ const FaceLoad = struct {
         const face = hooks.fontFaceOf(self.owner) orelse return;
         // A file that is there by now is in time, though its task is still to run.
         if (face.status != .loading or self.font != null) return;
-        const was_out = face.isOut();
+        const was = face.period();
         self.waited = waited;
-        if (face.isOut() == was_out) return;
+        const is = face.period();
+        if (is == was) return;
         const hold = engine.holdTeardowns(self.realm);
         defer hold.release();
-        for (face.memberships.items) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.faceIsOut(face);
-        face.fontsMoved(null);
+        for (face.memberships.items) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.periodBegins(face, is);
+        if (is == .failure) face.fontsMoved(null);
     }
     fn destroy(self: *FaceLoad) void {
         self.cancel();
@@ -3423,6 +3429,15 @@ pub const Set = struct {
         return false;
     }
 
+    /// Whether some text may have letters that nobody sees yet (`Face.isWaitedFor`).
+    pub fn isWaitedFor(self: *const Set) bool {
+        if (self.status != .loading) return false;
+        for (self.members.items) |member| if (member.state == .loading and member.face.isLive()) {
+            if ((hooks.fontFaceOf(member.face.instance) orelse continue).isWaitedFor()) return true;
+        };
+        return false;
+    }
+
     pub fn takeDescribed(self: *Set) Allocator.Error!*Described {
         if (self.described) |kept| if (!kept.stands()) self.forgetDescribed();
         const kept = self.described orelse return Described.of(self, true);
@@ -3476,10 +3491,11 @@ pub const Set = struct {
         const document = self.liveDocument() orelse return;
         try self.figures_wanted.ensureUnusedCapacity(self.allocator, 1);
         self.figures_wanted.appendAssumeCapacity(.{ .family = try self.allocator.dupe(u8, name), .request = request });
-        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| {
-            resources.figures_wait = true;
-            resources.ask();
-        };
+        if (hooks.engineOf(document)) |style| {
+            // (Before a script is told of a length: `scriptStyle`.)
+            if (style.rare) |rare| rare.figures_wanted = true;
+            if (style.resourceState()) |resources| resources.ask();
+        }
     }
 
     fn forgetWanted(self: *Set) void {
@@ -4001,8 +4017,11 @@ pub const Set = struct {
         if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
     }
 
-    /// The failure period of `face` has begun: the texts have another face of its family, or the next family, which may have been asked for by nobody.
-    fn faceIsOut(self: *Set, face: *const Face) void {
+    /// `face` has another period, while its file is on its way.
+    fn periodBegins(self: *Set, face: *const Face, period: FontPeriod) void {
+        // The letters that wait for it are seen from now on, in the next font.
+        if (period != .failure) return if (self.liveDocument()) |document| window_documents.requestRendering(document);
+        // The texts have another face of its family, or the next family, which may have been asked for by nobody.
         self.noteOut(face);
         self.othersMayBeNeeded(face);
         self.environmentChanged();
@@ -4074,7 +4093,12 @@ pub const Set = struct {
             // Follow the observed majority, including an unrelated slow img.
             if ((interfaces.Document.get_readyState(document) catch return) != ._complete_) return;
             if (@import("../style_sheet_owners.zig").delaysLoadEvent(document)) return;
-            if (@import("resource_loading.zig").hasPending(document)) return;
+            // The look that is over now has work for the next frame: a font that it had loaded at once is in the lengths that are made of its figures. That frame may
+            // find no element to look at, and none looks for the set's sake unless this says so: `ready` was never settled then.
+            if (self.resourcesOf(document)) |resources| if (resources.pending) {
+                resources.set_waits = true;
+                return;
+            };
         }
         self.environment_pending = false;
         const was_loading = self.status == .loading;

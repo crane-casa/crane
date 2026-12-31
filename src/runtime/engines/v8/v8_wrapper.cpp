@@ -1582,6 +1582,16 @@ void v8_FreeErrorInfo(V8ErrorInfo* info) {
     delete info;
 }
 
+/// What the inspector reads of `info` (v8_Inspector_ExceptionThrown), for a report that is
+/// made later: which script threw, and the stack there. The caller frees it.
+V8ErrorInfo* v8_ErrorInfo_KeepSite(Isolate* isolate, const V8ErrorInfo* info) {
+    HandleScope handle_scope(isolate);
+    V8ErrorInfo* kept = new V8ErrorInfo();
+    kept->script_id = info->script_id;
+    if (info->thrown_at) kept->thrown_at = new Global<StackTrace>(isolate, *info->thrown_at);
+    return kept;
+}
+
 /// "Extract error information" for a thrown value that did not arrive through a
 /// TryCatch: a module script's evaluation promise rejecting, or the parse error
 /// a module script keeps to rethrow.

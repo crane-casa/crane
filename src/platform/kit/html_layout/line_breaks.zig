@@ -31,7 +31,8 @@ pub const soft_hyphen = 0xAD;
 
 /// How a style has its text broken: `word-break` (CSS Text 3 5.1) and `line-break` (5.2).
 pub const Rules = struct {
-    words: enum { normal, keep_all, break_all } = .normal,
+    /// (`manual` is `normal` here: only the words that a dictionary has are none under it, unspaced.zig.)
+    words: enum { normal, keep_all, break_all, manual } = .normal,
     strictness: enum { loose, normal, strict, anywhere } = .strict,
     /// The text's language is written in Chinese or Japanese (CSS Text 3 Appendix F): `loose` and `normal` allow more then.
     ideographic: bool = false,

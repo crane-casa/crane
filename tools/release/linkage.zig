@@ -50,7 +50,7 @@ pub const Linkage = struct {
     /// (LC_DYLD_INFO_ONLY), which makes each page of constants with one the process's own, and not chains that a page
     /// is read with. A program for an Intel Mac has the list as Zig's linker left it (platform_build.finished).
     lists_pointers: bool = false,
-    /// Mach-O: what dyld would refuse of those chains (`refusedOfChains`); null: nothing.
+    /// Mach-O: what is wrong with those chains (`refusedOfChains`); null: nothing.
     refused_of_chains: ?[]const u8 = null,
     /// ELF: how far the address of its code and the code's place in the file
     /// stand apart, modulo `large_page`. Nought: the kernel can map it, and
@@ -247,10 +247,15 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
     return .{ .format = .macho, .libraries = try libraries.toOwnedSlice(arena), .min_macos = min_macos, .lists_pointers = lists_pointers, .refused_of_chains = refused };
 }
 
-/// What dyld refuses of a program's chains of pointers. Its rules are those of macOS 12's, the first that knows this
-/// form of a pointer, and of every later one's (common/MachOAnalyzer.cpp, validChainedFixupsInfo;
-/// <mach-o/fixup-chains.h>); that a chain stays in its page, and that a pointer leads into the program or to a library
-/// that it loads, the kernel and dyld take for granted. Null: nothing.
+/// What is wrong with a program's chains of pointers: what the description of the format says of them
+/// (<mach-o/fixup-chains.h>, <mach-o/loader.h>), that a chain stays in its page, and that a pointer leads into the
+/// program or to a library that it loads. Null: nothing.
+///
+/// A small program was given to macOS 27.3 with one of these damaged at a time (December 30, 2026). `dyld_info
+/// -validate_only` names what is wrong with the version, the forms of names and pointers, the order of the parts, the
+/// number and the places of the segments, the length of a list and the size of a page. It says nothing of a pointer out
+/// of its page, of one that leads nowhere, or of a library that is not loaded: with the first and the last the program
+/// ends as it starts, and with the second it runs with a wrong pointer.
 fn refusedOfChains(bytes: []const u8, processor: std.macho.cpu_type_t, segments: []const std.macho.segment_command_64, chains: []const u8, libraries: usize) ReadError!?[]const u8 {
     // A page of the machine's: Apple's linker makes the chains of a program for an Intel Mac so (GitHub #2313).
     const page: u64 = if (processor == std.macho.CPU_TYPE_X86_64) 0x1000 else 0x4000;
@@ -380,7 +385,7 @@ pub fn check(linkage: Linkage, floors: Floors, out: *std.Io.Writer) std.Io.Write
         problems += 1;
     }
     if (linkage.refused_of_chains) |what| {
-        try out.print("linkage: dyld would refuse to start it, for {s} in its chains of pointers (tools/pointer_chains.zig)\n", .{what});
+        try out.print("linkage: it may not start, for {s} in its chains of pointers is wrong (tools/pointer_chains.zig)\n", .{what});
         problems += 1;
     }
     if (linkage.code_apart != 0) {
