@@ -49,6 +49,7 @@ const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
 const content_visibility = @import("style/content_visibility.zig");
 const generated_text = @import("style/generated_text.zig");
+const shown_text = @import("shown_text.zig");
 const details_contents = @import("details_contents.zig");
 const layout_source = @import("layout_source.zig");
 const focused_area = @import("focused_area.zig");
@@ -1255,17 +1256,19 @@ pub const Tree = struct {
             if (item.kind != .text or std.mem.trim(u8, item.text, spaces).len != 0) break;
         } else return;
         var ordinal: u32 = 0;
+        var word: shown_text.WordState = .{};
         var text: std.ArrayListUnmanaged(u8) = .empty;
         const texts = if (generated_text.isCounted(value)) try self.names.countedTexts(element) else null;
         for (content.items, 0..) |item, i| switch (item.kind) {
             .text => try text.appendSlice(self.arena, item.text),
             .counter, .quote => {
                 if (text.items.len > 0) {
-                    try self.appendPseudoText(pseudo, &ordinal, text.items);
+                    try self.appendPseudoText(pseudo, &ordinal, try a11y.generatedAsShown(self.arena, element, computed, text.items, &word));
                     text = .empty;
                 }
-                const part = (texts orelse continue).partOf(layout_source.idOf(element, kind.inLayout()).id, i);
-                if (part.len == 0) continue;
+                const written = (texts orelse continue).partOf(layout_source.idOf(element, kind.inLayout()).id, i);
+                if (written.len == 0) continue;
+                const part = try a11y.generatedAsShown(self.arena, element, computed, written, &word);
                 if (item.kind == .counter) {
                     try self.appendPseudoText(pseudo, &ordinal, part);
                     continue;
@@ -1284,7 +1287,7 @@ pub const Tree = struct {
             },
             else => {},
         };
-        if (text.items.len > 0) try self.appendPseudoText(pseudo, &ordinal, text.items);
+        if (text.items.len > 0) try self.appendPseudoText(pseudo, &ordinal, try a11y.generatedAsShown(self.arena, element, computed, text.items, &word));
     }
 
     fn appendPseudoText(self: *Tree, owner: Index, ordinal: *u32, text: []const u8) !void {
@@ -1334,8 +1337,12 @@ pub const Tree = struct {
         const value = computed.get(.content);
         const number = layout_source.idOf(element, .marker).id;
         if (value == .content) {
-            if (value.content.alternate != null or !generated_text.isCounted(value)) return value.content.appendAccessible(out, self.arena);
-            return if (try self.names.countedTexts(element)) |texts| out.appendSlice(self.arena, texts.textOf(number));
+            if (value.content.alternate != null) return value.content.appendAccessible(out, self.arena);
+            var written: std.ArrayList(u8) = .empty;
+            if (generated_text.isCounted(value)) {
+                try written.appendSlice(self.arena, ((try self.names.countedTexts(element)) orelse return).textOf(number));
+            } else try value.content.appendAccessible(&written, self.arena);
+            return out.appendSlice(self.arena, try a11y.generatedAsShown(self.arena, element, computed, written.items, null));
         }
         const kind = computed.get(.list_style_type);
         switch (generated_text.Marker.of(computed)) {
