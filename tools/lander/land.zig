@@ -441,6 +441,10 @@ pub const Lander = struct {
                     if (sends_back) try self.sendBack(arena, 0, change, commit, why);
                     continue;
                 }
+                if (try self.webTestsProblem(arena, main, commit)) |why| {
+                    if (sends_back) try self.sendBack(arena, 0, change, commit, why);
+                    continue;
+                }
                 try found.appendSlice(arena, commit);
                 try found.append(arena, '\n');
             }
@@ -494,6 +498,19 @@ pub const Lander = struct {
             if (!failed) return try std.fmt.allocPrint(arena, "{s} did not fail there: {s}\n", .{ name, red.log });
         }
         return if (red.tests.len == 0) try std.fmt.allocPrint(arena, "it names no failing test: {s}\n", .{red.log}) else null;
+    }
+
+    /// Whether the commit of the web tests that a change names is there for whoever checks it, and for main. A change
+    /// that somebody made in a clone of his own may name one that he never pushed.
+    fn webTestsProblem(self: *Lander, arena: Allocator, main: []const u8, commit: []const u8) !?[]const u8 {
+        const tests = self.tests orelse return null;
+        const its = (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{commit}) })) orelse return null;
+        if (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{main}) })) |mains| if (std.mem.eql(u8, mains, its)) return null;
+        for (0..2) |i| {
+            if (try tests.run(arena, &.{ "cat-file", "-e", try std.fmt.allocPrint(arena, "{s}^{{commit}}", .{its}) }) != null) return null;
+            if (i == 0) _ = try tests.run(arena, &.{ "fetch", "-q", self.settings.tests_remote, its });
+        }
+        return try std.fmt.allocPrint(arena, "it moves tests/wpt to {s}, and neither the fork of the web tests nor the main checkout has that commit: push it to the fork, and hand in again\n", .{its});
     }
 
     /// Whether this commit of main is a landing of its own, and not somebody's by hand.
