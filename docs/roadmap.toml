@@ -1084,6 +1084,31 @@ progress = [
   status = "todo"
 
 [[infra]]
+id = "pictures"
+title = "Pictures of a page: screenshots and PDF (0.3, GH #717)"
+why = """An agent looks at a page, a test compares it with a picture, a tool keeps it as a document. The layout \
+knows where everything is; what was missing is the drawing. The design: docs/research/screenshots-and-pdf.md."""
+done_when = """A page's picture is what Chrome, Firefox and Safari draw, held to them by the reference tests of \
+web-platform-tests and by recorded real pages; every way that these browsers have to ask for one is there; a page \
+that nobody asks a picture of pays nothing for it but the size of the program."""
+progress = [
+  "the parts (src/picture): the display list, a list of what is seen in the order that it is painted; the raster, by exact area coverage, with filters, masks, blending and gradients; a plain drawer that everything is held to; the letters of a font with their hints and colours; fonts that are built in; a canvas draws with the same raster (GH #1974)",
+  "the painter: the layout writes a page's display list (src/platform/kit/html_layout/paint.zig); Page.captureScreenshot, WebDriver's Take Screenshot and Take Element Screenshot, take_screenshot over MCP and crane --screenshot, as PNG, JPEG or WebP",
+]
+
+  [[infra.items]]
+  name = "The raster, and a canvas that draws with it (GH #717, #1974)"
+  status = "done"
+
+  [[infra.items]]
+  name = "Screenshots: DevTools, WebDriver, MCP, the command line (GH #717)"
+  status = "done"
+
+  [[infra.items]]
+  name = "PDF: Page.printToPDF, WebDriver's Print Page, crane --print-to-pdf (GH #717)"
+  status = "doing"
+
+[[infra]]
 id = "cdp-part-2"
 title = "Chrome DevTools Protocol, part 2: the rest of the protocol (0.2 and 0.3, GH #47)"
 why = """The user, 2026-11-21: CDP split in two; part 2 (0.2) is the breadth beyond what the \

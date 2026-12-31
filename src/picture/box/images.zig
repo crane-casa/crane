@@ -33,6 +33,8 @@ pub const Pictures = struct {
     find: *const fn (context: ?*anyopaque, url: *const ResourceUrl, to: *dl.Builder) Error!?Picture,
     /// Draws one that is a `drawing`, as large as `at` is and there.
     draw: *const fn (context: ?*anyopaque, drawing: *const anyopaque, to: *dl.Builder, at: dl.Rect) Error!void,
+    /// Which one of an image-set() the page asked for: by the types that it knows, and by how dense its px are. Null: the nearest to 1x.
+    choose: ?*const fn (context: ?*anyopaque, set: *const css.image_values.Set) ?*const css.image_values.Candidate = null,
 
     pub const none: Pictures = .{ .find = noPicture, .draw = noDrawing };
 
@@ -57,8 +59,10 @@ pub const Image = union(enum) {
             .url => |url| return .{ .picture = try asked.pictures.find(asked.pictures.context, &url, asked.to) orelse return null },
             .light_dark => |pair| return of(asked, pair[if (asked.style.flags.used_color_scheme == .dark) 1 else 0]),
             .image_set => |set| {
-                const index = css.image_values.select(set.candidates, 1, .{ .context = &.{}, .supports = anyType }) orelse return null;
-                const candidate = &set.candidates[index];
+                const candidate = if (asked.pictures.choose) |choose|
+                    choose(asked.pictures.context, set) orelse return null
+                else
+                    &set.candidates[css.image_values.select(set.candidates, 1, .{ .context = &.{}, .supports = anyType }) orelse return null];
                 var image = try of(asked, candidate.image) orelse return null;
                 // 2.4: "the image's natural resolution is that one": a picture at 2x is half as large.
                 if (image == .picture and candidate.resolution_explicit) if (candidate.resolutionDppx()) |scale| if (scale > 0) {

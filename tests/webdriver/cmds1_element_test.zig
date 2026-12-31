@@ -213,7 +213,5 @@ test "a client is told what this browser cannot do yet" {
     try client.start(.threads, &pages);
     defer client.stop();
     try client.go("/two");
-    try client.expect("unsupported operation", .GET, "/screenshot", "");
-    try client.expect("unsupported operation", .GET, try client.format("/element/{s}/screenshot", .{try client.find("html")}), "");
     try client.expect("unsupported operation", .POST, "/print", "{}");
 }

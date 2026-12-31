@@ -153,6 +153,9 @@ pub const usage =
     \\                                   link and the page's crawl signals), comma-
     \\                                   separated, in order, from one page load
     \\  --dump-dom                       Chrome's spelling of --html-dump=html
+    \\  --screenshot[=<file>]            A picture of what the window shows, once the page is
+    \\                                   ready: PNG, or by the file's name JPEG or WebP
+    \\                                   (default screenshot.png)
     \\  --html-dump-selector=<css>       Only the first element the selector matches
     \\  --html-dump-max-bytes=<n>        Cut each dump at about n bytes, then [truncated]
     \\  --html-markdown-mode=raw|fit     fit also drops page chrome (nav, footers, asides)
@@ -198,8 +201,9 @@ pub const usage =
     \\                                   has room for)
     \\  --viewport=<WxH>                 The window's size in CSS px (e.g. 1280x720),
     \\                                   also of the tabs that a client makes
-    \\  --no-system-fonts                The page's fonts and Crane's own only: the same
-    \\                                   widths of letters on every machine
+    \\  --window-size=<W>,<H>            The same, as Chrome and Firefox spell it
+    \\  --no-system-fonts                Draw with the page's fonts and Crane's own only: the
+    \\                                   same picture on every machine
     \\  --accept-insecure-certs          Skip TLS certificate verification
     \\  --ca-bundle=<pem>                Additional trusted CA bundle PEM
     \\  --user-agent=<s>                 Override User-Agent string

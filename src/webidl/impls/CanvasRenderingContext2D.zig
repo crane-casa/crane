@@ -85,7 +85,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// (dom.image_sources).
 pub fn installHooks() void {
     dom.canvas_2d.installElementContext(contextState);
-    dom.image_sources.installContext2D(attachContext, setBitmapDimensions, null);
+    dom.image_sources.installContext2D(attachContext, setBitmapDimensions, dom.canvas_filters.find);
 }
 
 fn contextState(instance: *runtime.Instance) ?*dom.canvas_2d.Context2D {

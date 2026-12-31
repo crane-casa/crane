@@ -321,7 +321,8 @@ pub const Finder = struct {
         for (begin..lines) |n| {
             const before = (if (has_parts) behind else n) * shape.count;
             const used = if (has_lines or has_parts) @min(shape.count, row.used -| before) else row.used;
-            const count = @max(used, shape.count);
+            // APPROXIMATION: a style may ask for 65,535 columns, and those that hold nothing have lines between them only where `rule-visibility-items` says so: of these no more than anybody sees.
+            const count = @max(used, @min(shape.count, 4096));
             const above = if (behind == 0) row.y else 0;
             const range: Interval = if (has_lines) .{ row.tops[n].y, row.tops[n].y + row.folds[n] } else if (has_parts) .{ above, above + row.folds[behind] } else .{ above, @max(end, above + row.height) };
             for (1..count) |i| {

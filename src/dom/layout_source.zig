@@ -37,8 +37,10 @@ const runtime = @import("runtime");
 const platform = @import("platform");
 const interfaces = @import("interfaces");
 const css = @import("css");
+const control_paint = @import("control_paint.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const details_contents = @import("details_contents.zig");
+const box_paint = @import("box_paint.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
 const shown_text = @import("shown_text.zig");
@@ -240,6 +242,8 @@ pub const Source = struct {
     /// Browser's reads: what a test reads to see that an element that
     /// cannot be an editing host's root asks none (GitHub #637).
     read_write_tests: u64 = 0,
+    /// A picture is made (box_paint.zig), and this is its.
+    picturing: ?*box_paint.Picturing = null,
 
     /// The source of `scope`'s Browser. Its heap may not exist yet - the
     /// platform state is made as the Browser starts, the heap with its first
@@ -539,6 +543,10 @@ pub const Source = struct {
             .clipPathAt = clipPathAt,
             .floatShape = floatShape,
             .foreignObjects = foreignObjects,
+            .paint = paintBox,
+            .textLook = textLook,
+            .caret = caretOf,
+            .controlLabel = controlLabel,
             .markerOf = markerOf,
             .fontFile = fontFile,
             .wordsIn = wordsIn,
@@ -1406,7 +1414,9 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
         .number => {
-            return countedText(source, id, resolved.node);
+            const counted = try countedText(source, id, resolved.node);
+            if (counted.len != 0) return counted;
+            return (source.picturing orelse return "").markerText(documentOf(bridge.getNodeBase(resolved.node) orelse return "") orelse return "", id.id);
         },
         .string => |string| {
             const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
@@ -1951,7 +1961,8 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,
-        .relevance = is_auto,
+        // (All of a picture is seen, and of what is printed: content_visibility.isIrrelevant.)
+        .relevance = is_auto and style_engine.paperOf(document) == null,
     })) orelse return;
     if (its.relevance.isSkipped()) {
         // (A count may have been made before this was read, and had what is in it.)
@@ -2137,6 +2148,66 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
     return true;
 }
 
+/// What is seen of `id`'s box (LayoutSource.paint).
+fn paintBox(context: ?*anyopaque, id: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return 0;
+    const resolved = source.resolveRead(id) orelse return 0;
+    const pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    const held = ((if (pseudo == null) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudo)) catch return -1) orelse return 0;
+    defer held.release();
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator(), .zoom = zoomOf(resolved, held.style) }, held.style) catch return -1;
+    return @intCast(opened);
+}
+
+/// The caret of `document` (LayoutSource.caret).
+fn caretOf(context: ?*anyopaque, document: LayoutNode, out: *platform.TextCaret) callconv(.c) bool {
+    const source = sourceOf(context);
+    if (source.picturing == null) return false;
+    const resolved = source.resolveRead(document) orelse return false;
+    return @import("caret_paint.zig").of(source, resolved.node, out);
+}
+
+/// How the letters look of the text `id` (LayoutSource.textLook).
+fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    const base = resolved.nodeBase() orelse return false;
+    const element = if (base.node_type == NodeBase.ELEMENT_NODE) resolved.node else source.elementAround(resolved.node) orelse return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    // (What stands right in a details element is in its ::details-content.)
+    const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
+    if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
+    const chosen = if (base.node_type == NodeBase.ELEMENT_NODE and resolved.pseudo == .none) @import("caret_paint.zig").selectedIn(element) else null;
+    if (is_seen and (base.node_type != NodeBase.ELEMENT_NODE or chosen != null)) {
+        // (The next read has the room of its lines and its shadows.)
+        const lines = picturing.keep.dupe(platform.TextLine, if (out.lines) |lines| lines[0..out.line_count] else &.{}) catch return false;
+        const thrown = picturing.keep.dupe(platform.TextShadow, if (out.shadows) |its| its[0..out.shadow_count] else &.{}) catch return false;
+        out.lines = lines.ptr;
+        out.shadows = thrown.ptr;
+        (if (chosen) |own| box_paint.fieldParts(source, picturing, arena.allocator(), element, own, out) else box_paint.textParts(source, picturing, arena.allocator(), element, base, out)) catch return false;
+    }
+    return is_seen;
+}
+
+/// `look`, whose lengths are an element's own, in px of the page.
+fn zoomLook(look: *platform.TextLook, zoom: f64) void {
+    if (zoom == 1) return;
+    look.stroke *= zoom;
+    if (look.lines) |lines| for (@constCast(lines[0..look.line_count])) |*line| {
+        inline for (.{ "thickness", "offset", "font_size" }) |length| @field(line, length) *= zoom;
+        for (&line.inset) |*side| side.* *= zoom;
+    };
+    if (look.shadows) |thrown| for (@constCast(thrown[0..look.shadow_count])) |*shadow| {
+        inline for (.{ "x", "y", "blur" }) |length| @field(shadow, length) *= zoom;
+    };
+}
+
 /// The ::marker of a list item (LayoutSource.markerOf).
 fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const source = sourceOf(context);
@@ -2149,6 +2220,45 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const own = (source.readStyleOf(resolved.node, pseudoName(marker)) catch return .none) orelse return .none;
     defer own.release();
     return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, marker);
+}
+
+/// What a control says (LayoutSource.controlLabel).
+fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabel) callconv(.c) bool {
+    const source = sourceOf(context);
+    const picturing = source.picturing orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    var arena: std.heap.ArenaAllocator = .init(source.allocator);
+    defer arena.deinit();
+    if (!(box_paint.controlLabel(source, picturing, arena.allocator(), resolved.node, &source.scratch, out) catch false)) return false;
+    const zoom = @import("zoom.zig").used(resolved.node);
+    zoomLook(&out.look, zoom);
+    if (control_paint.kindOf(resolved.node)) |control| if (control == .text or control == .area) {
+        const held = (source.readStyleOf(resolved.node, "placeholder") catch null) orelse return true;
+        defer held.release();
+        dropping.all(&source.steps);
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.hint = .{};
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+    } else if (control == .file) {
+        const held = (source.readStyleOf(resolved.node, "file-selector-button") catch null) orelse return true;
+        defer held.release();
+        if (held.style.display().box == .none) return true;
+        dropping.all(&source.steps);
+        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+        out.button = .{ .text = .from(@import("control_labels.zig").choose_file) };
+        const button = &out.button.?;
+        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &button.style) catch return false;
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &button.style);
+        button.look.color = box_paint.lettersColor(held.style);
+        button.look.language = out.look.language;
+        button.border = button.style.border;
+        // (A percentage of either is of nothing: APPROXIMATION.)
+        for (&button.margin, button.style.margin) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+        for (&button.padding, button.style.padding) |*side, length| side.* = if (length.kind == .length) length.px else 0;
+    };
+    return true;
 }
 
 fn isFileControl(resolved: Resolved) bool {

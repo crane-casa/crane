@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 // which main adopts from std.start.
 const net = std.Io.net;
 const host = @import("host");
+const devtools = @import("devtools");
 const platform = @import("platform");
 const protocol = @import("webdriver_remote").protocol;
 const commands = @import("commands.zig");
@@ -132,7 +133,7 @@ pub const Server = struct {
         // Every session's Browser takes the command line's TestUtils switch.
         sessions.enable_test_utils = config.enable_test_utils;
         if (comptime platform.capabilities.page_processes != .unsupported) if (config.process_per_tab) {
-            sessions.page_processes = .{};
+            sessions.page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(config.system_fonts) };
         };
         return .{ .allocator = allocator, .config = config, .sessions = sessions };
     }

@@ -312,85 +312,199 @@ const Taps = struct {
 };
 
 /// A picture under any matrix.
+///
+/// Where it is much smaller than it is stored, a pixel has very many of the picture's in it. Those are not looked at for each pixel again: the picture is made smaller once, by powers of 2, never so far
+/// that a detail goes that is seen, and that one is looked at.
 pub const Aslant = struct {
-    source: Source,
+    /// The picture, and under a matrix with a depth it at half its size, at a quarter and so on: which one a pixel looks at is how much smaller it is there. Else it is one alone.
+    levels: []const Level,
     sampling: dl.Sampling,
     /// From the middle of a pixel to the picture's own.
     back: Matrix,
-    columns: [2]i32,
-    rows: [2]i32,
-    /// How many places are looked at in a pixel, across and down each: of one with a depth it is asked at every pixel.
-    places: usize,
     /// Whether it begins again past its end, across and down. Else it is past its edge as that is, or nothing (`is_alone`).
     repeats: [2]bool = .{ false, false },
     is_alone: bool = false,
 
-    /// `matrix` puts `target` on the pixels, on which the picture's part is.
-    pub fn init(source: Source, target: [4]f64, matrix: *const Matrix, sampling: dl.Sampling) ?Aslant {
+    const Level = struct {
+        source: Source,
+        columns: [2]i32,
+        rows: [2]i32,
+        /// From the picture's own place to this one's: less `from`, and then times `scale`.
+        from: P = .{ .x = 0, .y = 0 },
+        scale: P = .{ .x = 1, .y = 1 },
+
+        fn of(source: Source) Level {
+            return .{ .source = source, .columns = source.columns(), .rows = source.rows() };
+        }
+
+        /// `source` in `size` pixels, each the mean of all that are in it.
+        fn smaller(scratch: Allocator, source: *const Source, size: [2]u32) Allocator.Error!Level {
+            const all = try pixels.alloc(scratch, @as(usize, size[0]) * size[1]);
+            const box: Box = .{ .right = @intCast(size[0]), .bottom = @intCast(size[1]) };
+            const width: f64 = @floatFromInt(size[0]);
+            const height: f64 = @floatFromInt(size[1]);
+            var straight: Straight = try .init(scratch, source.*, .{ 0, 0, width, height }, box, .smooth);
+            for (0..size[1]) |y| {
+                const out = all[y * size[0] ..][0..size[0]];
+                const made = straight.row(@intCast(y), 0, out);
+                if (made.ptr != out.ptr) @memcpy(out, made);
+            }
+            var out: Level = .of(.{ .bytes = std.mem.sliceAsBytes(all), .width = size[0], .height = size[1], .is_multiplied = true, .is_opaque = source.is_opaque, .part = .of(0, 0, @floatFromInt(size[0]), @floatFromInt(size[1])) });
+            out.from = .{ .x = source.part.x, .y = source.part.y };
+            out.scale = .{ .x = width / source.part.width, .y = height / source.part.height };
+            return out;
+        }
+    };
+
+    /// `matrix` puts `target` on the pixels, on which the picture's part is; what is drawn of it is in `box`. What it needs is `scratch`'s.
+    pub fn init(scratch: Allocator, source: Source, target: [4]f64, matrix: *const Matrix, sampling: dl.Sampling, box: Box) Allocator.Error!?Aslant {
         const back = matrix.inverse() orelse return null;
         const across = source.part.width / (target[2] - target[0]);
         const down = source.part.height / (target[3] - target[1]);
         if (!std.math.isFinite(across) or !std.math.isFinite(down)) return null;
         const own = (Matrix{ .m = .{ across, 0, source.part.x - target[0] * across, 0, down, source.part.y - target[1] * down, 0, 0, 1 } }).multiply(&back);
-        return .{ .source = source, .sampling = sampling, .back = own, .columns = source.columns(), .rows = source.rows(), .places = placesOf(own.m[0], own.m[1], own.m[3], own.m[4]) };
+        return .{ .sampling = sampling, .back = own, .levels = try levelsOf(scratch, source, &own, sampling, box) };
     }
 
-    /// As many places as leave none of the picture's pixels out.
-    fn placesOf(a: f64, b: f64, c: f64, d: f64) usize {
-        const wide = @max(geometry.long(a, c), geometry.long(b, d));
-        return if (wide <= 1.0001) 1 else @intFromFloat(@min(16, @ceil(wide * 1.5)));
+    fn levelsOf(scratch: Allocator, source: Source, back: *const Matrix, sampling: dl.Sampling, box: Box) Allocator.Error![]const Level {
+        const levels = try scratch.alloc(Level, most_levels);
+        levels[0] = .of(source);
+        if (sampling == .nearest or box.isEmpty()) return levels[0..1];
+        // How much there is to look at, by the four corners of what is drawn and its middle.
+        const l: f64 = @floatFromInt(box.left);
+        const t: f64 = @floatFromInt(box.top);
+        const r: f64 = @floatFromInt(box.right);
+        const b: f64 = @floatFromInt(box.bottom);
+        var looks: f64 = 0;
+        var most: f64 = 1;
+        var step: Step = undefined;
+        for ([_]P{ .{ .x = l, .y = t }, .{ .x = r, .y = t }, .{ .x = l, .y = b }, .{ .x = r, .y = b }, .{ .x = (l + r) / 2, .y = (t + b) / 2 } }) |place| {
+            step = .at(back, place);
+            const places = step.places();
+            looks += @as(f64, @floatFromInt(places[0] * places[1])) / 5;
+            most = @max(most, step.least());
+        }
+        const area = @as(f64, @floatFromInt(box.width())) * @as(f64, @floatFromInt(box.height()));
+        const width: f64 = source.part.width;
+        const height: f64 = source.part.height;
+        // (A look is about as much work as four pixels that are added to others.)
+        if ((looks - 9) * area * 4 < width * height) return levels[0..1];
+        if (back.isAffine()) {
+            const m = &back.m;
+            const size = [2]u32{ sizeOf(width, std.math.hypot(m[0], m[1])), sizeOf(height, std.math.hypot(m[3], m[4])) };
+            levels[0] = try .smaller(scratch, &source, size);
+            return levels[0..1];
+        }
+        var count: usize = 1;
+        var by: f64 = 2;
+        while (count < most_levels and by <= most) : (by *= 2) {
+            const before = &levels[count - 1];
+            const size = [2]u32{ sizeOf(width, by), sizeOf(height, by) };
+            if (size[0] == before.source.width and size[1] == before.source.height) break;
+            levels[count] = try .smaller(scratch, &before.source, size);
+            levels[count].from = .{ .x = source.part.x, .y = source.part.y };
+            levels[count].scale = .{ .x = @as(f64, @floatFromInt(size[0])) / width, .y = @as(f64, @floatFromInt(size[1])) / height };
+            count += 1;
+        }
+        return levels[0..count];
     }
+
+    const most_levels = 14;
+
+    /// `long` pixels, of which `wide` are in one: divided by the largest power of 2 that is no more than those.
+    fn sizeOf(long: f64, wide: f64) u32 {
+        const by = @exp2(@floor(@log2(std.math.clamp(wide, 1, 1 << most_levels))));
+        return @intFromFloat(@max(1, @ceil(long / by)));
+    }
+
+    /// How far a pixel to the right and one down are in the picture.
+    const Step = struct {
+        right: P,
+        down: P,
+
+        fn at(back: *const Matrix, place: P) Step {
+            if (back.isAffine()) return .{ .right = .{ .x = back.m[0], .y = back.m[3] }, .down = .{ .x = back.m[1], .y = back.m[4] } };
+            const here = back.apply(place);
+            const right = back.apply(.{ .x = place.x + 1, .y = place.y });
+            const under = back.apply(.{ .x = place.x, .y = place.y + 1 });
+            return .{ .right = .{ .x = right.x - here.x, .y = right.y - here.y }, .down = .{ .x = under.x - here.x, .y = under.y - here.y } };
+        }
+
+        /// How many of its columns a pixel has in it, or of its rows where those are fewer.
+        fn least(self: *const Step) f64 {
+            const out = @min(std.math.hypot(self.right.x, self.down.x), std.math.hypot(self.right.y, self.down.y));
+            return if (std.math.isNan(out)) 1 else out;
+        }
+
+        fn in(self: *const Step, level: *const Level) Step {
+            // (Where there is one column alone it is the same everywhere across.)
+            const x = if (level.columns[0] == level.columns[1]) 0 else level.scale.x;
+            const y = if (level.rows[0] == level.rows[1]) 0 else level.scale.y;
+            return .{ .right = .{ .x = self.right.x * x, .y = self.right.y * y }, .down = .{ .x = self.down.x * x, .y = self.down.y * y } };
+        }
+
+        /// How many places are looked at in a pixel, across and down: as many as leave none of the picture's pixels out.
+        fn places(self: *const Step) [2]usize {
+            return .{ placesOf(geometry.long(self.right.x, self.right.y)), placesOf(geometry.long(self.down.x, self.down.y)) };
+        }
+
+        fn placesOf(wide: f64) usize {
+            return if (wide <= 1.0001) 1 else @intFromFloat(@min(16, @ceil(wide * 1.5)));
+        }
+    };
 
     pub fn row(self: *const Aslant, y: i32, x: i32, out: pixels.Pixels) void {
         const is_affine = self.back.isAffine();
+        var level = &self.levels[0];
+        var step: Step = .at(&self.back, .{ .x = 0, .y = 0 });
+        var places = if (self.sampling == .nearest) [2]usize{ 1, 1 } else step.in(level).places();
         for (out, 0..) |*to, i| {
             const middle: P = .{ .x = @as(f64, @floatFromInt(x)) + @as(f64, @floatFromInt(i)) + 0.5, .y = @as(f64, @floatFromInt(y)) + 0.5 };
-            var n = self.places;
-            if (!is_affine) {
-                const here = self.back.apply(middle);
-                const right = self.back.apply(.{ .x = middle.x + 1, .y = middle.y });
-                const under = self.back.apply(.{ .x = middle.x, .y = middle.y + 1 });
-                n = placesOf(right.x - here.x, under.x - here.x, right.y - here.y, under.y - here.y);
+            if (!is_affine and self.sampling != .nearest) {
+                step = .at(&self.back, middle);
+                level = &self.levels[@intFromFloat(@min(@floor(@log2(@max(1, step.least()))), @as(f64, @floatFromInt(self.levels.len - 1))))];
+                places = step.in(level).places();
             }
-            if (self.sampling == .nearest) n = 1;
-            if (n == 1) {
-                to.* = pixels.narrowed(self.sample(self.back.apply(middle)));
+            if (places[0] * places[1] == 1) {
+                to.* = pixels.narrowed(self.sample(level, self.back.apply(middle)));
                 continue;
             }
             var sum: Exact = @splat(0);
-            const each = 1 / @as(f64, @floatFromInt(n));
-            for (0..n) |k| for (0..n) |l| {
-                sum += self.sample(self.back.apply(.{ .x = middle.x - 0.5 + (@as(f64, @floatFromInt(l)) + 0.5) * each, .y = middle.y - 0.5 + (@as(f64, @floatFromInt(k)) + 0.5) * each }));
+            const across = 1 / @as(f64, @floatFromInt(places[0]));
+            const down = 1 / @as(f64, @floatFromInt(places[1]));
+            for (0..places[1]) |k| for (0..places[0]) |l| {
+                sum += self.sample(level, self.back.apply(.{ .x = middle.x - 0.5 + (@as(f64, @floatFromInt(l)) + 0.5) * across, .y = middle.y - 0.5 + (@as(f64, @floatFromInt(k)) + 0.5) * down }));
             };
-            to.* = pixels.narrowed(sum * @as(Exact, @splat(@floatCast(each * each))));
+            to.* = pixels.narrowed(sum * @as(Exact, @splat(@floatCast(across * down))));
         }
     }
 
-    fn sample(self: *const Aslant, p: P) Exact {
+    fn sample(self: *const Aslant, level: *const Level, p: P) Exact {
         // (A place that is none, or so far away that it is, has the edge.)
         const far = 1 << 30;
-        const x = std.math.clamp(if (std.math.isNan(p.x)) 0 else p.x, -far, far);
-        const y = std.math.clamp(if (std.math.isNan(p.y)) 0 else p.y, -far, far);
-        if (self.sampling == .nearest) return self.pick(@intFromFloat(nearestTo(x)), @intFromFloat(nearestTo(y)));
+        const own: P = .{ .x = (p.x - level.from.x) * level.scale.x, .y = (p.y - level.from.y) * level.scale.y };
+        const x = std.math.clamp(if (std.math.isNan(own.x)) 0 else own.x, -far, far);
+        const y = std.math.clamp(if (std.math.isNan(own.y)) 0 else own.y, -far, far);
+        if (self.sampling == .nearest) return self.pick(level, @intFromFloat(nearestTo(x)), @intFromFloat(nearestTo(y)));
         const left = @floor(x - 0.5);
         const top = @floor(y - 0.5);
         const right: Exact = @splat(@floatCast(x - 0.5 - left));
         const under: Exact = @splat(@floatCast(y - 0.5 - top));
         const i: i32 = @intFromFloat(left);
         const j: i32 = @intFromFloat(top);
-        const a = self.pick(i, j);
-        const b = self.pick(i + 1, j);
-        const c = self.pick(i, j + 1);
-        const d = self.pick(i + 1, j + 1);
+        const a = self.pick(level, i, j);
+        const b = self.pick(level, i + 1, j);
+        const c = self.pick(level, i, j + 1);
+        const d = self.pick(level, i + 1, j + 1);
         const one = a + (b - a) * right;
         const two = c + (d - c) * right;
         return one + (two - one) * under;
     }
 
-    fn pick(self: *const Aslant, x: i32, y: i32) callconv(hot) Exact {
-        const column = self.placed(x, self.columns, self.repeats[0]) orelse return @splat(0);
-        const at_row = self.placed(y, self.rows, self.repeats[1]) orelse return @splat(0);
-        return self.source.at(column, at_row);
+    fn pick(self: *const Aslant, level: *const Level, x: i32, y: i32) callconv(hot) Exact {
+        const column = self.placed(x, level.columns, self.repeats[0]) orelse return @splat(0);
+        const at_row = self.placed(y, level.rows, self.repeats[1]) orelse return @splat(0);
+        return level.source.at(column, at_row);
     }
 
     fn placed(self: *const Aslant, at: i32, ends: [2]i32, repeats: bool) callconv(hot) ?i32 {
@@ -399,6 +513,44 @@ pub const Aslant = struct {
         return std.math.clamp(at, ends[0], ends[1]);
     }
 };
+
+test "a picture that is turned and much smaller is made smaller once, and each pixel of it is the mean of what is under it" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const size = 1024;
+    const bytes = try allocator.alloc([4]u8, size * size);
+    defer allocator.free(bytes);
+    // Squares of one pixel, black and white, from the left to the right more and more red.
+    for (bytes, 0..) |*to, i| to.* = .{ @intCast(i % size / 4), if ((i % size + i / size) % 2 == 0) 255 else 0, 0, 255 };
+    const source: Source = .{ .bytes = std.mem.sliceAsBytes(bytes), .width = size, .height = size, .is_opaque = true, .part = .of(0, 0, size, size) };
+    const cos = @cos(0.5);
+    const sin = @sin(0.5);
+    // 64 pixels wide and turned, and once more on a plane that goes away from who looks.
+    for ([_]f64{ 0, 0.003 }) |depth| {
+        const matrix: Matrix = .{ .m = .{ cos / 16.0, -sin / 16.0, 40, sin / 16.0, cos / 16.0, 10, depth / 16.0, 0, 1 } };
+        const box: Box = .{ .right = 100, .bottom = 100 };
+        const own = (try Aslant.init(arena.allocator(), source, .{ 0, 0, size, size }, &matrix, .smooth, box)).?;
+        try testing.expect(own.levels[own.levels.len - 1].source.width <= 64);
+        var row: [100]Pixel = undefined;
+        for (0..100) |y| {
+            own.row(@intCast(y), 0, &row);
+            for (row, 0..) |pixel, x| {
+                const at = own.back.apply(.{ .x = @as(f64, @floatFromInt(x)) + 0.5, .y = @as(f64, @floatFromInt(y)) + 0.5 });
+                if (!(at.x > 50 and at.x < size - 50 and at.y > 50 and at.y < size - 50)) continue;
+                const color: [4]u8 = @bitCast(pixel);
+                errdefer std.debug.print("{d}, {d}: {any} at {d:.1}, {d:.1}\n", .{ x, y, color, at.x, at.y });
+                try testing.expect(@abs(@as(f64, @floatFromInt(color[0])) - at.x / 4) < 3);
+                try testing.expect(@abs(@as(i32, color[1]) - 127) <= 3);
+            }
+        }
+    }
+    // For a few pixels of it nothing is made.
+    const matrix: Matrix = .{ .m = .{ cos / 16.0, -sin / 16.0, 40, sin / 16.0, cos / 16.0, 10, 0, 0, 1 } };
+    const few = (try Aslant.init(arena.allocator(), source, .{ 0, 0, size, size }, &matrix, .smooth, .{ .left = 40, .top = 40, .right = 44, .bottom = 44 })).?;
+    try testing.expectEqual(size, few.levels[0].source.width);
+}
 
 test "a sum of very many pixels" {
     const testing = std.testing;

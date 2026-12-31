@@ -15,7 +15,7 @@ const Stream = properties.Stream;
 // Q29: an engine recursion bound, not a limit in the CSS grammar. It agrees
 // with the existing image/color owners; no limit on the component count.
 const max_mix_depth = 128;
-const Entry = struct {
+pub const Entry = struct {
     palette: Value,
     weight: ?Number,
 
@@ -104,6 +104,14 @@ pub const Mix = struct {
         return .{ .palette_mix = try Mix.take(allocator, self.method, &entries) };
     }
 
+    /// How much each of a computed value's palettes is of it, in percent (CSS Color 5 3.2: those that say nothing share what the others leave). Together they may be less than 100.
+    pub fn weights(self: *const Mix, allocator: Allocator) Allocator.Error![]const f64 {
+        const all: Weights = .of(self.entries);
+        const out = try allocator.alloc(f64, self.entries.len);
+        for (out, self.entries) |*to, entry| to.* = if (all.known) all.effective(entry) else 100 / @as(f64, @floatFromInt(out.len));
+        return out;
+    }
+
     pub fn serialize(self: *const Mix, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         try out.appendSlice(allocator, "palette-mix(");
         if (self.method.space != .oklab) {
@@ -116,11 +124,11 @@ pub const Mix = struct {
             }
             try out.appendSlice(allocator, ", ");
         }
-        const weights = Weights.of(self.entries);
-        var omit_all = weights.known;
+        const all: Weights = .of(self.entries);
+        var omit_all = all.known;
         const equal_share = 100.0 / @as(f64, @floatFromInt(self.entries.len));
         for (self.entries) |entry| {
-            if (!weights.known or weights.effective(entry) != equal_share) omit_all = false;
+            if (!all.known or all.effective(entry) != equal_share) omit_all = false;
         }
         for (self.entries, 0..) |entry, index| {
             if (index != 0) try out.appendSlice(allocator, ", ");
@@ -129,9 +137,9 @@ pub const Mix = struct {
             if (entry.weight) |weight| {
                 try out.append(allocator, ' ');
                 try weight.serialize(out, allocator);
-            } else if (weights.known) {
+            } else if (all.known) {
                 try out.append(allocator, ' ');
-                try Number.percent(weights.omitted).serialize(out, allocator);
+                try Number.percent(all.omitted).serialize(out, allocator);
             }
         }
         try out.append(allocator, ')');
