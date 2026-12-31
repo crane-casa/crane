@@ -1379,6 +1379,7 @@ pem.h boringssl:open chromium:open node:both webkit:open
 pending_invalidations.cc chromium:open
 pending_sheet_type.cc chromium:open
 percentage.rs gecko:closed stylo:closed
+perfetto_config.cc chromium:open
 performance.cc chromium:open
 performance.h chromium:open
 performance_event_timing.h chromium:open
@@ -1712,10 +1713,12 @@ timezone.cpp gecko:closed node:closed
 timezone_controller.cc chromium:open
 tld.rs chardetng:open
 to_blink_string.cc chromium:open
+trace_config_category_filter.cc chromium:open
 trace_wrapper_v8_reference.h chromium:open
 traced-handles-inl.h node:open v8:open
 traced-handles.cc node:open v8:open
 traced-handles.h node:open v8:open
+tracing_handler.cc chromium:open
 transaction.cc chromium:open
 transferable_streams.cc chromium:open
 transform.cc chromium:open gecko:open

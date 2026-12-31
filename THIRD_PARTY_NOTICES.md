@@ -403,6 +403,17 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the names of the permissions, the checks, their order, and the texts of the errors.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
 
+### `src/devtools/domains/tracing.zig`, `src/devtools/tracing.zig`, `src/devtools/trace_categories.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: commit `8b6a04becbc8`
+- Upstream files:
+  - `content/browser/devtools/protocol/tracing_handler.cc`: `TracingHandler`: `Start`, `End`, `CheckIsRecording`, `SetupTimer`, `EmitFrameTree`, `FillFrameData`
+  - `services/tracing/public/cpp/perfetto/perfetto_config.cc`: `GetDefaultPerfettoConfig`
+  - `base/trace_event/trace_config_category_filter.cc`: `TraceConfigCategoryFilter`: `InitializeFromString`, `IsCategoryGroupEnabled`, `IsCategoryEnabled`
+- What was derived: the checks of a command, their order and the texts of the errors, when a client is told how full a trace is, the size of a trace that says none and what happens when it is reached, and which categories a client has asked for. Written anew; no line of it was copied.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`tracing_handler.cc`), Copyright 2019 The Chromium Authors (`perfetto_config.cc`), Copyright 2017 The Chromium Authors (`trace_config_category_filter.cc`).
+
 ### `src/dom/accessibility_tree.zig`
 
 - Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src

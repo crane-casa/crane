@@ -38,7 +38,7 @@ pub const interfaces = [_][]const u8{
     "Event",           "CustomEvent",  "MutationObserver", "ResizeObserver", "URL",
     "AbortController", "AbortSignal",  "Headers",          "Response",       "NodeList",
     "HTMLCollection",  "TreeWalker",   "NodeIterator",     "Range",          "XPathResult",
-    "MouseEvent",      "PointerEvent", "MutationRecord",
+    "MouseEvent",      "PointerEvent", "MutationRecord",   "MessageChannel", "MessagePort",
 } ++ small;
 
 /// What a page makes to ask something once, and the events that it makes itself: each one's row takes 4 to 12 percent fewer
@@ -77,7 +77,7 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
 pub const lone = [_][]const u8{
     "Event",           "CustomEvent",      "MouseEvent",    "PointerEvent", "UIEvent",    "FocusEvent",   "WheelEvent", "KeyboardEvent",
     "InputEvent",      "CompositionEvent", "ProgressEvent", "URL",          "TreeWalker", "NodeIterator", "Range",      "XPathResult",
-    "AbortController",
+    "AbortController", "MessageChannel",
 };
 
 pub fn isLone(comptime name: []const u8) bool {

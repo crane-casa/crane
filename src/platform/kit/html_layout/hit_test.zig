@@ -32,7 +32,6 @@ const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const markers = @import("markers.zig");
 const moved_mod = @import("moved.zig");
-const page_text = @import("page_text.zig");
 const ClipPaths = @import("clip_paths.zig").ClipPaths;
 const Corners = @import("corners.zig").Corners;
 const Map = @import("hit_map.zig").Map;
@@ -323,22 +322,23 @@ const hair = 1.0 / 128.0;
 
 /// The marker that stands beside list item `index`, where `pixel` may be on it: beside the item as far down as this goes, and on the side on which its lines begin.
 ///
+/// False: it is not. Else `out` is the marker.
+///
 /// (The source says what the marker shows, while the boxes are looked at: as of a corner, what it reads for that lays nothing out: `Moves.ask`.)
-noinline fn besideItem(asked: page_text.Asked, index: Index, origin: platform.Point, pixel: platform.Rect) Allocator.Error!?Parts {
-    const tree = asked.tree;
+noinline fn besideItem(tree: *const Tree, frame: fragments.Frame, reader: Reader, index: Index, origin: platform.Point, pixel: *const platform.Rect, out: *Parts) Allocator.Error!bool {
     const box = tree.get(index);
-    if (!box.style.display.list_item) return null;
     const x = origin.x + box.x;
     const y = origin.y + box.y;
     if (box.style.writing_mode == .horizontal_tb and box.style.space == 0) {
-        if (pixel.y + pixel.height <= y or pixel.y >= y + box.height) return null;
-        if (if (box.style.direction == .rtl) pixel.x + pixel.width <= x + box.width else pixel.x >= x) return null;
+        if (pixel.y + pixel.height <= y or pixel.y >= y + box.height) return false;
+        if (if (box.style.direction == .rtl) pixel.x + pixel.width <= x + box.width else pixel.x >= x) return false;
     }
-    const moves = tree.moves orelse return null;
+    const moves = tree.moves orelse return false;
     const outer = moves.ask();
     defer moves.asking = outer;
-    const rect = try markers.reachOf(asked, index) orelse return null;
-    return .{ .all = .{.{ .x = box.x + rect.x, .y = box.y + rect.y, .width = rect.width, .height = rect.height }}, .each = null, .corner = origin, .pixel = pixel };
+    const rect = try markers.reachOf(.{ .tree = tree, .frame = frame, .reader = reader }, index) orelse return false;
+    out.* = .{ .all = .{.{ .x = box.x + rect.x, .y = box.y + rect.y, .width = rect.width, .height = rect.height }}, .each = null, .corner = origin, .pixel = pixel.* };
+    return true;
 }
 
 /// Whether a part of `pixel` is in `rect`, which is from `origin`. Nothing is in one of no size.
@@ -469,6 +469,11 @@ fn isClippedOut(tree: *const Tree, paths: *ClipPaths, asked: *const Map.Seen, in
 /// its boxes, its pseudo-elements' among them (Chrome, Firefox). A text comes before
 /// its box's element where that is not the one around it, which has no box then.
 pub fn hit(tree: *const Tree, reader: Reader, map: *Map, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
+    // (A page without a list item has a walk of its own: the question whether one is beside the point costs each box that it goes over, and a page asks for many points.)
+    return if (map.has_items) hitIn(true, tree, reader, map, point, targets, frame, allocator, out) else hitIn(false, tree, reader, map, point, targets, frame, allocator, out);
+}
+
+noinline fn hitIn(comptime has_items: bool, tree: *const Tree, reader: Reader, map: *Map, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const asked = map.see(tree, frame, point);
     if (builtin.mode == .debug) checkLeftOut(tree, map, &asked);
     var corners: Corners = .{ .tree = tree, .allocator = allocator };
@@ -478,13 +483,19 @@ pub fn hit(tree: *const Tree, reader: Reader, map: *Map, point: platform.Point, 
     // Where those of `out` are, while something is transformed.
     var places: std.ArrayList(moved_mod.Matrices.Place) = .empty;
     defer places.deinit(allocator);
-    const texts: page_text.Asked = .{ .tree = tree, .frame = frame, .reader = reader };
     var walk = asked.walk();
     boxes: while (walk.next()) |index| {
         const box = tree.get(index);
         if (box.style.pointer_events_none and targets != .all and box.replaced != .svg) continue;
         const seen = asked.of(index);
-        var parts = Parts.of(tree, index, map.points.items[index], seen.pixel) orelse try besideItem(texts, index, map.points.items[index], seen.pixel) orelse continue;
+        var parts = Parts.of(tree, index, map.points.items[index], seen.pixel) orelse beside: {
+            if (has_items) if (box.style.display.list_item) {
+                @branchHint(.cold);
+                var own: Parts = undefined;
+                if (try besideItem(tree, frame, reader, index, map.points.items[index], &seen.pixel, &own)) break :beside own;
+            };
+            continue;
+        };
         var part = parts.next() orelse continue;
         if (tree.isSuppressed(index)) continue;
         const element = tree.elementOf(index);

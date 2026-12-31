@@ -540,8 +540,10 @@ pub const NodeBase = extern struct {
         foreign_objects_seen: bool = false,
         /// ... and whether an outermost svg element did, which gets a `load` with the document's (dom.svg_load_event).
         svg_seen: bool = false,
+        /// ... and whether a table did (HTMLTableElement's insertion steps): a document in quirks mode gives its tables the color of the body from then on (dom.style.engine `settleTableColor`).
+        table_seen: bool = false,
 
-        _unused: u9 = 0,
+        _unused: u8 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;

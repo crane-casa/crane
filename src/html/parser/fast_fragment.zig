@@ -20,8 +20,13 @@
 //!
 //! What it takes - every rule keeps the tree builder's "in body" insertion mode from doing
 //! anything but insert and pop (HTML 13.2.6.4.7):
-//! - Element names from `supported` only, in the HTML namespace; no custom element (a hyphen
-//!   ends the name and rejects it), no `is` or `customelementregistry` attribute.
+//! - Element names from `supported`, in the HTML namespace, and in a whole fragment a custom element's:
+//!   lower-case ASCII letters, digits, "-", "_" and ".", with a hyphen, by which it is
+//!   none that the tree builder has a word for - an "any other start tag", which is inserted, and an "any
+//!   other end tag". It holds what its parent holds, flow or phrasing content: it is no special element,
+//!   so a p element around it is still in button scope. Its caller creates it as the full parser's is
+//!   (`Parser.Holds.custom`). In a content run its constructor may run: the tree builder's. No `is` or
+//!   `customelementregistry` attribute.
 //! - Content models instead of implied end tags: a phrasing element (and p, h1-h6) holds only
 //!   text and phrasing elements, so no start tag ever has to "close a p element" or pop a
 //!   heading; ul and ol hold only li and text, dl only dt, dd and text, so li, dt and dd never
@@ -121,6 +126,8 @@ pub const Node = struct {
     /// An element's attributes: `attributes[first_attribute..][0..attribute_count]`.
     first_attribute: u32 = 0,
     attribute_count: u16 = 0,
+    /// A custom element's (`tag` is unknown_tag): how long its name is, which ends where `text` begins.
+    custom_name_len: u8 = 0,
     /// A text node's data, its character references decoded; an element's attributes as the input has them, from its name's
     /// end to the last one's.
     text: []const u8 = "",
@@ -130,6 +137,7 @@ pub const Node = struct {
 
     /// An element's local name (lower case).
     pub fn name(self: *const Node) []const u8 {
+        if (self.tag == tag_name_intern.unknown_tag) return (self.text.ptr - self.custom_name_len)[0..self.custom_name_len];
         return tag_name_intern.tree_tag_names[self.tag];
     }
 };
@@ -244,6 +252,12 @@ pub fn specOf(tag: TagId) ?Spec {
     return if (tag < specs.len) specs[tag] else null;
 }
 
+/// What an element with a custom element's name holds, in a parent that holds `model`: as much. No special element, it closes nothing that is
+/// open around it and shields nothing from what is in it.
+fn customSpec(model: Model) Spec {
+    return .{ .phrasing = true, .model = if (model == .phrasing) .phrasing else .flow, .parents = comptime .initMany(&.{ .flow, .phrasing }) };
+}
+
 /// What the children of a fragment parsed for an HTML context element of this tag start in, or null
 /// when the fast path does not take the context. In the fragment case "reset the insertion mode
 /// appropriately" (HTML 13.2.4.1) takes the context for its last node: a row, a section and a table
@@ -337,7 +351,9 @@ pub const Parser = struct {
         form_associated: bool = false,
         /// An input of type Radio: its insertion steps are for its group, in whichever tree it is put.
         radio: bool = false,
-        _: u6 = 0,
+        /// An element with a custom element's name, which may have a definition: it is made by itself, with its reactions.
+        custom: bool = false,
+        _: u5 = 0,
     };
 
     pub fn init(allocator: Allocator) Parser {
@@ -526,6 +542,14 @@ pub const Parser = struct {
                 // An end tag: it must name the current node, and hold nothing else.
                 const plain = if (depth != 0) stack[depth - 1].plainEnd(input, at) else null;
                 const end = plain orelse read: {
+                    if (depth != 0 and stack[depth - 1].tag == tag_name_intern.unknown_tag) {
+                        const open_name = self.nodes.items[stack[depth - 1].node].name();
+                        var end = at + 2 + open_name.len;
+                        if (!std.mem.startsWith(u8, input[at + 2 ..], open_name)) break :tokens false;
+                        while (end < input.len and isWhitespace(input[end])) end += 1;
+                        if (end >= input.len or input[end] != '>') break :tokens false;
+                        break :read end + 1;
+                    }
                     const name = TagName.read(input, at + 2) orelse break :tokens false;
                     var end = name.end;
                     while (end < input.len and isWhitespace(input[end])) end += 1;
@@ -548,9 +572,10 @@ pub const Parser = struct {
                 continue;
             }
             // A start tag.
-            const name = TagName.read(input, at + 1) orelse break :tokens false;
-            const tag = name.tagId(input, at + 1);
-            const spec = specOf(tag) orelse break :tokens false;
+            const known = TagName.read(input, at + 1);
+            const name = known orelse (if (extent == .whole) TagName.readCustom(input, at + 1) else null) orelse break :tokens false;
+            const tag = if (known != null) name.tagId(input, at + 1) else tag_name_intern.unknown_tag;
+            const spec = if (known != null) specOf(tag) orelse break :tokens false else customSpec(model);
             var element_parent = parent;
             var parent_model = model;
             // "In table", a "tr" start tag: insert an implied tbody, then the row in it.
@@ -620,6 +645,7 @@ pub const Parser = struct {
                     .other => {},
                 };
             }
+            if (known == null) self.holds.custom = true;
             const index: u32 = @intCast(self.nodes.items.len);
             if (!spec.is_void) {
                 if (depth == max_depth) break :tokens false;
@@ -635,6 +661,7 @@ pub const Parser = struct {
                 .tag = tag,
                 .first_attribute = first_attribute,
                 .attribute_count = @intCast(self.attributes.items.len - first_attribute),
+                .custom_name_len = if (known == null) @intCast(name.end - name.start) else 0,
                 .text = input[name.end..attributes_end],
                 .parent = element_parent,
             });
@@ -846,6 +873,8 @@ fn endsText(input: []const u8, at: usize) bool {
 const TagName = struct {
     /// Zero for a longer name.
     word: u64,
+    /// Where a custom element's begins (`readCustom`).
+    start: usize = 0,
     /// The index after the name.
     end: usize,
 
@@ -876,6 +905,21 @@ const TagName = struct {
         while (end < input.len and std.ascii.isAlphanumeric(input[end])) end += 1;
         if (end >= input.len or !endsName(input[end])) return null;
         return .{ .word = if (end - start < 8) wordOf(input[start..end]) else 0, .end = end };
+    }
+
+    /// A custom element's name as nearly every page writes them: lower-case ASCII letters, digits, "-", "_" and ".", a letter first and
+    /// a hyphen somewhere.
+    noinline fn readCustom(input: []const u8, start: usize) ?TagName {
+        if (start >= input.len or !std.ascii.isLower(input[start])) return null;
+        var end = start + 1;
+        var hyphen = false;
+        while (end < input.len) : (end += 1) switch (input[end]) {
+            'a'...'z', '0'...'9', '_', '.' => {},
+            '-' => hyphen = true,
+            else => break,
+        };
+        if (!hyphen or end >= input.len or !endsName(input[end]) or end - start > std.math.maxInt(u8)) return null;
+        return .{ .word = 0, .start = start, .end = end };
     }
 
     /// The word of a name of at most seven bytes.

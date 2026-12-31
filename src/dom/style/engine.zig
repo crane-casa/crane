@@ -2221,12 +2221,6 @@ pub const StyleEngine = struct {
         self.page_colors_dirty = true;
     }
 
-    /// A table came into the document (HTMLTableElement's own steps call it), which is in quirks mode.
-    pub fn quirkTableCame(self: *StyleEngine) void {
-        const rare = self.ensureRare() catch return;
-        rare.has_quirk_table = true;
-    }
-
     /// The colors that the document's body names for its links, as of the last
     /// style read that found `page_colors_dirty` set.
     pub fn linkColors(self: *const StyleEngine) css.color.LinkColors {
@@ -5671,9 +5665,13 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         rare.prepares += 1;
     };
     var active = try engine.ensureActive(document);
-    if (active.quirks) if (engine.rare) |rare| if (rare.has_quirk_table and !rare.asks_body) {
-        try settleTableColor(engine, rare, document);
-        active = try engine.ensureActive(document);
+    if (active.quirks) if (instance_bridge.getNodeBase(document)) |node| if (node.documentBits().table_seen) {
+        const rare = try engine.ensureRare();
+        rare.has_quirk_table = true;
+        if (!rare.asks_body) {
+            try settleTableColor(engine, rare, document);
+            active = try engine.ensureActive(document);
+        }
     };
     // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
     // the link colors of 15.3.2, when a body's did.
@@ -6160,13 +6158,35 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             };
             const event = styleChangeEvent(engine, if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             res.notes = is_candidate;
-            const resolved = try @call(in_line, resolveOne, .{ &res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, StyleChange{
+            const again = if (event == null and !parent_volatile) if (state.cached) |*c| try movedAlone(e, c, res.key, is_focused_now, parent_serial, parent_base_serial) else null else null;
+            const resolved = if (again) |made| made: {
+                if (builtin.mode == .debug) {
+                    const aside: @import("../work_counts.zig").Aside = .begin();
+                    defer aside.end();
+                    var asked: selector_matching.StateReads = .{};
+                    const full = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &asked, .{ .event = null, .was_rendered = true, .parent_rendered = parent_rendered, .parent_after_change = parent_after_change, .generation = &generation });
+                    checkMoved(made.style, full.style);
+                    full.style.release();
+                    if (full.base) |base| base.release();
+                    animations.effect_stack.endKeep(e, animated, made.base.?);
+                }
+                // What its rules asked for they ask for still.
+                const last = &state.cached.?;
+                res.generated = last.generated;
+                res.parent_non_inherited = false;
+                res.answers = null;
+                res.sized = last.deps.container_size;
+                res.measured = last.deps.font_figures;
+                reads = .{ .any_focus = last.deps.any_focus, .any_hover = last.deps.any_hover, .any_active = last.deps.any_active, .any_target = last.deps.any_target };
+                break :made made;
+            } else try @call(in_line, resolveOne, .{ &res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, StyleChange{
                 .event = event,
                 .was_rendered = if (state.cached) |*c| c.rendered != .no else false,
                 .parent_rendered = parent_rendered,
                 .parent_after_change = parent_after_change,
                 .generation = &generation,
             } });
+            if (again == null) if (resolved.base) |base| animations.effect_stack.endKeep(e, if (resolved.transitions_changed) animations.effect_stack.component(e, null) else animated, base);
             res.sharing = null;
             res.same_rules = false;
             res.notes = false;
@@ -8978,6 +8998,7 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 /// above every important declaration but the user agent's (CSS Transitions 2 4.2;
 /// Blink's active_interpolations_for_transitions beside those for animations).
 fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
+    if (pseudo == null) animations.effect_stack.keep(element, base, hasImportant(res, base));
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
     var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);
@@ -8991,6 +9012,33 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     if (animation_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .animation } });
     if (transition_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .transition } });
     return try cascadeRecorded(res, ctx, res.matched.items);
+}
+
+/// Whether a rule of the element says something important of a longhand whose effects could be kept: it goes before them.
+fn hasImportant(res: *const Resolution, base: *const ComputedStyle) bool {
+    for (res.matched.items) |*m| {
+        var it = m.block.typed();
+        while (it.next()) |d| if (d.important and animations.effect_stack.standsAlone(base.physical(d.longhand))) return true;
+    }
+    return false;
+}
+
+/// The style of `element` where nothing but the time of its effects has moved since the one that it has, `cached`: made of what the last
+/// cascade of it kept (effect_stack `keep`). Null where the cascade has to run.
+fn movedAlone(element: *runtime.Instance, cached: *const element_style.Cached, key: Key, is_focused_now: bool, parent_serial: u32, parent_base_serial: u32) Error!?Resolved {
+    const base = cached.base orelse return null;
+    if (cached.@"volatile" or !cached.validFor(key, is_focused_now) or cached.parent_serial != parent_serial or cached.parent_base_serial != parent_base_serial or cached.rendered != .yes) return null;
+    const style = (try animations.effect_stack.moved(base.allocator, element, base, cached.animations)) orelse return null;
+    style.about.animated = cached.style.about.animated;
+    base.retain();
+    return .{ .style = style, .base = base, .rendered = cached.rendered, .transitions_changed = false };
+}
+
+/// Debug builds: the style that `movedAlone` makes is the one that the cascade makes.
+fn checkMoved(made: *const ComputedStyle, full: *const ComputedStyle) void {
+    for (std.enums.values(css.properties.Longhand)) |l| if (css.computed_style.groups.location[@backingInt(l)].stored and !made.get(l).eql(full.get(l)))
+        std.debug.panic("a style that is made again of kept keyframes differs from the cascade in {s}", .{@tagName(l)});
+    if (made.flags != full.flags or made.about.animated != full.about.animated) invariant.fail(@src(), "a style that is made again of kept keyframes differs from the cascade in its flags");
 }
 
 /// The cascade over `matched`, recording whether it took a non-inherited

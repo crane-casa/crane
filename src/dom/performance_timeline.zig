@@ -50,6 +50,7 @@ const callbacks = @import("callbacks");
 const event_timing = @import("event_timing.zig");
 const frame_timing = @import("frame_timing.zig");
 const long_tasks = @import("long_tasks.zig");
+const trace = @import("trace.zig");
 
 const Instance = runtime.Instance;
 
@@ -616,6 +617,7 @@ pub fn queueEntry(timeline: *Timeline, entry: *Instance) !void {
     // 5-6. navigationId: the associated document's most recent navigation's
     // id (0 while unset; a worker's entries have none either).
     data.navigation_id = timeline.most_recent_navigation_id;
+    if (entry_type == .mark or entry_type == .measure) traceUserTiming(timeline.owner.ctx, data);
     // 7-8. Every registered observer whose options list names entryType
     // gets the entry in its observer buffer - once, however many of its
     // options name it ("a set").
@@ -637,6 +639,17 @@ pub fn queueEntry(timeline: *Timeline, entry: *Instance) !void {
     }
     // 13. Queue the PerformanceObserver task.
     queueObserverTask(timeline);
+}
+
+/// What a page has marked or measured, for a client that records a trace: at the moments that the page has, which are its own.
+fn traceUserTiming(realm: runtime.Context, data: *const EntryData) void {
+    const scope = realm.browser_scope orelse return;
+    const recorder = trace.on(scope, if (data.entry_type == .mark) .user_mark else .user_measure) orelse return;
+    // (A worker's marks are of its own thread, which no trace has yet.)
+    if (!realm.isWindow()) return;
+    const from = trace.momentOf(realm, data.start_time) orelse return;
+    if (data.entry_type == .mark) return recorder.mark(.{ .user_mark = .{ .name = data.name, .start_ms = data.start_time } }, from);
+    recorder.span(.{ .user_measure = .{ .name = data.name, .start_ms = data.start_time } }, from, trace.momentOf(realm, data.end_time) orelse from);
 }
 
 /// "queue a PerformanceEntry" (5.1) that `record` is made into, which this takes: one with an object where an observer asks for its type,

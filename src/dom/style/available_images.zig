@@ -36,6 +36,8 @@ const fetch = @import("fetch");
 const mimesniff = @import("mimesniff");
 const origin_record = @import("../origin_record.zig");
 const image_decodes = @import("../image_decodes.zig");
+const KeptDrawing = @import("../kept_drawing.zig").KeptDrawing;
+const raster = @import("raster");
 const invariant = @import("invariant");
 const tombstones = @import("infra").tombstones;
 const Allocator = std.mem.Allocator;
@@ -300,6 +302,10 @@ pub const Image = struct {
     vector: bool = false,
     /// The encoded resource. Null: it was made of pixels, which cannot go.
     encoded: ?*Encoded,
+    /// Of a vector graphic, once a canvas has drawn it: the drawing itself, from which its pixels are then too (dom/kept_drawing.zig). It goes with the last one that holds the image.
+    drawing: ?*KeptDrawing = null,
+    /// Nobody could make one of its file.
+    is_undrawable: bool = false,
     /// Its entry in a document's list.
     listed: ?Listed = null,
     /// Its place among its Browser's decoded pixels, while it has them there.
@@ -402,15 +408,25 @@ pub const Image = struct {
         std.debug.assert(self.refs != 0);
         self.refs -= 1;
         if (self.refs != 0) return;
+        self.takeDrawing(null);
         self.tell();
         if (self.listed) |listed| listed.cache.letGo(self) else self.destroy();
     }
 
     fn destroy(self: *Image) void {
         invariant.assert(self.refs == 0 and self.listed == null and self.told == 0, @src());
+        self.takeDrawing(null);
         self.dropPixels();
         if (self.encoded) |encoded| encoded.release();
         self.allocator.destroy(self);
+    }
+
+    /// `drawing` is this image's own from now on, or it has none; the one before goes, and the pixels that were not made of `drawing`.
+    pub fn takeDrawing(self: *Image, drawing: ?*KeptDrawing) void {
+        if (self.drawing == null and drawing == null) return;
+        if (self.drawing) |own| own.destroy();
+        self.drawing = drawing;
+        if (drawing != null and self.pixels.len != 0) self.dropPixels() else self.tell();
     }
 
     /// The bytes it keeps.
@@ -424,7 +440,7 @@ pub const Image = struct {
     fn tell(self: *Image) void {
         const memory = self.memory orelse return;
         const block = runtime.gc.ExternalMemory.blockBytes;
-        const now = if (self.refs == 0) 0 else block(self.pixels.len) + if (self.encoded) |encoded| block(encoded.bytes.len) else 0;
+        const now = if (self.refs == 0) 0 else block(self.pixels.len) + (if (self.encoded) |encoded| block(encoded.bytes.len) else 0) + if (self.drawing) |drawing| drawing.bytes() else 0;
         if (now > self.told) memory.add(now - self.told) else if (now < self.told) memory.sub(self.told - now);
         self.told = now;
     }
@@ -491,9 +507,15 @@ pub const Image = struct {
     pub fn pixelsNow(self: *Image, room: ?*Pixels) bool {
         if (self.needsPixels()) {
             if (room) |pixels| pixels.decodes += 1;
-            self.install(room, self.encoded.?.decode(self.allocator, if (self.is_wide) .srgb_or_p3 else .srgb));
+            self.install(room, if (self.drawing) |drawing| self.drawnPixels(drawing) else self.encoded.?.decode(self.allocator, if (self.is_wide) .srgb_or_p3 else .srgb));
         } else if (room) |pixels| pixels.took(self);
         return !self.failed;
+    }
+
+    /// The pixels of `drawing` in its own size, as a decoder gives them.
+    fn drawnPixels(self: *const Image, drawing: *const KeptDrawing) platform.ImageError!platform.DecodedImage {
+        const all = try raster.draw(self.allocator, &drawing.list.list, .{ .width = self.width, .height = self.height, .background = null });
+        return .{ .width = self.width, .height = self.height, .pixels = .from(all), .status = .complete, .empty = false };
     }
 
     /// A canvas that has more colours than sRGB draws it: its pixels have them too from now on, if its file says any (GitHub #2011).

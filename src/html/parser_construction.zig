@@ -929,20 +929,24 @@ fn destroyBuilt(root: *dom.NodeBase) void {
 }
 
 /// HTML "create an element for a token" for an element the fast fragment parser's scanner
-/// took (html_core.parser.fast_fragment): an HTML element whose name is no custom element's,
-/// with no `is` value and no customelementregistry attribute - so it has no custom element
-/// definition and is created uncustomized (DOM "create an element" step 6) with no lookup and
-/// no reaction scope (create-for-token steps 7-9 and 12) - and no script. A control or an image gets no form owner (step 13):
+/// took (html_core.parser.fast_fragment): an HTML element with no `is` value and no
+/// customelementregistry attribute, and no script. One whose name is no custom element's has no
+/// custom element definition and is created uncustomized (DOM "create an element" step 6) with
+/// no lookup. Any other is made as "create an element" says, its upgrade enqueued if it has one:
+/// in the fragment case no constructor runs here (create-for-token step 8), so there is no
+/// reaction scope either (steps 9 and 12). A control or an image gets no form owner (step 13):
 /// it is a fragment's, whose form element pointer is in another tree.
 pub fn createScannedElement(document: *runtime.Instance, registry: dom.custom_elements.RegistrySelection, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) !*runtime.Instance {
-    const element = try @import("custom_elements/creation.zig").createInternal(.{
+    const creation = @import("custom_elements/creation.zig");
+    const wanted: creation.Creation = .{
         .document = document,
         .local_name = node.name(),
         .namespace = "http://www.w3.org/1999/xhtml",
         .is_value = null,
         .synchronous = false,
         .registry = registry,
-    }, .uncustomized, .appropriate);
+    };
+    const element = if (node.custom_name_len != 0) try creation.create(wanted) else try creation.createInternal(wanted, .uncustomized, .appropriate);
     errdefer dom.node_creation.destroyUninserted(element);
     if (node.attribute_count > 0) {
         var converted: [fast_fragment.max_attributes]TreeNode.Attribute = undefined;

@@ -44,6 +44,7 @@ const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
+const tracing = @import("tracing.zig");
 const document_watch = @import("domains/document_watch.zig");
 const protocol = @import("protocol/root.zig");
 const params_reader = @import("params.zig");
@@ -289,6 +290,8 @@ pub const Server = struct {
     cancelled_tabs: std.ArrayList(CancelledTab) = .empty,
     /// The downloads of every context's pages (domains/downloads.zig).
     downloads: downloads_domain.State = .{},
+    /// What a client records (tracing.zig). The devtools thread's.
+    tracing: tracing.State = .{},
     /// What was asked of pages whose threads may not come to it (`PageWatch`).
     page_watches: std.ArrayList(PageWatch) = .empty,
     /// The pages that `stopHungScripts` looked after last. References.
@@ -570,6 +573,7 @@ pub const Server = struct {
         self.contexts.deinit(self.allocator);
         self.cancelled_tabs.deinit(self.allocator);
         self.downloads.deinit(self.allocator);
+        self.tracing.deinit(self.allocator);
         for (self.page_watches.items) |w| w.release();
         self.page_watches.deinit(self.allocator);
         _ = self.letGoOfStopped();
@@ -824,6 +828,7 @@ pub const Server = struct {
             self.checkFarewells();
             self.checkDisposals(null);
             self.checkReady();
+            tracing.tick(self);
         }
     }
 
@@ -1067,6 +1072,7 @@ pub const Server = struct {
     /// the end of the process that waits (null: none).
     fn nextWatchWaitNs(self: *Server) ?u64 {
         var nearest: i64 = self.ready_until_ms orelse std.math.maxInt(i64);
+        if (tracing.nextMs(self)) |at| nearest = @min(nearest, at);
         for (self.farewells.items) |f| nearest = @min(nearest, f.deadline_ms);
         for (self.disposals.items) |d| nearest = @min(nearest, d.deadline_ms);
         for (self.page_watches.items) |w| if (!w.ended) {
@@ -1244,6 +1250,7 @@ pub const Server = struct {
             .post => browser_side.InstallTask.post(side) catch |err| log.warn("devtools: the Browser did not take the remote end's listener: {t}", .{err}),
             .none => {},
         }
+        if (install != .none) tracing.began(self, side);
         return context;
     }
 
@@ -1273,6 +1280,7 @@ pub const Server = struct {
         self.tellAllHolds(context.side.remote.?);
         // And what its person asks for, which has changed perhaps since it was made ready.
         if (config.global_privacy_control) @import("domains/privacy_control.zig").say(context.side, true);
+        tracing.began(self, context.side);
         return context;
     }
 
@@ -1568,6 +1576,7 @@ pub const Server = struct {
         // A download goes on when its tab has closed; its end asks again.
         if (downloads_domain.busy(self, context)) return;
         context.retired = true;
+        tracing.leaves(self, context.side);
         self.dropWatches(context);
         // Its process has gone already (GitHub #691).
         if (context.crashed) {
@@ -1805,6 +1814,7 @@ pub const Server = struct {
     fn forgetRenderer(self: *Server, context: *targets.Context) void {
         if (context.disposed) return;
         context.disposed = true;
+        tracing.leaves(self, context.side);
         downloads_domain.rendererGone(self, context);
         // A shutdown's: nothing below waits on its page.
         self.endPagesIfEnding(context);
@@ -2692,6 +2702,7 @@ pub const Server = struct {
     fn releaseSession(self: *Server, session: *targets.Session) void {
         permissions_domain.sessionEnded(self, session);
         downloads_domain.sessionEnded(self, session);
+        tracing.sessionEnded(self, session);
         if (session.kind == .page) if (session.target) |t| if (networkOf(t.context)) |network| network_domain.letTheBrowserGo(network, @intFromPtr(session));
         // A browser session's Fetch goes with it (F3c2c): its entry first,
         // then what it holds in every context's workers goes on as it was
@@ -3140,7 +3151,7 @@ pub const Server = struct {
         // What is about a thing that the page's thread may stand in, or that only its process has -
         // a request that the session held, a stream - is answered there at once, where
         // the page is a process of its own (renderer_process.zig AtOnce; GitHub #691).
-        if (session.kind == .page and (std.mem.eql(u8, domain, "IO") or fetch_interception.isDevtoolsThreadCommand(command.method))) {
+        if (session.kind == .page and ((std.mem.eql(u8, domain, "IO") and !isOfATrace(session, &command)) or fetch_interception.isDevtoolsThreadCommand(command.method))) {
             if (session.target) |t| if (t.context.side.remote) |remote| if (t.pending == null and !t.crashed) {
                 remote.grantCookies(fetch_domain.cookiesSetBy(arena, command.params));
                 return sayToPage(session, &command, .at_once, raw);
@@ -3152,7 +3163,7 @@ pub const Server = struct {
         };
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
-            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
+            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
         if (devtools_side) {
             // A command may end its own session (`running`).
             self.running = session;
@@ -3440,6 +3451,12 @@ pub const Server = struct {
         reply.ok(.{});
     }
 
+    /// Whether `command`, one of IO's, is about a trace of `session`'s, which this process has.
+    fn isOfATrace(session: *const targets.Session, command: *const json_rpc.Command) bool {
+        const handle = if (command.params == .object) command.params.object.get("handle") orelse return false else return false;
+        return handle == .string and tracing.hasStream(session, handle.string);
+    }
+
     // ------------------------------------------------------------------
     // Events from the Browsers (BrowserSide's sink): any thread
     // ------------------------------------------------------------------
@@ -3451,11 +3468,14 @@ pub const Server = struct {
 
     fn handleTargetEvent(self: *Server, side: *BrowserSide, event: browser_side.TargetEvent) void {
         // Its context may have gone before it.
-        if (event == .process_gone) return self.joinRenderer(event.process_gone);
+        if (event == .process_gone) {
+            tracing.isGone(self, side);
+            return self.joinRenderer(event.process_gone);
+        }
         const context = self.contextOfSide(side) orelse return;
         if (context.disposed) return;
         switch (event) {
-            .process_gone => invariant.fail(@src(), "it was handled above"),
+            .process_gone, .traced => invariant.fail(@src(), "it was handled above"),
             .log => |l| self.writeLog(context, l.tab, l.text),
             // (Its tab may be another page's by now, or nobody's.)
             .page_hears => |e| if (context.workers != 0) for (self.target_list.items) |t| {
@@ -4180,6 +4200,7 @@ pub const Server = struct {
         if (self.insecure_certs) |ignore| @import("domains/security.zig").InsecureCertsTask.post(side, ignore);
         self.updatePopupHolds();
         self.updateWorkerHolds();
+        tracing.began(self, side);
     }
 
     // ------------------------------------------------------------------
@@ -4758,6 +4779,11 @@ const TargetEventTask = struct {
 
     fn run(self: *TargetEventTask, server: *Server) void {
         defer self.drop(server.allocator);
+        if (self.event == .traced) {
+            const piece = self.event.traced;
+            self.event.traced.bytes = &.{};
+            return tracing.take(server, self.side, piece.thread, piece.bytes, piece.is_last);
+        }
         server.handleTargetEvent(self.side, self.event);
     }
 

@@ -264,11 +264,12 @@ pub const Formatting = struct {
 /// allocated). colorSpaceConversion has nothing to do here (who decodes the
 /// image does it: `decodeBlob`, image_sources.ImageSource.file): a bitmap says of
 /// which space its colors are, and who draws it converts them.
-pub fn cropWithFormatting(allocator: Allocator, input: image_sources.ImageSource, crop: ?Crop, formatting: Formatting) error{ OutOfMemory, TooLarge }!*Bitmap {
+pub fn cropWithFormatting(allocator: Allocator, given: image_sources.ImageSource, crop: ?Crop, formatting: Formatting) error{ OutOfMemory, TooLarge }!*Bitmap {
+    var input = given;
     // 1-2. sourceRectangle: the crop's corners - a negative sw or sh puts
     //      the top-left corner left of or above (sx, sy) - or the whole
     //      input.
-    const left: i64, const top: i64, const width: u64, const height: u64 = if (crop) |c| .{
+    var left: i64, var top: i64, var width: u64, var height: u64 = if (crop) |c| .{
         @as(i64, c.sx) + @min(c.sw, 0),
         @as(i64, c.sy) + @min(c.sh, 0),
         @abs(@as(i64, c.sw)),
@@ -287,6 +288,15 @@ pub fn cropWithFormatting(allocator: Allocator, input: image_sources.ImageSource
     if (output_width == 0 or output_height == 0) return error.TooLarge;
     if (output_width > std.math.maxInt(u32) or output_height > std.math.maxInt(u32)) return error.TooLarge;
     if ((std.math.mul(u64, output_width, output_height) catch return error.TooLarge) > canvas_max_pixels) return error.TooLarge;
+    // A drawing has a value at each point of the output: there is nothing to scale (GitHub #1798).
+    var drawn: []u8 = &.{};
+    defer allocator.free(drawn);
+    if (given.drawing) |drawing| if (width != 0 and height != 0) {
+        drawn = try drawing.pixels(allocator, &.of(@floatFromInt(left), @floatFromInt(top), @floatFromInt(width), @floatFromInt(height)), @intCast(output_width), @intCast(output_height));
+        input.pixels, input.alpha, input.space = .{ drawn, .premultiplied, .srgb };
+        input.width, input.height = .{ @intCast(output_width), @intCast(output_height) };
+        left, top, width, height = .{ 0, 0, output_width, output_height };
+    };
     // 10's choice for "default": premultiplied, what a 2D context draws.
     const premultiplied = formatting.premultiply_alpha != .none;
     const output = try Bitmap.create(allocator, @intCast(output_width), @intCast(output_height));

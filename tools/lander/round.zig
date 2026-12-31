@@ -14,6 +14,8 @@
 //! - else it is the change's that is alone in the test's area, or the one with whose merge
 //!   the check begins to fail.
 //! Who is found is told at once, whatever else is still asked (`Asked`).
+//! Two things need not wait until every check has ended: a file that does not compile, and a test
+//! that failed each time. Whoever is found for one goes back, and the others are joined again.
 
 const std = @import("std");
 const blame_ = @import("blame.zig");
@@ -107,6 +109,9 @@ pub const Desk = struct {
 };
 
 const Done = struct { exit: u8, log: []const u8, path: []const u8 };
+
+/// A check that has come to its end.
+const Ended = struct { *const Check, Done };
 
 const Judging = struct {
     d: *const Desk,
@@ -344,6 +349,35 @@ const Judging = struct {
             .found => |m| return if (main_answered) self.sendOut(m, .its_merge, check, whole, log),
             .try_ => |trees| if (!try q.ask(trees)) return,
         };
+    }
+
+    /// Asks whose each failure of these checks is: of all, or of the tests in front alone that failed each time.
+    fn considerEach(self: *Judging, members: []const blame_.Member, ended: []const Ended, which: enum { all, each_time }) !void {
+        const arena = self.d.arena;
+        var seen: std.array_hash_map.String(void) = .empty;
+        for (ended) |e| {
+            const c, const done = e;
+            if (which == .each_time and c.stands != .front) continue;
+            // What failed by chance has been asked again already.
+            if (which == .all) for (try results.chances(arena, done.log)) |f| {
+                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(.chance, c, f, done.path);
+            };
+            var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
+            for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
+                if (which == .each_time and (one.kind != .@"test" or !results.failedEachTime(one))) continue;
+                // One test may fail in two checks.
+                if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
+                const of = switch (one.kind) {
+                    .@"test" => blame_.suiteOf(one.step),
+                    .web, .row => @tagName(one.kind),
+                    // Each error of the compiler and each program is a matter of its own.
+                    else => try std.fmt.allocPrint(arena, "{d}", .{groups.count()}),
+                };
+                const group = try groups.getOrPutValue(arena, of, .empty);
+                try group.value_ptr.append(arena, one);
+            };
+            for (groups.values()) |g| try self.consider(members, c, g.items, done.path);
+        }
     }
 
     /// Some tests fail at the commit that the round stands on as they do in the round: no change of
@@ -665,7 +699,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
     };
     j.about.touched = try reaches.touched(arena, d.git, round.main, round.head(), j.about.tests);
     defer asked.certain = j.certain;
-    var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
+    var ended: std.ArrayList(Ended) = .empty;
     for (checks) |c| {
         const command = (try checks_.commandOf(arena, c, d.settings.programs, j.about)) orelse continue;
         const done = (try j.result(c.name, round.head(), c, command)) orelse continue;
@@ -679,33 +713,21 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
             const b = try blame_.blame(arena, members, f, j.maps);
             if (b.by == .file and b.suspects.len == 1) try j.sendOut(b.suspects[0], .its_file, e[0], f, e[1].path);
         };
+        // So does a test of a check in front that failed each time that it was asked for: the trees around the
+        // changes say whose it is while the other checks run. On December 31, 2026 a round knew after 15 minutes
+        // that a test fails each time, and asked whose it is 14 minutes later, behind the whole tests.
+        const running = j.running;
+        if (j.out.items.len == 0) try j.considerEach(members, ended.items, .each_time);
         asked.out = j.out.items;
-        if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = &.{} } };
-        // Else not before all of them have ended: each may name somebody, and none is asked twice for it.
+        asked.unasked = j.unasked.items;
+        // Two such tests may be two changes': the round is joined again once, when both are answered.
+        if (j.out.items.len > 0 and j.running == running) return .{ .red = .{ .out = j.out.items, .notes = &.{} } };
+        // Else not before all of them have ended: each may name somebody, and none is asked twice for it. What
+        // the questions said by now is read again then.
+        j.certain = false;
         return .{ .wait = j.running };
     }
-    var seen: std.array_hash_map.String(void) = .empty;
-    for (ended.items) |e| {
-        const c, const done = e;
-        // What failed by chance has been asked again already.
-        for (try results.chances(arena, done.log)) |f| {
-            if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try j.note(.chance, c, f, done.path);
-        }
-        var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
-        for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
-            // One test may fail in two checks.
-            if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
-            const of = switch (one.kind) {
-                .@"test" => blame_.suiteOf(one.step),
-                .web, .row => @tagName(one.kind),
-                // Each error of the compiler and each program is a matter of its own.
-                else => try std.fmt.allocPrint(arena, "{d}", .{groups.count()}),
-            };
-            const group = try groups.getOrPutValue(arena, of, .empty);
-            try group.value_ptr.append(arena, one);
-        };
-        for (groups.values()) |g| try j.consider(members, c, g.items, done.path);
-    }
+    try j.considerEach(members, ended.items, .all);
     asked.out = j.out.items;
     asked.unasked = j.unasked.items;
     var of_main: std.ArrayList(Note) = .empty;
@@ -910,6 +932,56 @@ test "a file that does not compile and is one change's own sends it back while o
         try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round, &t.asked)));
     }
     try clean(&d);
+}
+
+test "whose test failed each time goes back while other checks run, once the trees around his change have said it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "snap_test.test.snap";
+    const verified = "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x";
+    const his = try t.end(arena, try aloneName(arena, name), "layout", 1, failing("tests-html", name, "fail"));
+    const judged = struct {
+        /// What is said after some looks, while the whole tests still run.
+        fn judged(trial: *Trial, in: Allocator, slow_ones: []const []const u8, ends: []const jobs_.Fake.End) !Verdict {
+            trial.fake = .{ .gpa = in, .slow = slow_ones, .ends = ends };
+            const d: Desk = .{ .arena = in, .io = testing.io, .git = trial.world.repository.git, .jobs = trial.fake.jobs(), .settings = &trial.settings, .checks = trial.checks, .behind = true };
+            var v = try judge(&d, &trial.round, &trial.asked);
+            for (0..8) |_| {
+                if (v != .wait) break;
+                v = try judge(&d, &trial.round, &trial.asked);
+            }
+            try clean(&d);
+            return v;
+        }
+    }.judged;
+    var slow: []const []const u8 = &.{"tests"};
+    const said = try judged(&t, arena, slow, &.{ try t.end(arena, "repeated", "words", 1, verified), his });
+    try testing.expectEqual(.red, std.meta.activeTag(said));
+    try testing.expectEqual(1, said.red.out.len);
+    try testing.expectEqual(0, said.red.out[0].member);
+    try testing.expectEqual(1, t.asked.out.len);
+    try testing.expectEqualStrings("tests@words repeated@words alone@layout", try t.started(arena));
+    // Another suite's test is still asked for: the first one's change is told, and the round is joined again when both are known.
+    const second = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x";
+    const two = try t.end(arena, "repeated", "words", 1, "test\n" ++ verified ++ "\n" ++ second);
+    slow = &.{ "tests", try aloneName(arena, "old_test.test.x") };
+    try testing.expectEqual(.wait, std.meta.activeTag(try judged(&t, arena, slow, &.{ two, his })));
+    try testing.expectEqual(1, t.asked.out.len);
+    try testing.expectEqual(0, t.asked.out[0].member);
+    slow = &.{"tests"};
+    try testing.expectEqual(2, (try judged(&t, arena, slow, &.{ two, his, try t.end(arena, try aloneName(arena, "old_test.test.x"), "network", 1, failing("tests-fetch", "old_test.test.x", "fail")) })).red.out.len);
+    // One that passed now and then may be chance, and one that nobody's tree explains is not told before the end.
+    for ([_][]const jobs_.Fake.End{
+        &.{try t.end(arena, "repeated", "words", 1, try std.mem.replaceOwned(u8, arena, verified, "alone 0/5", "alone 4/5"))},
+        &.{ try t.end(arena, "repeated", "words", 1, second), try t.end(arena, try aloneName(arena, "old_test.test.x"), "main", 1, failing("tests-fetch", "old_test.test.x", "fail")) },
+    }) |ends| {
+        try testing.expectEqual(.wait, std.meta.activeTag(try judged(&t, arena, slow, ends)));
+        try testing.expectEqual(0, t.asked.out.len);
+    }
 }
 
 test "a test that nobody changed runs alone, then on what was there before: chance, or his who is alone in its area" {

@@ -486,6 +486,14 @@ pub const BrowserHost = struct {
         return true;
     }
 
+    /// What its pages do is written down by `recorder` (dom.trace) from here on; null: by nobody. BORROWED: the one who
+    /// gave it takes it back on the Browser's thread before it goes. Any thread; nothing where the Browser has ended.
+    pub fn setTrace(self: *BrowserHost, recorder: ?*@import("dom").trace.Recorder) void {
+        self.lockEnd();
+        defer self.unlockEnd();
+        (self.scope orelse return).trace.store(recorder, .release);
+    }
+
     /// End the Browser's pages for good, as a browser ends its content
     /// processes at shutdown, none of the three waiting for a page's script:
     /// - Blink: headless Chrome's SIGINT handler destroys its browser

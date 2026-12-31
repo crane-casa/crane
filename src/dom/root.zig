@@ -338,6 +338,7 @@ pub const same_object_cache = @import("same_object_cache.zig");
 /// impls boundary rule 3).
 pub const same_object = @import("same_object.zig");
 pub const performance_monitor = @import("performance_monitor.zig");
+pub const trace = @import("trace.zig");
 pub const observer_registrations = @import("observer_registrations.zig");
 /// The realm a callback's sequence or dictionary argument is made in (WebIDL
 /// invoke steps 5 and 10: F's associated realm, and its world).
@@ -567,6 +568,7 @@ pub const canvas_filters = @import("canvas_filters.zig");
 pub const canvas_frames = @import("canvas_frames.zig");
 /// What was drawn on one and is not painted yet.
 pub const canvas_drawing = @import("canvas_drawing.zig");
+pub const kept_drawing = @import("kept_drawing.zig");
 pub const css_parser_records = @import("css_parser_records.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.

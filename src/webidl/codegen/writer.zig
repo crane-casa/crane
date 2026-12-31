@@ -1803,7 +1803,7 @@ const attribute_storage_family_roots = [_][]const u8{"Node"};
 /// slot of every interface dropped, then the runners, every test binary,
 /// test-browser, gc_bench and the console compiled, again until no error was
 /// left (Zig reports one error per function body) - named 223 slots read or
-/// written, in 47 impls and one test, on these 44 interfaces' own levels. The
+/// written, in 46 impls and one test, on these 43 interfaces' own levels. The
 /// other 3,380 of the 3,603 generated slots (829 States, mixin modules
 /// included: 44,954 bytes of own levels) were memory each object paid and
 /// nothing read - CSSStyleProperties' cssText 24 + length 4 + parentRule 8 +
@@ -1835,7 +1835,6 @@ const state_storage_slots = [_]StateSlots{
     .{ .interface = "IntersectionObserverEntry", .attributes = &.{ "time", "rootBounds", "boundingClientRect", "intersectionRect", "isIntersecting", "isVisible", "intersectionRatio", "target" } },
     .{ .interface = "MediaError", .attributes = &.{ "code", "message" } },
     .{ .interface = "MediaQueryListEvent", .attributes = &.{ "media", "matches" } },
-    .{ .interface = "MessageChannel", .attributes = &.{ "port1", "port2" } },
     .{ .interface = "MessageEvent", .attributes = &.{ "data", "origin", "lastEventId", "source", "ports" } },
     .{ .interface = "MouseEvent", .attributes = &.{ "screenX", "screenY", "clientX", "clientY", "layerX", "layerY", "ctrlKey", "shiftKey", "altKey", "metaKey", "button", "buttons", "pageX", "pageY", "x", "y", "offsetX", "offsetY", "movementX", "movementY" } },
     .{ .interface = "NamedNodeMap", .attributes = &.{"length"} },
@@ -2017,6 +2016,8 @@ const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []co
     .{ .interface = "AbortController", .attribute = "signal" },
     .{ .interface = "Element", .attribute = "attributes" },
     .{ .interface = "HTMLElement", .attribute = "style" },
+    .{ .interface = "MessageChannel", .attribute = "port1" },
+    .{ .interface = "MessageChannel", .attribute = "port2" },
     // Live collections an element's impl keeps itself, weakly - with their
     // generation, read through forms.liveChild, kept by
     // dom.same_object_cache.keepCollection (lane keptchild1, GitHub #83;
@@ -2032,6 +2033,24 @@ const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []co
     .{ .interface = "HTMLTableSectionElement", .attribute = "rows" },
     .{ .interface = "HTMLTableRowElement", .attribute = "cells" },
 };
+
+/// Attributes that the IDL does not mark [SameObject] and whose getter returns one object for
+/// the owner's whole life, by its words: HTML's channel, whose constructor makes both ports.
+/// Each is one that its impl keeps (`impl_kept_same_object`).
+const same_object_in_words = [_]struct { interface: []const u8, attribute: []const u8 }{
+    .{ .interface = "MessageChannel", .attribute = "port1" },
+    .{ .interface = "MessageChannel", .attribute = "port2" },
+};
+
+/// Whether `attr` of `interface_name` answers every read with one object: [SameObject], or so
+/// in the standard's words (`same_object_in_words`).
+fn isSameObject(interface_name: []const u8, attr: types.Attribute) bool {
+    if (hasExtendedAttribute(attr.extAttrs, "SameObject")) return true;
+    for (same_object_in_words) |one| {
+        if (std.mem.eql(u8, one.interface, interface_name) and std.mem.eql(u8, one.attribute, attr.name)) return true;
+    }
+    return false;
+}
 
 /// Where `owner`'s [SameObject] attribute `attr` is cached.
 pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObjectPlace {
@@ -5637,8 +5656,8 @@ pub fn getterReturnType(attr: types.Attribute, type_registry: ?*const @import("i
 /// a non-static [SameObject] attribute whose value is not an engine value
 /// (an impl keeps a JSValue and returns a hold of it). The binding ties the
 /// child's wrapper to its owner's for exactly these (`Meta.same_object_attributes`).
-pub fn sameObjectCacheable(attr: types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) bool {
-    return !attr.static and hasExtendedAttribute(attr.extAttrs, "SameObject") and
+pub fn sameObjectCacheable(interface_name: []const u8, attr: types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) bool {
+    return !attr.static and isSameObject(interface_name, attr) and
         !std.mem.eql(u8, getterReturnType(attr, type_registry), "runtime.JSValue");
 }
 
@@ -5653,7 +5672,7 @@ pub fn sameObjectCacheable(attr: types.Attribute, type_registry: ?*const @import
 pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
     var any = false;
     for (own_attributes) |attr| {
-        if (sameObjectCacheable(attr, type_registry) and !same_object_children.needsNoCache(interface_name, attr.name)) {
+        if (sameObjectCacheable(interface_name, attr, type_registry) and !same_object_children.needsNoCache(interface_name, attr.name)) {
             any = true;
             break;
         }
@@ -5664,7 +5683,7 @@ pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, ow
     try writer.writeAll("        /// data or its impl): the binding ties the child's wrapper to the owner's.\n");
     try writer.writeAll("        pub const same_object_attributes = .{\n");
     for (own_attributes) |attr| {
-        if (!sameObjectCacheable(attr, type_registry) or same_object_children.needsNoCache(interface_name, attr.name)) continue;
+        if (!sameObjectCacheable(interface_name, attr, type_registry) or same_object_children.needsNoCache(interface_name, attr.name)) continue;
         // The getter's name less `get_`, as the binding derives it.
         try writer.writeAll("            \"");
         try writeSanitizedName(writer, attr.name);
@@ -6598,7 +6617,7 @@ pub fn writeDelegateFunctions(
         // Check if this attribute is nullable (WebIDL T? type)
         const is_nullable = attr.idlType.nullable;
 
-        const has_same_object = hasExtendedAttribute(attr.extAttrs, "SameObject");
+        const has_same_object = isSameObject(options.owner.interface_name, attr);
 
         // Sanitize attribute name for function names (convert hyphens to underscores)
         const sanitized_name = try sanitizeFunctionName(allocator, attr.name);
@@ -7956,6 +7975,24 @@ test "a [SameObject] node its object holds is cached nowhere, and the binding ti
     defer kept.deinit();
     try writeSameObjectAttributes(&kept.writer, "Box", &attributes, &reg);
     try testing.expect(std.mem.indexOf(u8, kept.written(), "\"target\",") != null);
+}
+
+test "an attribute that is one object in the standard's words is tied as a [SameObject] one, and has no cache of codegen's" {
+    var reg = ir.TypeRegistry.init(testing.allocator);
+    defer reg.deinit();
+    try reg.registerInterface("MessagePort", "html.idl", null);
+    const attributes = [_]types.Attribute{.{ .name = "port1", .idlType = .{ .type = "MessagePort" }, .readonly = true }};
+    try testing.expect(sameObjectPlace(.{ .interface_name = "MessageChannel" }, attributes[0]) == .impl);
+    try testing.expect(!cachesSameObject(&attributes, .{ .interface_name = "MessageChannel" }));
+    var tied: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer tied.deinit();
+    try writeSameObjectAttributes(&tied.writer, "MessageChannel", &attributes, &reg);
+    try testing.expect(std.mem.indexOf(u8, tied.written(), "\"port1\",") != null);
+    // Of any other interface it is what its IDL says.
+    var plain: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    try writeSameObjectAttributes(&plain.writer, "Box", &attributes, &reg);
+    try testing.expectEqualStrings("", plain.written());
 }
 
 test "writeDirectConstructor writes a listed interface's, refuses one its IDL does not allow, and writes nothing for the rest" {
