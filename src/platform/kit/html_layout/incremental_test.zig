@@ -6718,29 +6718,79 @@ test "a group of options has its label again when a legend goes that had no box 
     try testing.expect((try f.rect(group)).height > without);
 }
 
-test "what is written before the contents of a select that the page draws has no box while its picker is closed, and none is looked for in it again (GitHub #1403)" {
+test "the button of a select that the page draws has what is written before it, its text and its icon, and an option the mark before it, while its picker is shown (GitHub #1403, #2447)" {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
     var drawn = test_tree.inlineBlock();
     drawn.base_select = true;
     const select = try f.tree.element(body, "select", drawn);
-    _ = try f.tree.element(select, "option", test_tree.block());
-    const before = try f.tree.create(.{ .kind = .before, .text = "XX", .style = test_tree.inlineBox() });
-    try f.tree.insertBefore(select, before, f.tree.at(select).children.items[0]);
+    const before = try f.tree.pseudo(select, .before, "XX", test_tree.inlineBox());
+    const label = try f.tree.add(select, .{ .kind = .label, .text = "XXX", .has_style = false });
+    const option = try f.tree.element(select, "option", test_tree.block());
+    const mark = try f.tree.pseudo(option, .checkmark, "X", test_tree.inlineBox());
+    _ = try f.tree.text(option, "XX");
+    const icon = try f.tree.pseudo(select, .picker_icon, "X", test_tree.inlineBox());
     var anchors: platform.LayoutAnchors = undefined;
-    _ = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
+    const picker = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
     try f.start();
     try f.expectWhole();
-    // Its style is asked for again, and is the same.
+    const height = (try f.rect(before)).height;
+    // XXXXXX, on one line: as many letters are 1 em each.
+    try testing.expectEqual(6 * height, (try f.rect(select)).width);
+    try testing.expect(f.doc().tree.of(.{ .id = option }) == null and f.doc().tree.of(.{ .id = mark }) == null);
+    // Its style is asked for again, and is the same; then the mark, the text and the icon are others.
     _ = f.layout.invalidate(TestTree.document, .{ .id = body }, .inherited, .none);
     try f.expectWhole();
-    try testing.expect(f.doc().tree.of(.{ .id = before }) == null);
-    f.tree.at(select).style.picker_open = true;
-    try f.tree.top_layer.append(testing.allocator, f.tree.at(select).children.items[f.tree.at(select).children.items.len - 1]);
+    f.tree.at(label).text = "X";
+    _ = f.layout.invalidate(TestTree.document, .{ .id = select }, .tree, .none);
+    try f.expectWhole();
+    try testing.expectEqual(4 * height, (try f.rect(select)).width);
+    f.tree.at(icon).text = "XX";
     f.restyled(select);
     try f.expectWhole();
-    try testing.expect(f.doc().tree.of(.{ .id = before }) != null);
+    try testing.expectEqual(5 * height, (try f.rect(select)).width);
+    f.tree.at(select).style.picker_open = true;
+    try f.tree.top_layer.append(testing.allocator, picker);
+    f.restyled(select);
+    try f.expectWhole();
+    try testing.expectEqual(5 * height, (try f.rect(select)).width);
+    try testing.expectEqual((try f.rect(mark)).x, (try f.rect(option)).x);
+    f.tree.at(mark).text = "XXX";
+    f.restyled(option);
+    try f.expectWhole();
+    try testing.expectEqual(3 * height, (try f.rect(mark)).width);
+    f.tree.at(select).style.picker_open = false;
+    @import("dropping").all(&f.tree.top_layer);
+    f.restyled(select);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = option }) == null and f.doc().tree.of(.{ .id = icon }) != null);
+}
+
+test "a group of options in the picker of a select that the page draws has its name in a line above them (GitHub #2447)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var drawn = test_tree.inlineBlock();
+    drawn.base_select = true;
+    drawn.picker_open = true;
+    const select = try f.tree.element(body, "select", drawn);
+    const first = try f.tree.element(select, "option", test_tree.block());
+    _ = try f.tree.text(first, "XX");
+    const group = try f.tree.element(select, "optgroup", test_tree.block());
+    f.tree.at(group).text = "XXX";
+    const second = try f.tree.element(group, "option", test_tree.block());
+    _ = try f.tree.text(second, "XX");
+    var anchors: platform.LayoutAnchors = undefined;
+    const picker = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
+    try f.tree.top_layer.append(testing.allocator, picker);
+    try f.start();
+    try f.expectWhole();
+    const line = (try f.rect(first)).height;
+    try testing.expect(line > 0);
+    try testing.expectEqual((try f.rect(first)).y + line, (try f.rect(group)).y);
+    try testing.expectEqual((try f.rect(group)).y + line, (try f.rect(second)).y);
+    try testing.expectEqual(2 * line, (try f.rect(group)).height);
 }
 
 test "fuzz (version 50): list boxes, with options, groups of them and anything else in them, that show another number of rows, are drop-down boxes for a while, and have labels that change (GitHub #1403)" {

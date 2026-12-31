@@ -646,7 +646,7 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed or box.style.top_layer) return null;
     // (A pseudo-element's too, for a DevTools client.)
     switch (box.node_kind) {
-        .element, .before, .after, .marker, .backdrop, .first_letter, .details_content, .picker => {},
+        .element, .before, .after, .marker, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon => {},
         else => return null,
     }
     var at = box.parent;

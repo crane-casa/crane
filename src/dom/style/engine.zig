@@ -9647,11 +9647,16 @@ fn queryContainer(subject: QuerySubject, name: []const u8, needs: css.container_
 /// The pseudo-elements an element generates boxes for, of those CDP's DOM
 /// domain reports (Blink keeps a PseudoElement node for each:
 /// ForEachSupportedPseudo's before, after, marker, backdrop).
-pub const GeneratedPseudos = packed struct(u4) {
+pub const GeneratedPseudos = packed struct(u7) {
     before: bool = false,
     after: bool = false,
     marker: bool = false,
     backdrop: bool = false,
+    /// Of a select that the page draws, and of its options (HTML 15.5.16, CSS Forms 1 4.1 and 4.3).
+    checkmark: bool = false,
+    picker_icon: bool = false,
+    /// The select has no button of the page's: it shows a text of its own.
+    label: bool = false,
 };
 
 /// Which pseudo-elements `element` has now, as Blink decides at its style
@@ -9723,6 +9728,7 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
     if (display.list_item and (outside_markers or generated_text.isInside(style) or mayMoveLine(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
+    if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
     return out;
 }
 
@@ -9741,6 +9747,21 @@ fn mayMoveLine(element: *runtime.Instance, style: *const ComputedStyle, cached: 
 /// none, and its content generates something - a list for ::before and
 /// ::after (none and normal compute to nothing there), anything but none
 /// otherwise.
+noinline fn partsOfSelect(element: *runtime.Instance, reader: ?*TreeStyleReader, failed: ?*bool, out: *GeneratedPseudos) void {
+    if (element.vtable == &interfaces.HTMLOptionElement.vtable) out.checkmark = pseudoGenerates(element, "checkmark", true, reader, failed);
+    if (selectKind(element) != .drop_down) return;
+    out.picker_icon = pseudoGenerates(element, "picker-icon", true, reader, failed);
+    out.label = !hasButton(element);
+}
+
+/// Whether the page has a button of its own in `select` (`isSelectButton`).
+fn hasButton(select: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(select) orelse return false;
+    var at = node.firstChild();
+    while (at) |child| : (at = child.next_sibling) if (child.node_type == NodeBase.ELEMENT_NODE) return isSelectButton(select, child);
+    return false;
+}
+
 fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, comptime needs_list: bool, reader: ?*TreeStyleReader, failed: ?*bool) bool {
     const there = if (reader) |r| r.walkPseudo(element, name) catch null else null;
     const style = there orelse (resolvedStyle(element, name) catch {

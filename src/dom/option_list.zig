@@ -106,6 +106,12 @@ pub fn writeLabel(node: *const NodeBase, what: Row, allocator: std.mem.Allocator
     }
 }
 
+/// The label of the first option of `select` that is taken, into `out`: nothing, where none is.
+pub fn writeTaken(select: *const NodeBase, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
+    var options: Options = .of(select);
+    while (options.next()) |option| if (interfaces.HTMLOptionElement.get_selected(@constCast(option.instance())) catch false) return writeLabel(option, .option, allocator, out);
+}
+
 /// What a label is of.
 pub const Of = enum { option, option_in_group, group };
 

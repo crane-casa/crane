@@ -187,7 +187,7 @@ pub const TestTree = struct {
         self.starts.deinit(self.allocator);
     }
 
-    fn add(self: *TestTree, parent: u64, node: Node) !u64 {
+    pub fn add(self: *TestTree, parent: u64, node: Node) !u64 {
         var added = node;
         added.parent = parent;
         try self.nodes.append(self.allocator, added);
@@ -830,7 +830,7 @@ pub const TestTree = struct {
         for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker, .picker => if (self.isEarly(c)) return true,
+                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon => if (self.isEarly(c)) return true,
                 else => {},
             }
         }
@@ -903,7 +903,7 @@ pub const TestTree = struct {
         if (n.kind == .element and !self.isContainer(n)) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker, .picker => {
+                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon => {
                     hasher.update(std.mem.asBytes(&child));
                     self.mix(&hasher, c);
                 },

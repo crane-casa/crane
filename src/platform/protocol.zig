@@ -2154,7 +2154,32 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1, topmost = 2 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8, details_content = 9, picker = 10 };
+pub const LayoutNodeKind = enum(u8) {
+    none = 0,
+    document = 1,
+    element = 2,
+    text = 3,
+    before = 4,
+    after = 5,
+    marker = 6,
+    backdrop = 7,
+    first_letter = 8,
+    details_content = 9,
+    picker = 10,
+    /// An option's ::checkmark and a select's ::picker-icon (CSS Forms 1 4.1, 4.3).
+    checkmark = 11,
+    picker_icon = 12,
+    /// The text that a select shows in its button where the page has none of its own there (HTML 15.5.16, "select fallback button text"): a text as any other, in the select's style.
+    label = 13,
+
+    /// Whether what is in its box is written there by `content` (LayoutSource.text, LayoutStyle.pictures).
+    pub fn isWritten(self: LayoutNodeKind) bool {
+        return switch (self) {
+            .before, .after, .marker, .checkmark, .picker_icon => true,
+            .none, .document, .element, .text, .backdrop, .first_letter, .details_content, .picker, .label => false,
+        };
+    }
+};
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };

@@ -107,6 +107,11 @@ pub const Pseudo = enum(u4) {
     after_marker = 8,
     /// A drop-down select's ::picker(select), which holds all that is in the select but its button (HTML 15.5.16).
     picker = 9,
+    /// CSS Forms 1 4.3 and 4.1, of an option and of a select that the page draws (`appearance: base-select`).
+    checkmark = 10,
+    picker_icon = 11,
+    /// No pseudo-element: the text that such a select shows in its button by itself (`taken`).
+    label = 12,
 
     pub fn isMarker(self: Pseudo) bool {
         return self.itemOf() != null;
@@ -118,7 +123,7 @@ pub const Pseudo = enum(u4) {
             .marker => .none,
             .before_marker => .before,
             .after_marker => .after,
-            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker => null,
+            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label => null,
         };
     }
 
@@ -127,7 +132,7 @@ pub const Pseudo = enum(u4) {
             .none => .marker,
             .before => .before_marker,
             .after => .after_marker,
-            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker => null,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label => null,
         };
     }
 };
@@ -1181,8 +1186,10 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         } else |_| noteOutOfMemory(source);
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
+        if (pseudos.checkmark) list.add(idOf(node, .checkmark));
         if (pseudos.before) list.add(idOf(node, .before));
         if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
+        if (pseudos.label) list.add(idOf(node, .label));
         if (hasPicker(source, id, node, base)) list.add(idOf(node, .picker));
         switch (listOf(node, base)) {
             .children_of => |parent| list.childNodes(parent),
@@ -1190,6 +1197,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
             .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
+        if (pseudos.picker_icon) list.add(idOf(node, .picker_icon));
     } else if (base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE or (base.node_type == NodeBase.DOCUMENT_NODE and style_engine.documentHasBoxes(node))) {
         // (A document that nobody sees, as its frame has no box, has none to lay
         // out: `windowInputs`.)
@@ -1261,6 +1269,9 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .first_letter => return .first_letter,
         .details_content => return .details_content,
         .picker => return .picker,
+        .checkmark => return .checkmark,
+        .picker_icon => return .picker_icon,
+        .label => return .label,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1309,7 +1320,8 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
         .backdrop, .first_letter, .details_content, .picker => return .empty,
-        .before, .after, .marker, .before_marker, .after_marker => {},
+        .label => return platform.Str.from(taken(source, resolved)),
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -1435,6 +1447,7 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     const value = read.get(.content);
     dropping.all(&source.scratch);
     if (value == .content) {
+        if (resolved.pseudo == .checkmark or resolved.pseudo == .picker_icon) return partText(source, value.content);
         if (generated_text.isCounted(value)) return countedText(source, id, resolved.node);
         const content = value.content;
         const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
@@ -1459,6 +1472,22 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
             return source.scratch.items;
         },
     }
+}
+
+/// What is in the ::checkmark of an option and in the ::picker-icon of a select. The one counter that the user agent's sheet has there says no number: its style is a symbol, and nothing is counted for it.
+/// TODO: a counter of the page's in one, which is 0 here.
+fn partText(source: *Source, content: *const css.style_values.Content) std.mem.Allocator.Error![]const u8 {
+    for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |item| switch (item.kind) {
+        .text => try source.scratch.appendSlice(source.allocator, item.text),
+        .counter => {
+            const symbols = [_][2][]const u8{ .{ "disclosure-open)", "\u{25BE}" }, .{ "disclosure-closed)", "\u{25B8}" }, .{ "disc)", "\u{2022}" }, .{ "circle)", "\u{25E6}" }, .{ "square)", "\u{25AA}" } };
+            try source.scratch.appendSlice(source.allocator, for (symbols) |symbol| {
+                if (std.mem.endsWith(u8, item.text, symbol[0])) break symbol[1];
+            } else "0");
+        },
+        else => {},
+    };
+    return source.scratch.items;
 }
 
 /// Whether something is written or drawn for a ::marker of the style `computed`, but for a picture.
@@ -1620,6 +1649,26 @@ fn alternativeText(node: *Instance) ?[]const u8 {
     return a11y.attribute(node, "alt") orelse "";
 }
 
+/// What a select that the page draws says in its button: the label of the option that is taken.
+fn taken(source: *Source, resolved: Resolved) []const u8 {
+    const select = resolved.nodeBase() orelse return "";
+    dropping.all(&source.scratch);
+    labelsRead(select);
+    option_list.writeTaken(select, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+/// Another option of `select` is taken than was: what its button says is told anew, where that is the select's own text.
+pub fn takenChanged(option: *Instance) void {
+    const select = option_list.selectAround(bridge.getNodeBase(option) orelse return) orelse return;
+    const state = element_style.existingOfNode(select) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.style.flags.in_base_appearance) changed(select.registeredInstance() orelse return, .tree);
+}
+
 /// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
 fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
     const node = resolved.nodeBase() orelse return null;
@@ -1683,6 +1732,9 @@ pub fn pseudoName(pseudo: Pseudo) []const u8 {
         .first_letter => "first-letter",
         .details_content => "details-content",
         .picker => "picker",
+        .checkmark => "checkmark",
+        .picker_icon => "picker-icon",
+        .label => "",
         .before_marker => "before::marker",
         .after_marker => "after::marker",
         .none => "",
@@ -1799,7 +1851,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     dropping.all(&source.pictures);
     switch (resolved.pseudo) {
-        .before, .after, .marker, .before_marker, .after_marker => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -1820,7 +1872,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop, .first_letter, .details_content, .picker => {},
+        .backdrop, .first_letter, .details_content, .picker, .label => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -2220,7 +2272,7 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     defer arena.deinit();
     // (What stands right in a details element is in its ::details-content.)
     const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
-    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none or pseudo == .label) null else pseudoName(pseudo), out) catch return false;
     if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
     const chosen = if (base.node_type == NodeBase.ELEMENT_NODE and resolved.pseudo == .none) @import("caret_paint.zig").selectedIn(element) else null;
     if (is_seen and (base.node_type != NodeBase.ELEMENT_NODE or chosen != null)) {
@@ -2752,7 +2804,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
-            inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
