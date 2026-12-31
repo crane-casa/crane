@@ -583,7 +583,8 @@ fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, 
 fn stepOf(arena: Allocator, specs: []const []const u8, suite: []const u8) ![]const u8 {
     if (std.mem.eql(u8, suite, "tests-browser")) return "test-browser";
     if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) return "test-tools";
-    const directory = if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
+    // On December 31, 2026 such a question took twelve minutes at each tree: it had every test program of the browser made.
+    const directory = if (std.mem.startsWith(u8, suite, "kit_")) "platform" else if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
     for (specs) |s| if (std.mem.eql(u8, s, directory)) return std.fmt.allocPrint(arena, "test-launch -Dspec={s}", .{directory});
     return "test-launch";
 }
@@ -1055,6 +1056,8 @@ test "a question asks the step of the build that has the suite, and the build kn
         // The build knows no such directory by itself, and would refuse to begin.
         .{ "tests-eventsource", "do zig build test-launch -Dtest-filter=" },
         .{ "src-raster", "do zig build test-launch -Dtest-filter=" },
+        // What a platform is made of has a suite for each part, and the build has them all by one name.
+        .{ blame_.suiteOf("test kit_html_layout 860 pass, 1 fail (861 total)"), "do zig build test-launch -Dspec=platform -Dtest-filter=" },
         .{ "", "do zig build test-launch -Dtest-filter=" },
         // `test-launch` has none of these.
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
