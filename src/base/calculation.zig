@@ -14,6 +14,7 @@
 //! the platform protocol copies it with the style, and compares it byte for byte.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const invariant = @import("invariant");
 
 /// The mathematical functions but min(), max() and clamp() (10.3 to 10.7;
@@ -358,7 +359,7 @@ pub const List = struct {
                     }
                     if (step.count != 0) {
                         self.waiting -= 1;
-                        self.steps.shrinkRetainingCapacity(begins[self.waiting]);
+                        dropping.from(self.steps, begins[self.waiting]);
                     }
                     const from = self.steps.items.len;
                     try self.value(own, 0);

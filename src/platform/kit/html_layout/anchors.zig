@@ -14,13 +14,14 @@
 //! placed first, in all three and here, and so does a side that goes by another anchor in another scroll container. What sticks is where it is once the layout is done (sticky.zig): the box goes with its default anchor then
 //! (`shiftOf`).
 //!
-//! Blink's layout answers the questions while it makes the style again for the box (anchor_evaluator_impl.cc, "interleaved" with the layout),
+//! Blink's layout answers the questions while it makes the style again for the box ("interleaved" with the layout),
 //! with the anchors' places from the fragments (AnchorQuery); WebKit keeps the anchors' names in a map of the document's
 //! (AnchorPositionEvaluator); Gecko has the box's frame ask for each function (AnchorPositioningUtils). (By their documents and their trackers.)
 
 const std = @import("std");
 const calculation = @import("calculation");
 const dropping = @import("dropping");
+const invariant = @import("invariant");
 const sorting = @import("sorting");
 const platform = @import("platform");
 const block = @import("block.zig");
@@ -82,8 +83,8 @@ pub const Known = struct {
 
     /// The tree has no boxes any more. (What is remembered stays, for the same nodes may have some again: `forgetGone`.)
     pub fn clear(self: *Known) void {
-        self.named.clearRetainingCapacity();
-        self.anchored.clearRetainingCapacity();
+        dropping.all(&self.named);
+        dropping.all(&self.anchored);
         self.has_scopes = false;
     }
 
@@ -465,7 +466,7 @@ const Asking = struct {
         const to = asks.inset orelse return nan;
         const inset = for (0..4) |side| {
             if (self.flip.side(side) == to) break side;
-        } else unreachable;
+        } else invariant.fail(@src(), "a side is turned to one of the four");
         const axis: block.Axis = if (asked_axis == 0) .across else .down;
         const near: usize = if (asked_axis == 0) left else top;
         const starts_last = switch (question.what) {
@@ -481,7 +482,7 @@ const Asking = struct {
             .outside => if (inset == near) 1 else 0,
             .top, .left => if (@as(usize, if (question.what == .top) top else left) == near) 0 else return nan,
             .bottom, .right => if (@as(usize, if (question.what == .bottom) bottom else right) == near ^ 2) 1 else return nan,
-            else => unreachable,
+            else => invariant.fail(@src(), "only a side of its own is on an axis"),
         };
         const near_here: usize = if (asks.axis == 0) left else top;
         const part = if (self.flip.side(near) == near_here) own_part else 1 - own_part;
@@ -501,7 +502,7 @@ const Asking = struct {
             .block => !block.isAlongLines(self.room_mode, .across),
             .self_inline => block.isAlongLines(self.own_mode, .across),
             .self_block => !block.isAlongLines(self.own_mode, .across),
-            else => unreachable,
+            else => invariant.fail(@src(), "only a size is asked of an axis so"),
         };
         return if (is_across != self.flip.crosses) at.width else at.height;
     }
@@ -561,7 +562,7 @@ fn inOrder(ctx: *block.Context, index: Index, count: usize, now: *Remembered) Al
     const space = tree.spaceOf(index);
     const lines_across = block.isAlongLines(Turn.of(block.wholeRoomOf(tree, ctx.viewport, index).writing_mode).within(space).mode(), .across);
     const by_width = switch (order) {
-        .normal => unreachable,
+        .normal => invariant.fail(@src(), "no order is asked for"),
         .most_width => true,
         .most_height => false,
         .most_inline_size => lines_across,

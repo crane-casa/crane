@@ -809,7 +809,7 @@ pub const Layout = struct {
         defer doc.moves.in_pass = false;
         sticky.unstick(&doc.tree);
         // (What is placed by an anchor is placed by where that is seen: anchors.zig.)
-        doc.tree.anchors.parted.clearRetainingCapacity();
+        dropping.all(&doc.tree.anchors.parted);
         doc.tree.anchors.scroll = doc.scroll;
         doc.tree.anchors.positions = &doc.positions;
         doc.tree.anchors.document = document;
@@ -1562,7 +1562,7 @@ pub const Layout = struct {
     }
 
     /// Something was scrolled: what is placed by an anchor is placed again by the next pass, that has nothing else to do for it (anchors.zig).
-    inline fn tryAgain(self: *Layout, doc: *DocumentLayout) void {
+    fn tryAgain(self: *Layout, doc: *DocumentLayout) callconv(hot) void {
         // (All that a scroll costs where nothing is placed so.)
         if (doc.tree.anchors.anchored.count() != 0) self.placeWhatIsAnchored(doc);
     }
