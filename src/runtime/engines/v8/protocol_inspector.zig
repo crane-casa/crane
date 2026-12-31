@@ -56,6 +56,7 @@ const context_manager = @import("context_manager.zig");
 const held_objects = @import("held_objects.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const waiting_agent = @import("waiting_agent.zig");
 const realm_entry = @import("realm_entry.zig");
 const inspector_json = @import("inspector_json.zig");
 const inspector_own_script = @import("inspector_own_script.zig");
@@ -554,8 +555,14 @@ fn anyInterface(host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*a
 // The operations
 // ============================================================================
 
-fn isolateOfAgent(agent: *engine.Agent) *ffi.Isolate {
-    return @ptrCast(@alignCast(agent));
+/// The inspector of `agent` if it has one: one that waits for its isolate has none.
+fn existingOfAgent(agent: *engine.Agent) ?*Inspector {
+    return protocol_agents.existingInspectorOf(waiting_agent.existingIsolate(agent) orelse return null);
+}
+
+/// The inspector of `agent`, made with its first use, and its isolate with it.
+fn ofAgent(agent: *engine.Agent) ?*Inspector {
+    return protocol_agents.inspectorOf(waiting_agent.isolateOf(agent) orelse return null);
 }
 
 /// The inspector of `realm`'s agent if it has one (never made here).
@@ -566,14 +573,14 @@ fn existingOfRealm(realm: Context) ?*Inspector {
 
 /// engine.installInspectorClient.
 pub fn installInspectorClient(agent: *engine.Agent, client: ?*const engine.InspectorClient) void {
-    protocol_agents.setInspectorClient(isolateOfAgent(agent), client);
+    protocol_agents.setInspectorClient(agent, client);
 }
 
 /// A session of `agent`'s inspector for `group`, made from what
 /// `inspectorSessionState` gave, or a new one.
 fn connect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel, saved: ?[]const u8) Error!*Session {
     if (group == 0) return error.OperationFailed;
-    const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return error.OperationFailed;
+    const inspector = ofAgent(agent) orelse return error.OperationFailed;
     if (inspector.ended) return error.OperationFailed;
     const allocator = inspector.allocator;
     const session = try allocator.create(Session);
@@ -708,7 +715,7 @@ pub fn inspectorContextCreated(context: *const engine.InspectorContext) Error!i6
 
 /// engine.inspectorReserveContext.
 pub fn inspectorReserveContext(agent: *engine.Agent) Error!engine.InspectorContextName {
-    const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return error.OperationFailed;
+    const inspector = ofAgent(agent) orelse return error.OperationFailed;
     if (inspector.ended) return error.OperationFailed;
     return inspector.reserve();
 }
@@ -722,7 +729,7 @@ pub fn inspectorContextDestroyed(realm: Context) void {
 
 /// engine.inspectorResetGroup.
 pub fn inspectorResetGroup(agent: *engine.Agent, group: engine.InspectorGroup) void {
-    const inspector = protocol_agents.existingInspectorOf(isolateOfAgent(agent)) orelse return;
+    const inspector = existingOfAgent(agent) orelse return;
     // A group the host never named has no context to clear.
     const v8_group = inspector.groups.get(group) orelse return;
     inspector.resetGroup(v8_group);
@@ -739,7 +746,7 @@ pub fn inspectorContextId(realm: Context) ?i64 {
 
 /// engine.inspectorRealmOfContextId.
 pub fn inspectorRealmOfContextId(agent: *engine.Agent, id: i64) ?Context {
-    const inspector = protocol_agents.existingInspectorOf(isolateOfAgent(agent)) orelse return null;
+    const inspector = existingOfAgent(agent) orelse return null;
     const narrow = std.math.cast(c_int, id) orelse return null;
     const registered = inspector.registeredById(narrow) orelse return null;
     return registered.realm;
@@ -1042,7 +1049,7 @@ pub fn inspectorExceptionRevoked(realm: Context, exception_id: u32, message: []c
 
 /// engine.inspectorStackTrace.
 pub fn inspectorStackTrace(agent: *engine.Agent, max_frames: u32, allocator: std.mem.Allocator) Error!?[]u8 {
-    const inspector = protocol_agents.existingInspectorOf(isolateOfAgent(agent)) orelse return null;
+    const inspector = existingOfAgent(agent) orelse return null;
     if (inspector.ended) return null;
     var captured: Captured = .{ .allocator = allocator };
     if (!ffi.v8_Inspector_StackTrace(inspector.native, max_frames, Captured.sink, &captured)) {

@@ -796,6 +796,9 @@ pub const StyleEngine = struct {
         /// less the times that it is to read every style and the generation stays
         /// (`layoutGeneration`, `layoutReadsAll`).
         generations_told: @FieldType(StyleEngine, "generation") = 0,
+        /// The moves of the generation after which an element may match something else,
+        /// and what is made of the same rules is the same (`valuesGeneration`).
+        matches_moved: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
         /// user-agent sheet is matched only then (`observeFullscreen`).
@@ -2253,9 +2256,21 @@ pub const StyleEngine = struct {
         self.generation +%= 1;
         const rare = self.rare orelse return;
         // The layout has heard of each element that these reach (designations.zig).
-        if (cause == .top_layer) rare.generations_told +%= 1;
+        if (cause == .top_layer) {
+            rare.generations_told +%= 1;
+            rare.matches_moved +%= 1;
+        }
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
+    }
+
+    /// What a style stands for that is known by the rules it was made of, as of a read whose
+    /// key has `generation`. What is in the top layer says which rules an element matches, and
+    /// nothing of what they make: with the generation itself, a dialog that opened and closed
+    /// ran the cascade of every element of the page, twice. (What is made of one in the top
+    /// layer differs, and is asked for as that: matched_properties_cache.zig `Inputs`.)
+    fn valuesGeneration(self: *const StyleEngine, generation: u64) u64 {
+        return generation -% if (self.rare) |rare| rare.matches_moved else 0;
     }
 
     /// How often the generation has moved for what the layout is not told of element
@@ -8548,12 +8563,13 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     };
     // The entries' styles have numbers of these: a generation that moves lets go of
     // both.
-    cache.custom_reads.enter(res.key.generation);
+    const generation = res.engine.valuesGeneration(res.key.generation);
+    cache.custom_reads.enter(generation);
     var lookup: matched_properties_cache.Lookup = .{
         .key = 0,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
-        .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
+        .generation = generation +% (res.engine.rulesEpoch() -% res.engine.generation),
         .version = res.dom_version,
         .matched = res.matched.items,
         .parent = ctx.parent,
@@ -8566,15 +8582,12 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
     // matched a block of the element's own is looked up by that block's
     // content (design 3.6; Blink MatchResult::AddMatchedProperties).
     const pseudo_slot = matched_properties_cache.Pseudo.of(pseudo);
-    // An element in the top layer neither (Position 4 §3.1's adjustments
-    // are an input no entry keys on; a top-layer change recomputes every
-    // style anyway, observeTopLayer).
-    const cacheable = (ctx.parent == null) == ctx.is_root and ctx.appearance_support == .none and
-        !ctx.top_layer and pseudo_slot != null;
+    const cacheable = (ctx.parent == null) == ctx.is_root and ctx.appearance_support == .none and pseudo_slot != null;
     // The key of the rules alone, where a style attribute may be computed over
-    // their style.
+    // their style. (Not in the top layer, where what the rules make is adjusted for a
+    // display that the attribute may have another word on.)
     var rules_key: ?u64 = null;
-    if (cacheable and res.own_blocks and pseudo == null and !ctx.is_root) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
+    if (cacheable and res.own_blocks and pseudo == null and !ctx.is_root and !ctx.top_layer) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
     lookup.rules = matched_properties_cache.rulesOf(res.matched.items, pseudo);
     lookup.key = matched_properties_cache.keyUnder(lookup.rules, ctx.parent);
     if (cacheable) {

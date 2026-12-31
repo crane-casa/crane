@@ -562,6 +562,26 @@ pub const ContextData = struct {
         self.object_lists[@backingInt(kind)].forget(self.allocator, object);
     }
 
+    /// `addObject` for a kind whose objects each keep their own place in the
+    /// list: which that is. Every change of it is told to the object that
+    /// moved (`forgetObjectAt`), so none is looked for.
+    pub fn addObjectWithPlace(self: *Self, kind: ObjectKind, object: *anyopaque) std.mem.Allocator.Error!u32 {
+        const items = &self.object_lists[@backingInt(kind)].items;
+        const place: u32 = @intCast(items.items.len);
+        try items.append(self.allocator, object);
+        return place;
+    }
+
+    /// Take the object at `place` out of the realm's list of `kind`, whose
+    /// objects keep their places: the last one goes there, and `movedTo` tells
+    /// it. The storage goes with the last object, as in `forgetObject`.
+    pub fn forgetObjectAt(self: *Self, kind: ObjectKind, place: u32, comptime movedTo: fn (object: *anyopaque, place: u32) void) callconv(hot) void {
+        const items = &self.object_lists[@backingInt(kind)].items;
+        _ = items.swapRemove(place);
+        if (place < items.items.len) return movedTo(items.items[place], place);
+        if (items.items.len == 0) items.clearAndFree(self.allocator);
+    }
+
     /// Every object leaves the realm's list of `kind`.
     pub fn forgetObjects(self: *Self, kind: ObjectKind) void {
         self.object_lists[@backingInt(kind)].deinit(self.allocator);
@@ -1004,7 +1024,8 @@ pub const ContextData = struct {
 /// its owner's.
 pub const RealmObjectKind = enum {
     /// MessagePort (webidl impl): every port of the realm, from its creation
-    /// to its end - "destroy a document" disentangles them.
+    /// to its end - "destroy a document" disentangles them. Each keeps its
+    /// place (`addObjectWithPlace`).
     message_ports,
     /// WebSocket (webidl impl): every socket of the realm not yet freed.
     web_sockets,

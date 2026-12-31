@@ -632,7 +632,7 @@ const RegExpAgent = struct {
     matcher: ?*ffi.PatternMatcher,
 
     fn enter(realm: Context) error{NotSupported}!RegExpAgent {
-        const isolate = realm_entry.agentOf(realm) orelse return error.NotSupported;
+        const isolate = realm_entry.madeAgentOf(realm) orelse return error.NotSupported;
         const entered = ffi.v8_Isolate_GetCurrent() != isolate;
         if (entered) ffi.v8_Isolate_Enter(isolate);
         return .{ .isolate = isolate, .entered = entered, .matcher = protocol_agents.patternMatcherOf(isolate) };
@@ -678,7 +678,7 @@ pub fn regExpCreateCheck(realm: Context, pattern: []const u8, ignore_case: bool)
 /// script runs and it is a native step: no kAuto microtask checkpoint. A
 /// terminating agent cannot answer: NotSupported.
 pub fn parseTextAsScript(agent: *engine.Agent, source_text: []const u8) error{ NotSupported, OutOfMemory }!bool {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = @import("waiting_agent.zig").isolateOf(agent) orelse return error.NotSupported;
     const entered = ffi.v8_Isolate_GetCurrent() != isolate;
     if (entered) ffi.v8_Isolate_Enter(isolate);
     defer if (entered) ffi.v8_Isolate_Exit(isolate);

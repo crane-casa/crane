@@ -1635,6 +1635,7 @@ pub const Features = struct {
                 .Playing, .Paused, .Seeking, .Buffering, .Stalled, .Muted, .VolumeLocked => self.notePseudo(.media, relation, ctx),
                 .Defined => self.notePseudo(.defined, relation, ctx),
                 .State => self.notePseudo(.custom_state, relation, ctx),
+                .ActiveViewTransition, .ActiveViewTransitionType => self.notePseudo(.view_transition, relation, ctx),
                 // WebKit computeSubSelectorMatchElement: AnySibling.
                 .NthChild, .NthLastChild => |pattern| {
                     if (pseudo.kind == .NthChild) try self.noteStructural("forward", relation, ctx) else try self.noteStructural("backward", relation, ctx);
@@ -2121,7 +2122,7 @@ const Modelled = enum { class, id, style, other };
 
 /// The attribute-driven pseudo-classes, grouped by the attributes that
 /// drive them (`readersOf`).
-const PseudoGroup = enum(u5) { link, disabled, checked, default, indeterminate, required, read_write, placeholder, validity, range, open, popover, lang, dir, heading, media, defined, custom_state };
+const PseudoGroup = enum(u5) { link, disabled, checked, default, indeterminate, required, read_write, placeholder, validity, range, open, popover, lang, dir, heading, media, defined, custom_state, view_transition };
 
 pub const PseudoGroups = packed struct(u32) {
     link: bool = false,
@@ -2142,7 +2143,8 @@ pub const PseudoGroups = packed struct(u32) {
     media: bool = false,
     defined: bool = false,
     custom_state: bool = false,
-    _: u14 = 0,
+    view_transition: bool = false,
+    _: u13 = 0,
 
     comptime {
         for (@typeInfo(PseudoGroup).@"enum".field_names, @typeInfo(PseudoGroup).@"enum".field_values) |name, value| {
@@ -3134,9 +3136,9 @@ pub fn stateChanged(node: *NodeBase, element: *runtime.Instance, document_base: 
 
 /// The states an element's kind has (`stateChanged`): a form control's,
 /// a media element's, a custom element's (its definition and custom
-/// states); `form` when a form owner's or radio group's state may follow.
+/// states), the document element's (a view transition of its document); `form` when a form owner's or radio group's state may follow.
 fn stateGroupsOf(node: *const NodeBase, element: *runtime.Instance) struct { groups: PseudoGroups, form: bool } {
-    var groups: PseudoGroups = .{ .defined = true, .custom_state = true };
+    var groups: PseudoGroups = .{ .defined = true, .custom_state = true, .view_transition = true };
     var form = false;
     const data = element_data.ofNode(node) orelse return .{ .groups = all_states, .form = true };
     // An input's or a button's is the state that changes most: its name's record says so.
@@ -3163,6 +3165,7 @@ const all_states: PseudoGroups = blk: {
     groups.media = true;
     groups.defined = true;
     groups.custom_state = true;
+    groups.view_transition = true;
     break :blk groups;
 };
 

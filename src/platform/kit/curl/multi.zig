@@ -225,16 +225,23 @@ pub const ProxyFailure = enum {
 };
 
 /// Whether `easy`'s transfer, which ended with `code`, failed for its proxy.
-/// (One that nobody listens at has the code of a site where that is so.)
+/// (One that nobody listens at has the code of a site where that is so. And so
+/// has one whose name has no address, where that is known at once: from a lookup
+/// before (lib/hostip.c Curl_resolv, "Negative DNS entry"), or from one that has
+/// ended by the time that the library first asks for it, whose code it drops. The
+/// only name that a transfer by a proxy looks up here for its connection is the
+/// proxy's: a SOCKS4 proxy's site is looked up later, and fails with the
+/// handshake's code.)
 pub fn proxyFailure(easy: *CURL, code: c_uint) ?ProxyFailure {
     return switch (code) {
         CURLE_COULDNT_RESOLVE_PROXY => .connection,
-        CURLE_COULDNT_CONNECT => if (isProxied(easy)) .connection else null,
+        CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT => if (isProxied(easy)) .connection else null,
         CURLE_PROXY => .socks,
         else => null,
     };
 }
 const CURLE_COULDNT_RESOLVE_PROXY = 5;
+const CURLE_COULDNT_RESOLVE_HOST = 6;
 const CURLE_COULDNT_CONNECT = 7;
 const CURLE_PROXY = 97;
 

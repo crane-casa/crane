@@ -764,6 +764,7 @@ delay_based_time_source.cc chromium:open
 delete_from_text_node_command.cc chromium:open
 delete_selection_command.cc chromium:open
 descriptor-array.h node:open v8:open
+deserializer.cc v8:open
 devtools_agent.cc chromium:open
 devtools_agent_host_impl.cc chromium:open
 devtools_browser_context_manager.cc chromium:open

@@ -127,7 +127,13 @@ pub const Effect = struct {
         /// What holds the fixed boxes in it, as one with a `transform` does, and as one with a `filter`.
         moves: bool = false,
         filters: bool = false,
-        _: u4 = 0,
+        /// Whatever its values are, the box of its element is made from one of them, or may be: a size, a colour that a container is asked for by name.
+        boxes: bool = false,
+        /// They say where the box is seen, of one that is transformed.
+        places: bool = false,
+        /// One of them is `opacity`.
+        fades: bool = false,
+        _: u1 = 0,
 
         pub fn holds(self: Layer) bool {
             return self.moves or self.filters;
@@ -144,7 +150,11 @@ pub const Effect = struct {
                     self.stacks = true;
                     self.filters = true;
                 },
-                .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => self.stacks = true,
+                .opacity => {
+                    self.stacks = true;
+                    self.fades = true;
+                },
+                .mix_blend_mode, .isolation, .clip_path, .mask_image => self.stacks = true,
                 else => {},
             }
         }
@@ -651,7 +661,7 @@ pub const Animation = struct {
         if (self.effectModel()) |effect| {
             // (The index has it, and is not told of it by what is given to the new one.)
             if (registry.of(self.instance.ctx)) |own| own.targets.moved();
-            registry.targetMoves(effect);
+            registry.targetMoves(effect, .given);
             effect.animation = null;
         }
         // 6.
@@ -1168,7 +1178,7 @@ pub const Animation = struct {
             if (!place.eql(effect.seen_at)) {
                 effect.seen_at = place;
                 registry.effectMoved(effect);
-                registry.targetMoves(effect);
+                registry.targetMoves(effect, .time);
             } else if (registry.of(self.instance.ctx)) |own| @import("effect_stack.zig").assertIndexed(own, self, effect);
         }
         self.attend();

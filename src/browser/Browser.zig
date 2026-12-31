@@ -280,6 +280,10 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// Whether the Browser's window agent has the engine's half from the start, and
+    /// not from what first asks for it (engine.AgentOptions.waits). For a process that
+    /// is copied for each page, whose copies are to have it.
+    engine_at_start: bool = false,
     /// The Browser has the process to itself (a page's own, GitHub #691): where
     /// its window agent's script reaches its memory limit the process ends at
     /// once, with this status.
@@ -799,6 +803,8 @@ pub const Browser = struct {
             .memory_limit = config.js_memory_limit,
             // Its wake from other threads (GH #469).
             .engine_task_sink = loop_sink,
+            // A page without a script needs no engine (GitHub #1981).
+            .waits = !config.engine_at_start,
         })) catch {
             loop_sink.release();
             return error.V8InitFailed;

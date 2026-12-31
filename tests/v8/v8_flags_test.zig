@@ -2,8 +2,7 @@
 //!
 //! Until now one flag string was used for both, and it was the generation one.
 //! `--predictable` and `--hash-seed=0` exist to make snapshot BUILDING
-//! deterministic; applying them to every running browser had three costs, and
-//! M3 in the migration plan names all of them:
+//! deterministic; applying them to every running browser had two costs:
 //!
 //!   * `--predictable` implies `single_threaded_gc` and negates
 //!     `concurrent_recompilation`, `lazy_compile_dispatcher`, the parallel compile
@@ -13,13 +12,11 @@
 //!     hobbled engine.
 //!   * it pins `random_seed` to 12347, making `Math.random()` repeat across runs -
 //!     observable to content, and not something a page can be expected to tolerate.
-//!   * `--hash-seed=0` removes hash-flooding protection.
 //!
-//! Loading a snapshot does not need either. V8 reports this build's snapshot as
-//! rehashable (`v8_Snapshot_CanBeRehashed` prints `true` during generation), which
-//! is V8 saying the blob tolerates a different hash seed at load time. And if that
-//! ever stopped being true, loading fails with V8's own rehashability assertion -
-//! a named, immediate failure rather than a quiet misbehaviour.
+//! Loading a snapshot does not need either. `--hash-seed` says nothing there: the seed
+//! of V8's hashes is the snapshot's, whatever the flag, for V8 hashes anew what it
+//! restores only with `--rehash-snapshot` (snapshot_loader.zig, `snapshot_only_flags`;
+//! GitHub #2371).
 //!
 //! These are string-level tests. They cannot prove V8 honours a flag, but they can
 //! prove the two sets have not been silently merged back together, which is the

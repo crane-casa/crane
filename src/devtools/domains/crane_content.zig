@@ -15,7 +15,7 @@
 //! "fit"), `links` ("inline" | "references" | "none"), `images` ("keep" |
 //! "alt" | "none"), `backendNodeId` (dump that node's subtree), `selector`
 //! (the first element it matches, within the node or the document),
-//! `maxBytes` (a soft cap), `withFrames` (frames' documents too). Result:
+//! `maxBytes` (a soft cap), `withFrames` (frames' documents too), `frontMatter` (a YAML header before the Markdown). Result:
 //! `{text, truncated, fellBackToRaw, url, title}` - the URL and title of the
 //! document the dumped node is in. Answers MCP get_page_markdown (markdown)
 //! and list_page_links (links, [ruling md1-6]).
@@ -25,6 +25,9 @@
 //! printed as it is. No params. Result: `{url, contentType, text, alternate}` - the text of
 //! a text/plain or text/markdown document, or null, and the URL of the Markdown version that
 //! the page links to, or null.
+//!
+//! And `Crane._craneSettle`, for `crane --screenshot` of such a page: answered with `{}` once what moves in it and ends soon has ended and what
+//! it shows has come (browser.page_picture.Settling). The picture is then Page.captureScreenshot's.
 
 const std = @import("std");
 const html = @import("html");
@@ -42,29 +45,45 @@ const document_watch = @import("document_watch.zig");
 /// And the one of WebDriver's sessions (GitHub #691).
 const crane_webdriver = @import("crane_webdriver.zig");
 
+const page_picture = @import("browser").page_picture;
+
 pub const State = struct {
     watch: document_watch.State = .{},
     webdriver: crane_webdriver.State = .{},
+    /// Each `Crane._craneSettle` that has no answer yet.
+    settles: std.ArrayListUnmanaged(*Settle) = .empty,
 };
 
 pub fn sessionEnded(session: *PageSession) void {
+    const settles = &session.states.Crane.settles;
+    for (settles.items) |wait| {
+        wait.settling.drop();
+        session.allocator.destroy(wait);
+    }
+    settles.clearAndFree(session.allocator);
     crane_webdriver.sessionEnded(session);
     document_watch.sessionEnded(session);
 }
 
 pub const method = "Crane._craneDumpDocument";
 pub const served_method = "Crane._craneServedMarkdown";
+pub const settle_method = "Crane._craneSettle";
 
 pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
-    const Which = enum { dump, served, watch, tell, webdriver };
-    const which: Which = if (std.mem.eql(u8, command.method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else return false;
+    const Which = enum { dump, served, watch, tell, webdriver, settle };
+    const which: Which = if (std.mem.eql(u8, command.method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else if (std.mem.eql(u8, command.method, settle_method)) .settle else return false;
     const result = (switch (which) {
         .webdriver => if (crane_webdriver.command(session, command.id, command.params)) return true else |err| @as(anyerror![]const u8, err),
         .watch => watchDocument(session, command.params),
         .tell => tellLoaded(session),
         .dump => dumpDocument(session, arena, command.params),
         .served => servedMarkdown(session, arena),
+        .settle => settled: {
+            const is_later = Settle.begins(session, command.id) catch |err| break :settled @as(anyerror![]const u8, err);
+            if (is_later) return true;
+            break :settled "{}";
+        },
     }) catch |err| {
         const code: i32 = if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error);
         const message: []const u8 = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else switch (err) {
@@ -111,6 +130,40 @@ fn enumParam(session: *PageSession, comptime E: type, params: std.json.Value, ke
     return std.meta.stringToEnum(E, name) orelse return session.fail("Invalid parameters");
 }
 
+/// A `Crane._craneSettle` that waits.
+const Settle = struct {
+    session: *PageSession,
+    id: i64,
+    settling: *page_picture.Settling,
+
+    /// Whether it is answered later. False: there is nothing to wait for.
+    fn begins(session: *PageSession, id: i64) std.mem.Allocator.Error!bool {
+        const browser = session.browser orelse return false;
+        const allocator = session.allocator;
+        const settles = &session.states.Crane.settles;
+        try settles.ensureUnusedCapacity(allocator, 1);
+        const self = try allocator.create(Settle);
+        errdefer allocator.destroy(self);
+        self.* = .{ .session = session, .id = id, .settling = undefined };
+        self.settling = try page_picture.Settling.of(browser, session.tab, allocator, self, over) orelse {
+            allocator.destroy(self);
+            return false;
+        };
+        settles.appendAssumeCapacity(self);
+        return true;
+    }
+
+    fn over(context: *anyopaque) void {
+        const self: *Settle = @ptrCast(@alignCast(context));
+        const session, const id = .{ self.session, self.id };
+        const settles = &session.states.Crane.settles;
+        _ = settles.swapRemove(std.mem.indexOfScalar(*Settle, settles.items, self).?);
+        session.allocator.destroy(self);
+        const reply = json_rpc.encodeRawResult(session.link.allocator, id, "{}", session.link.sessionId()) catch return;
+        session.link.send(reply);
+    }
+};
+
 /// `Crane._craneTellLoaded`.
 fn tellLoaded(session: *PageSession) []const u8 {
     const loads = page_domain.isLoading(session, session.tab);
@@ -154,6 +207,7 @@ fn dumpDocument(session: *PageSession, arena: std.mem.Allocator, params: std.jso
             .mode = try enumParam(session, document_dump.markdown.Mode, params, "mode", .raw),
             .links = try enumParam(session, document_dump.markdown.Links, params, "links", .@"inline"),
             .images = try enumParam(session, document_dump.markdown.Images, params, "images", .keep),
+            .front_matter = boolParam(params, "frontMatter"),
         },
     };
     if (intParam(params, "maxBytes")) |max| {

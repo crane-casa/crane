@@ -41,13 +41,16 @@ const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const helpers = @import("helpers.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const isolate_allocator = @import("isolate_allocator.zig");
+const invariant = @import("invariant");
 const event_loop = @import("event_loop.zig");
 const young_rounds = @import("young_rounds.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const realm_v8 = @import("realm_v8.zig");
 
+/// The isolate of a worker's agent, which has it from the start, or of a Browser's
+/// that is known to have one (protocol.zig asks).
 fn isolateOf(agent: *runtime.Agent) *ffi.Isolate {
-    return @ptrCast(@alignCast(agent));
+    return @import("waiting_agent.zig").isolateOf(agent) orelse invariant.fail(@src(), "a worker's agent is made with its isolate");
 }
 
 // ============================================================================
@@ -148,7 +151,7 @@ fn recordsOf(isolate: *ffi.Isolate) ?*Records {
 
 fn take(realm: runtime.Context) ?Record {
     const agent = realm.agent orelse return null;
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const isolate = isolateOf(agent);
     const records = recordsOf(isolate) orelse return null;
     for (records.items, 0..) |record, i| {
         if (record.realm != realm) continue;
@@ -333,7 +336,7 @@ pub fn recordRealm(
 ) EngineError!void {
     const record = runtime.Realm.init(realm.allocator, .{
         .engine_realm = @ptrCast(context),
-        .agent = @ptrCast(isolate),
+        .agent = @import("protocol_agents.zig").nameOf(isolate),
         .context_type = context_type,
         .global_object = @ptrCast(global_scope),
     }) catch return EngineError.OutOfMemory;

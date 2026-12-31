@@ -243,9 +243,9 @@ pub fn gvar(arena: Allocator) ![]const u8 {
 /// Letter `i + 1` of `emoji` for each of these, 1024 units wide and 8 more for each letter before it, of 2048 to the em.
 pub const emoji_characters = [_]u21{ '1', 0x200D, 0x20E3, 0x2764, 0x1F1E9, 0x1F1EA, 0x1F3FD, 0x1F44D, 0x1F468, 0x1F469 };
 /// And behind those the ones for several.
-pub const emoji_joined = [_][]const u16{ &.{ 9, 2, 10 }, &.{ 8, 7 }, &.{ 5, 6 }, &.{ 1, 3 } };
+pub const emoji_joined = [_][]const u16{ &.{ 9, 2, 10 }, &.{ 8, 7 }, &.{ 5, 6 }, &.{ 1, 3 }, &.{ 10, 2, 9, 2, 8 } };
 
-/// A font of emoji: one letter for a man and a woman, a thumb with a skin tone, a flag, and a digit with a frame around it, by `ccmp`. `tables` have its colours.
+/// A font of emoji: one letter for a man and a woman, a thumb with a skin tone, a flag, a digit with a frame around it, and a woman, a man and a thumb, by `ccmp`. `tables` have its colours.
 pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
     var gsub: Bytes = .{ .arena = arena };
     // The one script, with no language of its own; the one feature; the one lookup.
@@ -258,7 +258,7 @@ pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
     try gsub.int(u16, &.{ 8, 0, 1, 0 });
     try gsub.int(u16, &.{ 1, 4, 4, 0, 1, 8 });
     // Each first letter, in the order of their numbers, has one that begins with it.
-    const order = [_]usize{ 3, 2, 1, 0 };
+    const order = [_]usize{ 3, 2, 1, 0, 4 };
     invariant.assert(order.len == emoji_joined.len, @src());
     const start: u16 = 6 + 2 * order.len;
     try gsub.int(u16, &.{ 1, start, order.len });
@@ -276,6 +276,36 @@ pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
     var widths: [1 + emoji_characters.len + emoji_joined.len]u16 = undefined;
     for (&widths, 0..) |*own, i| own.* = @intCast(1024 + 8 * i);
     return lettersOf(arena, &emoji_characters, &widths, try std.mem.concat(arena, Table, &.{ &.{.{ "GSUB", gsub.all.items }}, tables }));
+}
+
+/// A font of a man and a woman, who are two halves of a picture where a joiner is between them, as the couples of macOS's own font are: `morx` says which two, and `GPOS` that the right one stands on
+/// the left one, 100 of 2048 units further. The letters are 1 a joiner, 2 the man, 3 the woman, 4 the left half and 5 the right half.
+pub fn couple(arena: Allocator) ![]const u8 {
+    var halves: Bytes = .{ .arena = arena };
+    try halves.int(u16, &.{ 6, 4, 3, 8, 1, 4, 1, 0xFFFF, 2, 5, 3, 4 });
+    var place: Bytes = .{ .arena = arena };
+    try place.int(u16, &.{ 4, 0, 1, 8 });
+    // The mark, the letter, one kind of points, and where that is on the one and on the other.
+    try place.int(u16, &.{ 1, 12, 18, 1, 24, 36, 1, 1, 5, 1, 1, 4 });
+    try place.int(u16, &.{ 1, 0, 6, 1, 10, 0 });
+    try place.int(u16, &.{ 1, 4, 1, 110, 0 });
+    return lettersOf(arena, &.{ 0x200D, 0x1F468, 0x1F469 }, &.{ 0, 0, 1000, 1100, 1200, 1300 }, try std.mem.concat(arena, Table, &.{ &.{
+        .{ "morx", try machines(arena, &.{.{ 4, halves.all.items }}) },
+        .{ "GPOS", try rulesFor(arena, "DFLT", &.{"mark"}, &.{place.all.items}) },
+    }, &try layers(arena) }));
+}
+
+/// A font that has two ideographs (U+4E00 and U+6F22), whose family has `name` in ASCII, and which says by `OS/2` that it is for the countries of `pages` (ulCodePageRange1).
+pub fn han(arena: Allocator, name: []const u8, pages: u32) ![]const u8 {
+    var os2: Bytes = .{ .arena = arena };
+    try os2.int(u16, &.{ 1, 0, 400 });
+    try os2.int(u8, &(@as([72]u8, @splat(0))));
+    try os2.int(u32, &.{ pages, 0 });
+    var names: Bytes = .{ .arena = arena };
+    // Of Windows, in the English of the United States: name 1, "Font Family name".
+    try names.int(u16, &.{ 0, 1, 18, 3, 1, 0x409, 1, @intCast(2 * name.len), 0 });
+    for (name) |letter| try names.int(u16, &.{letter});
+    return lettersOf(arena, &.{ 0x4E00, 0x6F22 }, &.{ 0, 2048, 2048 }, &.{ .{ "OS/2", os2.all.items }, .{ "name", names.all.items } });
 }
 
 /// A font of 2048 to the em: letter `i + 1` is that of `characters[i]`, which go up, and `widths` say how wide each letter is, from letter 0 on.

@@ -7,6 +7,7 @@
 //! both MessagePort objects. On creation, the channel's two ports are entangled.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -31,8 +32,7 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// A channel's own state, kept by value in its State (runtime.OwnState), whose
-/// `port1` and `port2` are the ports.
+/// A channel's own state, kept by value in its State (runtime.OwnState).
 pub const InternalState = struct {
     pub const embedded_in_state = true;
 
@@ -40,7 +40,8 @@ pub const InternalState = struct {
     /// (engine.TracedSlot.field).
     pub const traced_fields: u8 = 2;
 
-    /// Whether the constructor made the two ports.
+    /// The two ports, once the constructor made them (`made`).
+    ports: [2]*runtime.Instance = undefined,
     made: bool = false,
 
     /// Which of the two script was handed. The collector owns such a port,
@@ -52,6 +53,22 @@ pub const InternalState = struct {
     /// out a freed slot. Blink traces both from MessageChannel::Trace; so does
     /// this (same_object.Traced: an edge, not a root).
     exposed: [2]bool = .{ false, false },
+
+    /// Which of them a page's own first read put into the place of the
+    /// channel's wrapper (`FirstPort`), where every later read finds it. An
+    /// edge that `expose` drew may be elsewhere.
+    in_place: [2]bool = .{ false, false },
+
+    /// runtime.VTable.ends_plainly: script was handed both ports, which are the collector's then, and the edges to them went
+    /// with this one's wrapper; or there are none.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "ports", "made", "exposed", "in_place" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return !self.made or (self.exposed[0] and self.exposed[1]);
+    }
 };
 
 const Own = runtime.OwnState(State, InternalState);
@@ -59,8 +76,8 @@ const Own = runtime.OwnState(State, InternalState);
 /// The edge that keeps an exposed port.
 fn edgeTo(side: u1, drawn: bool) same_object.Traced {
     return .{ .slot = switch (side) {
-        0 => .{ .name = "port1", .field = 0 },
-        1 => .{ .name = "port2", .field = 1 },
+        0 => .{ .name = "port1", .same_object = true, .field = 0 },
+        1 => .{ .name = "port2", .same_object = true, .field = 1 },
     }, .drawn = drawn };
 }
 
@@ -93,8 +110,7 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime State
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = Own.get(instance) orelse return;
     if (internal.made) {
-        const state = instance.getState(State);
-        for ([_]*runtime.Instance{ state.own.port1, state.own.port2 }, internal.exposed, 0..) |port, exposed, side| {
+        for (internal.ports, internal.exposed, 0..) |port, exposed, side| {
             if (exposed) {
                 var edge = edgeTo(@intCast(side), true);
                 edge.release(instance);
@@ -110,13 +126,13 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// Creates a new MessageChannel with two entangled MessagePort objects.
 pub fn call_constructor(instance: *runtime.Instance) !void {
     const ctx = instance.ctx;
-    var state = instance.getState(State);
 
     // "Set this's port 1 to a new MessagePort in this's relevant realm. Set
     // this's port 2 to a new MessagePort in this's relevant realm. Entangle
     // this's port 1 and this's port 2." - two ports on the two ends of a new
     // channel, entangled from the start.
-    const channel = try port_channels.Channel.create(port_channels.allocatorFor(ctx));
+    // (On this thread, until a port is transferred.)
+    const channel = try port_channels.Channel.createAtHome(port_channels.allocatorFor(ctx));
     const port1_instance = message_ports.adopt(ctx, channel.end(0)) catch |err| {
         channel.end(1).discard();
         return err;
@@ -128,11 +144,9 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     const port2_instance = try message_ports.adopt(ctx, channel.end(1));
     errdefer runtime.gc.releaseOwned(port2_instance);
 
-    // Store ports in state
-    state.own.port1 = port1_instance;
-    state.own.port2 = port2_instance;
-
-    Own.get(instance).?.made = true;
+    const internal = Own.get(instance).?;
+    internal.ports = .{ port1_instance, port2_instance };
+    internal.made = true;
 }
 
 /// Getter for port1
@@ -149,9 +163,8 @@ pub fn get_port2(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 /// The port of `side`, for script: the collector's from now on.
 fn expose(instance: *runtime.Instance, comptime side: u1) anyerror!*runtime.Instance {
-    const state = instance.getState(State);
-    const port = if (side == 0) state.own.port1 else state.own.port2;
     const internal = Own.get(instance).?;
+    const port = internal.ports[side];
     if (!internal.exposed[side]) {
         // Exposed only once the edge is drawn (lane traceerr1).
         var edge = edgeTo(side, false);
@@ -159,4 +172,49 @@ fn expose(instance: *runtime.Instance, comptime side: u1) anyerror!*runtime.Inst
         internal.exposed[side] = true;
     }
     return port;
+}
+
+/// The ports that script was handed: the binding answers a read with them (codegen writer.zig, `impl_kept_same_object`).
+pub fn kept_port1(state: *const State) callconv(hot) ?*runtime.Instance {
+    return keptPort(state, 0);
+}
+
+pub fn kept_port2(state: *const State) callconv(hot) ?*runtime.Instance {
+    return keptPort(state, 1);
+}
+
+fn keptPort(state: *const State, comptime side: u1) callconv(hot) ?*runtime.Instance {
+    const internal = &state._embedded;
+    return if (internal.exposed[side]) internal.ports[side] else null;
+}
+
+/// The first read of a port, which the binding answers with no call of the getter: it gives the port its wrapper and ties the
+/// two wrappers between these halves (engines/v8 direct_members.zig `answerFirst`). A page reads each port of a channel once.
+pub const first_port1 = FirstPort(0);
+pub const first_port2 = FirstPort(1);
+
+fn FirstPort(comptime side: u1) type {
+    return struct {
+        pub const owner_field = edgeTo(side, false).slot.field.?;
+        /// (A port asks nothing of its channel.)
+        pub const object_field: ?u8 = null;
+        pub const how: dom.same_object_cache.Made = .impl_keeps;
+
+        /// Whether the channel's wrapper has the port's in that field.
+        pub fn inOwner(state: *const State) callconv(hot) bool {
+            return state._embedded.in_place[side];
+        }
+
+        /// The constructor made it.
+        pub fn make(instance: *runtime.Instance) callconv(hot) anyerror!*runtime.Instance {
+            const internal = Own.get(instance) orelse return error.InvalidState;
+            return if (internal.made) internal.ports[side] else error.InvalidState;
+        }
+
+        pub fn name(instance: *runtime.Instance, _: *runtime.Instance) callconv(hot) void {
+            const internal = Own.get(instance).?;
+            internal.exposed[side] = true;
+            internal.in_place[side] = true;
+        }
+    };
 }

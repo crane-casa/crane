@@ -37,6 +37,13 @@ pub const MessageChannel = struct {
             .{ "port2", "get_port2", null },
         });
 
+        /// [SameObject] attributes whose child the owner keeps (in its State, its rare
+        /// data or its impl): the binding ties the child's wrapper to the owner's.
+        pub const same_object_attributes = .{
+            "port1",
+            "port2",
+        };
+
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const methods = webidl.exposure.operations(implemented, .{});
@@ -59,12 +66,14 @@ pub const MessageChannel = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its
+    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
+    pub const constructs_plainly = true;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            port1: *runtime.Instance = undefined,
-            port2: *runtime.Instance = undefined,
             _internal: ?*MessageChannelImpl.InternalState = null,
         },
     );
@@ -184,10 +193,18 @@ pub const MessageChannel = struct {
         }
     }
 
+    pub const kept_port1 = if (@hasDecl(MessageChannelImpl, "kept_port1")) MessageChannelImpl.kept_port1 else {};
+
+    pub const first_port1 = if (@hasDecl(MessageChannelImpl, "first_port1")) MessageChannelImpl.first_port1 else void;
+
     pub fn get_port1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_port1) @compileError("MessageChannelImpl declares no get_port1: MessageChannel.port1 is not implemented");
         return try MessageChannelImpl.get_port1(instance);
     }
+
+    pub const kept_port2 = if (@hasDecl(MessageChannelImpl, "kept_port2")) MessageChannelImpl.kept_port2 else {};
+
+    pub const first_port2 = if (@hasDecl(MessageChannelImpl, "first_port2")) MessageChannelImpl.first_port2 else void;
 
     pub fn get_port2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_port2) @compileError("MessageChannelImpl declares no get_port2: MessageChannel.port2 is not implemented");
