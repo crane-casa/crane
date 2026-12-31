@@ -202,6 +202,8 @@ pub const Fake = struct {
     running: []const []const u8 = &.{},
     /// The names of jobs that do not come to an end, or `name@commit` as in `ends`.
     slow: []const []const u8 = &.{},
+    /// Whether what is ended runs no more.
+    ends_what_runs: bool = false,
     /// The commits whose jobs were ended.
     ended: std.ArrayList([]const u8) = .empty,
     gpa: Allocator,
@@ -226,6 +228,7 @@ pub const Fake = struct {
     fn end(context: *anyopaque, _: Allocator, commit: []const u8) anyerror!void {
         const self: *Fake = @ptrCast(@alignCast(context));
         try self.ended.append(self.gpa, commit);
+        if (self.ends_what_runs) self.running = &.{};
     }
 
     fn endOf(self: *Fake, ask: Ask) End {

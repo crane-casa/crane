@@ -286,9 +286,20 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
         const is_ours = for (commits) |c| {
             if (std.mem.eql(u8, c, commit)) break true;
         } else false;
-        if (is_ours or !try r.jobs.busy(r.arena, commit)) continue;
-        try r.jobs.end(r.arena, commit);
-        try r.say("lander: ended what an earlier call left at {s}", .{commit[0..@min(9, commit.len)]});
+        if (is_ours) continue;
+        const short = commit[0..@min(9, commit.len)];
+        if (try r.jobs.busy(r.arena, commit)) {
+            try r.jobs.end(r.arena, commit);
+            if (try r.jobs.busy(r.arena, commit))
+                try r.say("lander: what an earlier call left at {s} did not end, and this one may have to wait for its places", .{short})
+            else
+                try r.say("lander: ended what an earlier call left at {s}", .{short});
+        }
+        // The checkout that its jobs were sent from: who was stopped could not take it away.
+        const left = try std.fmt.allocPrint(r.arena, "{s}/{s}-{s}", .{ r.settings.checkouts, place, short });
+        if (Io.Dir.cwd().access(r.io, left, .{})) |_| {
+            _ = try r.git.run(r.arena, &.{ "worktree", "remove", "--force", left });
+        } else |_| {}
     }
     try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
@@ -958,13 +969,27 @@ test "a call ends what an earlier one left at another commit of the same checkou
     _ = try lane.prove_(&fake, .{ .red = lane.red });
     try testing.expectEqual(1, fake.ended.items.len);
     try testing.expectEqualStrings(first, fake.ended.items[0]);
-    try lane.expectSaid(try std.fmt.allocPrint(arena, "ended what an earlier call left at {s}", .{first[0..9]}));
+    // They run on: it says that, and not that they have ended.
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "what an earlier call left at {s} did not end, and this one may have to wait for its places", .{first[0..9]}));
+    // Where they end it says so, and the checkout that the stopped call had goes with them.
+    const second = lane.tip;
+    fake.running = &.{second};
+    fake.ends_what_runs = true;
+    const place = std.fs.path.basename((try lane.repository.git.run(arena, &.{ "rev-parse", "--show-toplevel" })).?);
+    const left = try std.fmt.allocPrint(arena, "{s}/{s}-{s}", .{ lane.settings.checkouts, place, second[0..9] });
+    try lane.repository.do(&.{ "worktree", "add", "-q", "--detach", left, second });
+    try lane.write("src/csp/a.zig", "// better still\n");
+    lane.tip = try lane.repository.commit("better still", 1_700_000_450);
+    _ = try lane.prove_(&fake, .{ .no_red = "x" });
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "ended what an earlier call left at {s}", .{second[0..9]}));
+    try testing.expectEqual(2, fake.ended.items.len);
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, left, .{}));
     // What has ended by itself is not told of.
     fake.running = &.{};
     try lane.write("src/csp/a.zig", "// best\n");
     lane.tip = try lane.repository.commit("best", 1_700_000_500);
     _ = try lane.prove_(&fake, .{ .no_red = "x" });
-    try testing.expectEqual(1, fake.ended.items.len);
+    try testing.expectEqual(2, fake.ended.items.len);
 }
 
 test "a failing test whose machine ended it has not been seen to fail, and is asked again" {
