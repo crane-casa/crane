@@ -501,10 +501,12 @@ pub const plain_constructors = [_][]const u8{
     // Events with options: the ones with a type alone have a `direct_constructor`.
       "UIEvent",   "FocusEvent",  "MouseEvent",       "WheelEvent",    "PointerEvent",
     "KeyboardEvent",   "InputEvent",                "CompositionEvent",     "ProgressEvent",
+    // Of its two ports, on a channel of their own.
+    "MessageChannel",
     // Of plain texts.
-    "Blob",
+       "Blob",
     // Of a text, or of nothing.
-                 "Response",
+         "Response",
 };
 
 /// The interfaces whose objects have no state (engines/v8 stateless_objects.zig, GitHub #1013): the constructor steps are to

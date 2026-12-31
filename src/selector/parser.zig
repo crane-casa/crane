@@ -619,7 +619,7 @@ pub const PseudoClassSelector = struct {
             .NthChild, .NthLastChild => |pattern| if (pattern.of) |selector_list_ptr| {
                 selector_list_ptr.releaseBoxed();
             },
-            .Lang => |ranges| allocator.free(ranges),
+            .Lang, .ActiveViewTransitionType => |texts| allocator.free(texts),
             else => {},
         }
     }
@@ -728,6 +728,15 @@ pub const PseudoClassKind = union(enum) {
     Modal,
     /// Fullscreen 5.1 :fullscreen.
     Fullscreen,
+    /// Picture-in-Picture 6.1.
+    PictureInPicture,
+    /// Selectors 4 9.2 and 9.3, "time-dimensional": the elements of a canvas of time, of which Crane shows none (the cues of a caption are no elements).
+    Past,
+    Future,
+    /// View Transitions 2 9.3.1: the document element while its document has an active view transition.
+    ActiveViewTransition,
+    /// 9.3.2, `:active-view-transition-type(<custom-ident>#)`: ... that has one of these types. Owned as `Lang`'s.
+    ActiveViewTransitionType: []const []const u8,
     /// A UA style sheet's `:-internal-list-box`: a select element rendered
     /// as a list box (HTML 15.5.16; Blink's :-internal-list-box, WebKit's
     /// :not(:-internal-uses-menulist)). Never parsed in author style.
@@ -1906,32 +1915,34 @@ pub const Parser = struct {
     }
 
     const simple_pseudo_classes: std.StaticStringMapWithEql(PseudoClassKind, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime([_]struct { []const u8, PseudoClassKind }{
-        .{ "first-child", .FirstChild },             .{ "last-child", .LastChild },
-        .{ "only-child", .OnlyChild },               .{ "first-of-type", .FirstOfType },
-        .{ "last-of-type", .LastOfType },            .{ "only-of-type", .OnlyOfType },
-        .{ "empty", .Empty },                        .{ "root", .Root },
-        .{ "scope", .Scope },                        .{ "any-link", .AnyLink },
-        .{ "link", .Link },                          .{ "visited", .Visited },
-        .{ "hover", .Hover },                        .{ "active", .Active },
-        .{ "focus", .Focus },                        .{ "focus-visible", .FocusVisible },
-        .{ "focus-within", .FocusWithin },           .{ "enabled", .Enabled },
-        .{ "disabled", .Disabled },                  .{ "read-only", .ReadOnly },
-        .{ "read-write", .ReadWrite },               .{ "checked", .Checked },
-        .{ "valid", .Valid },                        .{ "invalid", .Invalid },
-        .{ "default", .Default },                    .{ "indeterminate", .Indeterminate },
-        .{ "required", .Required },                  .{ "optional", .Optional },
-        .{ "in-range", .InRange },                   .{ "out-of-range", .OutOfRange },
-        .{ "placeholder-shown", .PlaceholderShown }, .{ "autofill", .Autofill },
+        .{ "first-child", .FirstChild },              .{ "last-child", .LastChild },
+        .{ "only-child", .OnlyChild },                .{ "first-of-type", .FirstOfType },
+        .{ "last-of-type", .LastOfType },             .{ "only-of-type", .OnlyOfType },
+        .{ "empty", .Empty },                         .{ "root", .Root },
+        .{ "scope", .Scope },                         .{ "any-link", .AnyLink },
+        .{ "link", .Link },                           .{ "visited", .Visited },
+        .{ "hover", .Hover },                         .{ "active", .Active },
+        .{ "focus", .Focus },                         .{ "focus-visible", .FocusVisible },
+        .{ "focus-within", .FocusWithin },            .{ "enabled", .Enabled },
+        .{ "disabled", .Disabled },                   .{ "read-only", .ReadOnly },
+        .{ "read-write", .ReadWrite },                .{ "checked", .Checked },
+        .{ "valid", .Valid },                         .{ "invalid", .Invalid },
+        .{ "default", .Default },                     .{ "indeterminate", .Indeterminate },
+        .{ "required", .Required },                   .{ "optional", .Optional },
+        .{ "in-range", .InRange },                    .{ "out-of-range", .OutOfRange },
+        .{ "placeholder-shown", .PlaceholderShown },  .{ "autofill", .Autofill },
         // Appendix B: a legacy selector alias of :autofill.
-        .{ "-webkit-autofill", .Autofill },          .{ "user-valid", .UserValid },
-        .{ "user-invalid", .UserInvalid },           .{ "open", .Open },
-        .{ "popover-open", .PopoverOpen },           .{ "modal", .Modal },
-        .{ "fullscreen", .Fullscreen },              .{ "playing", .Playing },
-        .{ "paused", .Paused },                      .{ "seeking", .Seeking },
-        .{ "buffering", .Buffering },                .{ "stalled", .Stalled },
-        .{ "muted", .Muted },                        .{ "volume-locked", .VolumeLocked },
-        .{ "heading", .{ .Heading = 0b111111111 } }, .{ "target", .Target },
-        .{ "defined", .Defined },                    .{ "host", .{ .Host = null } },
+        .{ "-webkit-autofill", .Autofill },           .{ "user-valid", .UserValid },
+        .{ "user-invalid", .UserInvalid },            .{ "open", .Open },
+        .{ "popover-open", .PopoverOpen },            .{ "modal", .Modal },
+        .{ "fullscreen", .Fullscreen },               .{ "playing", .Playing },
+        .{ "picture-in-picture", .PictureInPicture }, .{ "active-view-transition", .ActiveViewTransition },
+        .{ "past", .Past },                           .{ "future", .Future },
+        .{ "paused", .Paused },                       .{ "seeking", .Seeking },
+        .{ "buffering", .Buffering },                 .{ "stalled", .Stalled },
+        .{ "muted", .Muted },                         .{ "volume-locked", .VolumeLocked },
+        .{ "heading", .{ .Heading = 0b111111111 } },  .{ "target", .Target },
+        .{ "defined", .Defined },                     .{ "host", .{ .Host = null } },
         // No part of the standard: Chrome and Safari have it beside :fullscreen, and 9 of 54 saved pages have
         // rules of its own for it (GitHub #2173, docs/deviations.md).
         .{ "-webkit-full-screen", .Fullscreen },
@@ -2058,6 +2069,7 @@ pub const Parser = struct {
             try self.trimSpan(args);
             return .{ .State = state };
         }
+        if (std.ascii.eqlIgnoreCase(name, "active-view-transition-type")) return .{ .ActiveViewTransitionType = try self.parseTransitionTypes(args) };
         if (std.ascii.eqlIgnoreCase(name, "heading")) return .{ .Heading = try parseHeadingLevels(args) };
         if (std.ascii.eqlIgnoreCase(name, "host")) {
             // CSS Scoping 3.2.1: :host(<compound-selector>).
@@ -2126,6 +2138,30 @@ pub const Parser = struct {
             stream.advance();
         }
         return try self.allocator.dupe([]const u8, ranges.items);
+    }
+
+    /// View Transitions 2 9.3.2: `<custom-ident>#`, serialized with ", " between them (CSSOM 5.2).
+    fn parseTransitionTypes(self: *Parser, args: []const Token) ParserError![]const []const u8 {
+        var types: std.ArrayList([]const u8) = .empty;
+        defer types.deinit(self.scratch);
+        var stream = Stream{ .tokens = args };
+        // Where the text between two of them begins.
+        var from = if (args.len == 0) return error.InvalidSelector else args[0].start;
+        while (true) {
+            _ = stream.skipWhitespace();
+            const token = stream.peek();
+            if (token.tag != .ident or !isPtCustomIdent(token.value)) return error.InvalidSelector;
+            try self.serializeAs(from, token.start, if (types.items.len == 0) "" else ", ");
+            try types.append(self.scratch, token.value);
+            stream.advance();
+            _ = stream.skipWhitespace();
+            from = token.end;
+            if (stream.atEnd()) break;
+            if (stream.peek().tag != .comma) return error.InvalidSelector;
+            stream.advance();
+        }
+        try self.serializeAs(from, args[args.len - 1].end, "");
+        return try self.allocator.dupe([]const u8, types.items);
     }
 
     /// HTML :heading(<integer>#), CSS Values 4 integer syntax. Keep only

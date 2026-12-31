@@ -343,15 +343,29 @@ pub const TraversalQueue = struct {
     fn jumpAhead(self: *TraversalQueue, running: *Item) void {
         while (self.running == running) {
             const index = self.firstJumpable(running) orelse return;
-            const steps = self.items.orderedRemove(index);
-            self.running_nested_apply = true;
-            steps.in_run = true;
-            steps.started = true;
-            _ = steps.run(steps);
-            steps.in_run = false;
-            self.running_nested_apply = false;
-            self.release(steps);
+            self.runNested(self.items.orderedRemove(index));
         }
+    }
+
+    fn runNested(self: *TraversalQueue, steps: *Item) void {
+        self.running_nested_apply = true;
+        steps.in_run = true;
+        steps.started = true;
+        _ = steps.run(steps);
+        steps.in_run = false;
+        self.running_nested_apply = false;
+        self.release(steps);
+    }
+
+    /// Run all synchronous navigation steps that the queue holds now, from inside
+    /// the running item's own: whether there were any.
+    pub fn runSyncNavigations(self: *TraversalQueue) bool {
+        var any = false;
+        while (self.takeSyncNavigation(&.{})) |steps| {
+            self.runNested(steps);
+            any = true;
+        }
+        return any;
     }
 
     /// The service task: run the first item of `traversable_id`'s queue, if

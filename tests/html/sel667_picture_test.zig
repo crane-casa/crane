@@ -480,15 +480,18 @@ fn mixedPalettes() !void {
         .{ "palette-mix(in srgb, --none, dark)", 0x800080 },
         // What is less than all of it is seen through (CSS Color 5 3.2).
         .{ "palette-mix(in srgb, normal 20%, dark 20%)", 0xCC99CC },
+        // Numbers that have to be worked out (GitHub #2087): a colour's, and a palette's.
+        .{ "--of-a-colour", 0x00FF00 },
+        .{ "--of-a-palette", 0x0000FF },
     };
     var markup: std.Io.Writer.Allocating = .init(allocator);
     defer markup.deinit();
     for (rows) |row| try markup.writer.print("<p style=\"font-palette: {s}\">A</p>", .{row[0]});
-    const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head></head><body style=\"margin: 0\"><style>@font-face {{ font-family: own; src: url(data:font/ttf;base64,{s}) }} @font-palette-values --own {{ font-family: own; override-colors: 0 #00ff00 }} p {{ margin: 0; font: 15px/15px own }}</style>{s}</body>`; document.fonts.load('15px own')", .{ two_palettes, markup.written() });
+    const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head></head><body style=\"margin: 0\"><style>@font-face {{ font-family: own; src: url(data:font/ttf;base64,{s}) }} @font-palette-values --of-a-colour {{ font-family: own; override-colors: calc(sign(100em - 1px) - 1) #00FF00 }} @font-palette-values --of-a-palette {{ font-family: own; base-palette: calc(sign(100em - 1px)) }} @font-palette-values --own {{ font-family: own; override-colors: 0 #00ff00 }} p {{ margin: 0; font: 15px/15px own }}</style>{s}</body>`; document.fonts.load('15px own')", .{ two_palettes, markup.written() });
     defer allocator.free(write);
     try page.run(write);
     try page.settle();
-    const area: platform.Rect = .{ .width = width, .height = height };
+    const area: platform.Rect = .{ .width = width, .height = 15 * rows.len };
     var picture = (try html.page_picture.of(try documentOf(page), area, allocator)) orelse return error.NoPicture;
     defer picture.deinit();
     const seen = try html.page_picture.pixels(&picture, area, 1, .white, allocator);

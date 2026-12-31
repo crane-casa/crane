@@ -4,8 +4,9 @@
 //! these labels; Chrome/Firefox select password mask glyphs, not its value.
 pub const submit = "Submit";
 pub const reset = "Reset";
-pub const choose_file = "Choose File";
-pub const no_file = "No file chosen";
+// (How wide the control is goes by these two.)
+pub const choose_file = @import("platform").FileButton.text;
+pub const no_file = @import("platform").FileButton.no_file;
 /// After the count of a file input's files when it holds more than one
 /// (Blink IDS_FORM_FILE_MULTIPLE_UPLOAD, en-US "$1 files").
 pub const multiple_files_suffix = " files";

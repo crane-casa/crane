@@ -101,10 +101,11 @@ fn testFile(arena: Allocator, name: []const u8) ![]const u8 {
 }
 
 /// "test-verify tests-fetch failure" -> "tests-fetch", "test src-dom 3 pass, 1 fail" -> "src-dom".
+/// "kit_html_layout" is a part of the platform's kit, all of which one directory's tests are.
 /// Empty where the step names no directory, as one of a single file does.
 pub fn suiteOf(step: []const u8) []const u8 {
     var words = std.mem.tokenizeAny(u8, step, " ");
-    while (words.next()) |w| for ([_][]const u8{ "tests-", "src-", "tools-", "wpt_runner-" }) |top| {
+    while (words.next()) |w| for ([_][]const u8{ "tests-", "src-", "tools-", "wpt_runner-", "kit_" }) |top| {
         if (std.mem.startsWith(u8, w, top)) return w;
     };
     return "";

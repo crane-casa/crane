@@ -183,3 +183,52 @@ test "more Browsers than their starts leave room for are admitted: a nudge has t
     }
     try testing.expectEqual(before, crane_test_cage_budget_granted());
 }
+
+test "a Browser that waits for its engine is refused where the reservation has no room for one, and holds the least of it until it ends" {
+    const before = crane_test_cage_budget_granted();
+    const least = 12 * mb;
+    {
+        const previous = crane_test_set_cage_budget_capacity(before + least);
+        defer _ = crane_test_set_cage_budget_capacity(previous);
+        const one = try BrowserHost.start(testing.allocator, .{});
+        defer one.stop();
+        try testing.expectEqual(before + least, crane_test_cage_budget_granted());
+        // No room for another, which is said at its start, and not at its first script.
+        try testing.expectError(error.V8InitFailed, BrowserHost.start(testing.allocator, .{}));
+        // The one that is there has what it was promised.
+        try bystanderStep(one, testing.allocator, try firstTab(one, testing.allocator), 0);
+    }
+    try testing.expectEqual(before, crane_test_cage_budget_granted());
+}
+
+/// The test build's hook (protocol_agents.zig): `agent`, which waits for the engine's half
+/// of it, is to find that there is none.
+extern fn crane_test_refuse_engine_agent(agent: *anyopaque) void;
+
+test "a Browser whose engine cannot be made when its first script comes has crashed, and lived until then" {
+    const before = crane_test_cage_budget_granted();
+    {
+        var gpa: LeakChecked = .init;
+        defer testing.expect(gpa.deinit() == .ok) catch @panic("leak in a Browser that never had an engine");
+        const allocator = gpa.allocator();
+        const host = try BrowserHost.start(allocator, .{});
+        defer host.stop();
+        var nothing: u8 = 0;
+        try host.call(&nothing, struct {
+            fn refuse(_: ?*anyopaque, browser: *Browser) void {
+                crane_test_refuse_engine_agent(browser.agent.?);
+            }
+        }.refuse);
+        const tab = try firstTab(host, allocator);
+        allocator.free(try host.navigate(allocator, tab, "data:text/html,<p>no script", .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) }));
+        try testing.expectEqual(null, host.crashReason());
+        if (host.navigate(allocator, tab, "data:text/html,<script>document.title='ran'</script>", .{ .wait = .none })) |url| allocator.free(url) else |_| {}
+        const waiting: give_up.Deadline = .default();
+        while (host.crashReason() == null) {
+            if (!waiting.on("the crash of a Browser whose script has no engine")) return error.NeverCrashed;
+            platform.sleepThread(20 * std.time.ns_per_ms);
+        }
+        try testing.expectEqual(Browser.CrashReason.out_of_memory, host.crashReason().?);
+    }
+    try testing.expectEqual(before, crane_test_cage_budget_granted());
+}

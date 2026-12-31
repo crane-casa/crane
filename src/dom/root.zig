@@ -211,6 +211,7 @@ pub const storage_events = @import("storage_events.zig");
 pub const storage_checkpoint = @import("storage_checkpoint.zig");
 /// A Browser's developer console: where its realms' console output and
 /// unhandled exceptions and rejections go when its host shows one.
+pub const console_stamps = @import("console_stamps.zig");
 pub const developer_console = @import("developer_console.zig");
 /// The Performance Timeline: each global's entry buffers and registered
 /// performance observers, kept by its Performance object.

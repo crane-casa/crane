@@ -1176,9 +1176,12 @@ pub const Features = struct {
             // A part is in the shadow tree of the element that its rule's subject compound names: that one stands to it as an ancestor does
             // (`x-card.big::part(title)`), and what the rule is for are elements with the attribute.
             const of_part = hasPseudoElement(&rule.complex.compound, "part");
-            self.subject = if (of_part and !hasPseudoElement(&rule.complex.compound, "slotted")) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
+            // What is in a slot is in no walk of the slot's tree, and what the compound names is the slot: whoever gives such a rule another answer has all below it in the
+            // flat tree resolved again.
+            self.subject = if (hasPseudoElement(&rule.complex.compound, "slotted")) .whole else if (of_part) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
             self.rule = .of(contents, rule);
-            try self.addComplex(rule.complex, if (of_part) .ancestor else .self, .plain);
+            // So does a slot to what is in it, where the rule says something of the slot itself: `.big::slotted(b)`.
+            try self.addComplex(rule.complex, if (of_part or saysOfSlot(rule.complex)) .ancestor else .self, .plain);
         }
         self.subject = .whole;
         self.rule = null;
@@ -1243,6 +1246,21 @@ pub const Features = struct {
             if (inside) |list| for (list.selectors) |*complex| if (!saysWhatItIsFor(complex)) return false;
         }
         return true;
+    }
+
+    /// Whether `complex` is for what is in a slot that it says more of than its type and what it is in. (`::slotted(.big)` and `slot::slotted(.big)` are not: a change
+    /// of what is slotted is that element's alone.)
+    fn saysOfSlot(complex: *const selector.ComplexSelector) bool {
+        var says = complex.combinators.len != 0 and switch (complex.combinators[0].combinator) {
+            .NextSibling, .SubsequentSibling => true,
+            .Descendant, .Child => false,
+        };
+        for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoElement => |pseudo| if (std.mem.eql(u8, pseudo.name, "slotted")) return says,
+            .Type, .Universal, .NamespaceURI => {},
+            else => says = true,
+        };
+        return false;
     }
 
     /// Whether `compound` has the pseudo-element `name`.
@@ -1617,6 +1635,7 @@ pub const Features = struct {
                 .Playing, .Paused, .Seeking, .Buffering, .Stalled, .Muted, .VolumeLocked => self.notePseudo(.media, relation, ctx),
                 .Defined => self.notePseudo(.defined, relation, ctx),
                 .State => self.notePseudo(.custom_state, relation, ctx),
+                .ActiveViewTransition, .ActiveViewTransitionType => self.notePseudo(.view_transition, relation, ctx),
                 // WebKit computeSubSelectorMatchElement: AnySibling.
                 .NthChild, .NthLastChild => |pattern| {
                     if (pseudo.kind == .NthChild) try self.noteStructural("forward", relation, ctx) else try self.noteStructural("backward", relation, ctx);
@@ -2103,7 +2122,7 @@ const Modelled = enum { class, id, style, other };
 
 /// The attribute-driven pseudo-classes, grouped by the attributes that
 /// drive them (`readersOf`).
-const PseudoGroup = enum(u5) { link, disabled, checked, default, indeterminate, required, read_write, placeholder, validity, range, open, popover, lang, dir, heading, media, defined, custom_state };
+const PseudoGroup = enum(u5) { link, disabled, checked, default, indeterminate, required, read_write, placeholder, validity, range, open, popover, lang, dir, heading, media, defined, custom_state, view_transition };
 
 pub const PseudoGroups = packed struct(u32) {
     link: bool = false,
@@ -2124,7 +2143,8 @@ pub const PseudoGroups = packed struct(u32) {
     media: bool = false,
     defined: bool = false,
     custom_state: bool = false,
-    _: u14 = 0,
+    view_transition: bool = false,
+    _: u13 = 0,
 
     comptime {
         for (@typeInfo(PseudoGroup).@"enum".field_names, @typeInfo(PseudoGroup).@"enum".field_values) |name, value| {
@@ -3116,9 +3136,9 @@ pub fn stateChanged(node: *NodeBase, element: *runtime.Instance, document_base: 
 
 /// The states an element's kind has (`stateChanged`): a form control's,
 /// a media element's, a custom element's (its definition and custom
-/// states); `form` when a form owner's or radio group's state may follow.
+/// states), the document element's (a view transition of its document); `form` when a form owner's or radio group's state may follow.
 fn stateGroupsOf(node: *const NodeBase, element: *runtime.Instance) struct { groups: PseudoGroups, form: bool } {
-    var groups: PseudoGroups = .{ .defined = true, .custom_state = true };
+    var groups: PseudoGroups = .{ .defined = true, .custom_state = true, .view_transition = true };
     var form = false;
     const data = element_data.ofNode(node) orelse return .{ .groups = all_states, .form = true };
     // An input's or a button's is the state that changes most: its name's record says so.
@@ -3145,6 +3165,7 @@ const all_states: PseudoGroups = blk: {
     groups.media = true;
     groups.defined = true;
     groups.custom_state = true;
+    groups.view_transition = true;
     break :blk groups;
 };
 

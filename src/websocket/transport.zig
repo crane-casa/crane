@@ -96,6 +96,10 @@ pub const WebSocketTransport = struct {
     /// borrowed from whoever registered them.
     cert_options: fetch.network.CertVerifyOptions,
 
+    /// Where the connection goes in place of the URL's host
+    /// (NetworkContext.connectTo), borrowed from the network context.
+    connect_to: ?*const anyopaque = null,
+
     /// The value of the handshake's `Origin` header, if one is to be sent.
     origin: ?[]const u8 = null,
 
@@ -306,6 +310,7 @@ pub const WebSocketTransport = struct {
             .protocols = protocols_copy,
             .cookie_jar = options.cookie_jar,
             .cert_options = options.cert_options orelse if (options.network) |network| network.certOptions() else .{},
+            .connect_to = if (options.network) |network| network.connectTo(proxy, url) else null,
             .origin = origin_copy,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
             .client_top_level_site = site_copy,
@@ -450,6 +455,7 @@ pub const WebSocketTransport = struct {
                 .ca_bundle_path = .from(self.cert_options.ca_bundle_path orelse ""),
                 .has_ca_bundle = self.cert_options.ca_bundle_path != null,
                 .trust_store = self.cert_options.trust,
+                .connect_to = self.connect_to,
                 .may_reach = if (self.reach == fetch.network.address_space.Reach.all) null else &mayReach,
                 .may_reach_context = self,
                 .proxy_has_credentials = username != null and password != null,

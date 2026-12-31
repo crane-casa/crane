@@ -84,6 +84,8 @@ pub const Entry = struct {
         of_main,
         /// The tag of a nightly is made.
         tagged,
+        /// A nightly is made of a commit that not every check has passed.
+        for_the_night,
         /// What a landing costs by itself (single.zig).
         alone,
         /// It lost something that the measurement which it shared did not show.
@@ -441,6 +443,10 @@ pub const Lander = struct {
                     if (sends_back) try self.sendBack(arena, 0, change, commit, why);
                     continue;
                 }
+                if (try self.webTestsProblem(arena, main, commit)) |why| {
+                    if (sends_back) try self.sendBack(arena, 0, change, commit, why);
+                    continue;
+                }
                 try found.appendSlice(arena, commit);
                 try found.append(arena, '\n');
             }
@@ -494,6 +500,19 @@ pub const Lander = struct {
             if (!failed) return try std.fmt.allocPrint(arena, "{s} did not fail there: {s}\n", .{ name, red.log });
         }
         return if (red.tests.len == 0) try std.fmt.allocPrint(arena, "it names no failing test: {s}\n", .{red.log}) else null;
+    }
+
+    /// Whether the commit of the web tests that a change names is there for whoever checks it, and for main. A change
+    /// that somebody made in a clone of his own may name one that he never pushed.
+    fn webTestsProblem(self: *Lander, arena: Allocator, main: []const u8, commit: []const u8) !?[]const u8 {
+        const tests = self.tests orelse return null;
+        const its = (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{commit}) })) orelse return null;
+        if (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{main}) })) |mains| if (std.mem.eql(u8, mains, its)) return null;
+        for (0..2) |i| {
+            if (try tests.run(arena, &.{ "cat-file", "-e", try std.fmt.allocPrint(arena, "{s}^{{commit}}", .{its}) }) != null) return null;
+            if (i == 0) _ = try tests.run(arena, &.{ "fetch", "-q", self.settings.tests_remote, its });
+        }
+        return try std.fmt.allocPrint(arena, "it moves tests/wpt to {s}, and neither the fork of the web tests nor the main checkout has that commit: push it to the fork, and hand in again\n", .{its});
     }
 
     /// Whether this commit of main is a landing of its own, and not somebody's by hand.
@@ -727,6 +746,7 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .chance => "by chance",
         .of_main => "main's own fault",
         .tagged => "the nightly's tag is made",
+        .for_the_night => "the nightly gets a commit without all of its checks",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
     }});
@@ -1553,4 +1573,48 @@ test "the web tests stand at the round's commit of them before its first job, an
     try d.work();
     try testing.expectEqualStrings("began\nback one\nround_red\n", try d.told());
     try testing.expectEqualStrings(before, (try tests.git.commit(arena, "HEAD")).?);
+}
+
+test "a change whose commit of the web tests nobody has goes back before a round begins; one that the fork alone has is fetched" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const r = &d.world.repository;
+    const tests: change_times.Repository = try .init(arena, try std.fmt.allocPrint(arena, "{s}/tests", .{&tmp.sub_path}));
+    const before = (try tests.git.commit(arena, "main")).?;
+    // The fork, with a commit that the checkout has not.
+    const fork = try std.fmt.allocPrint(arena, "{s}.fork", .{(try tests.git.run(arena, &.{ "rev-parse", "--show-toplevel" })).?});
+    try tests.do(&.{ "clone", "-q", ".", fork });
+    const there: Git = .{ .io = testing.io, .dir = fork };
+    for ([_][]const []const u8{ &.{ "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "a test" }, &.{ "config", "uploadpack.allowAnySHA1InWant", "true" } }) |argv| try testing.expect(try there.run(arena, argv) != null);
+    const pushed = (try there.commit(arena, "HEAD")).?;
+    try tests.do(&.{ "remote", "add", "fork", fork });
+    d.settings.tests_remote = "fork";
+    d.lander.tests = tests.git;
+    const at = struct {
+        fn at(a: Allocator, repository: *const change_times.Repository, commit: []const u8) !void {
+            try repository.do(&.{ "update-index", "--add", "--cacheinfo", try std.fmt.allocPrint(a, "160000,{s},tests/wpt", .{commit}) });
+        }
+    }.at;
+    try at(arena, r, before);
+    _ = try r.commit("the web tests", 1_700_000_300);
+    try r.do(&.{ "push", "-q", d.settings.remote, "main" });
+    for ([_]struct { []const u8, []const u8 }{ .{ "one", "1234567890123456789012345678901234567890" }, .{ "two", pushed } }, 0..) |c, i| {
+        const path = try std.fmt.allocPrint(arena, "src/{s}.zig", .{c[0]});
+        try d.handIn(c[0], "main", path, "1", 7 + @as(i64, @intCast(i)));
+        try r.do(&.{ "switch", "-q", try std.fmt.allocPrint(arena, "lane/{s}", .{c[0]}) });
+        try at(arena, r, c[1]);
+        var candidate = d.world.candidates.getLast();
+        candidate.commit = try r.commit("its web test", 8);
+        try d.paper(candidate, try std.fmt.allocPrint(arena, "Merge lane/{s} @TIP@ (Fixes #7): one\n\nFixes #7\n", .{c[0]}), 8);
+        try r.do(&.{ "switch", "-q", "main" });
+    }
+    _ = try d.lander.step(arena);
+    try testing.expectEqualStrings("back one\nbegan\n", try d.told());
+    const why = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/back/one.txt", .{d.settings.state}), arena, .unlimited);
+    try testing.expect(std.mem.find(u8, why, "123456789") != null);
 }

@@ -34,6 +34,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const v8 = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
+const waiting_agent = @import("waiting_agent.zig");
 
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 
@@ -152,17 +153,36 @@ pub inline fn handedOffHandle(isolate: *v8.Isolate, instance: *const runtime.Ins
 /// queue owes still run where they ran (dom_algorithm's binding exits, the
 /// loop's safe points). Where the frame begins in the call roots; maxInt for
 /// an isolate with no storage, which keeps nothing.
-pub fn enterNative(isolate: *v8.Isolate) usize {
-    const storage = isolate_templates.getTemplateStorage(isolate) orelse return std.math.maxInt(usize);
+///
+/// An agent that waits for its isolate counts its frames (waiting_agent.Waiting), and the
+/// isolate's call roots begin with as many: what is kept from then on is kept until the
+/// frame is left.
+pub fn enterNative(agent: *runtime.Agent) usize {
+    const isolate = waiting_agent.existingIsolate(agent) orelse {
+        // (None is entered in one that ends.)
+        const waiting = waiting_agent.recordNamed(agent).?.waiting orelse return no_frame;
+        waiting.native_frames += 1;
+        return waiting_frame;
+    };
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return no_frame;
     return storage.call_roots.enter();
 }
 
-/// engine.NativeFrame.leave on V8: what the frame that began at `mark`
-/// kept goes.
-pub fn leaveNative(isolate: *v8.Isolate, mark: usize) void {
-    if (mark == std.math.maxInt(usize)) return;
+/// `enterNative`'s for an isolate with no record of the adapter's.
+const no_frame = std.math.maxInt(usize);
+/// And for an agent that waited for its isolate.
+const waiting_frame = no_frame - 1;
+
+/// The frame of `mark` is left, and what was kept in it goes.
+pub fn leaveNative(agent: *runtime.Agent, mark: usize) void {
+    if (mark == no_frame) return;
+    const isolate = waiting_agent.existingIsolate(agent) orelse {
+        if (waiting_agent.recordNamed(agent).?.waiting) |waiting| waiting.native_frames -= 1;
+        return;
+    };
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
-    storage.call_roots.leave(storage.allocator, mark);
+    // Nothing was kept before the isolate was there.
+    storage.call_roots.leave(storage.allocator, if (mark == waiting_frame) 0 else mark);
 }
 
 /// A callback invocation on the agent's stack, from `enterCallback` to
@@ -179,8 +199,8 @@ pub const Callback = struct {
 /// is what a binding's return into the callback's script compares a fresh
 /// finalizer's stamp with.
 pub inline fn enterCallback(realm: runtime.Context) Callback {
-    const agent = realm.agent orelse return .{ .queue = null };
-    const storage = isolate_templates.getTemplateStorage(@ptrCast(@alignCast(agent))) orelse return .{ .queue = null };
+    const isolate = waiting_agent.existingIsolate(realm.agent orelse return .{ .queue = null }) orelse return .{ .queue = null };
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return .{ .queue = null };
     const queue = storage.deferred_teardown orelse return .{ .queue = null };
     return .{ .queue = queue, .outer = queue.enterCallback(entryOf(realm)) };
 }

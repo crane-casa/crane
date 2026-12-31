@@ -87,15 +87,23 @@ pub const SNAPSHOT_V8_FLAGS = snapshot_only_flags ++ " " ++ RUNTIME_V8_FLAGS;
 /// `parallel_compile_tasks_for_{eager_toplevel,lazy}`,
 /// `maglev_{deopt_data,build_code}_on_background`, `concurrent_sparkplug` and
 /// `memory_reducer`, and pins `random_seed` to 12347. Applying it at RUNTIME, as
-/// this code did, has three costs: V8's own parallelism is off, so every
-/// "single-threaded Crane" measurement was against a hobbled engine; `Math.random()`
-/// is deterministic across runs, which is observable to content; and `--hash-seed=0`
-/// removes hash-flooding protection.
+/// this code did, has two costs: V8's own parallelism is off, so every
+/// "single-threaded Crane" measurement was against a hobbled engine; and `Math.random()`
+/// is deterministic across runs, which is observable to content.
 ///
 /// Both are still needed while BUILDING the snapshot, where determinism is the
-/// point. They are not needed to load one: `v8_Snapshot_CanBeRehashed` reports
-/// true for the snapshot this build produces, which is precisely V8 saying the
-/// blob tolerates a different hash seed at load time.
+/// point. They are not needed to load one.
+///
+/// The seed of V8's hashes is the snapshot's in every start, and so the same in every
+/// copy of a build (GitHub #2371). V8 draws a new one, and hashes anew what it
+/// restores, only with `--rehash-snapshot`, which is off by default (16.0.141.32
+/// src/flags/flag-definitions.h; src/snapshot/deserializer.cc, should_rehash_: a fact);
+/// `v8_Snapshot_CanBeRehashed` says of this snapshot that it could. Chrome 159 starts
+/// without that flag as well (it prints `--no-rehash-snapshot` for
+/// `--js-flags=--print-flag-values`), and its snapshots are made with `--predictable`
+/// too; Firefox and Safari: not asked. With the flag a start with a script takes 1.55
+/// million instructions more on arm64, 11 percent: 0.6 with the process's read-only
+/// heap, and 0.95 with the context of each realm.
 const snapshot_only_flags = "--hash-seed=0 --predictable";
 
 /// Flags that apply wherever V8 runs, snapshot generation included.
@@ -348,10 +356,6 @@ pub fn initializePlatformForSnapshots() void {
 /// Differs from `initializePlatformForSnapshots` by leaving out `--predictable`
 /// and `--hash-seed=0`, which are generation-time determinism knobs. See
 /// `snapshot_only_flags` for what applying them at runtime costs.
-///
-/// If a snapshot ever turns out NOT to be rehashable, loading fails loudly with
-/// V8's rehashability assertion rather than misbehaving quietly - which is why
-/// this is safe to change: the failure mode is immediate and named.
 ///
 /// The flags and the platform are one v8_Platform_Start, as for
 /// `initializePlatformForSnapshots`. An isolate made before this

@@ -39,6 +39,8 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (has_ratio and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
     // (The controls of a sound have none that a page says: Chrome 160, Firefox 162 and Safari 27.3.)
     if (style.aspect_ratio > 0 and box.replaced != .audio and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
+    // No two lengths are as far from one another as this, and a number between them is one still: a page may say the least that there is, or a `viewBox` whose sides are infinitely many times one another.
+    if (ratio) |*own_ratio| own_ratio.* = std.math.clamp(own_ratio.*, 1e-30, 1e30);
     // What the ratio relates is the box that box-sizing names where the style says a
     // ratio alone, and else the content box "always" (CSS Sizing 4 4).
     const alone = style.aspect_ratio > 0 and !style.aspect_ratio_auto;
@@ -89,13 +91,14 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         break :around .{ all + edge_h, (all + edge_h) / r };
     };
     const size = withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, .{ least[0] + edge_h, least[1] + edge_v }, .{ most[0] + edge_h, most[1] + edge_v });
-    return .{ @max(0, size[0] - edge_h), @max(0, size[1] - edge_v) };
+    // (A limit of the one by the ratio may be longer than any length.)
+    return .{ @max(0, style_mod.bounded(size[0]) - edge_h), @max(0, style_mod.bounded(size[1]) - edge_v) };
 }
 
 /// How high a picture is that nothing says a size of, where its place is as wide as what is in it (`contentSize`).
 pub fn ownHeight(natural: *const platform.NaturalSize, space: turn.Turn) f64 {
     if (natural.has_height) return natural.height;
-    if (natural.ratio > 0) return if (natural.has_width) natural.width / natural.ratio else 0;
+    if (natural.ratio > 0) return if (natural.has_width) style_mod.bounded(natural.width / natural.ratio) else 0;
     return usualSize(natural, space)[1];
 }
 
@@ -299,15 +302,32 @@ pub fn textLine(style: *const platform.LayoutStyle, said: *const platform.Layout
 /// How far the line of a file's control goes above its baseline and below it: its
 /// button's box and its letters are on it.
 fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 {
-    const above, const below, const size = style.file_button;
-    var button = font;
-    if (size > 0) button.size = size;
+    const its_button = &style.file_button;
+    const button = fileButtonFont(style, font);
+    const letters = button.normalLineHeight();
+    // (Its letters stand in the middle of a content box that is higher, or lower.)
+    const beyond = (its_button.contentHeight(letters) - letters) / 2;
     var line: [2]f64 = .{ 0, 0 };
-    for ([_]text_metrics.Font{ button, font }, [_]f64{ button.normalLineHeight(), style_mod.lineHeight(style, font) }, [_][2]f64{ .{ above, below }, .{ 0, 0 } }) |its, height, edges| {
+    for ([_]text_metrics.Font{ button, font }, [_]f64{ letters, style_mod.lineHeight(style, font) }, [_][2]f64{ .{ its_button.above + beyond, its_button.below + beyond }, .{ 0, 0 } }) |its, height, edges| {
         const over = style_mod.leadingAbove(height - its.ascent() - its.descent()) + its.ascent();
         line = .{ @max(line[0], over + edges[0]), @max(line[1], height - over + edges[1]) };
     }
     return line;
+}
+
+fn fileButtonFont(style: *const platform.LayoutStyle, font: text_metrics.Font) text_metrics.Font {
+    var button = font;
+    if (style.file_button.letters > 0) button.size = style.file_button.letters;
+    return button;
+}
+
+/// How wide a file's control is that nothing says the width of: 34 characters, its button's among them, as in Chrome 160; and as wide as its button and what is said beside
+/// that while there is no file, where these are wider. (Firefox 162 has only the second. Chrome counts no width that the page gives the button and no margin of it, and
+/// Safari 27.3 no margin: the label is cut off then.)
+fn fileWidth(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    const its_button = &style.file_button;
+    const wide = its_button.beside + its_button.contentWidth(fileButtonFont(style, font).width(platform.FileButton.text));
+    return @ceil(@max(34 * font.advance('0'), wide + platform.FileButton.gap + font.width(platform.FileButton.no_file)));
 }
 
 /// How high what a drop-down box says is. (Without the font's line gap, which
@@ -393,10 +413,9 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
             const field = date_fields.all[@trunc(natural.width)];
             break :blk sized(field.characters * font.advance('0') + field.beside, @max(field_line + 2, field.least_height));
         },
-        // Room for 34 characters, its button's among them (LayoutFileUploadControl).
         .file => blk: {
             const over, const under = fileLine(box.style, font);
-            break :blk sized(@ceil(34 * font.advance('0')), over + under);
+            break :blk sized(fileWidth(box.style, font), over + under);
         },
         .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)

@@ -35,9 +35,8 @@ const log = std.log.scoped(.protocol_realms);
 
 /// What the adapter keeps for a Window realm it made, until its end.
 const WindowRealmState = struct {
-    /// The agent - the isolate. No realm keeps it entered: the agent's thread
-    /// does, for the agent's life (protocol_agents createAgent).
-    isolate: *ffi.Isolate,
+    /// The agent's record, which outlives its realms.
+    agent: *protocol_agents.AgentRecord,
     /// HTML IsPlatformObjectSameOrigin, as the host supplied it: asked by the
     /// access checks on this realm's WindowProxy and Locations
     /// (cross_origin.zig) on every access from another realm.
@@ -104,6 +103,13 @@ const WindowRealmState = struct {
     owed: enum { nothing, its_worlds, its_end } = .nothing,
     /// `endRealm` has begun: its world realms have ended, and none is made.
     ending: bool = false,
+
+    /// The agent's isolate; null while the agent waits for it. No realm keeps it
+    /// entered: the agent's thread does, for the agent's life (protocol_agents
+    /// createAgent).
+    fn isolate(self: *const WindowRealmState) ?*ffi.Isolate {
+        return self.agent.isolate;
+    }
 };
 
 /// What protocol_worlds.zig needs of a Window realm to make a world realm
@@ -129,16 +135,18 @@ pub const WindowRealmFacts = struct {
 };
 
 /// `realm`'s facts while it is a Window realm made here with its Window
-/// bound; null for any other realm.
+/// bound; null for any other realm. Its agent gets its isolate if it waited: a
+/// world has a context.
 pub fn windowRealmFacts(realm: Context) ?WindowRealmFacts {
     const state = stateOf(realm) orelse return null;
     const window = state.window orelse return null;
+    const isolate = @import("waiting_agent.zig").isolateOf(state.agent.name) orelse return null;
     return .{
-        .isolate = state.isolate,
+        .isolate = isolate,
         .window = window,
         .allocator = state.allocator,
         .cross_origin_isolated = state.cross_origin_isolated,
-        .from_snapshot = state.from_snapshot,
+        .from_snapshot = state.from_snapshot and state.agent.from_snapshot,
         .detached = state.detached != null,
         .ending = state.ending,
         .microtask_queue = if (state.window_agent) |queue| queue.v8Queue() else null,
@@ -214,7 +222,7 @@ pub fn frameRunState(realm: Context) FrameRunState {
     // stateOf takes recordOf's - pure Zig for the executables that link no
     // V8, under the registry's lock.
     const agent = realm.agent orelse return .other;
-    const realms = protocol_agents.windowRealmsOf(@ptrCast(@alignCast(agent))) orelse return .other;
+    const realms = protocol_agents.windowRealmsOf(agent) orelse return .other;
     const state = realms.get(ofItsPage(realm)) orelse return .other;
     if (state.detached != null) return .detached;
     return if (state.parent != null) .attached_frame else .other;
@@ -243,15 +251,15 @@ pub const WindowRealms = std.AutoHashMapUnmanaged(Context, *WindowRealmState);
 
 /// The Window realms of the agent whose isolate this is; null for an isolate
 /// createAgent did not make, which can make no Window realm.
-fn realmsOfAgent(isolate: *ffi.Isolate) ?*WindowRealms {
-    const record = protocol_agents.recordOf(isolate) orelse return null;
+fn realmsOfAgent(agent: *const anyopaque) ?*WindowRealms {
+    const record = protocol_agents.recordOf(agent) orelse return null;
     return &record.window_realms;
 }
 
 /// The Window realms of `realm`'s agent.
 fn realmsOf(realm: Context) ?*WindowRealms {
     const agent = realm.agent orelse return null;
-    return realmsOfAgent(@ptrCast(@alignCast(agent)));
+    return realmsOfAgent(agent);
 }
 
 /// What the adapter keeps for `realm`, a Window realm it made and that has
@@ -302,14 +310,20 @@ fn realmOfOwnedContext(context: ?*ffi.Context) ?Context {
 /// (ScriptState::Scope); the agent's thread keeps the isolate current for
 /// the agent's life (protocol_agents createAgent).
 pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Context {
-    const isolate: *ffi.Isolate = @ptrCast(@alignCast(options.agent));
     const allocator = options.allocator;
     // The agent keeps its Window realms (`WindowRealms`): one createAgent
     // made, as WindowRealmOptions.agent says.
-    const realms = realmsOfAgent(isolate) orelse {
+    const agent = protocol_agents.recordOf(options.agent) orelse {
         log.warn("createWindowRealm: the agent was not made by createAgent; it has no record to keep its Window realms in", .{});
         return error.OperationFailed;
     };
+    const realms = &agent.window_realms;
+
+    // A realm that waits for its context asks nothing of an agent that waits
+    // for its isolate; any other has it made.
+    const waits = waiting_realm.canWait(options);
+    if (waits and agent.isolate == null) return waiting_realm.create(agent, realms, options);
+    const isolate = @import("waiting_agent.zig").isolateOf(agent.name) orelse return error.OperationFailed;
 
     // The agent is entered while the realm is made - a context can be entered
     // only in its own isolate - unless it is current already (its thread's
@@ -319,7 +333,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     if (entered_isolate) ffi.v8_Isolate_Enter(isolate);
     defer if (entered_isolate) ffi.v8_Isolate_Exit(isolate);
 
-    if (waiting_realm.canWait(options)) return waiting_realm.create(isolate, realms, options);
+    if (waits) return waiting_realm.create(agent, realms, options);
 
     // [reuse_window_proxy]: the WindowProxy of the realm this one replaces.
     // Blink's LocalWindowProxy::DisposeContext(kFrameWillBeReused): the proxy
@@ -377,13 +391,13 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // popup's); none, the isolate's default, when neither has one. A
     // context's queue is fixed when it is made (V8 Context::New's
     // microtask_queue; Blink: LocalWindowProxy::CreateContext).
-    const window_agent = windowAgentOf(isolate, realms, options);
+    const window_agent = windowAgentOf(agent, realms, options);
     errdefer if (window_agent) |queue| protocol_agents.releaseWindowAgentQueue(queue);
     const microtask_queue: ?*ffi.MicrotaskQueue = if (window_agent) |queue| queue.v8Queue() else null;
 
     // Its parent's or its creator's realm stands still.
     if (options.parent) |parent| if (!parent.hasEngine()) return error.OperationFailed;
-    const fresh = makeContext(isolate, options.from_snapshot, options.secure_context, reused_proxy, microtask_queue) orelse return error.OperationFailed;
+    const fresh = makeContext(isolate, options.from_snapshot and agent.from_snapshot, options.secure_context, reused_proxy, microtask_queue) orelse return error.OperationFailed;
     const context = fresh.context;
     // Entered while the realm is made, and left at the end (below), as every
     // Window realm's context is.
@@ -457,7 +471,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // With room for a parentless predecessor (E1 below): nothing fails once the
     // realm is recorded.
     const room: usize = if (predecessor) |old_state| @intFromBool(old_state.parent == null and !old_state.auxiliary) else 0;
-    const state = try recordState(isolate, realms, realm, window, window_agent, options, room);
+    const state = try recordState(agent, realms, realm, window, window_agent, options, room);
 
     if (predecessor) |old_state| {
         // E1: a top-level predecessor's page is this realm now: detached by
@@ -499,7 +513,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
 
 /// What the adapter keeps for `realm`, made with `options`, whose Window is `window`: in
 /// its agent's list and its parent's, with room for `room` children.
-pub fn recordState(isolate: *ffi.Isolate, realms: *WindowRealms, realm: Context, window: *engine.Instance, window_agent: ?*protocol_agents.WindowAgentQueue, options: *const engine.WindowRealmOptions, room: usize) error{OutOfMemory}!*WindowRealmState {
+pub fn recordState(agent: *protocol_agents.AgentRecord, realms: *WindowRealms, realm: Context, window: *engine.Instance, window_agent: ?*protocol_agents.WindowAgentQueue, options: *const engine.WindowRealmOptions, room: usize) error{OutOfMemory}!*WindowRealmState {
     // A popup's realm (`auxiliary`) names its creator as `parent` for the
     // window operations and the entry rule, and is no child of it: no
     // realm's end ends a popup (WindowRealmOptions.auxiliary).
@@ -507,7 +521,7 @@ pub fn recordState(isolate: *ffi.Isolate, realms: *WindowRealms, realm: Context,
     const state = try options.allocator.create(WindowRealmState);
     errdefer options.allocator.destroy(state);
     state.* = .{
-        .isolate = isolate,
+        .agent = agent,
         .is_platform_object_same_origin = options.is_platform_object_same_origin,
         .ended_origin = options.ended_origin,
         .report_window_access = options.report_window_access,
@@ -527,7 +541,7 @@ pub fn recordState(isolate: *ffi.Isolate, realms: *WindowRealms, realm: Context,
     const parent_state: ?*WindowRealmState = if (tree_parent) |parent| realms.get(parent) else null;
     if (parent_state) |ps| try appendChild(ps, realm);
     errdefer if (parent_state) |ps| removeChild(ps, realm);
-    try realms.put(protocol_agents.allocatorOf(isolate), realm, state);
+    try realms.put(agent.allocator, realm, state);
     return state;
 }
 
@@ -535,8 +549,8 @@ pub fn recordState(isolate: *ffi.Isolate, realms: *WindowRealms, realm: Context,
 /// `options`, counted for it: the one `agent_cluster` names, or - made with 0 -
 /// its parent's (a frame's) or its creator's (a popup's); none when neither has
 /// one.
-pub fn windowAgentOf(isolate: *ffi.Isolate, realms: *WindowRealms, options: *const engine.WindowRealmOptions) ?*protocol_agents.WindowAgentQueue {
-    if (options.agent_cluster != 0) return protocol_agents.acquireWindowAgentQueue(isolate, options.agent_cluster);
+pub fn windowAgentOf(agent: *protocol_agents.AgentRecord, realms: *WindowRealms, options: *const engine.WindowRealmOptions) ?*protocol_agents.WindowAgentQueue {
+    if (options.agent_cluster != 0) return protocol_agents.acquireWindowAgentQueue(agent, options.agent_cluster);
     const parent_state = realms.get(options.parent orelse return null) orelse return null;
     const queue = parent_state.window_agent orelse return null;
     protocol_agents.retainWindowAgentQueue(queue);
@@ -890,7 +904,7 @@ pub fn bindWindowToGlobal(
     } else {
         const record = runtime.Realm.init(allocator, .{
             .engine_realm = @ptrCast(context),
-            .agent = @ptrCast(isolate),
+            .agent = protocol_agents.nameOf(isolate),
             .context_type = .window,
             .global_object = @ptrCast(window),
         }) catch return error.OutOfMemory;
@@ -1034,7 +1048,7 @@ fn markDocumentCacheStale(realm: Context) void {
     const cache = wrapperCacheOf(realm) orelse return;
     if (cache.document_cache_stale != null) return;
     const agent = realm.agent orelse return;
-    const record = protocol_agents.callbackRecordOf(@ptrCast(@alignCast(agent))) orelse return;
+    const record = protocol_agents.recordOf(agent) orelse return;
     record.stale_document_caches += 1;
     cache.document_cache_stale = &record.stale_document_caches;
 }
@@ -1161,7 +1175,7 @@ pub const EndingRealm = struct {
 /// createAgent made, which is no Window realm.
 fn endingRealmsOf(realm: Context) ?*?*const EndingRealm {
     const agent = realm.agent orelse return null;
-    return protocol_agents.endingWindowRealmsOf(@ptrCast(@alignCast(agent)));
+    return protocol_agents.endingWindowRealmsOf(agent);
 }
 
 fn isEnding(ending_realms: ?*const EndingRealm, realm: Context) bool {
@@ -1237,7 +1251,7 @@ pub fn endingOf(realm: Context, how: engine.WindowRealmEnd) Ending {
         .navigable_destroyed => return .detach,
         .global_detached, .page_closed, .browser_ended => if (state.window_proxy_handed_on) return .detach,
     };
-    if (!standsBelowAScript(state.isolate)) return .now;
+    if (!standsBelowAScript(state.isolate() orelse return .now)) return .now;
     return switch (how) {
         .global_detached, .navigable_destroyed => .give_up,
         .page_closed, .browser_ended => .refuse,
@@ -1272,7 +1286,7 @@ pub fn oweWorlds(realm: Context) void {
 
 fn owe(state: *WindowRealmState, what: @FieldType(WindowRealmState, "owed")) void {
     state.owed = what;
-    if (protocol_agents.callbackRecordOf(state.isolate)) |record| record.realms_owe = true;
+    if (!state.agent.ending) state.agent.realms_owe = true;
 }
 
 /// The realms of `isolate`'s agent that were given up below a script end now, if
@@ -1330,8 +1344,8 @@ pub const AgentEntry = struct {
     isolate: ?*ffi.Isolate = null,
 
     pub fn of(realm: Context) AgentEntry {
-        const agent = realm.agent orelse return .{};
-        const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+        // (None to enter for an agent that waits for its isolate.)
+        const isolate = @import("waiting_agent.zig").existingIsolate(realm.agent orelse return .{}) orelse return .{};
         if (ffi.v8_Isolate_GetCurrent() == isolate) return .{};
         ffi.v8_Isolate_Enter(isolate);
         return .{ .isolate = isolate };
@@ -1392,8 +1406,10 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // Its world realms are detached with it (protocol_worlds.zig): Blink
     // disposes every world's context of a frame at its navigation or removal
     // (WindowProxyManager::ClearForNavigation, ClearForClose). Below a script,
-    // which may be a world's, where none stands (`endOwed`).
-    if (standsBelowAScript(state.isolate)) owe(state, .its_worlds) else @import("protocol_worlds.zig").settleWorldRealms(realm);
+    // which may be a world's, where none stands (`endOwed`). (One that has a
+    // context, as each that comes here, has its agent's isolate.)
+    const isolate = state.isolate() orelse return;
+    if (standsBelowAScript(isolate)) owe(state, .its_worlds) else @import("protocol_worlds.zig").settleWorldRealms(realm);
 
     // A child already detached - its iframe was removed before this realm's
     // document went - is left as it is: it ends when the collector takes it,
@@ -1454,16 +1470,16 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     if (realm.realm) |record_of_realm| realm_v8.weakenIntrinsics(record_of_realm);
     // Its module scripts' records: a module keeps its environment, and so
     // its native context (protocol_modules.weakenRealmRecords; lane rc10).
-    @import("protocol_modules.zig").weakenRealmRecords(state.isolate, realm);
+    @import("protocol_modules.zig").weakenRealmRecords(isolate, realm);
     // The callbacks this realm's objects store - its targets' listeners and
     // event handlers, whatever realm their functions are of - are kept from
     // the retained store too: a listener a parent registered on a frame's
     // object, closing over the frame, would otherwise keep it forever. Blink
     // traces each listener from its target.
-    protocol_agents.weakenHandlesOf(state.isolate, global, key, retained_key, .stay);
+    protocol_agents.weakenHandlesOf(isolate, global, key, retained_key, .stay);
     // The context is disposed, in Blink's sense, now: V8 is told while it is
     // alive, before its handle goes weak.
-    notifyContextDisposed(state.isolate, context, state);
+    notifyContextDisposed(isolate, context, state);
     ffi.v8_Context_SetWeak(context, record, realmCollected);
     state.detached = record;
     activityChanged(realm);
@@ -1474,7 +1490,7 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // (navigation_collection.zig). Not a frame's realm, and not a realm
     // whose navigable is gone - a closed page's ends in `endRealm`, a
     // destroyed navigable's has handed nothing on.
-    if (state.top_level and state.window_proxy_handed_on) protocol_agents.oweNavigationCollection(state.isolate);
+    if (state.top_level and state.window_proxy_handed_on) protocol_agents.oweNavigationCollection(isolate);
 }
 
 /// Tell V8 a Window realm's context is disposed, and whether it had
@@ -1513,7 +1529,7 @@ fn realmCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
         cache.realm_collected = true;
     }
     if (record.ended) return;
-    if (record.realm.agent) |agent| record.asked_for = protocol_agents.wasAskedFor(@ptrCast(@alignCast(agent)));
+    if (record.realm.agent) |agent| record.asked_for = if (@import("waiting_agent.zig").existingIsolate(agent)) |isolate| protocol_agents.wasAskedFor(isolate) else false;
     // Its page's event loop. With none, the page's end ends it.
     const loop = record.realm.getOptionalEventLoop() orelse return;
     record.task_queued = true;
@@ -1622,8 +1638,9 @@ const EndEntry = struct {
 /// left as it was.
 fn enterForEnd(realm: Context, state: ?*WindowRealmState) EndEntry {
     const s = state orelse return .{};
-    if (ffi.v8_Isolate_GetCurrent() != s.isolate) return .{};
-    if (ffi.v8_Isolate_GetEnteredOrMicrotaskContext(s.isolate)) |entered| {
+    const isolate = s.isolate() orelse return .{};
+    if (ffi.v8_Isolate_GetCurrent() != isolate) return .{};
+    if (ffi.v8_Isolate_GetEnteredOrMicrotaskContext(isolate)) |entered| {
         ffi.v8_Context_Dispose(entered);
         return .{};
     }
@@ -1709,7 +1726,8 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
         if (d.task_queued) d.ended = true else d.destroy();
     };
     const key = if (detached) |d| d.key else if (context) |c| context_manager.keyOf(c) orelse return else context_manager.keyOfWaiting(realm);
-    const isolate: *ffi.Isolate = if (state) |s| s.isolate else @ptrCast(@alignCast(ffi.v8_Isolate_GetCurrent() orelse return));
+    // Null for a realm that waited, of an agent that waits: nothing below is asked of V8.
+    const isolate: ?*ffi.Isolate = if (state) |s| s.isolate() else ffi.v8_Isolate_GetCurrent() orelse return;
 
     // The realm's window operations end with it: a frame's window, or a
     // popup's, gives up its timers through them first - they are its own
@@ -1734,7 +1752,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
     if (detached == null) if (liveOf(context)) |_| {
         if (realm_global.retainedStore(realm)) |global| {
             defer ffi.v8_Global_Dispose(global);
-            protocol_agents.weakenHandlesOf(isolate, global, key, retained_key, .go);
+            protocol_agents.weakenHandlesOf(isolate.?, global, key, retained_key, .go);
         }
     };
     // Its module scripts' records go weak for the same reason (a detached
@@ -1744,7 +1762,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
     // ended, whose realm is no realm's child and is never detached, stayed
     // with its whole heap (lane rc10: cross-piping2 and the ReadableStream
     // cross-realm crashtests' opener pages).
-    if (detached == null and !waits) @import("protocol_modules.zig").weakenRealmRecords(isolate, realm);
+    if (detached == null and !waits) @import("protocol_modules.zig").weakenRealmRecords(isolate.?, realm);
 
     // Every engine object that still names the Window loses it BEFORE the
     // context manager frees it (lane winslot1, E1/E2; Blink's DisposeContext
@@ -1765,7 +1783,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
     // 1. The context manager first: it tears down the Window, its document and
     // its frames, and retires the realm - which from here on has no engine
     // context, and may only be compared.
-    context_manager.removeContextByKey(key, garbage);
+    if (state != null and waits) context_manager.removeWaiting(state.?.agent, realm, garbage) else context_manager.removeContextByKey(key, garbage);
     // 2. The context and its global proxy - the WindowProxy, which outlives
     // them - unless the collector took them already. A realm whose proxy went
     // on has nothing left to detach or sever through its context: the proxy
@@ -1794,7 +1812,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
     // the context, which V8 did itself. Never from a detached realm's later
     // end: that runs from the collector's queue, with another page's context
     // entered. Then release the handle - a detached realm's weak arm with it.
-    if (detached == null) if (liveOf(context)) |c| notifyContextDisposed(isolate, c, state);
+    if (detached == null) if (liveOf(context)) |c| notifyContextDisposed(isolate.?, c, state);
     if (context) |c| ffi.v8_Context_Dispose(c);
     // A page that its tab has left and nothing brings back any more is what a
     // navigation left behind: the agent's next engine-task step collects it if
@@ -1802,8 +1820,8 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
     // (navigation_collection.zig). A detached realm's was owed at its detach,
     // and who closes a page or ends its Browser asks for the memory itself.
     if (let_go) |dom| {
-        protocol_agents.pageLetGo(isolate, dom);
-    } else if (state) |s| if (s.top_level and s.detached == null and how == .global_detached and !waits) protocol_agents.oweNavigationCollection(isolate);
+        protocol_agents.pageLetGo(isolate.?, dom);
+    } else if (state) |s| if (s.top_level and s.detached == null and how == .global_detached and !waits) protocol_agents.oweNavigationCollection(isolate.?);
     // 5. The Window's storage goes back to its Browser's slab: its teardown
     // ran (step 1, which marks it), every engine object that named it was
     // severed (above) and its realm's sweep is over - now, or, when this

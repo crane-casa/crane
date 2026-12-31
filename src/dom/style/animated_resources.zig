@@ -51,12 +51,16 @@ fn broughtBy(effect: *model.Effect) Brings {
     const list = &effect.keyframes;
     if (list.brings) |known| return known;
     var out: Brings = .{};
+    // One whose image does not wait for the element's custom properties.
+    var named = false;
     for (list.frames.items) |*frame| for (frame.properties.items) |property| {
         // The value under the effect (css_animations.isImplicit).
         if (property.value.len == 0) continue;
         if (std.mem.startsWith(u8, property.name, "--")) {
             // It may name what a property of any element takes from it: an image, a family, whether there is a box.
             if (isOfNumbers(property.value)) out.numbers = true else {
+                out.names = true;
+                named = true;
                 out.images = true;
                 out.fonts = true;
                 out.boxes = true;
@@ -70,14 +74,19 @@ fn broughtBy(effect: *model.Effect) Brings {
         for (longhands) |l| {
             // An element that gets a box shows its own images and texts, and those of what is in it.
             if (l == .display) {
+                named = true;
                 out.images = true;
                 out.fonts = true;
                 out.boxes = true;
             }
             if (choosing_fonts.contains(l)) out.fonts = true;
-            if (naming_images.contains(l) and (resource_loading.mayHaveResources(property.value) or takesAnother(property.value))) out.images = true;
+            if (naming_images.contains(l) and (resource_loading.mayHaveResources(property.value) or takesAnother(property.value))) {
+                out.images = true;
+                if (!asksOnlyNames(property.value)) named = true;
+            }
         }
     };
+    out.images_by_name = out.images and !named;
     list.brings = out;
     return out;
 }
@@ -98,6 +107,45 @@ fn takesAnother(value: []const u8) bool {
     return for ([_][]const u8{ "inherit", "unset", "revert", "revert-layer" }) |keyword| {
         if (std.ascii.eqlIgnoreCase(value, keyword)) break true;
     } else false;
+}
+
+/// Whether `value` names no image, and what may bring it one are var()s alone.
+fn asksOnlyNames(value: []const u8) bool {
+    if (resource_loading.namesResource(value) or takesAnother(value)) return false;
+    var tokens = css.Tokenizer.init(value);
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return true,
+            .function => if (css.substitution.functionId(token.value) != null and !css.tokenizer.nameEql(token.value, "var")) return false,
+            // (`var(--a, inherit)`; and a name that is not written as it is.)
+            .ident => if (takesAnother(token.value) or std.mem.indexOfScalar(u8, token.value, '\\') != null) return false,
+            else => {},
+        }
+    }
+}
+
+/// Whether a var() in the values of `effect`, which `asksOnlyNames`, stands for an image or for what may be given one, on an element
+/// whose custom properties are `style`'s.
+fn nameStandsForImage(effect: *model.Effect, style: *const ComputedStyle) bool {
+    for (effect.keyframes.frames.items) |*frame| for (frame.properties.items) |property| {
+        var tokens = css.Tokenizer.init(property.value);
+        var in_var = false;
+        while (true) {
+            const token = tokens.next();
+            switch (token.token_type) {
+                .eof => break,
+                .function => in_var = css.tokenizer.nameEql(token.value, "var"),
+                .whitespace, .left_paren => {},
+                .ident => {
+                    if (in_var) if (style.customValue(token.value)) |text| if (resource_loading.mayHaveResources(text.bytes)) return true;
+                    in_var = false;
+                },
+                else => in_var = false,
+            }
+        }
+    };
+    return false;
 }
 
 fn mayBring(effect: *model.Effect) bool {
@@ -143,6 +191,10 @@ pub const Looked = struct {
         now: u64 = 0,
         then: u64 = 0,
         applies: bool = false,
+        /// What its effects may bring is an image that a var() stands for, and no var() of them stood for one at the last look: they bring
+        /// nothing for as long as the element's custom properties are those of `style`.
+        by_name: bool = false,
+        stands_for_none: bool = false,
         /// Its style at the last look, a reference on it: what it handed down then.
         style: ?*ComputedStyle = null,
 
@@ -160,7 +212,8 @@ pub const Looked = struct {
 
 /// The values of `effect`, whose element is in `document`, are others, or none any more (dom.animations.registry `targetMoves`). What
 /// it brings is looked at in the next frame: one that runs asks for its frames, and one that is paused, filled or over does not.
-pub fn moved(document: *runtime.Instance, effect: *model.Effect) void {
+/// `by_time`: it is somewhere else in its iteration, which its place says (`Looked.One.now`), and is what it was.
+pub fn moved(document: *runtime.Instance, effect: *model.Effect, by_time: bool) void {
     const engine = hooks.engineOf(document) orelse return;
     // Where its element comes to have no box, what runs below that ends (CSS Animations 2 2.1; CSS Transitions 2 3), and what is there
     // begins where it comes to have one. The update of the styles goes there for changes of the document alone, and this is none.
@@ -169,7 +222,7 @@ pub fn moved(document: *runtime.Instance, effect: *model.Effect) void {
     const known = if (engine.resourceState()) |state| state.animated.elements.count() != 0 else false;
     if (!known and !mayBring(effect)) return;
     const state = engine.ensureResourceState(document) catch return;
-    state.animated.waits = true;
+    if (!by_time) state.animated.waits = true;
     state.ask();
 }
 
@@ -195,9 +248,12 @@ pub fn look(state: *State) Allocator.Error!void {
     const told = looked.waits;
     looked.waits = false;
     const registry = animation_registry.of(state.document.ctx) orelse return;
+    // (Names that an effect moves are others in each frame, of its element and of what is in it.)
+    var names_move = false;
     for (looked.elements.values()) |*one| {
         one.applies = false;
         one.now = 0;
+        one.by_name = true;
     }
     if (effect_stack.applying(state.document.ctx, &mayBring, false)) |all| {
         var effects = all;
@@ -208,13 +264,16 @@ pub fn look(state: *State) Allocator.Error!void {
                 state.css_interested = true;
                 state.touchAll();
             }
+            const brings = broughtBy(effect);
+            names_move = names_move or brings.names;
             const element = effect.targetElement().?;
             const generation = runtime.SlabAllocator.generationOf(element);
             const slot = try looked.elements.getOrPut(state.allocator, element);
             const one = slot.value_ptr;
             if (slot.found_existing and one.generation != generation) one.letGo();
-            if (!slot.found_existing or one.generation != generation) one.* = .{ .generation = generation };
+            if (!slot.found_existing or one.generation != generation) one.* = .{ .generation = generation, .by_name = true };
             one.applies = true;
+            one.by_name = one.by_name and brings.images_by_name and effect.pseudo == null and !(brings.fonts and state.font_interested);
             one.now = whereIs(effect, one.now);
         }
     }
@@ -224,7 +283,7 @@ pub fn look(state: *State) Allocator.Error!void {
         const element = looked.elements.keys()[i];
         const one = &looked.elements.values()[i];
         const here = runtime.SlabAllocator.generationOf(element) == one.generation and isIn(element, state.document);
-        if (here and (told or !one.applies or one.style == null or one.now != one.then)) try touch(state, element, one);
+        if (here and (told or !one.applies or one.style == null or one.now != one.then) and (told or names_move or !bringsNone(element, one))) try touch(state, element, one);
         if (here and one.applies) {
             one.then = one.now;
             i += 1;
@@ -233,6 +292,26 @@ pub fn look(state: *State) Allocator.Error!void {
         one.letGo();
         looked.elements.swapRemoveAt(i);
     }
+}
+
+/// Whether the effects of `element` still bring nothing: what their var()s stand for is what it was at the last look. (The styles that a
+/// change made stale were made again before this look, all but those of what is animated, whose custom properties no effect moves.) A page
+/// of placeholders that shine from one of its colours to the other had each one's style made in every frame to look for an image (GitHub #1269).
+fn bringsNone(element: *runtime.Instance, one: *const Looked.One) bool {
+    if (!one.applies or !one.by_name or !one.stands_for_none) return false;
+    const was = one.style orelse return false;
+    const state = @import("element_style.zig").existingOf(element) orelse return false;
+    const cached = if (state.cached) |*its| its else return false;
+    return !cached.invalidated and cached.style.custom == was.custom and cached.style.custom_own == was.custom_own and cached.style.registered == was.registered;
+}
+
+/// Whether none of the effects on `element`, which `asksOnlyNames` all, has a var() that stands for an image there.
+fn standForNone(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    for (effect_stack.effectsOf(element) orelse return false) |link| {
+        const effect = @import("../animations/hooks.zig").effectOf(link.get() orelse continue) orelse continue;
+        if (mayBring(effect) and nameStandsForImage(effect, style)) return false;
+    }
+    return true;
 }
 
 /// Where `effect` is in its iteration, as one number with that of the effects before it on its element.
@@ -256,6 +335,7 @@ fn touch(state: *State, element: *runtime.Instance, one: *Looked.One) Allocator.
     state.touch(element, if (before) |was| handsDownOther(was, held.style) else false);
     one.letGo();
     if (!one.applies) return;
+    one.stands_for_none = one.by_name and standForNone(element, held.style);
     const style = @constCast(held.style);
     style.retain();
     one.style = style;
