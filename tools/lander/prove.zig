@@ -226,11 +226,39 @@ const Asked = struct {
 /// How often a job is given that did not begin: its machine was closed, or the line to it was cut.
 const tries = 3;
 
+/// Whether a job that failed says something of the tree: one that a signal or its machine's limit
+/// ended is asked again by the next call.
+fn isAnswer(arena: Allocator, log: []const u8, code: u8) !bool {
+    if (results.beganAt(log) == null) return false;
+    return code < 124 or (try results.failures(arena, log, code))[0].kind != .unexplained;
+}
+
+/// Ends what an earlier call in this checkout has left at commits that this one does not ask about:
+/// the jobs outlive whoever stops the tool, for the next call to find, and would keep this one's waiting for their places.
+fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !void {
+    const path = try std.fmt.allocPrint(r.arena, "{s}/last/{s}.txt", .{ r.settings.runs, place });
+    const before = Io.Dir.cwd().readFileAlloc(r.io, path, r.arena, .limited(1 << 16)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+    var each = std.mem.tokenizeScalar(u8, before, '\n');
+    while (each.next()) |commit| {
+        const is_ours = for (commits) |c| {
+            if (std.mem.eql(u8, c, commit)) break true;
+        } else false;
+        if (is_ours or !try r.jobs.busy(r.arena, commit)) continue;
+        try r.jobs.end(r.arena, commit);
+        try r.say("lander: ended what an earlier call left at {s}", .{commit[0..@min(9, commit.len)]});
+    }
+    try Io.Dir.cwd().createDirPath(r.io, std.fs.path.dirname(path).?);
+    try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
+}
+
 /// Has every job done that did not pass at this commit before, and waits for all.
 fn finish(r: *const Run, asked: []Asked) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
-            .ended => |code| code == 0 or (a.check.kind == .red and results.beganAt(try r.jobs.log(r.arena, a.ask)) != null),
+            .ended => |code| code == 0 or (a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)),
             .running => true,
             .absent => false,
         };
@@ -377,6 +405,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
+    try endLeftOver(r, place, if (red) |commit| &.{ tip, commit } else &.{tip});
     // For each commit its own: another command may be under way for the same tree.
     const here = try checkout(r, try std.fmt.allocPrint(arena, "{s}-{s}", .{ place, tip[0..9] }), tip);
     defer _ = git.run(arena, &.{ "worktree", "remove", "--force", here }) catch {};
@@ -853,6 +882,67 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     try lane.expectSaid("not clean:\nA  src/csp/b.zig");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqual(null, try git.commit(arena, "ready/x"));
+}
+
+test "a call ends what an earlier one left at another commit of the same checkout, and nothing that it needs itself" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const first = lane.tip;
+    {
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{ first, lane.red } };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        try testing.expectEqual(0, fake.ended.items.len);
+        // The same once more: it finds them, and waits for them.
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        try testing.expectEqual(0, fake.ended.items.len);
+    }
+    // Somebody stopped it, and put something right: nobody waits for the first one's jobs any more, and they have the places of the next.
+    try lane.write("src/csp/a.zig", "// better\n");
+    lane.tip = try lane.repository.commit("better", 1_700_000_400);
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{}, .running = &.{ first, lane.red } };
+    defer fake.deinit();
+    _ = try lane.prove_(&fake, .{ .red = lane.red });
+    try testing.expectEqual(1, fake.ended.items.len);
+    try testing.expectEqualStrings(first, fake.ended.items[0]);
+    try lane.expectSaid(try std.fmt.allocPrint(arena, "ended what an earlier call left at {s}", .{first[0..9]}));
+    // What has ended by itself is not told of.
+    fake.running = &.{};
+    try lane.write("src/csp/a.zig", "// best\n");
+    lane.tip = try lane.repository.commit("best", 1_700_000_500);
+    _ = try lane.prove_(&fake, .{ .no_red = "x" });
+    try testing.expectEqual(1, fake.ended.items.len);
+}
+
+test "a failing test whose machine ended it has not been seen to fail, and is asked again" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    for ([_]struct { u8, []const u8, usize }{
+        // A signal, and a machine that took too long: whatever stood in the log until then.
+        .{ 130, "test_launcher: tests-csp: verify 2 tests\ncrane-remote: a signal ended the job (status 130)", 2 },
+        .{ 124, "WALL LIMIT", 2 },
+        .{ 1, one_fails, 1 },
+    }) |case| {
+        const exit, const said, const times = case;
+        const ends = [_]jobs_.Fake.End{.{ .name = "red", .exit = exit, .log = try lane.log(lane.red, exit, said) }};
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &ends };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        _ = try lane.prove_(&fake, .{ .red = lane.red });
+        var n: usize = 0;
+        for (fake.started.items) |a| n += @intFromBool(std.mem.eql(u8, a.name, "red"));
+        try testing.expectEqual(times, n);
+    }
 }
 
 test "a message that is another change's is refused, whichever branch it names" {
