@@ -207,6 +207,8 @@ pub fn markKilled(state: *State) void {
 /// file does not name AgentRecord's other fields.
 pub const Agent = struct {
     isolate: *ffi.Isolate,
+    /// What its host knows it by.
+    name: *engine.Agent,
     hooks: *const engine.HostHooks,
     host: ?*anyopaque,
     state: *State,
@@ -222,6 +224,20 @@ pub const Grant = struct {
     young: usize,
     cap: usize,
     young_max: usize,
+
+    /// The grant of an agent that waited with the least (`grantToWait`) and gets its isolate
+    /// now: what its start would have come to here, if the budget has that, and else what it
+    /// has. Nothing waits and nobody is asked: the least is enough to start.
+    pub fn grown(self: Grant, young_max: usize) Grant {
+        const budget = cage_budget.process();
+        const own = self.old + self.young;
+        const of_others = budget.grantedBytes() -| own;
+        var to = self;
+        const start = cage_budget.startOld(self.cap, of_others, budget.capacityBytes());
+        if (start > self.old and budget.take(start - self.old)) to.old = start;
+        to.young_max = cage_budget.youngMaxAt(young_max, budget.capacityBytes() -| of_others);
+        return to;
+    }
 };
 
 /// [cage budget] The start of an agent whose own limit is `memory_limit`
@@ -234,6 +250,18 @@ pub const Grant = struct {
 /// the agent is not made (createAgent's OutOfMemory). On the thread making
 /// the agent, outside any collection.
 pub fn grantAtStart(memory_limit: ?usize, young_max: usize) ?Grant {
+    return admit(memory_limit, young_max, .its_share);
+}
+
+/// [cage budget] `grantAtStart` for an agent that waits for its isolate: refused exactly where
+/// that would be, so a Browser that finds no room is not made; but it has the least that a
+/// start is, for it has no heap whose collection could give the rest back when others are
+/// short. It takes more with its isolate (`Grant.grown`), or gives this back at its end.
+pub fn grantToWait(memory_limit: ?usize, young_max: usize) ?Grant {
+    return admit(memory_limit, young_max, .the_least);
+}
+
+fn admit(memory_limit: ?usize, young_max: usize, much: enum { its_share, the_least }) ?Grant {
     const budget = cage_budget.process();
     const cap = memory_limit orelse cage_budget.v8_default_old_bytes;
     const young = cage_budget.startYoung(young_max);
@@ -242,7 +270,10 @@ pub fn grantAtStart(memory_limit: ?usize, young_max: usize) ?Grant {
     defer if (wait) |*it| it.end();
     while (true) {
         const seen = budget.changes.load(.acquire);
-        const start = cage_budget.startOld(cap, budget.grantedBytes(), budget.capacityBytes());
+        const start = switch (much) {
+            .its_share => cage_budget.startOld(cap, budget.grantedBytes(), budget.capacityBytes()),
+            .the_least => floor,
+        };
         const old = if (budget.take(start + young)) start else if (floor < start and budget.take(floor + young)) floor else 0;
         if (old != 0) return .{ .old = old, .young = young, .cap = cap, .young_max = cage_budget.youngMaxAt(young_max, budget.capacityBytes() -| budget.grantedBytes()) };
         if (wait) |*it| {
@@ -441,7 +472,7 @@ fn kill(agent: Agent, current_heap_limit: usize, initial_heap_limit: usize) void
         protocol_agents.askWhileItRuns(agent.isolate);
         log.info("an agent's script reached its memory limit ({d} MiB of heap; {d} MiB at the start; the process's budget {d} of {d} MiB granted): the agent is killed (HTML 8.1.4.5), not the process", .{ current_heap_limit >> 20, initial_heap_limit >> 20, cage_budget.process().grantedBytes() >> 20, cage_budget.process().capacityBytes() >> 20 });
         // Record and post only (HostHooks.scriptExceededMemoryLimit).
-        if (agent.hooks.scriptExceededMemoryLimit) |hook| hook(agent.host, @ptrCast(agent.isolate));
+        if (agent.hooks.scriptExceededMemoryLimit) |hook| hook(agent.host, agent.name);
     }
 }
 

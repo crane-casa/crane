@@ -7711,7 +7711,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // The document's agent current for the calls: a tree changes in a
             // host step too (the parser's), where on a thread with a second
             // agent the current isolate may be the other one ([ruling bfh1-4]).
-            const isolate: ?*v8.Isolate = if (document.ctx.agent) |agent| @ptrCast(@alignCast(agent)) else null;
+            const isolate: ?*v8.Isolate = if (document.ctx.agent) |agent| @import("waiting_agent.zig").existingIsolate(agent) else null;
             const enter_isolate = if (isolate) |own| v8.v8_Isolate_GetCurrent() != own else false;
             if (enter_isolate) v8.v8_Isolate_Enter(isolate.?);
             defer if (enter_isolate) v8.v8_Isolate_Exit(isolate.?);

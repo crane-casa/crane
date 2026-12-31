@@ -244,6 +244,8 @@ const RendererProcess = struct {
         var config = settings.config();
         config.away = self.away;
         if (self.own_process) config.exit_when_crashed = crashed_exit;
+        // Made once, for every copy.
+        config.engine_at_start = self.copier != null;
         self.host = try host_bridge.BrowserHost.start(self.allocator, config);
     }
 

@@ -765,6 +765,11 @@ pub const EngineOptions = struct {
     /// it none it goes on without, and asks again. Null: as many as it takes by
     /// itself.
     most_threads: ?u32 = null,
+    /// The engine itself may start with the first agent that needs it
+    /// (`AgentOptions.waits`), for a process whose pages may run no script
+    /// (GitHub #1981). What is wrong with the options is said here all the same.
+    /// An adapter that does not wait starts here always.
+    waits: bool = false,
 };
 
 /// How hard the host wants memory back (notifyMemoryPressure).
@@ -883,6 +888,28 @@ pub const AgentOptions = struct {
     /// below its limit, and one it cannot start fails `createAgent` with
     /// OutOfMemory (GH #422).
     memory_limit: ?usize = null,
+    /// The agent begins without the engine's half of it - V8: its isolate, and
+    /// with the first one of a process its platform - which is made where
+    /// something asks for it: the first of its realms that gets its own half
+    /// (`WindowRealmOptions.waits`), a script's parse, a client's inspector
+    /// (GitHub #1981). Whoever asks need not know. Everything that is the
+    /// host's works before: its realms that wait, its queue of teardowns, the
+    /// checkpoints of its event loop, of which there is nothing to do, a kill or
+    /// an interrupt from another thread, its end. What a start needs of the
+    /// process's budget (`memory_limit`) is promised to it here, or
+    /// `createAgent` fails as ever; where the engine still cannot be made then,
+    /// for the machine has no memory, the agent is killed, and the host told, as
+    /// at its limit (`HostHooks.scriptExceededMemoryLimit`).
+    ///
+    /// False: made here, and an error where it cannot be. For a process that is
+    /// to be copied (`holdThreads`), whose copies are to begin with it, and for
+    /// a worker, which is there to run a script. An adapter that does not wait
+    /// makes it here always.
+    ///
+    /// Chrome makes its isolate as a page's process starts and Firefox its
+    /// runtime with the process; Safari its VM where something first asks for
+    /// one (commonVM).
+    waits: bool = false,
 };
 
 /// A host's wall clock for an agent (AgentOptions.clock): nanoseconds since

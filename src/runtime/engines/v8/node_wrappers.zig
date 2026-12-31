@@ -193,7 +193,7 @@ pub fn wrapperOfInstance(instance: *runtime.Instance) ?*ffi.Object {
 /// whose registry its wraps used - or null.
 fn isolateOfInstance(instance: *runtime.Instance) ?*ffi.Isolate {
     const agent = instance.ctx.agent orelse return ffi.v8_Isolate_GetCurrent();
-    return @ptrCast(@alignCast(agent));
+    return @import("waiting_agent.zig").existingIsolate(agent);
 }
 
 /// A collected wrapper's reference, waiting for the drain: its counted
@@ -232,6 +232,56 @@ const most_kept_released = 512 * 1024 / @sizeOf(Released);
 
 /// How many bytes of room the lists of an agent have when it is worth a turn of a resting loop to give them back (`hasRoomToGive`).
 const room_to_give = 64 * 1024;
+
+/// The nodes that something on its way will touch, by instance: an agent's, in its
+/// registry, or with what it waits with for as long as it has no isolate
+/// (waiting_agent.Waiting), of which the registry takes them over (`takeKeeps`). A key
+/// is an address, asked with its generation: a node that went is not held by it.
+pub const Keeps = struct {
+    map: address_map.AddressHashMapUnmanaged(*runtime.Instance, Keep) = .empty,
+    /// Bounds the map's tombstones: every keep ends with a removal.
+    guard: tombstones.TombstoneGuard = .{},
+
+    /// One more keep of `instance`: how many it has now.
+    fn add(self: *Keeps, allocator: std.mem.Allocator, instance: *runtime.Instance) error{OutOfMemory}!*Keep {
+        const generation = runtime.SlabAllocator.generationOf(instance);
+        self.guard.beforeInsert(&self.map);
+        const gop = try self.map.getOrPut(allocator, instance);
+        if (!gop.found_existing or gop.value_ptr.generation != generation) {
+            // A keep a freed node left at a reissued address: its root goes.
+            if (gop.found_existing) if (gop.value_ptr.root) |root| ffi.v8_NodeWrapper_Unroot(root);
+            gop.value_ptr.* = .{ .generation = generation };
+        }
+        gop.value_ptr.count +|= 1;
+        return gop.value_ptr;
+    }
+
+    /// One keep of `instance` ends.
+    fn end(self: *Keeps, instance: *runtime.Instance) void {
+        const entry = self.map.getPtr(instance) orelse return unmatchedRelease(instance);
+        if (entry.generation != runtime.SlabAllocator.generationOf(instance)) {
+            if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
+            if (self.map.remove(instance)) self.guard.noteRemoval(&self.map);
+            return;
+        }
+        if (entry.count == 0) return unmatchedRelease(instance);
+        entry.count -= 1;
+        if (entry.count != 0) return;
+        if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
+        // A detached realm's kept node: its retained store's edge goes with the
+        // last keep, as a root does in an attached realm (wrapper_cache
+        // syncEntry; lane keepaudit1, queue 245) - a node an element task held
+        // past its frame's detach is collectable again once that task is
+        // dropped.
+        if (entry.retained) withdrawRetained(instance);
+        if (self.map.remove(instance)) self.guard.noteRemoval(&self.map);
+    }
+
+    pub fn deinit(self: *Keeps, allocator: std.mem.Allocator) void {
+        self.map.deinit(allocator);
+        self.* = .{};
+    }
+};
 
 /// A node's pending-activity keeps (engine.keepPlatformObjectAlive), counted.
 const Keep = struct {
@@ -286,9 +336,7 @@ pub const Registry = struct {
     /// recorded by an earlier young collection (or an earlier full one)
     /// and wait for a drain. Null outside that window.
     marking_from: ?usize = null,
-    keeps: address_map.AddressHashMapUnmanaged(*runtime.Instance, Keep) = .empty,
-    /// Bounds `keeps`' tombstones: every keep ends with a removal.
-    keeps_guard: tombstones.TombstoneGuard = .{},
+    keeps: Keeps = .{},
     /// The agent's teardown holds (engine.deferTeardowns), BORROWED from its
     /// record until the agent's end; null for an isolate createAgent did not
     /// make.
@@ -716,7 +764,7 @@ pub const Registry = struct {
     fn releaseAll(self: *Registry) void {
         self.judged_old = 0;
         while (self.released.pop()) |released| releaseOne(released);
-        var keeps = self.keeps.valueIterator();
+        var keeps = self.keeps.map.valueIterator();
         while (keeps.next()) |entry| {
             if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
             entry.root = null;
@@ -741,7 +789,7 @@ pub const Registry = struct {
 
     /// The live keep of `instance`, or null.
     fn liveKeep(self: *Registry, instance: *runtime.Instance) ?*Keep {
-        const entry = self.keeps.getPtr(instance) orelse return null;
+        const entry = self.keeps.map.getPtr(instance) orelse return null;
         if (entry.generation != runtime.SlabAllocator.generationOf(instance) or entry.count == 0) return null;
         return entry;
     }
@@ -815,10 +863,23 @@ pub fn registryOf(isolate: *ffi.Isolate) ?*Registry {
 /// registry on the agent's C++ heap) on first use.
 fn ensureRegistry(isolate: *ffi.Isolate) error{ OutOfMemory, NoIsolateRecord }!*Registry {
     if (registryOf(isolate)) |registry| return registry;
-    const protocol_agents = @import("protocol_agents.zig");
-    const alloc = protocol_agents.allocatorOf(isolate);
+    const alloc = @import("protocol_agents.zig").allocatorOf(isolate);
     const registry = try alloc.create(Registry);
     errdefer alloc.destroy(registry);
+    return install(isolate, registry, alloc);
+}
+
+/// The isolate that an agent waited for is there, with no wrapper in it: its registry, in
+/// `room`, which is the agent's allocator's, has the keeps from here on that were counted
+/// until now.
+pub fn takeKeeps(isolate: *ffi.Isolate, room: *Registry, allocator: std.mem.Allocator, keeps: *Keeps) void {
+    const registry = install(isolate, room, allocator) catch |err| invariant.unexpected(err, @src());
+    registry.keeps = keeps.*;
+    keeps.* = .{};
+}
+
+fn install(isolate: *ffi.Isolate, registry: *Registry, alloc: std.mem.Allocator) error{NoIsolateRecord}!*Registry {
+    const protocol_agents = @import("protocol_agents.zig");
     registry.* = .{ .isolate = isolate, .allocator = alloc, .holds = protocol_agents.teardownHoldsOf(isolate) };
     if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &plain_node_wrap.dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
     ffi.v8_Isolate_SetDroppedSlots(isolate, &registry.dropped_slots, &makeRoomForDropped, &judgeCallback);
@@ -1010,26 +1071,25 @@ pub fn waitsForWrapper(cache: *@import("wrapper_cache.zig").WrapperCache, regist
 /// the owner's release ended another's keep or none). A node of an agent
 /// that ended, or of an isolate with no record, is kept by nothing and
 /// needs nothing, as before.
+///
+/// A node of an agent that waits for its isolate has no wrapper, and is counted there.
 pub fn keepChecked(instance: *runtime.Instance) error{OutOfMemory}!void {
+    if (waitingOf(instance)) |record| {
+        noteWrapWaits(instance);
+        _ = try record.waiting.?.node_keeps.add(record.allocator, instance);
+        return;
+    }
     const isolate = isolateOfInstance(instance) orelse return;
     const registry = ensureRegistry(isolate) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoIsolateRecord => return,
     };
     noteWrapWaits(instance);
-    const generation = runtime.SlabAllocator.generationOf(instance);
-    registry.keeps_guard.beforeInsert(&registry.keeps);
-    const gop = try registry.keeps.getOrPut(registry.allocator, instance);
-    if (!gop.found_existing or gop.value_ptr.generation != generation) {
-        // A keep a freed node left at a reissued address: its root goes.
-        if (gop.found_existing) if (gop.value_ptr.root) |root| ffi.v8_NodeWrapper_Unroot(root);
-        gop.value_ptr.* = .{ .generation = generation };
-    }
-    gop.value_ptr.count +|= 1;
-    if (gop.value_ptr.count != 1) return;
+    const kept = try registry.keeps.add(registry.allocator, instance);
+    if (kept.count != 1) return;
     const slot = slotOfInstance(instance) orelse return;
     if (slot.isEmpty()) return;
-    holdKept(isolate, instance, slot, gop.value_ptr);
+    holdKept(isolate, instance, slot, kept);
 }
 
 /// engine.releasePlatformObject for a node: one keep ends; at the last its
@@ -1038,25 +1098,16 @@ pub fn keepChecked(instance: *runtime.Instance) error{OutOfMemory}!void {
 /// wrapper cache's `unmatchedRelease` does; one whose node was freed since
 /// (its slot reissued) just goes.
 pub fn release(instance: *runtime.Instance) void {
+    if (waitingOf(instance)) |record| return record.waiting.?.node_keeps.end(instance);
     const isolate = isolateOfInstance(instance) orelse return;
     const registry = registryOf(isolate) orelse return unmatchedRelease(instance);
-    const entry = registry.keeps.getPtr(instance) orelse return unmatchedRelease(instance);
-    if (entry.generation != runtime.SlabAllocator.generationOf(instance)) {
-        if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
-        if (registry.keeps.remove(instance)) registry.keeps_guard.noteRemoval(&registry.keeps);
-        return;
-    }
-    if (entry.count == 0) return unmatchedRelease(instance);
-    entry.count -= 1;
-    if (entry.count != 0) return;
-    if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
-    // A detached realm's kept node: its retained store's edge goes with the
-    // last keep, as a root does in an attached realm (wrapper_cache
-    // syncEntry; lane keepaudit1, queue 245) - a node an element task held
-    // past its frame's detach is collectable again once that task is
-    // dropped.
-    if (entry.retained) withdrawRetained(instance);
-    if (registry.keeps.remove(instance)) registry.keeps_guard.noteRemoval(&registry.keeps);
+    registry.keeps.end(instance);
+}
+
+/// The record of `instance`'s agent while that waits for its isolate.
+fn waitingOf(instance: *runtime.Instance) ?*@import("protocol_agents.zig").AgentRecord {
+    const record = @import("waiting_agent.zig").recordNamed(instance.ctx.agent orelse return null) orelse return null;
+    return if (record.waiting != null) record else null;
 }
 
 /// `instance`'s last keep ended in a detached realm: the retained store's edge
@@ -1086,7 +1137,7 @@ pub fn detachRealm(cache_storage: *anyopaque, holder: *ffi.Value) void {
     // may meet the table changing under its iterator.
     var kept: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
     defer kept.deinit(registry.allocator);
-    var it = registry.keeps.iterator();
+    var it = registry.keeps.map.iterator();
     while (it.next()) |kv| {
         const instance = kv.key_ptr.*;
         if (kv.value_ptr.generation != runtime.SlabAllocator.generationOf(instance) or kv.value_ptr.count == 0 or kv.value_ptr.retained) continue;
@@ -1116,7 +1167,7 @@ pub fn nodeDestroyed(instance: *runtime.Instance) void {
     if (slot.isEmpty()) return;
     const isolate = isolateOfInstance(instance);
     const registry = if (isolate) |i| registryOf(i) else null;
-    if (registry) |r| if (r.keeps.getPtr(instance)) |entry| {
+    if (registry) |r| if (r.keeps.map.getPtr(instance)) |entry| {
         if (entry.root) |root| ffi.v8_NodeWrapper_Unroot(root);
         entry.root = null;
     };
@@ -1308,7 +1359,7 @@ fn traceKeeps(raw_registry: ?*anyopaque, visitor: ?*anyopaque) callconv(.c) void
     registry.marking_from = registry.released.items.len;
     if (registry.ended) return;
     var tracer: Tracer = .{ .visitor = visitor orelse return, .registry = registry };
-    var entries = registry.keeps.iterator();
+    var entries = registry.keeps.map.iterator();
     while (entries.next()) |kv| {
         const instance = kv.key_ptr.*;
         const kept = kv.value_ptr;
@@ -1422,7 +1473,7 @@ fn checkWalk(raw_registry: ?*anyopaque, raw_live: ?[*]const ?*anyopaque, live_le
             dom.wrapper_tracing.forEachWrapped(tree_root, check, Check.wrapped);
         }
     }
-    var entries = registry.keeps.iterator();
+    var entries = registry.keeps.map.iterator();
     while (entries.next()) |kv| {
         const instance = kv.key_ptr.*;
         const kept = kv.value_ptr;
@@ -1477,8 +1528,7 @@ pub fn releaseNodeWrappers(isolate: *ffi.Isolate) void {
     registry.ended = true;
     plain_node_wrap.Table.closeAllOf(registry);
     registry.releaseAll();
-    registry.keeps.clearAndFree(registry.allocator);
-    registry.keeps_guard.reset();
+    registry.keeps.deinit(registry.allocator);
     // Its agent's record goes after this; the holds with it.
     registry.holds = null;
 }

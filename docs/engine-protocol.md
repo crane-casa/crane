@@ -506,6 +506,14 @@ entered per call.
   read during creation for its window operations, and it is made and left as
   a frame's is. A realm's end never ends an auxiliary realm: a popup's realm
   ends only when its own navigable is destroyed or its Browser ends.
+- **An agent that waits:** with `AgentOptions.waits` the engine may leave its half of
+  an agent, and with `EngineOptions.waits` its own start, to the first of the agent's
+  realms that gets its context, or to whoever else needs it: a client's inspector,
+  a parse, a regular expression (V8: waiting_agent.zig). Until then the agent has
+  no script and nothing pending, `performMicrotaskCheckpoint`, `runEngineTasks`
+  and `requestGarbageCollection` do the host's part alone, `killAgent` keeps it
+  from ever getting one, and an interrupt waits for its first script. Its name
+  (`Agent`) stays what it was. An adapter that does not wait makes it at once.
 - **A realm that waits:** with `WindowRealmOptions.waits` the engine may leave
   its half of a Window realm - V8's context, the global and what stands on it -
   until something asks for it: most of what a document costs before a script
