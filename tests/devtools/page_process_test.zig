@@ -1828,6 +1828,38 @@ test "pages whose processes are copies of one draw different random numbers, hav
     try tabs[2].expect(client, loaded ++ "'again')", "again");
 }
 
+/// What the heap of a page's Browser has drawn: read in the page's process.
+const Draws = extern struct {
+    /// Which of two buckets each kind of node goes to.
+    halves: [2]u64 = @splat(0),
+    /// Where its generator stands: which freed memory is let go next.
+    order: [4]u64 = @splat(0),
+
+    fn read(context: ?*anyopaque, page: *browser.Browser) void {
+        const self: *Draws = @ptrCast(@alignCast(context.?));
+        const heap = page.scope.existingHeapEngine().?;
+        self.* = .{ .halves = .{ heap.halves.factor, heap.halves.addend }, .order = heap.prng.s };
+    }
+};
+
+test "pages whose processes are copies of one have a random order of their own in Crane's heap (GitHub #2337)" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    var fx: events.Fixture = .{ .own_processes = true };
+    try fx.start(.{}, &.{});
+    defer fx.stop();
+    const made = try fx.rec.result(try fx.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""));
+    var draws: [2]Draws = .{ .{}, .{} };
+    for (&draws, [_][]const u8{ fx.target, made.object.get("targetId").?.string }) |*its, target| {
+        const process = try fx.processOf(target);
+        try testing.expect(try isCopy(process));
+        try fx.looker.look(process, its, Draws.read);
+    }
+    // (A generator that was never seeded stands at nothing.)
+    for (draws) |its| try testing.expect(!std.mem.allEqual(u64, &its.order, 0));
+    try testing.expect(draws[0].halves[0] != draws[1].halves[0] and draws[0].halves[1] != draws[1].halves[1]);
+    try testing.expect(!std.mem.eql(u64, &draws[0].order, &draws[1].order));
+}
+
 /// The sockets that a process has open, by the numbers that the kernel knows them by (Linux).
 fn socketsOf(buffer: []u64, id: i64) ![]const u64 {
     var path: [64]u8 = undefined;

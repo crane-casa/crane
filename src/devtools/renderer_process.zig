@@ -282,6 +282,10 @@ const RendererProcess = struct {
             process.is_new_copy = true;
             browser.memory_release.holdThreads(false);
             if (!@import("engine").agentCopied(b.agent.?)) invariant.fail(@src(), "the process that is copied has drawn at random, and every copy would draw the same");
+            // Nor does whoever finds a fault in one page's memory know the order of the next page's heap by its own.
+            var seed: u64 = undefined;
+            platform.fillRandom(std.mem.asBytes(&seed));
+            if (b.scope.existingHeapEngine()) |heap| heap.drawAnew(seed);
             _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
         }
 
