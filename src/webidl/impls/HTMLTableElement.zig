@@ -54,7 +54,8 @@ fn insertionStepsAreFor(node: *const dom.node_base.NodeBase) bool {
 
 /// Quirks Mode 3.12: from the first table on that comes into a document in quirks mode, its style engine asks for the color of the body (dom.style.engine `settleTableColor`).
 fn insertionSteps(node: *dom.node_base.NodeBase) bool {
-    if (node.node_type != dom.node_base.NodeBase.ELEMENT_NODE) return false;
+    // (One that comes to a tree of no document says so when that tree comes to one.)
+    if (node.node_type != dom.node_base.NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     if ((node.registeredInstance() orelse return false).stateAs(State) == null) return false;
     const document = node.documentBase() orelse return false;
     if (document.documentBits().table_seen) return false;
