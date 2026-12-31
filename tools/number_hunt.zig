@@ -274,6 +274,41 @@ const Relay = union(enum) {
     }
 };
 
+const Answered = struct {
+    /// OWNED; `body` is of it.
+    whole: []u8,
+    status: std.http.Status,
+    body: []const u8,
+};
+
+/// The answer of a server that ends the connection behind each, as Crane's for WebDriver does. This end ends it at once too, with nothing left of it in the system: a hunt makes thousands in a second, and macOS, which
+/// keeps each for half a minute, has 16,000 ports.
+fn overHttp(gpa: Allocator, io: Io, port: u16, method: std.http.Method, path: []const u8, body: []const u8) !Answered {
+    const address: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(port) };
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&[2]c_int{ 1, 0 }));
+    var out: [4096]u8 = undefined;
+    var writer = stream.writer(io, &out);
+    try writer.interface.print("{t} /{s} HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ method, path, port, body.len, body });
+    try writer.interface.flush();
+    var in: [4096]u8 = undefined;
+    var reader = stream.reader(io, &in);
+    const whole = try reader.interface.allocRemaining(gpa, .unlimited);
+    errdefer gpa.free(whole);
+    const status, const at = try headOf(whole);
+    return .{ .whole = whole, .status = status, .body = whole[at..] };
+}
+
+/// The status of an answer, and where its body begins.
+fn headOf(whole: []const u8) error{NoAnswer}!struct { std.http.Status, usize } {
+    const end = std.mem.indexOf(u8, whole, "\r\n\r\n") orelse return error.NoAnswer;
+    var words = std.mem.splitScalar(u8, whole[0..end], ' ');
+    if (!std.mem.startsWith(u8, words.first(), "HTTP/1.")) return error.NoAnswer;
+    const code = std.fmt.parseInt(u10, std.mem.trimEnd(u8, words.next() orelse "", "\r\n"), 10) catch return error.NoAnswer;
+    return .{ @fromBackingInt(code), end + 4 };
+}
+
 /// `line` of the MCP server answers what was asked, and asks or says nothing itself.
 fn isAnswer(gpa: Allocator, line: []const u8) bool {
     const Head = struct { method: ?[]const u8 = null, id: std.json.Value };
@@ -402,21 +437,13 @@ const Site = struct {
                 return request.respond(line, .{});
             },
             .http => |port_of_it| {
-                const url = try std.fmt.allocPrint(gpa, "http://127.0.0.1:{d}/{s}", .{ port_of_it, rest });
-                defer gpa.free(url);
-                var client: std.http.Client = .{ .allocator = gpa, .io = self.io };
-                defer client.deinit();
-                var text: Io.Writer.Allocating = .init(gpa);
-                defer text.deinit();
-                const got = client.fetch(.{
-                    .location = .{ .url = url },
-                    .method = method,
-                    .payload = if (method.requestHasBody()) body else null,
-                    .keep_alive = false,
-                    .response_writer = &text.writer,
-                    .headers = .{ .content_type = .{ .override = "application/json" } },
-                }) catch return request.respond("", .{ .status = .bad_gateway });
-                return request.respond(text.written(), .{ .status = got.status });
+                const answered = overHttp(gpa, self.io, port_of_it, method, rest, body) catch |err| {
+                    // (Once the hunt is over the program has been ended, and what it was asked last has no answer.)
+                    if (!self.stopping.load(.acquire)) std.debug.print("number_hunt: no answer for {s}: {t}\n", .{ rest, err });
+                    return request.respond("", .{ .status = .bad_gateway });
+                };
+                defer gpa.free(answered.whole);
+                return request.respond(answered.body, .{ .status = answered.status });
             },
         }
     }
@@ -948,6 +975,13 @@ test "the sets of WebDriver and the MCP server ask another program, and WebDrive
         try testing.expect(std.mem.indexOf(u8, script, "const SENT = ").? < std.mem.indexOf(u8, script, "run(tasks").?);
     }
     try testing.expect(!Set.service.asksAnother());
+}
+
+test "an answer over HTTP is its status and what is behind its head" {
+    const status, const at = try headOf("HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}");
+    try testing.expectEqual(std.http.Status.bad_request, status);
+    try testing.expectEqual("HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n".len, at);
+    for ([_][]const u8{ "", "HTTP/1.1 200 OK\r\n", "SOCKS\r\n\r\n", "HTTP/1.1 x\r\n\r\n" }) |none| try testing.expectError(error.NoAnswer, headOf(none));
 }
 
 test "a line of the MCP server is the answer where it has the number of the question, and not one of its own" {
