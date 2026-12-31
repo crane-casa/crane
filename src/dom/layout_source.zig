@@ -244,6 +244,8 @@ pub const Source = struct {
     read_write_tests: u64 = 0,
     /// A picture is made (box_paint.zig), and this is its.
     picturing: ?*box_paint.Picturing = null,
+    /// How many pictures of pages have been asked for: none for a page that nobody looks at (a test counts them).
+    pictures_made: u64 = 0,
 
     /// The source of `scope`'s Browser. Its heap may not exist yet - the
     /// platform state is made as the Browser starts, the heap with its first
