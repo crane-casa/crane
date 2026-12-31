@@ -721,7 +721,7 @@ fn fastFragmentIn(room: *ListRoom, allocator: Allocator, ctx: runtime.Context, h
     defer parser.deinit();
     if (!(parser.parseIn(html, model) catch return error.OutOfMemory)) return null;
     const fragment = made: {
-        if (room.births.begin(document, conversion.registry)) {
+        if (!parser.holds.custom and room.births.begin(document, conversion.registry)) {
             if (try listFragment(allocator, ctx, &room.births, &parser, document, conversion.attribute_run)) |made| break :made made;
         }
         break :made try createEach(allocator, ctx, &parser, document, conversion.registry, conversion.attribute_run);
@@ -773,6 +773,15 @@ fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, c
     var parser = html_core.parser.fast_fragment.Parser.initWith(ctx.allocator, &room.scratch);
     defer parser.deinit();
     if (!(parser.parseIn(html, model) catch return error.OutOfMemory)) return .refused;
+    // A custom element's reactions are its own: each node by itself, in the registry of the fragment's parent.
+    if (parser.holds.custom) {
+        const registry: dom.custom_elements.RegistrySelection = .{ .explicit = @import("custom_elements/parser.zig").lookUpRegistry(context) catch return .untried };
+        var attribute_run = dom.element_attributes.ParserRun.begin(document);
+        defer attribute_run.end();
+        const fragment = try createEach(ctx.allocator, ctx, &parser, document, registry, &attribute_run);
+        try holdUnnotified(fragment);
+        return .{ .made = fragment };
+    }
     if (!(if (is_shadow) room.births.begin(document, .{ .explicit = interfaces.ShadowRoot.get_customElementRegistry(context) catch return .untried }) else room.births.beginFor(context_base, document))) return .untried;
     var attribute_run = dom.element_attributes.ParserRun.begin(document);
     defer attribute_run.end();

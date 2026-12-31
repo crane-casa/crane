@@ -27,6 +27,10 @@ pub fn tryToUpgrade(element: *runtime.Instance) bool {
     // Try-to-upgrade has no state filter: reinserting a precustomized
     // element queues it so a nested scope invokes its earlier callbacks.
     // Only upgradeElement step 1 rejects an already-started upgrade.
+    // One that waits in the same queue already runs there before this one
+    // would, whose step 1 then ends it: an element that a parser made with
+    // its definition known has it when it is inserted.
+    if (driver.upgradeWaits(element)) return true;
     const registry = interfaces.Element.get_customElementRegistry(element) catch return true;
     return tryUpgradeInRegistry(element, registry) catch true;
 }
