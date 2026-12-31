@@ -3169,7 +3169,7 @@ decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.
 [html/webappapis/dynamic-markup-insertion/html-unsafe-methods/Document-parseHTMLUnsafe-url.html]
 generation = 301
 kind = user-ruling
-why = 6 -> 0 in generation 301 (main 6ecb45d80), as in generation 283: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function"; lost in none of three re-runs, and 10 of 10 runs of the file passed. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
+why = 6 -> 0 in generation 301 (main 6ecb45d80), as in generation 283: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function"; lost in none of three re-runs. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
 date = 2026-12-31
 decision = as for generation 283, main's ruling train-243 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
 
