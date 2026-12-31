@@ -42,10 +42,6 @@ const context_manager = @import("context_manager.zig");
 const interface_bindings = @import("interface_bindings.zig");
 const worker_realm = @import("worker_realm.zig");
 
-fn isolateOf(agent: *runtime.Agent) *ffi.Isolate {
-    return @ptrCast(@alignCast(agent));
-}
-
 /// What differs between the worklet global scope types
 /// (`WorkletRealmOptions.WorkletGlobal`): the interface the global object is
 /// a platform object of, and the [Exposed] set installed in the realm.
@@ -76,8 +72,9 @@ const EnteredAgent = struct {
     isolate: *ffi.Isolate,
     entered: bool,
 
-    fn enter(agent: *runtime.Agent) EnteredAgent {
-        const isolate = isolateOf(agent);
+    /// Null where the agent waited for its isolate and gets none.
+    fn enter(agent: *runtime.Agent) ?EnteredAgent {
+        const isolate = @import("waiting_agent.zig").isolateOf(agent) orelse return null;
         const entered = ffi.v8_Isolate_GetCurrent() != isolate;
         if (entered) ffi.v8_Isolate_Enter(isolate);
         return .{ .isolate = isolate, .entered = entered };
@@ -104,7 +101,7 @@ fn createWorkletRealmOf(comptime Kind: type, agent: *runtime.Agent, options: run
     if (options.owner.agent) |owner_agent| {
         if (owner_agent != agent) return EngineError.OperationFailed;
     }
-    const entered = EnteredAgent.enter(agent);
+    const entered = EnteredAgent.enter(agent) orelse return EngineError.OperationFailed;
     defer entered.leave();
     const isolate = entered.isolate;
     // Any API call that creates a Local needs a HandleScope.
@@ -182,7 +179,7 @@ fn setUp(comptime Kind: type, isolate: *ffi.Isolate, context: *ffi.Context, opti
 pub fn destroyWorkletRealm(realm: runtime.Context) void {
     const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return));
     const agent = realm.agent orelse return;
-    const entered = EnteredAgent.enter(agent);
+    const entered = EnteredAgent.enter(agent) orelse return;
     defer entered.leave();
     const handle_scope = ffi.v8_HandleScope_New(entered.isolate);
     defer if (handle_scope) |scope| ffi.v8_HandleScope_Dispose(scope);

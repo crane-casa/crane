@@ -1407,12 +1407,15 @@ pub fn liveDeferredEdgeCount() usize {
 /// collections ask the caches nothing from here (the list they were handed
 /// is the agent's record's). A cache still on it outlived its agent's
 /// realms; it is taken off, so that its own end touches no freed list.
-pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
-    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null, null);
-    v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
+pub fn endAgent(maybe_isolate: ?*v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
+    // Null: the agent never got one, and none of its realms a cache.
+    if (maybe_isolate) |isolate| {
+        _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null, null);
+        v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
+        young_objects.uninstall(isolate);
+    }
     if (recordOfCaches(caches).deferred_teardown) |queue| queue.dead_objects.beside = null;
     if (caches.items.len != 0) log.err("{d} wrapper cache(s) outlived their agent's realms", .{caches.items.len});
-    young_objects.uninstall(isolate);
     for (caches.items) |cache| {
         cache.peers = null;
         cache.registered = false;
@@ -1603,7 +1606,7 @@ fn changed(_: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) void {
 fn collectionOver(data: ?*anyopaque, full: bool) callconv(.c) void {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return));
     for (caches.items) |cache| cache.sweepReset(full);
-    young_objects.collectionOver(recordOfCaches(caches).isolate, full);
+    if (recordOfCaches(caches).isolate) |isolate| young_objects.collectionOver(isolate, full);
 }
 
 /// The hooks of an agent that ended: its caches are gone.
@@ -2325,10 +2328,10 @@ pub const TeardownHolds = struct {
 /// cache, and may have one when the hold that begins now ends.
 fn holdsOfRealm(realm: runtime.Context) ?*TeardownHolds {
     const agent = realm.agent orelse return null;
-    if (realm.waitsForEngine()) return @import("protocol_agents.zig").teardownHoldsOf(@ptrCast(@alignCast(agent)));
+    if (realm.waitsForEngine()) return @import("protocol_agents.zig").teardownHoldsOf(agent);
     const storage = realm.getV8WrapperCacheStorage() orelse return null;
     const cache: *WrapperCache = @ptrCast(@alignCast(storage));
-    return cache.teardownHoldsOf(@ptrCast(@alignCast(agent)));
+    return cache.teardownHoldsOf(@import("waiting_agent.zig").existingIsolate(agent) orelse return null);
 }
 
 /// engine.deferTeardowns: one more hold on `realm`'s agent.
@@ -2355,7 +2358,7 @@ pub fn resumeTeardowns(realm: runtime.Context) void {
     if (holds.count != 0) return;
     runDeferredTeardowns(holds);
     // And the node wrappers' releases the hold kept waiting.
-    if (realm.agent) |agent| node_wrappers.drainOf(@ptrCast(@alignCast(agent)));
+    if (realm.agent) |agent| if (@import("waiting_agent.zig").existingIsolate(agent)) |isolate| node_wrappers.drainOf(isolate);
 }
 
 /// The last hold has ended: tear down every entry it kept waiting. One at a

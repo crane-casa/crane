@@ -162,7 +162,7 @@ const CallbackRealm = struct {
         if (realm.activity.epoch == epoch and realm.activity.callbacks_run) {
             if (comptime builtin.mode == .debug) {
                 invariant.assert(findRunnable(realm), @src());
-                if (protocol_agents.fastRecordOf(@ptrCast(@alignCast(realm.agent orelse return true)))) |record| record.read_path_counts.callback_runnable_kept += 1;
+                if (protocol_agents.fastRecordOf(realm_entry.agentOf(realm) orelse return true)) |record| record.read_path_counts.callback_runnable_kept += 1;
             }
             return true;
         }
