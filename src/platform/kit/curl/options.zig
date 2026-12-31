@@ -218,6 +218,27 @@ pub fn askBeforeSendingAgain(handle: *anyopaque, may: MayGoOutAgain) void {
     _ = curl_easy_setopt(handle, CURLOPT_RESENDFUNCTION, may);
 }
 
+/// CURLOPTTYPE_LONG + 41, CURLOPTTYPE_FUNCTIONPOINT + 94, CURLOPTTYPE_CBPOINT + 95, and curl_infotype's CURLINFO_DATA_IN.
+const CURLOPT_VERBOSE: c_uint = 41;
+const CURLOPT_DEBUGFUNCTION: c_uint = 20094;
+const CURLOPT_DEBUGDATA: c_uint = 10095;
+const CURLINFO_DATA_IN: c_uint = 3;
+
+/// What comes of `handle`'s response from now on is added up in `count` before its transfer
+/// coding is undone, chunk sizes and all. curl says it to nobody but its log, and tells that
+/// a line of text here and there too: only for a transfer whose bytes somebody watches.
+/// `count` outlives the handle. A header callback may ask for it.
+pub fn countBodyAsItComes(handle: *anyopaque, count: *u64) void {
+    _ = curl_easy_setopt(handle, CURLOPT_DEBUGDATA, @as(*anyopaque, @ptrCast(count)));
+    _ = curl_easy_setopt(handle, CURLOPT_DEBUGFUNCTION, &addBodyBytes);
+    _ = curl_easy_setopt(handle, CURLOPT_VERBOSE, @as(c_long, 1));
+}
+
+fn addBodyBytes(_: ?*anyopaque, kind: c_uint, _: ?[*]const u8, len: usize, count: ?*anyopaque) callconv(.c) c_int {
+    if (kind == CURLINFO_DATA_IN) @as(*u64, @ptrCast(@alignCast(count.?))).* += len;
+    return 0;
+}
+
 /// CURLOPTTYPE_OFF_T (30000) + 145 / 146: transfer speed caps in bytes/sec
 /// (CDP Network.emulateNetworkConditions*).
 pub const CURLOPT_MAX_SEND_SPEED_LARGE: c_uint = 30145;
