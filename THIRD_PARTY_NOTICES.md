@@ -545,6 +545,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how one side of an outline adds to the pixels of its rows. Translated into Zig, and changed: it keeps within the field, and counts downwards and upwards by one sign.
 - License: Apache-2.0, text G below. Copyright line: Copyright 2015 Google Inc. All rights reserved. The project has no NOTICE file.
 
+### `src/encoding/guess.zig`, `src/encoding/guess_data.zig`
+
+- Upstream project: chardetng, https://github.com/hsivonen/chardetng
+- Revision: `4a53a99e07e418ceb91e0049580e6bbcb2df0591` (1.0.0)
+- Upstream files: `src/lib.rs`, `src/data.rs`, `src/tld.rs`
+- What was derived: the guess of a text's encoding, candidate by candidate, translated from Rust, over Crane's own decoders; its statistics, whose bytes were copied; and the languages of the top-level domains.
+- License: Apache-2.0 or MIT, taken here under MIT (chardetng), text BC below. Copyright line: Copyright Mozilla Foundation. The statistics (`src/data.rs`) and the list of top-level domains (`src/tld.rs`) are given to the public domain by their own heads: CC0 1.0 Universal, text K below; "Any copyright is dedicated to the Public Domain. https://creativecommons.org/publicdomain/zero/1.0/"
+
 ## Compiled into Crane
 
 Everything below is compiled into the `crane` program, into `libcrane.a`, or into both, and ships in every release archive only as this file: each entry names the project, the exact version Crane builds, its copyright lines and the license Crane takes it under, whose full text is under "License texts". Where a project offers a choice of licenses, the entry says which one Crane takes. `tools/release/notices.zig` lists the same entries and `tests/release/notices_test.zig` fails when a package `build.zig.zon` names, or a license text an entry points to, is missing here. What V8's archives bundle comes from V8's license manifest, `tools/release/engine_licenses.txt`, which `scripts/build-v8.sh licenses` writes (each component, its version, its license and the full text of its license files: GitHub #493): the test fails when a component it lists is claimed by no entry, when an entry does not state its version, or when its license files carry none of the entry's licenses.
@@ -4760,4 +4768,34 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
+```
+
+### BC. MIT (chardetng), chardetng's `LICENSE-MIT`
+
+```
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```

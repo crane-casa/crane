@@ -9,6 +9,7 @@ pub const streams = @import("streams.zig");
 pub const error_mode = @import("error_mode.zig");
 pub const bom = @import("bom.zig");
 pub const text = @import("text.zig");
+pub const guess = @import("guess.zig");
 pub const hooks = @import("hooks.zig");
 pub const percent_encode = @import("percent_encode.zig");
 pub const api = @import("api.zig");

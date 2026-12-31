@@ -240,11 +240,17 @@ pub const DocumentParser = struct {
             const result = try meta_charset_scan.sniff(allocator, html, .{
                 .transport = if (stream.content_type) |ct| encoding_sniffing.transportEncoding(allocator, ct) else null,
                 .parent = if (stream.parent_encoding) |name| encoding_sniffing.lookup(name) else null,
+                .guess_from = guessFrom(document),
             });
             try document_internals.setEncoding(document, encoding_sniffing.canonicalName(result.encoding));
             decoded = try encoding_sniffing.decode(allocator, html, result.encoding);
         }
         return createWithInput(allocator, ctx, document, decoded orelse html, options, false, &navigationFinished);
+    }
+
+    /// Where `document` is from, for a guess of its encoding.
+    fn guessFrom(document: *runtime.Instance) encoding_sniffing.Origin {
+        return .of(document_internals.documentURL(document) orelse "");
     }
 
     /// A navigation parser that reads its input from `options.body_stream`
@@ -571,7 +577,10 @@ pub const DocumentParser = struct {
         self.tokenizer.deinit();
         self.stopSpeculation();
         self.releaseNetworkInput();
-        if (self.network) |*input| input.releaseScanner();
+        if (self.network) |*input| {
+            input.releaseScanner();
+            if (input.guess) |*guess| guess.text.deinit(self.allocator);
+        }
         self.raw_bytes.deinit(self.allocator);
         self.allocator.free(self.base_url);
         self.allocator.destroy(self);
@@ -1041,7 +1050,8 @@ pub const DocumentParser = struct {
             // received; both then fire load.
             self.releaseNetworkInput();
         }
-        if (arrived.len > 0 or ended) try self.receiveBytes(arrived, ended);
+        const no_more_text = if (self.network) |*n| n.waits_for_text and n.no_more_text else false;
+        if (arrived.len > 0 or ended or no_more_text) try self.receiveBytes(arrived, ended);
         if (ended) {
             self.input_stream.complete = true;
             // The navigation timing entry was made with the body arriving;
@@ -1072,7 +1082,8 @@ pub const DocumentParser = struct {
     /// step 3 lets the user agent wait, and no timer ends the wait - and are
     /// decoded once, whole, when the scan ends: in the encoding of the meta it
     /// found (confidence certain), else in the XML declaration's, the
-    /// same-origin parent's (step 6) or the default (step 9), tentative.
+    /// same-origin parent's (step 6), one guessed from the text (step 8,
+    /// `guessed`) or the default (step 9), tentative.
     ///
     /// Golden rule 2, no newer spec merged, browser majority (ruling of main,
     /// 12:27 PM ET 2026-11-28): Firefox and Safari hold the bytes, Chrome
@@ -1125,7 +1136,8 @@ pub const DocumentParser = struct {
         defer chars.deinit(self.allocator);
 
         // Undecided: hold the bytes; `ready` is what is decoded now.
-        const held = !input.prefix_checked or !input.meta_done;
+        const held = !input.prefix_checked or !input.meta_done or input.waits_for_text;
+        input.waits_for_text = false;
         if (held) try self.raw_bytes.appendSlice(self.allocator, bytes);
         var ready: []const u8 = bytes;
         var to_scan: []const u8 = bytes;
@@ -1161,10 +1173,10 @@ pub const DocumentParser = struct {
                 input.confidence = .certain;
                 input.meta_done = true;
             } else {
-                const initial = encoding_sniffing.getXmlEncoding(prefix) orelse
-                    (if (input.parent) |p| if (!encoding_sniffing.isUtf16(p)) p else null else null) orelse
-                    encoding_sniffing.default_encoding;
-                input.encoding = initial;
+                const said = encoding_sniffing.getXmlEncoding(prefix) orelse
+                    (if (input.parent) |p| if (!encoding_sniffing.isUtf16(p)) p else null else null);
+                input.encoding = said orelse encoding_sniffing.default_encoding;
+                input.guess = if (said == null) .{} else null;
                 input.confidence = .tentative;
                 input.meta_done = false;
             }
@@ -1193,6 +1205,7 @@ pub const DocumentParser = struct {
                         try document_internals.setEncoding(self.document, encoding_sniffing.canonicalName(found));
                     }
                     input.confidence = .certain;
+                    input.guess = null;
                 },
                 .none => {},
                 // Still undecided: the bytes stay held. (At the end of the
@@ -1205,23 +1218,137 @@ pub const DocumentParser = struct {
 
         // Decided: the held bytes go to the decoder whole, then each chunk
         // as it comes.
-        if (input.decoder == null) input.decoder = encoding_sniffing.StreamDecoder.init(input.encoding);
         if (held) ready = self.raw_bytes.items[text_start..];
-        defer if (held) self.raw_bytes.clearAndFree(self.allocator);
-        try input.decoder.?.decodeInto(self.allocator, &chars, ready, last);
+        defer if (!input.waits_for_text) self.raw_bytes.clearAndFree(self.allocator);
+        if (input.guess != null and !try self.guessEncoding(ready, last, &chars)) {
+            // Too little of the text to guess it by: held for more.
+            input.waits_for_text = true;
+            if (!held) try self.raw_bytes.appendSlice(self.allocator, bytes);
+            dom.idle_periods.requestIdlePeriod(self.ctx, &NetworkInput.noMoreText);
+            return;
+        }
+        // While a guess is open and has no text, all is ASCII: its own
+        // characters in every encoding that can be guessed.
+        const as_it_is = if (input.guess) |*guess| guess.text.items.len == 0 else false;
+        if (!as_it_is) {
+            if (input.decoder == null) input.decoder = encoding_sniffing.StreamDecoder.init(input.encoding);
+            try input.decoder.?.decodeInto(self.allocator, &chars, ready, last);
+        }
         if (last) {
             input.decoder = null;
             input.releaseScanner();
         }
-        if (chars.items.len == 0) return;
+        const arrived = if (as_it_is) ready else chars.items;
+        if (arrived.len == 0) return;
         // Appended at the END of the input stream, past any insertion point:
         // the network's characters follow whatever script wrote.
         const stream = &self.input_stream;
-        try stream.buffer.appendSlice(stream.allocator, chars.items);
+        try stream.buffer.appendSlice(stream.allocator, arrived);
         stream.sync();
         // 13.2.8: "Bytes pushed into the HTML parser's input byte stream must
         // also be pushed into the speculative HTML parser's input byte stream."
-        if (self.speculation) |speculation| speculation.append(chars.items);
+        if (self.speculation) |speculation| speculation.append(arrived);
+    }
+
+    /// HTML 13.2.3.2 step 8, for a page that says its encoding nowhere: look
+    /// at `ready`, the bytes that are decoded next (`last`: the stream ends
+    /// with them), and take the encoding guessed from the text so far.
+    ///
+    /// ASCII is the same in every encoding that can be guessed: a page is
+    /// parsed as before up to the piece with its first other byte, however
+    /// late that is. From there on it is guessed from what is here, before a
+    /// script of these bytes runs, and again with every piece that has more
+    /// such bytes, until the guess has read all that it reads.
+    ///
+    /// One letter is no text: of texts in 37 languages a guess from the first
+    /// letter alone is in 33 of 100 what the whole text gives, from ten bytes
+    /// in 78, from `enough_text` in 99. And the network may cut a page behind
+    /// any byte. So with less than that the piece is held (false: `ready` is
+    /// not decoded) until more comes, the page ends, or the event loop has
+    /// nothing else to do and no byte came, which is its idle period
+    /// (`noMoreText`): a page that trickles in, or stops, shows what it has.
+    ///
+    /// A later guess that is another one is "change the encoding"
+    /// (13.2.3.4). Step 5: it is taken, on the fly, where every byte so far
+    /// is the same character in both ("(c) 2003" with its sign, the quotes
+    /// that windows-125x share). A script that ran in between has seen the
+    /// characters that stay, and another `document.characterSet`. Step 6:
+    /// otherwise the new encoding is ignored, and the page stays in the first
+    /// one to its end. So no text is ever decoded anew, there is no nonsense
+    /// in front of right text, and `characterSet` is what all of it was
+    /// decoded with. (Step 6 would rather load the page again.
+    /// TODO: "whenever possible ... re-parsed from memory".)
+    ///
+    /// Asked on December 30, 2026, with the text 1.1 KB behind the start of
+    /// the page and pieces that come a second apart:
+    /// - Chrome 160 guesses once, from the piece that came first, and shows
+    ///   it: a page whose first piece is ASCII is windows-1252 to its end, one
+    ///   that begins with two letters of Russian is Chinese to its end.
+    /// - Firefox 162 shows the piece in windows-1252, and loads the page a
+    ///   second time when it has seen more (the server is asked twice).
+    /// - Safari 27.3 does not guess.
+    /// In Chrome and Firefox a script sees the guessed encoding as
+    /// `document.characterSet`, and an external script without a charset is
+    /// read in it, where the text came in the same piece. So it is here. A
+    /// script that ran before the text came saw windows-1252 (Firefox: runs
+    /// again).
+    fn guessEncoding(self: *DocumentParser, ready: []const u8, last: bool, chars: *std.ArrayListUnmanaged(u8)) !bool {
+        const input = &self.network.?;
+        const guess = &input.guess.?;
+        const decoded = guess.text.items.len;
+        const first = encoding_sniffing.asciiPrefix(ready);
+        if (first < ready.len and !last and !input.no_more_text) {
+            const of_text = if (decoded == 0) ready.len - first else decoded - guess.first + ready.len;
+            if (of_text < enough_text and self.ctx.getOptionalEventLoop() != null) return false;
+        }
+        input.no_more_text = false;
+        if (decoded == 0) {
+            if (first == ready.len) return true;
+            // (Two bytes of what is before it, which the guess reads too.)
+            const start = first -| 2;
+            guess.first = first - start;
+            try guess.add(self.allocator, ready[start..]);
+        } else {
+            try guess.add(self.allocator, ready);
+            // What ASCII there is more says nothing new; its end may.
+            if (first == ready.len and !last) return true;
+        }
+
+        const text = guess.text.items;
+        const encoding = encoding_sniffing.guess(text, last and !guess.cut, guessFrom(self.document)) orelse encoding_sniffing.default_encoding;
+        var done = last or text.len == guess.first + encoding_sniffing.guess_window;
+        if (encoding != input.encoding) {
+            if (try self.sameSoFar(text[0..decoded], encoding, chars)) |decoder| {
+                input.decoder = decoder;
+                input.encoding = encoding;
+                try document_internals.setEncoding(self.document, encoding_sniffing.canonicalName(encoding));
+            } else done = true;
+        }
+        if (done) {
+            guess.text.deinit(self.allocator);
+            input.guess = null;
+        }
+        return true;
+    }
+
+    /// From how many bytes of text, the first that is not ASCII and what
+    /// follows it, an encoding is guessed without a wait for more.
+    const enough_text = 256;
+
+    /// "If all the bytes up to the last byte converted by the current decoder
+    /// have the same Unicode interpretations in both the current encoding and
+    /// the new encoding": a decoder of `encoding` that has read `bytes`, those
+    /// that the current one has, or null. What it makes of them more than
+    /// the current one, which may wait for the rest of a character, goes to
+    /// `chars`.
+    fn sameSoFar(self: *DocumentParser, bytes: []const u8, encoding: encoding_sniffing.Encoding, chars: *std.ArrayListUnmanaged(u8)) !?encoding_sniffing.StreamDecoder {
+        var texts: [2]std.ArrayListUnmanaged(u8) = @splat(.empty);
+        defer for (&texts) |*text| text.deinit(self.allocator);
+        var decoders: [2]encoding_sniffing.StreamDecoder = .{ .init(self.network.?.encoding), .init(encoding) };
+        for (&decoders, &texts) |*decoder, *text| try decoder.decodeInto(self.allocator, text, bytes, false);
+        if (!std.mem.startsWith(u8, texts[1].items, texts[0].items)) return null;
+        try chars.appendSlice(self.allocator, texts[1].items[texts[0].items.len..]);
+        return decoders[1];
     }
 
     /// Stop reading the body: its transfer stops once no reader is left.
@@ -1263,10 +1390,49 @@ const NetworkInput = struct {
     /// The decoder of the body's bytes once the encoding is decided; null
     /// before and after EOF.
     decoder: ?encoding_sniffing.StreamDecoder = null,
+    /// While nothing says the encoding and the text may still change the
+    /// guess: what of it has come.
+    guess: ?Guess = null,
+    /// `raw_bytes` are held because they have too little text for a guess.
+    waits_for_text: bool = false,
+    /// The event loop was idle since, and no byte had come.
+    no_more_text: bool = false,
     /// The incremental meta charset scanner while `!meta_done`.
     scanner: ?*meta_charset_scan.Scanner = null,
     /// The body's bytes received so far.
     received: u64 = 0,
+
+    /// The text that an encoding is guessed from (`guessEncoding`).
+    const Guess = struct {
+        /// From two bytes before the first one that is not ASCII on, at most
+        /// `guess_window` from that one; empty while all is ASCII.
+        text: std.ArrayListUnmanaged(u8) = .empty,
+        /// Where in `text` the first byte is that is not ASCII.
+        first: usize = 0,
+        /// There was more than the window: `text` does not end where the page
+        /// does.
+        cut: bool = false,
+
+        fn add(self: *Guess, allocator: Allocator, bytes: []const u8) !void {
+            const room = self.first + encoding_sniffing.guess_window - self.text.items.len;
+            if (bytes.len > room) self.cut = true;
+            try self.text.appendSlice(allocator, bytes[0..@min(room, bytes.len)]);
+        }
+    };
+
+    /// An idle period of the event loop starts: what `realm`'s page holds for
+    /// a guess of its encoding is read as it is, in a task of its own. (The
+    /// steps of an idle period run no script.)
+    fn noMoreText(realm: runtime.Context, _: dom.idle_periods.Period) void {
+        if (!realm.hasEngine()) return;
+        const document = dom.style.objects.associatedDocument(realm) orelse return;
+        const internal = document_internals.getInternal(document) orelse return;
+        const parser = internal.active_parser orelse return;
+        const input = if (parser.network) |*input| input else return;
+        if (!input.waits_for_text or input.read_queued) return;
+        input.no_more_text = true;
+        notify(parser);
+    }
 
     fn releaseScanner(self: *NetworkInput) void {
         const scanner = self.scanner orelse return;
