@@ -90,7 +90,15 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     }
     if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, chain, commit);
     try nightWithout(l, arena, chain, passes.items);
+    try single.stepOwed(l, arena, @as([]const Pass, passes.items), runsOf);
     return false;
+}
+
+/// Whether a check works at a commit now.
+fn runsOf(passes: []const Pass, check: []const u8) bool {
+    return for (passes) |p| {
+        if (std.mem.eql(u8, p.check, check)) break p.at != null;
+    } else false;
 }
 
 /// One turn of the program: the round, and what stands behind main. The round first: after a landing all
@@ -134,7 +142,7 @@ const last_moment = 60 + 30;
 /// The nightly begins.
 const its_begin = 2 * 60;
 
-fn minuteOfDay(now: i64) i64 {
+pub fn minuteOfDay(now: i64) i64 {
     return @mod(@divFloor(now, 60) + change_times.common.easternOffsetHours(now) * 60, 24 * 60);
 }
 
@@ -217,13 +225,17 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             return false;
         }
         p.waits_for = &.{};
+        if (c.apart and try single.goesFirst(l, arena, c.name)) return false;
         const day = if (c.daily) try land.dayOf(arena, l.now) else "";
         if (c.daily and std.mem.eql(u8, p.day, day)) return false;
         const newest = (if (c.daily) lastGood(chain, passes) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon, undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
-        const next = if (c.apart) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
+        // The night's commit in one step: stopping at each landing of speed a pair would come there in a day.
+        // On December 31, 2026 it had twelve stops of 40 minutes before it at five in the afternoon.
+        const at_once = c.apart and night != null and std.mem.eql(u8, newest, night.?);
+        const next = if (c.apart and !at_once) try measuredNext(l, arena, p.passed[p.passed.len - 1], newest, chain, undone) else newest;
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
         const files = try reaches.testFiles(arena, l.git, next, paths);
@@ -237,6 +249,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         }
         if (may.* == null) may.* = try l.mayBegin(arena);
         if (!may.*.?) return false;
+        // What it steps over is measured by itself behind the nightly.
+        if (at_once) try single.owe(l, arena, c.name, &range);
         p.at = next;
         p.day = day;
         p.since = l.now;
@@ -1349,6 +1363,74 @@ test "in the evening every check takes one and the same commit next, for the nig
     try testing.expectEqual(1, std.mem.count(u8, try d.told(), "for_the_night\n"));
     // And it stays there: what has passed everything is older.
     try testing.expectEqualStrings(fourth, try proven(d, arena));
+}
+
+test "the night's commit is measured in one step, and behind the nightly each landing of speed in it by itself, the oldest first, until the day begins" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    // December 31, 2026, 8:00 PM ET.
+    const eight = 1_798_765_200;
+    d.lander.now = eight - std.time.s_per_hour;
+    d.lander.checks = &.{ Trial.table[0], .{ .name = "pair", .command = "pair {base} {commit}", .stands = .behind, .within = 5, .apart = true, .minutes = 9 } };
+    d.settings.labels = &.{ "sh", "-c", "[ $1 -gt 20 ] && echo perf || echo area", "sh", "{issue}" };
+    _ = try step(&d.lander, arena);
+    const zero = try d.at("main");
+    var at: [4][]const u8 = undefined;
+    for ([_][]const u8{ "a", "quick", "b", "fast" }, [_]u32{ 7, 21, 8, 22 }, &at) |name, issue, *commit| {
+        try d.handIn(name, "main", try std.fmt.allocPrint(arena, "src/{s}.zig", .{name}), "x", issue);
+        try d.work();
+        commit.* = try d.at("main");
+    }
+    const commands = struct {
+        fn commands(desk: *const land.Desk, a: Allocator, name: []const u8) ![]const u8 {
+            var out: std.ArrayList([]const u8) = .empty;
+            for (desk.fake.started.items) |j| if (std.mem.eql(u8, j.name, name)) try out.append(a, j.command);
+            return std.mem.join(a, "|", out.items);
+        }
+    }.commands;
+    d.lander.now = eight;
+    try t.work(arena);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "pair {s} {s}", .{ zero, at[3] }), try commands(d, arena, "pair"));
+    // Not while the nightly is made.
+    d.lander.now = eight + 8 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqualStrings("", try commands(d, arena, "single-pair"));
+    // A quarter past four; and at eight what runs is heard, and the next one waits for another night.
+    d.lander.now += 15 * std.time.s_per_min;
+    d.fake.slow = &.{"single-pair"};
+    try t.work(arena);
+    const first = try std.fmt.allocPrint(arena, "pair {s} {s}", .{ at[0], at[1] });
+    try testing.expectEqualStrings(first, try commands(d, arena, "single-pair"));
+    d.lander.now = eight + 12 * std.time.s_per_hour;
+    d.fake.slow = &.{};
+    try t.work(arena);
+    try testing.expectEqualStrings(first, try commands(d, arena, "single-pair"));
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "alone"));
+    // The next one is over its bar. That is told by its name, and nothing is taken out.
+    d.lander.now += 20 * std.time.s_per_hour + 15 * std.time.s_per_min;
+    const over = "crane-remote: tree {commit} clean\nlander: row url.parse instructions 1.041\ncrane-remote: exit 1 at 4:51 AM ET 2027-01-02\n";
+    d.fake.ends = &.{
+        .{ .name = "single-pair", .exit = 1, .log = over },
+        .{ .name = try std.fmt.allocPrint(arena, "again-single-pair-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "url.parse")))}), .exit = 1, .log = over },
+    };
+    try t.work(arena);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}|pair {s} {s}", .{ first, at[2], at[3] }), try commands(d, arena, "single-pair"));
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .hidden_loss) break e;
+    } else return error.NotTold;
+    try testing.expectEqualStrings("fast", said.change);
+    try testing.expect(std.mem.find(u8, try d.told(), "takes_out") == null);
+    // Nobody is measured twice.
+    const all = d.fake.started.items.len;
+    d.lander.now += std.time.s_per_day;
+    try t.work(arena);
+    try testing.expectEqual(all, d.fake.started.items.len);
 }
 
 test "a daily check begins once a day, on the commit that the others have passed, and holds nothing back" {

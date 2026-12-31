@@ -277,8 +277,17 @@ pub const Lander = struct {
 
     /// Whether the integrator lets something new begin now.
     pub fn mayBegin(self: *Lander, arena: Allocator) !bool {
+        return self.mayDo(arena, &.{});
+    }
+
+    /// Whether a landing may be measured by itself now, behind the nightly (single.zig): the same program, with the word "single".
+    pub fn mayMeasure(self: *Lander, arena: Allocator) !bool {
+        return self.mayDo(arena, &.{"single"});
+    }
+
+    fn mayDo(self: *Lander, arena: Allocator, words: []const []const u8) !bool {
         if (self.settings.may_begin.len == 0) return true;
-        const r = try std.process.run(arena, self.io, .{ .argv = self.settings.may_begin });
+        const r = try std.process.run(arena, self.io, .{ .argv = try std.mem.concat(arena, []const u8, &.{ self.settings.may_begin, words }) });
         const why = std.mem.trim(u8, r.stdout, " \n");
         const last = try self.fileText(arena, "held.txt");
         if (r.term.success()) {
