@@ -30,6 +30,7 @@ pub const coloured = @import("coloured.zig");
 pub const painted = @import("painted.zig");
 pub const facts = @import("facts.zig");
 pub const joining = @import("joining.zig");
+pub const arabic = @import("arabic.zig");
 pub const compositions = @import("compositions.zig");
 pub const arabic_marks = @import("arabic_marks.zig");
 pub const bidi = @import("bidi.zig");
@@ -58,6 +59,7 @@ test {
     _ = @import("painted.zig");
     _ = @import("facts.zig");
     _ = @import("joining.zig");
+    _ = @import("arabic.zig");
     _ = @import("arabic_marks.zig");
     _ = @import("bidi.zig");
     _ = @import("compositions.zig");

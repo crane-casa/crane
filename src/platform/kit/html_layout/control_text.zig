@@ -97,6 +97,12 @@ pub const Asked = struct {
         _ = try self.laid(.size);
     }
 
+    /// Whether a line of the control's text has no room in it.
+    pub fn isLonger(self: Asked) Allocator.Error!bool {
+        _ = try self.laid(.size);
+        return self.doc.control.right - self.doc.control.left > self.content().width + 1.0 / 64.0;
+    }
+
     /// The control's text, borrowed until the source is read again, and laid out:
     /// `doc.control` is of it, with its lines where those are asked for.
     fn laid(self: Asked, what: enum { size, lines }) Allocator.Error!Text {
