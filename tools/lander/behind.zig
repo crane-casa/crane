@@ -74,24 +74,29 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     };
     defer l.write(arena, "passes.json", passes.items) catch {};
     if (try l.read(arena, Search, "search.json")) |s| try search(l, arena, s);
+    // Asked once for all of them, and only when one would begin: it looks at each machine.
+    var may: ?bool = null;
     for (passes.items) |*p| {
         const c = for (l.checks) |*c| {
             if (std.mem.eql(u8, c.name, p.check)) break c;
         } else unreachable;
-        if (try lookAt(l, arena, chain, passes.items, p, c)) return true;
+        if (try lookAt(l, arena, chain, passes.items, p, c, &may)) return true;
     }
     if (lastGood(chain, passes.items)) |commit| try tellProven(l, arena, commit);
     return false;
 }
 
-/// One turn of the program: the round, and what stands behind main.
+/// One turn of the program: the round, and what stands behind main. The round first: after a landing all
+/// of the checks behind it begin at once, each with a tree of its own, and on December 31, 2026 the next round
+/// waited four minutes for that. As long as the round has more to do at once, they wait.
 pub fn turn(l: *Lander, arena: Allocator, w: *Io.Writer, takes_out: bool) !Lander.Step {
     // What git or the network did not do now it may do later. It is said, and tried again.
-    if (takes_out) if (step(l, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
-    return l.step(arena) catch |err| {
+    const next: Lander.Step = l.step(arena) catch |err| blk: {
         try w.print("lander: {t}\n", .{err});
-        return .idle;
+        break :blk .idle;
     };
+    if (takes_out and next != .again) if (step(l, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
+    return next;
 }
 
 /// Tells the remote which commit has passed every check, once for each.
@@ -104,7 +109,7 @@ fn tellProven(l: *Lander, arena: Allocator, commit: []const u8) !void {
     try l.write(arena, "proven.json", Named{ .commit = commit });
 }
 
-fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check) !bool {
+fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pass, p: *Pass, c: *const Check, may: *?bool) !bool {
     const undone = if (p.at == null or p.told.len > 0) try undoneIn(arena, l.git, chain, p.passed[p.passed.len - 1]) else &.{};
     // Somebody looked at what it found, and took a landing out: the check goes on behind that.
     if (p.at) |at| if (p.told.len > 0 and hasUndone(undone, chain, at)) {
@@ -152,7 +157,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             try pass(arena, p, next);
             return false;
         }
-        if (!try l.mayBegin(arena)) return false;
+        if (may.* == null) may.* = try l.mayBegin(arena);
+        if (!may.*.?) return false;
         p.at = next;
         p.day = day;
         p.since = l.now;
