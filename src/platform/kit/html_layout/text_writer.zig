@@ -48,7 +48,7 @@ pub const Writer = struct {
     shown: []const u8 = "",
     /// The letters that stand right before it and behind it, in other elements of its line, of the same font: "text shaping must not be broken across inline box boundaries when there is no effective
     /// change in formatting" (CSS Text 3 7.3). 0: none.
-    beside: [2]u21 = .{ 0, 0 },
+    beside: [3]u21 = .{ 0, 0, 0 },
     guess: []const u8 = "zh-Hans",
     has_guessed: bool = false,
     /// The pictures of the list that are letters, by font and letter; null for one that nobody could read.
@@ -400,12 +400,12 @@ pub const Writer = struct {
         var joined_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
-            if (glyphs.syllables.isOne(row[i].character)) if (try self.placeSyllables(row[i..], line, font, style, look, blanks, all)) |count| {
+            if (if (glyphs.syllables.isOne(row[i].character)) try self.placeSyllables(row[i..], line, font, style, look, blanks, all) else if (glyphs.joining.isJoining(row[i].character) and font.face.page != null) try self.placeJoined(given[i..], line, font, style, look, blanks, all) else null) |count| {
                 i += count;
                 blanks = 0;
                 base, under, joined_at = .{ null, null, null };
                 continue;
-            };
+            }
             var own_letter = row[i];
             const first = &own_letter;
             i += 1;
@@ -561,12 +561,132 @@ pub const Writer = struct {
                 // The first one is all of the syllable for who reads the text, and the others are no characters.
                 var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = item.glyph, .size = size, .x = x, .y = letter.y - @as(f64, @floatFromInt(item.y)) * em, .character = if (i == 0) letter.character else 0, .shown = if (i == 0) whole[own.from..own.end] else "", .line = line, .along = x, .level = letter.y };
                 if (i == 0) placed.spaces = letter.spaces +| if (own.from == start) blanks else 0;
-                if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
+                if (owner == .page and its.font.file.has_colours) placed.setPalette(look, owner.page);
                 if (middle) |turned| turned.turn(&placed);
                 try all.append(self.scratch, placed);
             }
         }
         return if (taken == 0) null else taken;
+    }
+
+    /// The letters that `row` begins with are joined by the rules of a font of the page's own (syllabic.zig `Joined`), which the layout has measured so: puts the glyphs that it has for them, and says how many of `row`
+    /// those are. Null where the font has no such rules, or the line stands upright or turned there: they are put one by one.
+    noinline fn placeJoined(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, blanks: u16, all: *std.ArrayList(Placed)) Error!?usize {
+        const middle: ?Middle = .of(font, style);
+        if (font.face.how == .upright) return null;
+        if (middle) |own| if (own.isUprightThere(row[0].character)) return null;
+        const whole = self.textAround(row[0].shown);
+        const is_own = whole.ptr == self.shown.ptr;
+        const at = @intFromPtr(row[0].shown.ptr) - @intFromPtr(whole.ptr);
+        // As many as stand beside one another on this line, and the letters beyond them.
+        var count: usize = 0;
+        var end = at;
+        while (count < row.len and row[count].goes_left == row[0].goes_left) : (count += 1) {
+            const from = @intFromPtr(row[count].shown.ptr) - @intFromPtr(whole.ptr);
+            if (from != end or !syllabic.Joined.isAmong(row[count].character)) break;
+            end = from + row[count].shown.len;
+        }
+        const run = syllabic.Joined.at(font.face, whole, at, end, if (is_own) self.beside[2] else 0, if (at != 0) self.letterBefore(whole, at) else if (is_own) self.beside[0] else 0, if (end < whole.len) self.letterBehind(whole, end) else if (is_own) self.beside[1] else 0) orelse return null;
+        const owner: Owner = .of(font.face, row[0].character);
+        if (owner != .page) return null;
+        const its, _ = try self.glyphOf(owner, style, look, row[0].character) orelse return null;
+        const words = self.words.get(its.font) orelse made: {
+            const made = try self.scratch.create(glyphs.words.Words);
+            made.* = .{ .tables = .of(&its.font.file) };
+            try self.words.put(self.scratch, its.font, made);
+            break :made made;
+        };
+        const reader: glyphs.words.Reader = .{ .font = &its.font.file };
+        const shaper = try words.joinedOf(self.scratch, row[0].character) orelse return null;
+        var buffer: glyphs.arabic.Buffer = .{};
+        // A lam and an alef over the edge of an element are asked for together: the font may have one glyph for both, which is drawn with the lam (`oneOf`).
+        var asked: [run.characters.len]u21 = undefined;
+        const all_asked = asked[0..run.asked().len];
+        @memcpy(all_asked, run.asked());
+        const first_own = @intFromBool(run.begins);
+        const joining = glyphs.joining;
+        if (is_own and run.begins and run.from == 0 and self.beside[0] == joining.lam and isAlef(all_asked[1])) all_asked[0] = joining.lam;
+        if (is_own and run.ends and run.end == whole.len and isAlef(self.beside[1]) and run.last()[0] == joining.lam) all_asked[run.count] = self.beside[1];
+        shaper.shape(reader, all_asked, &buffer);
+        // (What is of the letter beyond is drawn there. An alef that is one with the lam before it has nothing here, and its part of the line.)
+        var kept = buffer.len;
+        var is_with_lam = all_asked[0] == joining.lam and run.begins;
+        while (kept != 0) {
+            kept -= 1;
+            const of = buffer.items[kept].syllable;
+            if (of == first_own) is_with_lam = false;
+            if (of < first_own or of >= run.count) buffer.remove(kept);
+        }
+        const behind_alef = if (is_with_lam) @as(f64, @floatFromInt(run.each[first_own])) * font.size / text_metrics.units_per_em else 0;
+
+        const size = font.size * owner.scale();
+        const em = size / its.font.file.units_per_em;
+        // Which letter of `row` each character is.
+        var places: [glyphs.arabic.most]usize = @splat(0);
+        var last: usize = 0;
+        var there = run.from;
+        for (run.characters[@intFromBool(run.begins)..run.count], @intFromBool(run.begins)..) |character, i| {
+            while (last + 1 < count and @intFromPtr(row[last + 1].shown.ptr) - @intFromPtr(whole.ptr) <= there) last += 1;
+            places[i] = last;
+            there += std.unicode.utf8CodepointSequenceLength(character) catch 1;
+        }
+        // The line knows where the first one begins. Where it runs to the left that is at the right, and `x` is as far from there as the letter is wide by itself (page_text.zig `Drawn.next`), however wide it is in its word.
+        const begins = if (row[0].goes_left) row[0].x + font.width(row[0].shown) else row[0].x;
+        var pen: f64 = 0;
+        if (!row[0].goes_left) for (buffer.all()) |*item| {
+            pen += @floatFromInt(item.advance);
+        };
+        const right = (if (row[0].goes_left) begins else begins + behind_alef + pen * em) - behind_alef;
+        pen = 0;
+        var before: ?usize = null;
+        // The last one of `all` that a letter of the text is told with.
+        var named: ?usize = null;
+        for (buffer.all()) |*item| {
+            pen += @floatFromInt(item.advance);
+            const place = places[@min(item.syllable, run.count - 1)];
+            const letter = &row[place];
+            const is_first = before != place;
+            before = place;
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = item.glyph, .size = size, .x = right + (@as(f64, @floatFromInt(item.x)) - pen) * em, .y = letter.y - @as(f64, @floatFromInt(item.y)) * em, .character = if (is_first) letter.character else 0, .shown = if (is_first) letter.shown else letter.shown[0..0], .line = line, .along = letter.x, .level = letter.y };
+            if (is_first) placed.spaces = letter.spaces +| if (place == 0) blanks else 0;
+            if (its.font.file.has_colours) placed.setPalette(look, owner.page);
+            if (middle) |turned| turned.turn(&placed);
+            // (Letters that are one glyph with the one before them are told with it, for who reads the text.)
+            if (is_first) {
+                if (named) |other| if (all.items[other].shown.ptr + all.items[other].shown.len != letter.shown.ptr and @intFromPtr(letter.shown.ptr) > @intFromPtr(all.items[other].shown.ptr)) {
+                    all.items[other].shown.len = @intFromPtr(letter.shown.ptr) - @intFromPtr(all.items[other].shown.ptr);
+                };
+                named = all.items.len;
+            }
+            try all.append(self.scratch, placed);
+        }
+        if (named) |other| {
+            const own = &all.items[other].shown;
+            const ends = @intFromPtr(whole.ptr) + run.end;
+            if (@intFromPtr(own.ptr) + own.len < ends) own.len = ends - @intFromPtr(own.ptr);
+        }
+        return last + 1;
+    }
+
+    fn letterBefore(_: *const Writer, whole: []const u8, at: usize) u21 {
+        var from = at;
+        while (from != 0) {
+            from -= 1;
+            while (from != 0 and whole[from] & 0xC0 == 0x80) from -= 1;
+            var end = from;
+            const character = text_metrics.decoded(whole, &end);
+            if (!glyphs.joining.isTransparent(character)) return character;
+        }
+        return 0;
+    }
+
+    fn letterBehind(_: *const Writer, whole: []const u8, at: usize) u21 {
+        var end = at;
+        while (end < whole.len) {
+            const character = text_metrics.decoded(whole, &end);
+            if (!glyphs.joining.isTransparent(character)) return character;
+        }
+        return 0;
     }
 
     const Found = struct { font: *const Font, glyph: u16, scale: f64 = 1, length: usize, face: ?*const platform.LayoutFace = null };
@@ -698,10 +818,13 @@ pub const Writer = struct {
 
     /// The letter that a lam, in the shape `lam`, and `alef` are together, null for two: of an alef in the next element all of it is drawn with the lam (inline.zig `widerAt`), and nothing with the alef.
     fn oneOf(font: *const Font, forms: *const glyphs.joining.Forms, lam: u16, alef: u21) ?u16 {
-        const joining = glyphs.joining;
-        if (std.mem.indexOfScalar(u21, &joining.alefs, alef) == null) return null;
+        if (!isAlef(alef)) return null;
         const one = forms.together(&.{ lam, forms.shaped(font.file.glyphOf(alef), .final) }) orelse return null;
         return if (one.count == 2 and one.glyph < font.file.glyph_count) one.glyph else null;
+    }
+
+    fn isAlef(character: u21) bool {
+        return std.mem.indexOfScalar(u21, &glyphs.joining.alefs, character) != null;
     }
 
     fn endsText(self: *const Writer, letter: *const page_text.Drawn.Letter) bool {
@@ -1275,8 +1398,8 @@ pub const Writer = struct {
             const shown = letter.text.slice();
             self.shown = shown;
             self.has_guessed = false;
-            self.beside = .{ @intCast(@min(letter.before, 0x10FFFF)), @intCast(@min(letter.behind, 0x10FFFF)) };
-            defer self.beside = .{ 0, 0 };
+            self.beside = .{ @intCast(@min(letter.before, 0x10FFFF)), @intCast(@min(letter.behind, 0x10FFFF)), 0 };
+            defer self.beside = .{ 0, 0, 0 };
             const turns = letter.turn != 0 or letter.wider != 1 or letter.taller != 1;
             if (turns) {
                 try run.end();

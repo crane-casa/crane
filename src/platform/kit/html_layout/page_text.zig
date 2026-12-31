@@ -1220,7 +1220,7 @@ pub const Drawn = struct {
     style: *const LayoutStyle,
     lines: []const Line,
     /// `Letters.beside`.
-    beside: [2]u21 = .{ 0, 0 },
+    beside: [3]u21 = .{ 0, 0, 0 },
     /// Where it is: the line, the letters that are left on it, and what is left of the last one's, which may show as several.
     line: usize = 0,
     letters: ?Letters = null,
