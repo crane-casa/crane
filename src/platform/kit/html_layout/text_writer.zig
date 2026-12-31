@@ -398,6 +398,8 @@ pub const Writer = struct {
         var blanks: u16 = 0;
         // Where the last letter ends, where it is joined to the next one.
         var joined_at: ?f64 = null;
+        // Where the last letter ends, where that is a part of an emoji which goes on behind it (`emojiAt`): the row has each character of one as if it stood by itself.
+        var part_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
             if (glyphs.syllables.isOne(row[i].character)) if (try self.placeSyllables(row[i..], line, font, style, look, blanks, all)) |count| {
@@ -409,6 +411,11 @@ pub const Writer = struct {
             var own_letter = row[i];
             const first = &own_letter;
             i += 1;
+            const begins_at = part_at;
+            part_at = null;
+            if (begins_at) |x| if (!first.goes_left) {
+                first.x = x;
+            };
             // (A letter and the marks behind it that the font has one letter for: text_metrics.zig `oneFor`.)
             while (i < row.len and row[i].character >= 0x300 and glyphs.compositions.mayEnd(row[i].character) and isBeside(first, &row[i])) : (i += 1) {
                 first.character = text_metrics.oneFor(font.face, first.character, row[i].character) orelse break;
@@ -433,10 +440,24 @@ pub const Writer = struct {
             if (may_be_emoji) if (try self.emojiAt(first, owner, font)) |found| {
                 const end = first.shown.ptr + found.length;
                 while (i < row.len and @intFromPtr(row[i].shown.ptr) > @intFromPtr(first.shown.ptr) and @intFromPtr(row[i].shown.ptr) < @intFromPtr(end)) i += 1;
-                var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y };
+                const wide = found.font.file.advanceOf(found.shown.glyph) * font.size * found.scale + font.letter_spacing;
+                if (begins_at) |x| if (first.goes_left) {
+                    first.x = x - wide;
+                };
+                if (found.goes_on) part_at = if (first.goes_left) first.x else first.x + wide;
+                var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.shown.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y };
                 if (found.face) |face| placed.setPalette(look, face);
-                if (middle) |own| own.stand(&placed, found.font.file.advanceOf(found.glyph) * placed.size, font.advance(first.character));
+                if (middle) |own| own.stand(&placed, found.font.file.advanceOf(found.shown.glyph) * placed.size, font.advance(first.character));
                 try all.append(self.scratch, placed);
+                if (found.shown.other) |*other| {
+                    const em = placed.size / found.font.file.units_per_em;
+                    placed.id = other.glyph;
+                    placed.x += other.x * em;
+                    placed.y -= other.y * em;
+                    placed.shown = placed.shown[placed.shown.len..];
+                    placed.spaces = 0;
+                    try all.append(self.scratch, placed);
+                }
                 base = null;
                 under = null;
                 joined_at = null;
@@ -448,7 +469,8 @@ pub const Writer = struct {
             };
             var x = first.x;
             var shown = first.shown;
-            if (glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
+            // (The frame for a letter that no font has is joined to nothing.)
+            if (glyph != 0 and glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
                 if (shape.glyph == 0) {
                     base, under, joined_at = .{ null, null, null };
                     continue;
@@ -569,21 +591,42 @@ pub const Writer = struct {
         return if (taken == 0) null else taken;
     }
 
-    const Found = struct { font: *const Font, glyph: u16, scale: f64 = 1, length: usize, face: ?*const platform.LayoutFace = null };
+    /// `goes_on`: other parts of the emoji are behind it.
+    const Found = struct { font: *const Font, shown: emoji.Shown, scale: f64 = 1, length: usize, goes_on: bool = false, face: ?*const platform.LayoutFace = null };
 
-    /// The one letter for the emoji that `first` begins in its text (emoji.zig), whose first character `owner` has; null where nothing of it is in colours.
+    /// The one letter for the emoji that `first` begins in its text (emoji.zig), whose first character `owner` has, or for as much of it as the font has one for (text_metrics.zig `unitsOfParts`); null where
+    /// nothing of it is in colours.
     noinline fn emojiAt(self: *Writer, first: *const page_text.Drawn.Letter, owner: Owner, font: *const text_metrics.Font) Error!?Found {
         var sequence: emoji.Sequence = .{};
         const whole = self.textAround(first.shown);
         const begins = @intFromPtr(first.shown.ptr) - @intFromPtr(whole.ptr);
+        // Where each of its characters ends, from `begins` on.
+        var lengths: [emoji.Sequence.most]usize = undefined;
+        lengths[0] = first.shown.len;
         var end = begins + first.shown.len;
         while (end < whole.len) {
-            var next = end;
-            if (!sequence.takes(first.character, text_metrics.decoded(whole, &next))) break;
-            end = next;
+            if (!sequence.takes(first.character, text_metrics.decoded(whole, &end))) break;
+            lengths[sequence.count - 1] = end - begins;
         }
+        if (sequence.count == 0) return self.emojiOf(&.{first.character}, lengths[0], owner, font);
+        const all = sequence.slice();
+        var count = all.len;
+        while (count != 0) : (count -= 1) {
+            if (try self.emojiOf(all[0..count], lengths[count - 1], owner, font)) |found| {
+                var part = found;
+                part.goes_on = count != all.len;
+                return part;
+            }
+            // (The text says that it is a letter.)
+            if (count == 2 and all[1] == emoji.as_text) return null;
+        }
+        return null;
+    }
+
+    /// The one letter for the characters `written` of an emoji, which are `length` bytes of its text.
+    fn emojiOf(self: *Writer, written: []const u21, length: usize, owner: Owner, font: *const text_metrics.Font) Error!?Found {
         var room: [3]u21 = undefined;
-        const all = emoji.said(font.face.how.emojis(), if (sequence.count == 0) &.{first.character} else sequence.slice(), &room);
+        const all = emoji.said(font.face.how.emojis(), written, &room);
         if (font.face.page) |page| if (all.len == 1) {
             // (As any other letter of a font of the page's own.)
             if (owner == .page) return null;
@@ -591,14 +634,14 @@ pub const Writer = struct {
             .alone => return null,
             .page => |own| {
                 const its = try self.pageFont(own) orelse return null;
-                const glyph = emoji.glyphOf(&its.file, all) orelse if (all.len == 2) its.file.glyphOf(all[0]) else return null;
-                return .{ .font = its, .glyph = glyph, .scale = own.scale, .length = end - begins, .face = own };
+                const shown = emoji.glyphOf(&its.file, all) orelse if (all.len == 2) emoji.Shown{ .glyph = its.file.glyphOf(all[0]) } else return null;
+                return .{ .font = its, .shown = shown, .scale = own.scale, .length = length, .face = own };
             },
             .none => {},
         };
         if (!emoji.isInColours(all)) return null;
         const its = try self.emojiFont(all[0]) orelse return null;
-        return .{ .font = its, .glyph = emoji.glyphOf(&its.file, all) orelse return null, .length = end - begins };
+        return .{ .font = its, .shown = emoji.glyphOf(&its.file, all) orelse return null, .length = length };
     }
 
     /// The number in the list of the picture `file`, which `font` has for `glyph`; null where it is none.
@@ -1644,6 +1687,46 @@ test "an emoji that the machine's font has no one letter for is drawn as those t
         try std.testing.expectEqual(row[1].len, seen);
         try std.testing.expectEqual(x, text_metrics.Font.of(&style).width(row[0]));
     }
+}
+
+test "a text of 100,000 letters asks the machine once for each letter that it has, and draws them from its file as that lies in memory (GitHub #2048)" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const Own = struct {
+        var asked: u32 = 0;
+        var data: []const u8 = "";
+
+        fn find(_: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+            asked += 1;
+            const facts = glyphs.facts.Facts.of(data, 0).?;
+            const glyph = facts.characters.glyphOf(@intCast(request.character));
+            out.* = .{ .data = .from(data), .key = 1, .advance = facts.advanceOf(glyph) };
+            return glyph != 0;
+        }
+    };
+    Own.data = try glyphs.made_fonts.han(arena.allocator(), "Sample", 1 << 17);
+    machine_fonts.beginWith(Own.find);
+    defer machine_fonts.end();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    const style: platform.LayoutStyle = .{ .font_size = 16, .font_generic = .sans_serif };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    const pairs: [500][6]u8 = @splat("\u{6F22}\u{4E00}".*);
+    const line: []const u8 = @ptrCast(&pairs);
+    for (0..100) |_| try writer.oneLine(&style, line, .of(.black), 0);
+    try std.testing.expectEqual(100 * 1000 * 16, 100 * text_metrics.Font.of(&style).width(line));
+    try std.testing.expectEqual(2, Own.asked);
+    var made = try to.finish(.{ .x = 1, .y = 1 });
+    defer made.deinit();
+    const tables = &made.list.tables;
+    try std.testing.expectEqual(100 * 1000, tables.glyph_ids.len);
+    var count: usize = 0;
+    // (The others are Crane's own, which were asked first.)
+    for (made.list.fonts) |*font| count += @intFromBool(font.data.ptr == Own.data.ptr);
+    try std.testing.expectEqual(1, count);
 }
 
 test "an emoji that is two halves in the machine's font is as wide as one, and both are drawn (GitHub #2087)" {

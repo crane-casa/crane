@@ -213,7 +213,7 @@ pub noinline fn unitsOfEmoji(all: []const u21) ?u16 {
     if (machine.emoji.get(key)) |known| return if (known < 0) null else @intCast(known);
     const found: ?u16 = found: {
         const its = opened(&.{ .character = all[0], .in_colours = true }) orelse break :found null;
-        break :found unitsIn(its.font.advanceOf(emoji.glyphOf(&its.font, all) orelse break :found null));
+        break :found unitsIn(its.font.advanceOf((emoji.glyphOf(&its.font, all) orelse break :found null).glyph));
     };
     // (A page may ask for as many as it likes.)
     if (machine.emoji.count() >= 16 * 1024) machine.emoji.clearRetainingCapacity();
@@ -464,6 +464,12 @@ pub fn begin(data: []const u8) void {
             return true;
         }
     }.find };
+}
+
+/// The same, with the answers of `find`.
+pub fn beginWith(answer: *const fn (data: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool) void {
+    forget();
+    machine.of_test = .{ .find = answer };
 }
 
 /// The same for a font that has emoji alone, whichever.
