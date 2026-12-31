@@ -68,7 +68,7 @@ const back = [_]Back{
     // As small as it gets already.
     .{ .style = "width: 3.75%; height: 7.5%", .by = &.{.{ -100, -100 }}, .says = "15x15|3.75% 7.5%||false" },
     // Too long to keep: it has the size.
-    .{ .style = "width: max(50%, 10px, 11px, 12px, 13px, 14px, 15px, 16px, 17px, 18px, 19px); height: 50%", .by = &.{ .{ 20, 0 }, .{ 0, 0 } }, .says = "200x100|200px 50%||true" },
+    .{ .style = "width: max(50%, 1em, 1rem, 1vw, 1vh, 1ch, 1ex, 1vmin, 1vmax, 1svw, 1svh, 1lvw, 1lvh); height: 50%", .by = &.{ .{ 20, 0 }, .{ 0, 0 } }, .says = "200x100|200px 50%||true" },
 };
 
 fn mouse(page: Tab, kind: []const u8, x: f64, y: f64, button: []const u8) !void {
