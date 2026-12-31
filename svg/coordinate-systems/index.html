@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../svg/"><code>svg/</code></a></li><li aria-current="page"><code>coordinate-<wbr>systems/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">66.2</span><code>svg/<wbr>coordinate-<wbr>systems/</code></h1>
 <div class="figures" role="group" aria-label="svg/coordinate-systems/">
-<p class="figures-main"><span class="fg-pass">54</span><span class="fg-of"> / 74</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>20</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>12</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">58</span><span class="fg-of"> / 74</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>16</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>12</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">12 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of svg/coordinate-systems/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">12 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="7 clean, 5 with failures, 0 blocking, 0 with no subtests, 0 not run, of 12 files"><span class="m-clean" style="width:58.333%"></span><span class="m-partial" style="width:41.667%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>7</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>5</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="8 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, of 12 files"><span class="m-clean" style="width:66.667%"></span><span class="m-partial" style="width:33.333%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>8</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -75,21 +75,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="outer-svg-intrinsic-size-001.html" data-gate="partial" data-pass="11" data-of="15" data-failed="4"><summary><span class="tf-name"><code>outer-<wbr>svg-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>11</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="outer-svg-intrinsic-size-001.html" data-gate="clean" data-pass="15" data-of="15" data-failed="0"><summary><span class="tf-name"><code>outer-<wbr>svg-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>15</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/coordinate-systems/outer-svg-intrinsic-size-001.html"><code>svg/<wbr>coordinate-<wbr>systems/<wbr>outer-<wbr>svg-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-db80bd6dd89f"><details><summary><span class="mark">FAIL</span><span class="sub-name">modifiying specified viewBox, in presence of specified width</span></summary><pre class="msg">assert_equals: checking height. expected 75 but got 74.99999776482589</pre></details><a class="self" href="#s-db80bd6dd89f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1d1e11f620e9"><details><summary><span class="mark">FAIL</span><span class="sub-name">removing specified width, in presence of specified viewBox</span></summary><pre class="msg">assert_equals: checking height. expected 375 but got 374.99998882412945</pre></details><a class="self" href="#s-1d1e11f620e9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fdaa8e2fc1fb"><details><summary><span class="mark">FAIL</span><span class="sub-name">adding specified height, in presence of specified viewBox</span></summary><pre class="msg">assert_equals: checking width. expected 80 but got 80.00000238418579</pre></details><a class="self" href="#s-fdaa8e2fc1fb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a6e159446962"><details><summary><span class="mark">FAIL</span><span class="sub-name">modifiying specified viewBox, in presence of specified height</span></summary><pre class="msg">assert_equals: checking width. expected 50 but got 49.999998807907104</pre></details><a class="self" href="#s-a6e159446962" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>no sizing attributes set</li><li>specified width</li><li>modified specified width</li><li>specified width and height</li><li>specified width and modified specified height</li><li>specified height</li><li>modified specified height</li><li>no specified sizing attrs (after setting &amp; removing them)</li><li>set a 10x8 viewBox</li><li>modified viewBox to 50x20</li><li>adding specified width, in presence of specified viewBox</li></ol></details>
+<details class="passing"><summary>15 passing subtests</summary><ol class="pass-list"><li>no sizing attributes set</li><li>specified width</li><li>modified specified width</li><li>specified width and height</li><li>specified width and modified specified height</li><li>specified height</li><li>modified specified height</li><li>no specified sizing attrs (after setting &amp; removing them)</li><li>set a 10x8 viewBox</li><li>modified viewBox to 50x20</li><li>adding specified width, in presence of specified viewBox</li><li>modifiying specified viewBox, in presence of specified width</li><li>removing specified width, in presence of specified viewBox</li><li>adding specified height, in presence of specified viewBox</li><li>modifiying specified viewBox, in presence of specified height</li></ol></details>
 </div>
 </div>
 </details>
@@ -243,7 +237,7 @@
 <li class="toc-suite"><a href="../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,874 test files">2,874</span></a></li>
 <li class="toc-suite"><a href="../../credential-management/"><span class="secno">17</span><span class="toc-name">credential-management/</span><span class="toc-count" title="11 test files">11</span></a></li>
-<li class="toc-suite"><a href="../../css/"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,543 test files">6,543</span></a></li>
+<li class="toc-suite"><a href="../../css/"><span class="secno">18</span><span class="toc-name">css/</span><span class="toc-count" title="6,619 test files">6,619</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/"><span class="secno">19</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">20</span><span class="toc-name">dom/</span><span class="toc-count" title="714 test files">714</span></a></li>
 <li class="toc-suite"><a href="../../domparsing/"><span class="secno">21</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
