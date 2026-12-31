@@ -912,6 +912,46 @@ test "a file that does not compile and is one change's own sends it back while o
     try clean(&d);
 }
 
+test "whose test failed each time goes back while other checks run, once the trees around his change have said it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "snap_test.test.snap";
+    const verified = "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x";
+    const his = try t.end(arena, try aloneName(arena, name), "layout", 1, failing("tests-html", name, "fail"));
+    const judged = struct {
+        /// What is said after some looks, while the whole tests still run.
+        fn judged(trial: *Trial, in: Allocator, ends: []const jobs_.Fake.End) !Verdict {
+            trial.fake = .{ .gpa = in, .slow = &.{"tests"}, .ends = ends };
+            const d: Desk = .{ .arena = in, .io = testing.io, .git = trial.world.repository.git, .jobs = trial.fake.jobs(), .settings = &trial.settings, .checks = trial.checks, .behind = true };
+            var v = try judge(&d, &trial.round, &trial.asked);
+            for (0..8) |_| {
+                if (v != .wait) break;
+                v = try judge(&d, &trial.round, &trial.asked);
+            }
+            try clean(&d);
+            return v;
+        }
+    }.judged;
+    const said = try judged(&t, arena, &.{ try t.end(arena, "repeated", "words", 1, verified), his });
+    try testing.expectEqual(.red, std.meta.activeTag(said));
+    try testing.expectEqual(1, said.red.out.len);
+    try testing.expectEqual(0, said.red.out[0].member);
+    try testing.expectEqual(1, t.asked.out.len);
+    try testing.expectEqualStrings("tests@words repeated@words alone@layout", try t.started(arena));
+    // One that passed now and then may be chance, and one that nobody's tree explains is not told before the end.
+    for ([_][]const jobs_.Fake.End{
+        &.{try t.end(arena, "repeated", "words", 1, try std.mem.replaceOwned(u8, arena, verified, "alone 0/5", "alone 4/5"))},
+        &.{ try t.end(arena, "repeated", "words", 1, "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x"), try t.end(arena, try aloneName(arena, "old_test.test.x"), "main", 1, failing("tests-fetch", "old_test.test.x", "fail")) },
+    }) |ends| {
+        try testing.expectEqual(.wait, std.meta.activeTag(try judged(&t, arena, ends)));
+        try testing.expectEqual(0, t.asked.out.len);
+    }
+}
+
 test "a test that nobody changed runs alone, then on what was there before: chance, or his who is alone in its area" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
