@@ -10,6 +10,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
+const table = @import("table.zig");
 const list_box = @import("list_box.zig");
 const flex = @import("flex.zig");
 const Turn = @import("turn.zig").Turn;
@@ -158,8 +159,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         const beside: [2]f64 = .{ style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false) };
         break :held style_mod.clamp(style, block.heldByRatio(style, wide, false, around[0], beside[0], beside[1]), style.min_height, style.max_height, around[1], beside[1]);
     }, around);
-    // (A percentage says nothing here, whoever asks: its widths are kept.)
-    const of_table = saidOfTable(tree, index, style, null, 0);
+    // (A percentage says nothing here, whoever asks: its widths are kept. And no row of an empty table fills the width that this says: Chrome 159, Firefox 162 and Safari 27.3, GitHub #2359.)
+    const of_table = if (block.holdsTable(tree, index) and table.hasRow(tree, own)) saidOfTable(tree, index, style, null, 0) else null;
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. What is in it goes by that width then, and makes it no wider but for what needs more.)
     const extra: [2]f64 = if (style.aspect_ratio > 0) .{ style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, true), style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, false) } else undefined;
     const by_ratio: ?f64 = if (style.aspect_ratio > 0 and !block.holdsTable(tree, index)) block.ratioWidth(style, line, extra[0], extra[1]) else null;
