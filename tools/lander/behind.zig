@@ -1232,6 +1232,49 @@ test "a check that may take its time takes the newest commit that the quick ones
     try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false, &.{}));
 }
 
+test "the integrator names the night's commit in the afternoon: each check takes it next, and eight o'clock leaves it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    // December 31, 2026, 6:00 PM ET.
+    const six = 1_798_765_200 - 2 * std.time.s_per_hour;
+    d.lander.now = six;
+    d.fake.slow = &.{"mac"};
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const named = try d.at("main");
+    try d.lander.write(arena, "night.json", Night{ .day = "2026-12-31", .commit = named, .had = named });
+    try d.handIn("three", "main", "src/c.zig", "3", 7);
+    try t.work(arena);
+    const macAt = struct {
+        fn macAt(desk: *const land.Desk) []const u8 {
+            var last: []const u8 = "";
+            for (desk.fake.started.items) |a| if (std.mem.eql(u8, a.name, "mac")) {
+                last = a.commit;
+            };
+            return last;
+        }
+    }.macAt;
+    d.fake.slow = &.{try std.fmt.allocPrint(arena, "mac@{s}", .{named[0..12]})};
+    try t.work(arena);
+    try testing.expectEqualStrings(named, macAt(d));
+    d.lander.now = six + 3 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqualStrings(named, (try d.lander.read(arena, Night, "night.json")).?.commit);
+    // Yesterday's says nothing of today.
+    d.fake.slow = &.{};
+    d.lander.now = six + std.time.s_per_day;
+    try t.work(arena);
+    try testing.expectEqualStrings(try d.at("main"), macAt(d));
+}
+
 test "in the evening every check takes one and the same commit next, for the nightly; without one the nightly has what stands in front and the web tests" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
