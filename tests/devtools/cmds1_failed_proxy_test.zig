@@ -123,7 +123,8 @@ test "a site that is not reached without a proxy is itself what failed" {
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{});
     defer fx.close();
-    try expectNavigate(&fx, "direct://", "http://127.0.0.1:1/", "net::ERR_CONNECTION_REFUSED", "");
+    // (Port 4: nobody listens there either, and it is none of the ports that a page may not go to, as 1 is.)
+    try expectNavigate(&fx, "direct://", "http://127.0.0.1:4/", "net::ERR_CONNECTION_REFUSED", "");
     try expectNavigate(&fx, "direct://", "http://site.invalid/", "net::ERR_NAME_NOT_RESOLVED", "");
 }
 
