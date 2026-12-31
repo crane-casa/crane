@@ -102,9 +102,8 @@ pub const InteractionState = struct {
     /// HTML 7.4.6.5: the form control states a back/forward traversal gave
     /// this document, until its controls have taken them (saved_form_state).
     saved_form_state: ?*@import("saved_form_state.zig").Saved = null,
-    /// The document's shared attribute blocks, while it has a cache: made by
-    /// its first parser run with an attribute, gone a while after its parse
-    /// (dom.attribute_block_cache). The cache ends itself here.
+    /// The document's shared attribute blocks, while it has a cache: see
+    /// dom.attribute_block_cache. The cache ends itself here.
     attribute_blocks: ?*@import("attribute_block_cache.zig").DocumentCache = null,
 };
 
@@ -724,8 +723,8 @@ pub const InternalState = struct {
         const interaction = self.interaction_state;
         const permissions = if (interaction) |shared| shared.permissions_policy else null;
         // The shared attribute blocks' cache ends with its document, first:
-        // its timer is cleared - it must not fire into this state - and a
-        // parser still sharing through it (released below) finds it ended.
+        // it leaves its Browser's list, and a parser still sharing through
+        // it (released below) finds it ended.
         if (interaction) |shared| if (shared.attribute_blocks) |cache| cache.end();
         self.interaction_state = null;
         if (interaction) |shared| if (shared.autofocus) |state| state.destroy(self.allocator);

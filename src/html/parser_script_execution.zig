@@ -1044,7 +1044,7 @@ pub const DomTreeAdapter = struct {
             .allocator = allocator,
             .ctx = ctx,
             .document = document,
-            .attribute_run = .begin(document, .document),
+            .attribute_run = .begin(document),
             .document_generation = runtime.SlabAllocator.generationOf(document),
             .had_engine = ctx.hasEngine(),
         };
