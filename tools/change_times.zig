@@ -1207,6 +1207,14 @@ test "main's own history says when each change was begun, joined and landed, and
         .{ .change = "young", .commit = young, .event = .@"handed-in", .at = born },
     }, "top", top))).?;
     try testing.expectEqual(1_760_000_000, start.at);
+
+    // A commit that git has thrown away since is below nobody, and stops no hand-in.
+    const below = try startedAt(arena, r.git, &.{
+        .{ .change = "old", .commit = old, .event = .@"handed-in", .at = born },
+        .{ .change = "gone", .commit = &@as([40]u8, @splat('1')), .event = .@"handed-in", .at = born },
+        .{ .change = "young", .commit = young, .event = .@"handed-in", .at = born },
+    }, "lane/top", top, "round~4");
+    try testing.expectEqual(1_760_000_000, below.?.at);
 }
 
 test "a hand-in has its times from the jobs' logs, and a log that says something else is refused" {
