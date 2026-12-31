@@ -125,6 +125,46 @@ pub fn titlesOf(arena: Allocator, text: []const u8) !std.array_hash_map.String(b
     return titles;
 }
 
+/// What names a test by its title in a list on a command line, where a title could not stand.
+pub fn idOf(title: []const u8) u32 {
+    return @truncate(std.hash.Wyhash.hash(0, title));
+}
+
+/// Whether `ids`, numbers of `idOf` in hexadecimal with commas between, or "none", has the test that the
+/// program calls `name`. One without a title counts as named, and all of them where the list is none.
+pub fn isTouched(ids: []const u8, name: []const u8) bool {
+    if (std.mem.eql(u8, ids, "none")) return std.mem.find(u8, name, mark) == null;
+    const at = std.mem.find(u8, name, mark) orelse return true;
+    var each = std.mem.splitScalar(u8, ids, ',');
+    while (each.next()) |id| if ((std.fmt.parseUnsigned(u32, id, 16) catch return true) == idOf(name[at + mark.len ..])) return true;
+    return false;
+}
+
+/// A test of a file, and the lines from its first to its last one, from 1.
+pub const Place = struct { title: []const u8, first: usize, last: usize };
+
+/// The tests with a title in the source `text`, in its order. A test ends where the formatter puts its end: with its
+/// first line, or with the next line that begins with a brace.
+pub fn placesOf(arena: Allocator, text: []const u8) ![]const Place {
+    var out: std.ArrayList(Place) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
+    var open = false;
+    while (lines.next()) |line| {
+        number += 1;
+        if (open and std.mem.startsWith(u8, line, "}")) {
+            out.items[out.items.len - 1].last = number;
+            open = false;
+        }
+        if (!std.mem.startsWith(u8, line, "test \"")) continue;
+        const titles = try titlesOf(arena, line);
+        if (titles.count() == 0) continue;
+        try out.append(arena, .{ .title = titles.keys()[0], .first = number, .last = number });
+        open = !std.mem.endsWith(u8, line, "}");
+    }
+    return out.items;
+}
+
 const testing = std.testing;
 
 fn written(files: []const [2][]const u8, names: []const []const u8, arena: Allocator) !Found {
@@ -168,4 +208,26 @@ test "a directory may be called test, and a test may stand in a structure" {
     const found = try written(&.{ .{ "root.zig", "test \"of the root\" {}\n" }, .{ "test/a.zig", "test \"one\" {}\n" }, .{ "b.zig", "test \"two\" {}\n" } }, &.{ "root.test.of the root", "test.a.test.one", "b.Inner.test.two", "b.Inner.test.three" }, arena);
     try testing.expectEqualSlices(bool, &.{ false, false, false, true }, found.left);
     try testing.expectEqual(@as(usize, 0), found.lacking.len);
+}
+
+test "a test is found by the number of its title, and one that has none counts as named" {
+    var buf: [32]u8 = undefined;
+    const ids = try std.fmt.bufPrint(&buf, "{x},{x:0>8}", .{ idOf("one"), idOf("says \"two\", twice") });
+    try testing.expect(isTouched(ids, "nav.b_test.test.one"));
+    try testing.expect(isTouched(ids, "a_test.test.says \"two\", twice"));
+    try testing.expect(!isTouched(ids, "a_test.test.three"));
+    try testing.expect(isTouched(ids, "a_test.test_0"));
+    try testing.expect(!isTouched("none", "a_test.test.one") and isTouched("none", "a_test.test_0"));
+    // What is no list leaves nothing out.
+    try testing.expect(isTouched("{touched}", "a_test.test.three"));
+}
+
+test "a test's lines are those from its title to the brace that ends it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const places = try placesOf(arena_state.allocator(), "const x = 1;\ntest \"one\" {}\n\ntest \"two\" {\n    if (x) {\n    }\n}\n// test \"no\" {}\nfn y() void {\n}\ntest {\n}\ntest \"three\" {\n    y();\n}\n");
+    try testing.expectEqual(3, places.len);
+    try testing.expectEqualDeep(Place{ .title = "one", .first = 2, .last = 2 }, places[0]);
+    try testing.expectEqualDeep(Place{ .title = "two", .first = 4, .last = 7 }, places[1]);
+    try testing.expectEqualDeep(Place{ .title = "three", .first = 13, .last = 15 }, places[2]);
 }

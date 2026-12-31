@@ -82,6 +82,9 @@ pub const Usage = struct {
     user_ns: u64 = 0,
     system_ns: u64 = 0,
     page_faults: u64 = 0,
+    /// User + system CPU of the children that ended and that it waited for,
+    /// with what those waited for: the system's own count, which misses none.
+    ended_children_ns: u64 = 0,
     /// When the process started (the host's unit: `absoluteNow`).
     start_abs: u64 = 0,
     /// macOS: the kernel's high-water mark of `footprint` since the

@@ -20,7 +20,7 @@
 //! - every line a person reads has its time from the clock, 12-hour US
 //!   Eastern (AGENTS.md, "Times are US Eastern").
 //!
-//!   perf_bench window --tip=<console dir> --tip-commit=<sha> [--tip-args=<flags>]
+//!   perf_bench window --tip=<console dir> --tip-commit=<sha> [--tip-args=<flags>] [--both-args=<flags>]
 //!       [--base=<console dir> --base-commit=<sha> | --alone]
 //!       --out=<dir> [--out-exists=refuse|move-aside]
 //!       [--tree-head=<file> [--tree-differs=<reason>]]
@@ -39,6 +39,12 @@
 //! (`tip_args=`). In a shared window it joins beside the tip run plainly
 //! from a byte copy of the tip's console dir: a record names its pin by its
 //! binary's path (runner.pinOf), so one console dir is one tip.
+//!
+//! `--both-args=<flags>` runs both consoles with more flags, ahead of the
+//! tip's own: a change against its base in another form than the one that
+//! crane runs in by itself - `--single-process`, every page in one process,
+//! as programs that build Crane in have it (GitHub #691). The verdict names
+//! the form that each side's records are of (cost.zig `Processes`).
 //!
 //! `--same-commit` makes the pair base-vs-base: the tip and the base are one
 //! commit (one console dir twice, or two builds of it), so the pair measures
@@ -118,6 +124,8 @@ pub const Options = struct {
     /// `--tip-args`: the tip console's flags beyond the suite's (its pin's
     /// `args`); null: none.
     tip_args: ?[]const u8 = null,
+    /// `--both-args`: more flags of both consoles; null: none.
+    both_args: ?[]const u8 = null,
     base: ?[]const u8 = null,
     base_commit: ?[]const u8 = null,
     out: []const u8,
@@ -737,11 +745,20 @@ pub fn pinText(arena: Allocator, name: engines.Name, c: Console, installed: []co
     return std.fmt.allocPrint(arena, "{s}args={s}\n", .{ text, flags });
 }
 
-/// The words that tell a reader a tip pin runs with `--tip-args` (every line
-/// the window says about it, and its verdict's).
-pub fn argsNote(arena: Allocator, args: ?[]const u8) Allocator.Error![]const u8 {
-    const flags = args orelse return "";
-    return std.fmt.allocPrint(arena, " - RUN WITH {s}: another configuration of the tip, its rows that configuration's cost against the base, not a change of the tip", .{flags});
+/// The flags of a tip's pin: both sides', then its own.
+pub fn tipFlags(arena: Allocator, opts: Options) Allocator.Error!?[]const u8 {
+    const both = opts.both_args orelse return opts.tip_args;
+    const own = opts.tip_args orelse return both;
+    return try std.fmt.allocPrint(arena, "{s} {s}", .{ both, own });
+}
+
+/// The words that tell a reader that a tip's pin runs with `--tip-args`, or
+/// both pins with `--both-args` (every line the window says about the tip,
+/// and its verdict's).
+pub fn argsNote(arena: Allocator, opts: Options) Allocator.Error![]const u8 {
+    const both = if (opts.both_args) |flags| try std.fmt.allocPrint(arena, " - BOTH SIDES RUN WITH {s}", .{flags}) else "";
+    const flags = opts.tip_args orelse return both;
+    return std.fmt.allocPrint(arena, "{s} - RUN WITH {s}: another configuration of the tip, its rows that configuration's cost against the base, not a change of the tip", .{ both, flags });
 }
 
 /// Whether two tip consoles of a shared window are one: one console dir,
@@ -1215,7 +1232,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
         .ok => |c| c,
         .problem => |p| return input(&w, "{s}", .{p}),
     };
-    w.say("check: tip {s} OK: {s}{s}", .{ tip.dir, tip.build_info[0..@min(tip.build_info.len, 200)], try argsNote(arena, opts.tip_args) });
+    w.say("check: tip {s} OK: {s}{s}", .{ tip.dir, tip.build_info[0..@min(tip.build_info.len, 200)], try argsNote(arena, opts) });
     // A console is timed on the OS its CPU target is for (lane costfast1).
     if (tip.os != TimingOs.host()) {
         if (!opts.any_host) return input(&w, "{s} is built for {s}, the {t} consoles' CPU; this host is {t}", .{ tip.dir, tip.os.model(), tip.os, TimingOs.host() });
@@ -1285,7 +1302,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
     for ([_]struct { engines.Name, ?Console }{ .{ .crane, tip }, .{ .crane_base, base } }) |side| {
         const c = side[1] orelse continue;
         const path = try std.fs.path.join(arena, &.{ pins_dir, try std.fmt.allocPrint(arena, "{t}.pin", .{side[0]}) });
-        const text = try pinText(arena, side[0], c, installed, if (side[0] == .crane) opts.tip_args else null);
+        const text = try pinText(arena, side[0], c, installed, if (side[0] == .crane) try tipFlags(arena, opts) else opts.both_args);
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
         try pin_args.append(arena, try std.fmt.allocPrint(arena, "--pin={s}", .{path}));
         try sides.append(arena, try engines.parsePin(arena, text));
@@ -1293,7 +1310,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
     {
         var text: Io.Writer.Allocating = .init(arena);
         try text.writer.print("tip={s} {s}\nbase={s} {s}\nsteps={s}\nruns={d}\nmemory_runs={d}\nround={d}\nsuite={s}\nonly={s}\ntree_head={s}\ntree_differs={s}\nhost={s}\n{s}{s}", .{
-            tip.dir, tip.commit, if (base) |b| b.dir else "(alone)", if (base) |b| b.commit else "", steps_text.items, opts.runs, opts.memory_runs, opts.round, opts.suite_path, opts.only orelse "", opts.tree_head orelse "", opts.tree_differs orelse "", host_name, try windowTail(arena, opts, workloads, tip.os), try tipArgsLine(arena, opts.tip_args),
+            tip.dir, tip.commit, if (base) |b| b.dir else "(alone)", if (base) |b| b.commit else "", steps_text.items, opts.runs, opts.memory_runs, opts.round, opts.suite_path, opts.only orelse "", opts.tree_head orelse "", opts.tree_differs orelse "", host_name, try windowTail(arena, opts, workloads, tip.os), try argsLines(arena, opts),
         });
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ opts.out, "WINDOW" }), .data = text.written() });
     }
@@ -1416,7 +1433,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
                     w.when(false),
                     if (!have_default) " - NO DEFAULT PASS: memory only, time and instructions not judged" else if (have_memory) "" else " - NO MEMORY PASS: memory not judged",
                     if (have_pressure) "; rule (b) reads the pressure pass" else "",
-                    try argsNote(arena, opts.tip_args),
+                    try argsNote(arena, opts),
                 });
                 const rc = try w.child(args, try std.fs.path.join(arena, &.{ opts.out, "cost-tip-vs-base.txt" }), null, true);
                 w.say("==== cost exit status {d} (1 = a row is over the bar and not cleared; the VERDICT line above is the pair's)", .{rc});
@@ -1578,11 +1595,11 @@ pub const max_members = 4;
 pub const ParsedOptions = union(enum) { ok: Options, problem: []const u8 };
 
 const option_keys = [_][]const u8{
-    "tip",            "tip-commit",           "base",      "base-commit", "alone",        "out",          "out-exists",
-    "tree-head",      "tree-differs",         "steps",     "runs",        "memory-runs",  "round",        "suite",
-    "root",           "only",                 "stop-file", "load-max",    "quiet-wait-s", "max-timeouts", "check-timeout-s",
-    "any-host",       "same-commit",          "dry-run",   "launches",    "verdict",      "tip-args",     "same-console",
-    "memory-at-once", "instructions-at-once",
+    "tip",       "tip-commit",     "base",                 "base-commit", "alone",        "out",          "out-exists",
+    "tree-head", "tree-differs",   "steps",                "runs",        "memory-runs",  "round",        "suite",
+    "root",      "only",           "stop-file",            "load-max",    "quiet-wait-s", "max-timeouts", "check-timeout-s",
+    "any-host",  "same-commit",    "dry-run",              "launches",    "verdict",      "tip-args",     "same-console",
+    "both-args", "memory-at-once", "instructions-at-once",
 };
 
 pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) Allocator.Error!ParsedOptions {
@@ -1666,6 +1683,7 @@ pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) A
         .tip = get(k, v, "tip").?,
         .tip_commit = get(k, v, "tip-commit").?,
         .tip_args = get(k, v, "tip-args"),
+        .both_args = get(k, v, "both-args"),
         .base = get(k, v, "base"),
         .base_commit = get(k, v, "base-commit"),
         .out = get(k, v, "out").?,
@@ -1755,6 +1773,7 @@ pub fn optionsProblem(arena: Allocator, head: Options, m: Options) Allocator.Err
     const hb = head.base_commit orelse "";
     const mb = m.base_commit orelse return "it runs --alone: no base to share";
     if (!sameCommit(hb, mb)) return try std.fmt.allocPrint(arena, "its base is {s}, the head's {s}", .{ mb, hb });
+    if (!std.mem.eql(u8, head.both_args orelse "", m.both_args orelse "")) return "its --both-args differ from the head's, whose base is every member's";
     if (!std.mem.eql(Step, head.steps, m.steps)) return "its --steps differ from the head's";
     if (head.runs != m.runs or head.memory_runs != m.memory_runs) return try std.fmt.allocPrint(arena, "its runs ({d} + {d}) differ from the head's ({d} + {d})", .{ m.runs, m.memory_runs, head.runs, head.memory_runs });
     if (head.memory_at_once != m.memory_at_once) return try std.fmt.allocPrint(arena, "its --memory-at-once ({d}) differs from the head's ({d})", .{ m.memory_at_once, head.memory_at_once });
@@ -1967,16 +1986,17 @@ pub fn recordsOf(arena: Allocator, records: []const journal.Record, pins: []cons
 pub fn memberWindowText(arena: Allocator, j: Joined, base: Console, steps_text: []const u8, group_out: []const u8, members: usize, index: usize, host: []const u8, workloads: []const []const u8) Allocator.Error![]const u8 {
     const o = j.member.opts;
     return std.fmt.allocPrint(arena, "tip={s} {s}\nbase={s} {s}\nsteps={s}\nruns={d}\nmemory_runs={d}\nround={d}\nsuite={s}\nonly={s}\ntree_head={s}\ntree_differs={s}\nhost={s}\nshared={s}\nmembers={d}\nmember={d} {s}\n{s}{s}", .{
-        j.tip.dir, j.tip.commit, base.dir, base.commit, steps_text, o.runs, o.memory_runs, o.round, o.suite_path, o.only orelse "", j.tree_head orelse "", o.tree_differs orelse "", host, group_out, members, index + 1, j.member.owner, try windowTail(arena, o, workloads, j.tip.os), try tipArgsLine(arena, o.tip_args),
+        j.tip.dir, j.tip.commit, base.dir, base.commit, steps_text, o.runs, o.memory_runs, o.round, o.suite_path, o.only orelse "", j.tree_head orelse "", o.tree_differs orelse "", host, group_out, members, index + 1, j.member.owner, try windowTail(arena, o, workloads, j.tip.os), try argsLines(arena, o),
     });
 }
 
-/// The WINDOW line of a tip run with `--tip-args` (none without): what a
-/// reader - and merge_gate - needs to read its rows as another
-/// configuration's, never the tip's regression.
-pub fn tipArgsLine(arena: Allocator, args: ?[]const u8) Allocator.Error![]const u8 {
-    const flags = args orelse return "";
-    return std.fmt.allocPrint(arena, "tip_args={s}\nconfiguration=the tip run with tip_args: its rows are that configuration's cost against the base, not a change of the tip\n", .{flags});
+/// The WINDOW lines of `--both-args`, and of a tip run with `--tip-args`
+/// (none without): what a reader - and merge_gate - needs to read its rows
+/// as another configuration's, never the tip's regression.
+pub fn argsLines(arena: Allocator, opts: Options) Allocator.Error![]const u8 {
+    const both = if (opts.both_args) |flags| try std.fmt.allocPrint(arena, "both_args={s}\n", .{flags}) else "";
+    const flags = opts.tip_args orelse return both;
+    return std.fmt.allocPrint(arena, "{s}tip_args={s}\nconfiguration=the tip run with tip_args: its rows are that configuration's cost against the base, not a change of the tip\n", .{ both, flags });
 }
 
 /// `perf_bench run`'s words for the pages a pass takes side by side: none
@@ -2137,7 +2157,7 @@ pub fn runGroup(gpa: Allocator, arena: Allocator, io: Io, lines: []const MemberL
     }
     var stops: std.ArrayList([]const u8) = .empty;
     for (members, 0..) |j, i| {
-        w.say("check: member {d} {s}: tip {s} OK ({s}){s}{s}{s}", .{ i + 1, j.member.owner, j.tip.dir, j.tip.commit, if (j.tree_head != null) ", tree.head is its tip" else "", if (j.member.opts.tree_differs) |r| try std.fmt.allocPrint(arena, " (tree differs: {s})", .{r}) else "", try argsNote(arena, j.member.opts.tip_args) });
+        w.say("check: member {d} {s}: tip {s} OK ({s}){s}{s}{s}", .{ i + 1, j.member.owner, j.tip.dir, j.tip.commit, if (j.tree_head != null) ", tree.head is its tip" else "", if (j.member.opts.tree_differs) |r| try std.fmt.allocPrint(arena, " (tree differs: {s})", .{r}) else "", try argsNote(arena, j.member.opts) });
         for (j.stop_files) |f| try stops.append(arena, f);
     }
     w.opts.stop_files = stops.items;
@@ -2178,7 +2198,7 @@ pub fn runGroup(gpa: Allocator, arena: Allocator, io: Io, lines: []const MemberL
     try Io.Dir.cwd().createDirPath(io, pins_dir);
     var pin_args: std.ArrayList([]const u8) = .empty;
     var pins: std.ArrayList(engines.Pin) = .empty;
-    const base_text = try pinText(arena, .crane_base, base, installed, null);
+    const base_text = try pinText(arena, .crane_base, base, installed, opts.both_args);
     {
         const path = try std.fs.path.join(arena, &.{ pins_dir, "crane_base.pin" });
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = base_text });
@@ -2186,7 +2206,7 @@ pub fn runGroup(gpa: Allocator, arena: Allocator, io: Io, lines: []const MemberL
         try pins.append(arena, try engines.parsePin(arena, base_text));
     }
     for (members, 0..) |j, i| {
-        const text = try pinText(arena, .crane, j.tip, installed, j.member.opts.tip_args);
+        const text = try pinText(arena, .crane, j.tip, installed, try tipFlags(arena, j.member.opts));
         const path = try std.fs.path.join(arena, &.{ pins_dir, try std.fmt.allocPrint(arena, "crane-{d}.pin", .{i + 1}) });
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
         try pin_args.append(arena, try std.fmt.allocPrint(arena, "--pin={s}", .{path}));
@@ -2380,7 +2400,7 @@ pub fn runGroup(gpa: Allocator, arena: Allocator, io: Io, lines: []const MemberL
                         j.member.owner,
                         if (!have_default) " - NO DEFAULT PASS: memory only, time and instructions not judged" else if (have_memory) "" else " - NO MEMORY PASS: memory not judged",
                         if (have_pressure[i]) "; rule (b) reads the pressure pass" else "",
-                        try argsNote(arena, j.member.opts.tip_args),
+                        try argsNote(arena, j.member.opts),
                     });
                     const cost_path = try std.fs.path.join(arena, &.{ out, "cost-tip-vs-base.txt" });
                     const rc = try w.child(args, cost_path, null, false);
@@ -3657,10 +3677,34 @@ test "--tip-args: the tip's console run with more flags - its pin's args, a WIND
     try testing.expect(sameTipConsole("/w/t", "/w/t"));
     try testing.expect(!sameTipConsole("/w/t", "/w/t-profile"));
     // Its rows are labelled another configuration's, never the tip's change.
-    try testing.expectEqualStrings("", try argsNote(a, null));
-    try testing.expect(std.mem.indexOf(u8, try argsNote(a, "--renderer-process-limit=2"), "RUN WITH --renderer-process-limit=2: another configuration of the tip") != null);
-    try testing.expectEqualStrings("", try tipArgsLine(a, null));
-    try testing.expect(std.mem.startsWith(u8, try tipArgsLine(a, "--renderer-process-limit=2"), "tip_args=--renderer-process-limit=2\nconfiguration="));
+    try testing.expectEqualStrings("", try argsNote(a, plain));
+    try testing.expect(std.mem.indexOf(u8, try argsNote(a, profile), "RUN WITH --renderer-process-limit=2: another configuration of the tip") != null);
+    try testing.expectEqualStrings("", try argsLines(a, plain));
+    try testing.expect(std.mem.startsWith(u8, try argsLines(a, profile), "tip_args=--renderer-process-limit=2\nconfiguration="));
+}
+
+test "--both-args: both consoles run with more flags, and the tip's own stand behind them (GitHub #691)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = [_][]const u8{ "--tip=/w/t", "--tip-commit=aa3c9ffd5", "--base=/w/b", "--base-commit=0d3ce3b39", "--out=/w/o" };
+    try testing.expect((try parseOptions(a, &(words ++ [_][]const u8{"--both-args=--single-process"}), true)) == .ok);
+    const plain = (try parseOptions(a, &words, true)).ok;
+    const one = (try parseOptions(a, &(words ++ [_][]const u8{"--both-args=--single-process"}), true)).ok;
+    const profile = (try parseOptions(a, &(words ++ [_][]const u8{ "--both-args=--single-process", "--tip-args=--renderer-process-limit=2" }), true)).ok;
+    // The base's pin has `both_args`.
+    try testing.expectEqual(null, plain.both_args);
+    try testing.expectEqual(null, try tipFlags(a, plain));
+    try testing.expectEqualStrings("--single-process", one.both_args.?);
+    try testing.expectEqualStrings("--single-process", (try tipFlags(a, one)).?);
+    try testing.expectEqualStrings("--single-process --renderer-process-limit=2", (try tipFlags(a, profile)).?);
+    // Whoever reads the window or its folder is told: the form is no configuration of the tip alone.
+    try testing.expectEqualStrings(" - BOTH SIDES RUN WITH --single-process", try argsNote(a, one));
+    try testing.expectEqualStrings("both_args=--single-process\n", try argsLines(a, one));
+    try testing.expect(std.mem.startsWith(u8, try argsLines(a, profile), "both_args=--single-process\ntip_args=--renderer-process-limit=2\nconfiguration="));
+    // A shared window has one base for all.
+    try testing.expect((try optionsProblem(a, plain, one)) != null);
+    try testing.expectEqual(null, try optionsProblem(a, one, profile));
 }
 
 test "#692: --verdict=confirm - a drained Linux window of D and C at seven launches a side, its verdict the confirm's at the quiet bars, its WINDOW says so" {

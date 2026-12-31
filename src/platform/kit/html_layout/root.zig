@@ -784,6 +784,7 @@ pub const Layout = struct {
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
+        doc.moves.forgetPlaced(&doc.tree);
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -851,6 +852,8 @@ pub const Layout = struct {
                 whole = true;
             }
         }
+        // (The pass itself may have asked what moves a box that it had yet to put in its place.)
+        doc.moves.forgetPlaced(&doc.tree);
         if (made_whole or is_another) doc.places_epoch = doc.epoch;
         if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
         if (self.verify_incremental and (!made_whole or rounds > 0)) {

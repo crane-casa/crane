@@ -14,6 +14,7 @@ const text_runs = @import("text_runs.zig");
 const css = dom.style.css;
 const TextTransform = css.style_values.TextTransform;
 const TextFacts = dom.style.TextFacts;
+const hot = invariant.hot;
 const Whitespace = TextFacts.Whitespace;
 const UserSelect = enum { auto, text, none, contain, all };
 
@@ -702,12 +703,23 @@ const Style = struct {
 
     /// The style of `element`, of innerText's walk, whose facts are `facts`.
     inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
-        return .{ .facts = facts, .skips_contents = (facts.contents_hidden or facts.contents_auto) and skipsContents(element, facts) };
+        return .{ .facts = facts, .skips_contents = maySkip(facts) and skipsContents(element, facts) };
     }
 
-    /// Whether the contents of `element`, whose `content-visibility` is no `visible` by `facts`, are skipped: `auto` skips them while nobody
+    fn maySkip(facts: TextFacts) callconv(hot) bool {
+        return facts.contents_hidden or facts.contents_auto or facts.pictured;
+    }
+
+    /// CSS Content 3 1.1: whether `element` has a picture in the place of what is in it, whose "normal contents are suppressed" (GitHub #1437).
+    fn showsPicture(element: *runtime.Instance, facts: TextFacts) bool {
+        return facts.pictured and facts.box != .contents and dom.style.generated_pictures.isTakenBy(element);
+    }
+
+    /// Whether the contents of `element`, whose `content-visibility` is no `visible` by `facts`, or whose `content` is a picture, are skipped: `auto` skips them while nobody
     /// sees the element, and neither skips every box's (CSS Contain 2 section 4). (Asked of such an element alone, and out of the walk.)
     noinline fn skipsContents(element: *runtime.Instance, facts: TextFacts) bool {
+        if (showsPicture(element, facts)) return true;
+        if (!facts.contents_hidden and !facts.contents_auto) return false;
         return (facts.contents_hidden or dom.style.content_visibility.isIrrelevant(element)) and dom.style.content_visibility.applies(element, facts.display());
     }
 };
@@ -1358,7 +1370,9 @@ const Collector = struct {
             self.frames.items.len -= 1;
             return;
         };
-        if (style.facts.contents_hidden or style.facts.contents_auto) style.skips_contents = Style.skipsContents(element, style.facts);
+        if (Style.maySkip(style.facts)) style.skips_contents = Style.skipsContents(element, style.facts);
+        // (It stands as an img does.)
+        if (style.facts.pictured and style.facts.box == .normal and style.facts.outer == .inline_ and Style.showsPicture(element, style.facts)) style.facts.atomic = true;
         const facts = style.facts;
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const frame = &self.frames.items[own_index];

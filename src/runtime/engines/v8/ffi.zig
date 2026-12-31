@@ -2787,6 +2787,9 @@ pub const V8ErrorInfo = extern struct {
 
 /// Free a V8ErrorInfo structure, its strings and its `exception` Global
 pub extern fn v8_FreeErrorInfo(info: ?*V8ErrorInfo) void;
+/// What v8_Inspector_ExceptionThrown reads of `info`, for a report that is made later: the
+/// script that threw and the stack there, and nothing else. Free it with v8_FreeErrorInfo.
+pub extern fn v8_ErrorInfo_KeepSite(isolate: *Isolate, info: *const V8ErrorInfo) *V8ErrorInfo;
 
 /// "Extract error information" for a thrown value that did not come through a
 /// TryCatch (a rejected module evaluation promise, a stored parse error).

@@ -1003,6 +1003,44 @@ fn browsersLeftOut(text: []const u8) ?[]const u8 {
     };
 }
 
+/// What nobody may read in a message on main: a place that is still to be filled in, `@@COST@@`, `@JOBS@`, TODO or XXX where the
+/// words should be, and the path of a file that the repository does not have. `@TIP@` in the first line is filled in by who joins the change.
+fn leftOver(message: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, message, '\n');
+    var first = true;
+    while (lines.next()) |line| : (first = false) {
+        var from: usize = 0;
+        while (std.mem.findScalarPos(u8, line, from, '@')) |at| {
+            const start = std.mem.findNonePos(u8, line, at, "@") orelse break;
+            var end = start;
+            while (end < line.len and (std.ascii.isUpper(line[end]) or std.ascii.isDigit(line[end]) or line[end] == '_' or line[end] == '-')) end += 1;
+            from = @max(end, at + 1);
+            if (end == start or end == line.len or line[end] != '@') continue;
+            end = std.mem.findNonePos(u8, line, end, "@") orelse line.len;
+            from = end;
+            if (!first or !std.mem.eql(u8, line[at..end], "@TIP@")) return line[at..end];
+        }
+        for ([_][]const u8{ "TODO", "XXX" }) |word| {
+            var after: usize = 0;
+            while (std.mem.findPos(u8, line, after, word)) |at| : (after = at + word.len) {
+                if (at > 0 and std.ascii.isAlphanumeric(line[at - 1])) continue;
+                const rest = line[at + word.len ..];
+                // In place of words, and not one of them.
+                if (rest.len == 0 or rest[0] == ':' or std.mem.eql(u8, rest, ".") or (at == 0 and rest[0] == ' ')) return word;
+            }
+        }
+        for ([_][]const u8{ "wpt-results/", "tmp/" }) |directory| {
+            var after: usize = 0;
+            while (std.mem.findPos(u8, line, after, directory)) |at| : (after = at + directory.len) {
+                if (at > 0 and (std.ascii.isAlphanumeric(line[at - 1]) or std.mem.findScalar(u8, "/-_.~", line[at - 1]) != null)) continue;
+                const end = std.mem.findAnyPos(u8, line, at, " ,;)`\"'") orelse line.len;
+                return std.mem.trimEnd(u8, line[at..end], ".:");
+            }
+        }
+    }
+    return null;
+}
+
 /// What is wrong with a merge message's release note, null when it is fine:
 /// trailers present and valid, every note public text that compares Crane with
 /// all three browsers or with none. The merge check
@@ -1020,6 +1058,10 @@ pub fn checkMessage(a: Allocator, message: []const u8) !?Bad {
                     .add = "say what each of Chrome, Firefox and Safari does (or that one was not asked), or say what Crane does and name none",
                 };
             }
+            if (leftOver(message)) |left| return .{
+                .reason = try std.fmt.allocPrint(a, "the message still has \"{s}\"", .{left}),
+                .add = "fill it in; and a path below wpt-results/ or tmp/ is on nobody's machine but ours: say what was asked and how, or name a file of the repository",
+            };
             return null;
         },
     }

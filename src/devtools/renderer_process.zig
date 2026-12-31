@@ -109,6 +109,10 @@ pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     }
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{ .has_network = false, .system_fonts = hooks.system_fonts, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
+    // What a page makes when it first asks for a style is made once for all of them, while this thread waits for the browser's first word: the first
+    // page waits for none of it. (It is most of what the C library's heap has in a process that is copied, 0.8 MB: nothing that the start alone
+    // needed, and no copy has it twice.)
+    if (copier != null) @import("dom").style.ua_sheet.build();
     try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }
@@ -254,8 +258,6 @@ const RendererProcess = struct {
     const copying_threads = 2;
 
     fn serveCopies(self: *RendererProcess) noreturn {
-        // What a page makes when it first asks for a style is made once for all of them.
-        @import("dom").style.ua_sheet.build();
         while (platform.waitForPageCopy(self.copier.?)) |stream| {
             var asked: Copy = .{ .process = self, .stream = stream };
             self.host.?.call(&asked, Copy.run) catch break;
@@ -280,6 +282,10 @@ const RendererProcess = struct {
             process.is_new_copy = true;
             browser.memory_release.holdThreads(false);
             if (!@import("engine").agentCopied(b.agent.?)) invariant.fail(@src(), "the process that is copied has drawn at random, and every copy would draw the same");
+            // Nor does whoever finds a fault in one page's memory know the order of the next page's heap by its own.
+            var seed: u64 = undefined;
+            platform.fillRandom(std.mem.asBytes(&seed));
+            if (b.scope.existingHeapEngine()) |heap| heap.drawAnew(seed);
             _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
         }
 

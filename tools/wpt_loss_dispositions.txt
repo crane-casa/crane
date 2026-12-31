@@ -111,10 +111,13 @@
 # in the worklist: a real loss fails it too), and subtest.1, subtest.2, ... name every
 # subtest the bug can fail, exactly. The entry explains the loss of ONE subtest of the
 # path in its generation and every later one (a later exact entry wins); two at once are
-# unexplained. merge_gate reads it at the merge base: one listed subtest that is
+# unexplained, unless at_once says how many of them the bug fails together (from 2 to all
+# of them: a web font that is there for a file's rows or is not): then a loss of up to so
+# many is. merge_gate reads it at the merge base: one listed subtest that is
 # PASS on one side and FAIL on the other, in the A/B or between the production and the
-# bug-finding runs, needs no ruling; anything else of the file does. Remove the entry
-# when Crane's WPT revision has the fixed test.
+# bug-finding runs, needs no ruling; anything else of the file does. (Several together it
+# knows by their lines in tools/wpt_build_differences.txt.) Remove the entry when Crane's
+# WPT revision has the fixed test.
 #
 #   [example/test.html]
 #   generation = 247
@@ -2959,3 +2962,178 @@ kind = user-ruling
 why = 3 -> 2 in generation 287 (main 53c7a3bdf), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
 date = 2026-12-30
 decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-245 in tmp/plans/held-files.md)
+
+[css/css-position/out-of-flow-in-inline-content-intrinsic-size-001.html]
+generation = 288
+kind = user-ruling
+why = 17 -> 4 in generation 288 (main f89c0e57e), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
+date = 2026-12-30
+decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-248 in tmp/plans/held-files.md)
+
+[css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html]
+generation = 288
+kind = user-ruling
+why = 2 -> 1 in generation 288 (main f89c0e57e), as with seven others of its kind in generation 285: the file measures letters of the web font Ahem while the page is parsed and does not wait for the font, so it passes where its browser has the font already. Which of ten files asks for it first changes from run to run; the same rows fail in Chrome 160, Firefox 162 and Safari 27.3 then. Reported as web-platform-tests/wpt#67254 (GitHub #2326).
+date = 2026-12-30
+decision = the user, 2026-12-30 3:45 AM ET, "yes" to losing at most 52 subtests in ten files (rulings sel667-147 and train-248 in tmp/plans/held-files.md)
+
+[fetch/api/abort/general.any.js]
+generation = 288
+kind = user-ruling
+why = 244 -> 241 in generation 288 (main f89c0e57e): "Underlying connection is closed when aborting after receiving response - no-cors" in a window, a worker and a shared worker, lost in none of three re-runs: the race of the web tests' own server, as in generations 258 and 261 (web-platform-tests/wpt#67022, GitHub #738).
+date = 2026-12-30
+decision = main's ruling train-248 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[css/CSS2/floats/float-in-block-in-inline-position-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 4 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-float-in-block-in-inline-position-001.html
+at_once = 4
+subtest.1 = A line after a self collapsing block containing a float avoids it at the block's position (nested)
+subtest.2 = A line after a bordered block containing a float avoids it at the block's position (nested)
+subtest.3 = A line after a self collapsing block containing a float avoids it at the block's position (sibling)
+subtest.4 = A line after a bordered block containing a float avoids it at the block's position (sibling)
+
+[css/CSS2/floats/floats-in-inline-content-intrinsic-size-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 6 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-floats-in-inline-content-intrinsic-size-001.html
+at_once = 6
+subtest.1 = An empty float next to text (emptyFloatAndText, min-content)
+subtest.2 = An empty float next to text (emptyFloatAndText, max-content)
+subtest.3 = A float takes its own min-content width under a min-content constraint and its own max-content width under a max-content one (floatWithText, min-content)
+subtest.4 = A float takes its own min-content width under a min-content constraint and its own max-content width under a max-content one (floatWithText, max-content)
+subtest.5 = A left and a right float on the same line as text (leftAndRightFloats, max-content)
+subtest.6 = Text sits next to the floats that come before the clearing float (textNextToFirstFloat, max-content)
+
+[css/CSS2/normal-flow/nested-inline-boxes-around-block-in-inline-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 2 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-nested-inline-boxes-around-block-in-inline-001.html
+at_once = 2
+subtest.1 = An inline box around a block level box bounds exactly its content
+subtest.2 = A block level box nested in inline boxes is positioned by its margin
+
+[css/CSS2/visudet/inline-block-baseline-with-block-in-inline-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 1 of its rows passes where its browser has the font already, and fails where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-inline-block-baseline-with-block-in-inline-001.html
+subtest.1 = An inline-block whose last line box holds a block level box exports that line's baseline
+
+[css/css-inline/atomic-inline-intrinsic-size-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 11 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-atomic-inline-intrinsic-size-001.html
+at_once = 11
+subtest.1 = An inline-block next to text (inlineBlock, min-content)
+subtest.2 = An inline-block next to text (inlineBlock, max-content)
+subtest.3 = An inline-flex box next to text (inlineFlex, min-content)
+subtest.4 = An inline-flex box next to text (inlineFlex, max-content)
+subtest.5 = An inline-block with min-width and max-width (inlineBlockWithMinAndMaxWidth, max-content)
+subtest.6 = An inline-block with width: min-content (inlineBlockWithMinContentWidth, min-content)
+subtest.7 = An inline-block with width: min-content (inlineBlockWithMinContentWidth, max-content)
+subtest.8 = A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, min-content)
+subtest.9 = A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, max-content)
+subtest.10 = An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, min-content)
+subtest.11 = An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, max-content)
+
+[css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 1 of its rows passes where its browser has the font already, and fails where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-getComputedStyle-inset-inline-containing-block-vertical.html
+subtest.1 = Resolved right measures the inline containing block's physical width
+
+[css/css-position/out-of-flow-in-inline-content-intrinsic-size-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 13 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-out-of-flow-in-inline-content-intrinsic-size-001.html
+at_once = 13
+subtest.1 = An absolutely positioned box in inline content is as wide as its own content
+subtest.2 = An absolutely positioned box between words (absoluteBetweenWords, min-content)
+subtest.3 = An absolutely positioned box between words (absoluteBetweenWords, max-content)
+subtest.4 = A fixed positioned box between words (fixedBetweenWords, min-content)
+subtest.5 = A fixed positioned box between words (fixedBetweenWords, max-content)
+subtest.6 = An absolutely positioned box does not split the word around it (absoluteInsideWord, min-content)
+subtest.7 = An absolutely positioned box does not split the word around it (absoluteInsideWord, max-content)
+subtest.8 = An absolutely positioned box after the line's trailing space (absoluteAfterTrailingSpace, min-content)
+subtest.9 = An absolutely positioned box after the line's trailing space (absoluteAfterTrailingSpace, max-content)
+subtest.10 = An absolutely positioned box inside an inline box with padding (absoluteInsideInlineBox, min-content)
+subtest.11 = An absolutely positioned box inside an inline box with padding (absoluteInsideInlineBox, max-content)
+subtest.12 = An absolutely positioned image in front of text that can break anywhere (absoluteReplacedWithBreakAll, min-content)
+subtest.13 = An absolutely positioned image in front of text that can break anywhere (absoluteReplacedWithBreakAll, max-content)
+
+[css/css-position/position-absolute-in-inline-vertical-lr.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 3 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-position-absolute-in-inline-vertical-lr.html
+at_once = 3
+subtest.1 = inline box 'border: 10px solid; border-inline-start-width: 30px; padding: 5px; padding-inline-end: 7px'; two lines; absolutely positioned box 'bottom: 0; right: 0'
+subtest.2 = inline box 'border: 10px solid; border-inline-start-width: 30px; padding: 5px; padding-inline-end: 7px'; two lines; absolutely positioned box 'inset: 0; width: auto; height: auto'
+subtest.3 = inline box 'border: 10px solid; border-inline-start-width: 30px; padding: 5px; padding-inline-end: 7px'; two lines; absolutely positioned box 'inset: 0; width: 100%; height: 100%'
+
+[css/css-sizing/form-control-in-inline-content-intrinsic-size-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 9 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-form-control-in-inline-content-intrinsic-size-001.html
+at_once = 9
+subtest.1 = The container of a form control is as wide as the control and the text next to it (selectWithAddedOption)
+subtest.2 = The container of a form control is as wide as the control and the text next to it (selectWithRemovedOption)
+subtest.3 = The container of a form control is as wide as the control and the text next to it (selectWithChangedOptionText)
+subtest.4 = The container of a form control is as wide as the control and the text next to it (listBoxWithAddedOption)
+subtest.5 = The container of a form control is as wide as the control and the text next to it (buttonWithChangedText)
+subtest.6 = The container of a form control is as wide as the control and the text next to it (textareaWithChangedCols)
+subtest.7 = The container of a form control is as wide as the control and the text next to it (inputWithChangedSize)
+subtest.8 = The container of a form control is as wide as the control and the text next to it (inputWithChangedType)
+subtest.9 = The container of a form control is as wide as the control and the text next to it (checkbox)
+
+[css/css-text/white-space/trailing-space-before-block-in-inline-001.html]
+generation = 289
+kind = test-bug
+why = The file measures letters of the web font Ahem while its page is parsed, and does not wait for the font: 2 of its rows pass where its browser has the font already, and fail together where it has not. Which of ten such files asks for the font first changes from run to run. Chrome 160 and Safari 27.3 fail them in the same way. The control is the same file, run once the font has loaded: a row that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/67254
+issue = #2326
+control = crane/sel667-ahem-trailing-space-before-block-in-inline-001.html
+at_once = 2
+subtest.1 = Trailing white space before a block level box collapses (nested)
+subtest.2 = Trailing white space before a block level box collapses (sibling)
+
+[html/webappapis/dynamic-markup-insertion/html-unsafe-methods/Document-parseHTMLUnsafe-url-base.html]
+generation = 291
+kind = user-ruling
+why = 6 -> 0 in generation 291 (main 71a349efa), as Document-parseHTMLUnsafe-url.html in generation 283: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function", which is what this run said; lost in none of three re-runs. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
+date = 2026-12-30
+decision = as for generation 283, main's ruling train-243 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 293
+kind = user-ruling
+why = 244 -> 242 in generation 293 (main 63a1fc6ec): "Underlying connection is closed when aborting after receiving response - no-cors" in two of its pages, lost in none of three re-runs: the race of the web tests' own server, as in generations 258, 261 and 288 (web-platform-tests/wpt#67022, GitHub #738).
+date = 2026-12-31
+decision = as for generation 288, main's ruling train-248 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

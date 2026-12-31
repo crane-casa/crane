@@ -118,6 +118,8 @@ const Judging = struct {
     certain: bool = false,
     running: usize = 0,
     stuck: ?[]const u8 = null,
+    /// A check behind main that failed and names nothing. Where another failure names a member, that one goes first.
+    unnamed: ?[]const u8 = null,
     out: std.ArrayList(Out) = .empty,
     unasked: std.ArrayList(Unasked) = .empty,
     notes: std.ArrayList(Note) = .empty,
@@ -217,7 +219,12 @@ const Judging = struct {
         var name, var command = try self.question(check, left.items);
 
         // Nothing is named that could be asked for alone: a machine without room says that too.
-        const says_nothing = kind == .step or kind == .unexplained;
+        // Behind main it would take a landing out of it, and the trees between say only where the check came to
+        // another end, not that something is lost: a comparison of two programs that are one ends there too.
+        const behind = check.stands == .behind and for (left.items) |*f| {
+            if (f.isNamed()) break false;
+        } else true;
+        const says_nothing = kind == .step or kind == .unexplained or behind;
         if (says_nothing) {
             const head = self.round.head();
             // A part of the check, where the table has one, is sooner through.
@@ -231,7 +238,27 @@ const Judging = struct {
                     return self.note(.chance, check, f, log);
                 }
             }
-        } else if (kind == .@"test" or is_program) self.certain = true;
+            if (behind) {
+                self.unnamed = try std.fmt.allocPrint(arena, "{s} failed twice and names nothing that failed: {s}", .{ check.name, log });
+                return;
+            }
+        } else if (kind == .@"test" or (is_program and command.len == 0)) self.certain = true;
+
+        // A program compares two trees, and what it lost in the one may be the machine's or the network's of that minute,
+        // whatever the program itself makes of it. Before a tree between is asked, this one has to lose it again.
+        if (is_program and command.len > 0) {
+            const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
+            var still: std.ArrayList(Failure) = .empty;
+            for (left.items) |f| switch (try answerOf(arena, alone, f, left.items.len)) {
+                .fails => try still.append(arena, f),
+                .passes => if (results.isCrash(f)) {
+                    self.stuck = try std.fmt.allocPrint(arena, "{s} does not come again when it is asked for alone, and it is no chance: {s}", .{ f.names[0], log });
+                } else try self.note(.chance, check, f, log),
+                .nothing => self.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whether {s} is lost hangs on it: {s}", .{ name, self.round.head()[0..9], f.names[0], alone.path }),
+            };
+            if (still.items.len > 0) self.certain = true;
+            left = still;
+        }
 
         if (kind == .@"test") {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
@@ -261,7 +288,7 @@ const Judging = struct {
         const all = try arena.dupe(usize, try blame_.everybody(arena, members));
         std.mem.sort(usize, all, {}, std.sort.asc(usize));
         var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .asked = left.items, .left = left.items, .last = all[all.len - 1] };
-        // A program compares with what was there before, and has asked more than once.
+        // A program compares with what was there before.
         var main_answered = true;
         if (!is_program) {
             const there = try q.howMany(main);
@@ -604,6 +631,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         },
         .about = .{ .paths = paths.items, .tests = try reaches.testFiles(arena, d.git, round.head(), paths.items), .commit = "{commit}", .base = round.main },
     };
+    j.about.touched = try reaches.touched(arena, d.git, round.main, round.head(), j.about.tests);
     defer asked.certain = j.certain;
     var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
     for (checks) |c| {
@@ -659,6 +687,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         return .{ .stuck = try std.fmt.allocPrint(arena, "{s} is the second test of the round that fails at {s} too, for its seed: {s}", .{ last.failure.names[0], round.main[0..9], last.log }) };
     }
     if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = j.notes.items } };
+    if (j.unnamed) |why| return .{ .stuck = why };
     return .{ .green = j.notes.items };
 }
 
@@ -677,12 +706,28 @@ test "a program's finding is his whose files reach it, or it is asked for alone 
     // No map: whoever changed code. The layout and the DOM are asked for, and the first one has it.
     const lost = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6");
     const name = try std.fmt.allocPrint(arena, "again-web-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "css/a.html")))});
-    const found = (try t.verdict(arena, &.{ lost, try t.end(arena, name, "network", 1, "lander: web css/a.html 7 passed, now 6") })).red;
+    const again = try t.end(arena, name, "words", 1, "lander: web css/a.html 7 passed, now 6");
+    const found = (try t.verdict(arena, &.{ lost, again, try t.end(arena, name, "network", 1, "lander: web css/a.html 7 passed, now 6") })).red;
     try testing.expectEqual(1, found.out[0].member);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@layout {s}@network", .{ name, name }), try t.started(arena));
-    const asked = t.fake.started.items[1];
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words {s}@layout {s}@network", .{ name, name, name }), try t.started(arena));
+    const asked = t.fake.started.items[2];
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "file css/a.html {s} on {s}", .{ t.round.members[0].merge, t.round.main }), asked.command);
     try testing.expect(asked.here);
+    // What it does not lose when it is asked for alone, at the same tree, nobody took from it.
+    const once = (try t.verdict(arena, &.{lost})).green;
+    try testing.expectEqual(.chance, once[0].kind);
+    try testing.expectEqualStrings("css/a.html", once[0].failure.names[0]);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "web@words {s}@words", .{name}), try t.started(arena));
+    try testing.expect(!t.asked.certain);
+    // A crash is no chance, and a question that says nothing is no answer.
+    try testing.expect(std.mem.startsWith(u8, (try t.verdict(arena, &.{try t.end(arena, "web", "words", 1, "lander: web css/a.html crashed")})).stuck, "css/a.html does not come again when it is asked for alone, and it is no chance: "));
+    try testing.expect(std.mem.find(u8, (try t.verdict(arena, &.{ lost, try t.end(arena, name, "words", 1, "no room on the disk") })).stuck, " says nothing plain at ") != null);
+    // One of two comes again: that one is looked for, under both names, for they were asked for together.
+    const two = try t.end(arena, "web", "words", 1, "lander: web css/a.html 7 passed, now 6\nlander: web css/b.html 9 passed, now 3");
+    const both = try std.fmt.allocPrint(arena, "again-web-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "css/a.html,css/b.html")))});
+    const of_two = (try t.verdict(arena, &.{ two, try t.end(arena, both, "words", 1, "lander: web css/b.html 9 passed, now 3"), try t.end(arena, both, "network", 1, "lander: web css/b.html 9 passed, now 3") })).red;
+    try testing.expectEqual(1, of_two.out[0].member);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{"css/b.html"}), of_two.out[0].failure.names);
     // Nothing asks for a row alone: the integrator decides.
     t.checks = &.{.{ .name = "web", .program = "web", .minutes = 9 }};
     try testing.expect(std.mem.startsWith(u8, (try t.verdict(arena, &.{lost})).stuck, "web: css/a.html is one of 3 changes'"));
@@ -1042,6 +1087,16 @@ test "a check that failed and named nothing is asked again at the same tree, and
     const found = (try t.verdict(arena, &.{ once, twice, try t.end(arena, "whole-web", "layout", 1, nothing) })).red;
     try testing.expectEqual(0, found.out[0].member);
     try testing.expectEqualStrings("web@words whole-web@words whole-web@main whole-web@layout whole-web@network", try t.started(arena));
+
+    // Behind main it would take a landing out of it: for that something has to be named, and somebody looks.
+    t.checks = &.{.{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .minutes = 9 }};
+    const unnamed = (try t.verdict(arena, &.{ once, twice })).stuck;
+    try testing.expect(std.mem.startsWith(u8, unnamed, "web failed twice and names nothing that failed: "));
+    try testing.expectEqualStrings("web@words whole-web@words", try t.started(arena));
+    try testing.expect(!t.asked.certain);
+    // What has a name beside it is taken first.
+    const beside = try t.end(arena, "web", "words", 1, "test\n+- compile exe y debug native 1 errors\nsrc/dom/node.zig:1:1: error: no\nfailed command: y\n\ntest\n+- compile exe x debug native 1 errors\nerror: undefined symbol: _x\nfailed command: x");
+    try testing.expectEqual(2, (try t.verdict(arena, &.{ beside, twice })).red.out[0].member);
 
     // What asks about less than the whole check may not see it: then that says nothing.
     t.checks = &Trial.table;

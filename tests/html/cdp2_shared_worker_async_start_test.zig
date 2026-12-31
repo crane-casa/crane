@@ -268,7 +268,9 @@ fn record(object: *runtime.Instance, source: []const u8) void {
 /// when its pending activity ends without one.
 const recording_steps: html.worker_host.OwnerSteps = .{
     .error_reported = struct {
-        fn f(_: *runtime.Instance, _: *const html.worker_host.ErrorReport.Info) void {}
+        fn f(_: *runtime.Instance, _: *const html.worker_host.ErrorReport.Info) bool {
+            return false;
+        }
     }.f,
     .start_failed = struct {
         fn f(object: *runtime.Instance) void {

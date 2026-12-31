@@ -2,47 +2,36 @@
 //! declarations that matched their element, so that the next element the
 //! same declarations match - under a parent with the same inherited values -
 //! takes the kept style instead of running the cascade, and elements the
-//! cascade still runs for share the groups of values it wrote. Blink's
-//! MatchedPropertiesCache (core/css/resolver/matched_properties_cache.{h,cc};
-//! chromium b41b067a9d87) and WebKit's Style::MatchedDeclarationsCache
-//! (Source/WebCore/style/MatchedDeclarationsCache.{h,cpp}; WebKit
-//! d49abe63b03f). Blink's StyleResolver (style_resolver.cc) names the two
-//! gains: a hit skips applying the matched declarations, and styles that
-//! come from the cache share their groups of computed values, which saves
-//! memory.
+//! cascade still runs for share the groups of values it wrote. Two things
+//! are gained: a hit applies no declaration, and equal styles hold the same
+//! groups of values, which saves memory.
 //!
-//! A hit (lane style1 b2; design tmp/redesign/style-memory-design.md 3.2) is
-//! Blink's full hit: `find` answers an entry whose
+//! A hit (lane style1 b2) is of the whole style: `find` answers an entry whose
 //! - matched declarations are the element's, block by block, each with the
 //!   same cascade Source - but for the tree that a rule is of, unless the
 //!   cascade found something by it (Dependencies.tree_scope; "Trees" below) -
-//!   (WebKit compares property sets by pointer, as here:
-//!   a rule's block is stable for the engine generation the cache was filled
+//!   (rules are compared by their block's address:
+//!   it is stable for the engine generation the cache was filled
 //!   under, and every change to sheets, rules, media, environment variables,
 //!   registrations or page color schemes moves the generation and clears the
 //!   cache). A block of the element's own - its style attribute's, its
 //!   presentational hints' (Source.per_element) - is compared by CONTENT
 //!   with the entry's snapshot of the one it was made with
-//!   (DeclarationBlock.interchangeable; Blink CorrespondsTo compares sets
-//!   with CSSPropertyValueSet::Equals): its owner rewrites it in place and
+//!   (DeclarationBlock.interchangeable): its owner rewrites it in place and
 //!   its address passes to the next element (lane style1 b5);
 //! - pseudo-element is the element's;
 //! - Context scalars (the root's metrics, the viewport, the color schemes,
 //!   the registrations) are the element's;
-//! - parent corresponds: the same inherited values (Blink
-//!   InheritedEqualIncludingInheritedVariables; the custom property record by
-//!   pointer, as WebKit's find), the same parent inputs of the adjustments
-//!   (Blink StyleAdjuster::IsCacheCompatible: justify-items, the
-//!   blockifying display; box context; base appearance, as WebKit's
-//!   inBaseAppearance), and - when the cascade inherited a non-inherited
-//!   value explicitly - the same non-inherited values (Blink
-//!   HasExplicitInheritance + NonInheritedEqual);
+//! - parent corresponds: the same inherited values (the custom property
+//!   record by its address), the same of what the adjustments of a computed
+//!   value read of a parent (justify-items, the blockifying display, the box
+//!   context, the base appearance), and - when the cascade inherited a
+//!   non-inherited value explicitly - the same non-inherited values;
 //! - cascade read no input of the element's own (css.cascade.Dependencies:
 //!   attr(), tree counts, random(), container, system fonts, font metrics).
-//! A hit's style is the entry's itself, adjusted already (Blink stores the
-//! adjusted style): one more holder of the one object. WebKit hands out a
-//! `clonePtr` of it, as this cache did until GitHub #1086: a copy and the
-//! end of one were a fifth of what an element that hits costs.
+//! A hit's style is the entry's itself, adjusted already: one more holder of
+//! the one object. A copy for each element, and the end of it, were a fifth
+//! of what an element that hits costs (GitHub #1086).
 //!
 //! A miss runs the cascade; `add` then shares every group and custom
 //! property record the new style holds alone whose values equal an entry's
@@ -52,7 +41,7 @@
 //!
 //! The key (`keyOf`) is only where to look: each matched block - a rule's by
 //! address, an element's own by its content hash (DeclarationBlock.
-//! contentHash; Blink's key mixes CSSPropertyValueSet::GetHash) - with its
+//! contentHash) - with its
 //! Source, the pseudo-element, and the parent's custom property record and
 //! inherited groups by address. A collision or a reused address costs a
 //! compare, never a value.
@@ -66,19 +55,14 @@
 //! a copy of its matched list and a snapshot of each own block in it (each
 //! declaration's value retained: the owner's later writes change nothing the
 //! entry holds). Released, entry and all:
-//! 1. every entry when the engine's generation moves: Blink's
-//!    StyleResolver::InvalidateMatchedPropertiesCache and
-//!    ClearViewportDependent, WebKit's invalidate and
-//!    clearEntriesAffectedByViewportUnits;
-//! 2. the least recently used beyond `room` entries, down to three fifths of
-//!    them (the way Blink's CleanMatchedPropertiesCache trims its cache);
-//! 3. a full key takes no more entries (as WebKit's MatchedDeclarationsCache
-//!    caps entries per hash);
+//! 1. every entry when the engine's generation moves: what it was made of
+//!    may say something else then;
+//! 2. the least recently used beyond `room` entries (`prune`);
+//! 3. a full key takes no more entries;
 //! 4. everything, with the Document's style engine (StyleEngine.deinit).
 //! The entries hold values, never a node, a realm or a live declaration block.
 //!
-//! Room (GitHub #1086). Blink holds its cache to 500 entries at a garbage
-//! collection only, WebKit to 16,384 keys at any time. Held to 500 at every
+//! Room (GitHub #1086). Held to one size at every
 //! `add`, a page of 640 elements that goes back and forth between two states -
 //! a theme, a menu that opens - had no style of the one left when it came back
 //! to it, and ran each cascade again at each change. So `limit` is where a
@@ -103,15 +87,13 @@
 //! by every prune: whatever is below it is looked for by the addresses of what it inherits, so
 //! with a new style of the root's all of it was new. A theme that is a class of the root's, over 580
 //! styles, had each of them computed at every change, and no more room for it, as none was known
-//! again. (WebKit keeps none of the root, whose writing mode and direction it sets on the document as
-//! they are applied, MatchedDeclarationsCache::isCacheable; a cascade here sets nothing. Blink's
-//! MatchedPropertiesCache::IsCacheable has no exception for it.)
+//! again. (A cascade sets nothing but its style, the root's too: a hit leaves nothing undone.)
 //!
 //! Admission (lane style1 b5; design 3.6 item 9). A rule's block is one
 //! object for every element it matches; an own block's content may be held
 //! by one element only (a style attribute that positions one row). Kept, such
 //! a style costs an entry and its share of a prune, and serves no hit. Every
-//! resolution is kept as it comes - as both browsers keep theirs - until a
+//! resolution is kept as it comes until a
 //! prune shows that the page's own blocks do not repeat: with at least
 //! `own_evidence` own-block entries in the cache, fewer than one in
 //! `own_served_share` having answered a lookup (`weigh`). From that prune
@@ -122,8 +104,7 @@
 //! the entry count either applied to a page whose cache lives between the
 //! prune target and the limit (the AG Grid page: 7,987 of 1,188,349 hits
 //! lost) or gave the places each prune freed to the next unique blocks.
-//! Neither browser has the rule: Blink declines only an inline set modified
-//! after it was hashed (MatchResult::AddMatchedProperties). It decides which
+//! It decides which
 //! entries exist, never what a hit holds.
 //!
 //! Trees (GitHub #1086). The instances of a component have the same rules, each
@@ -132,10 +113,7 @@
 //! no rule but the user agent's too. What a cascade makes of a block differs with
 //! the tree only where a name is found from it: the key leaves it out, and a style
 //! whose cascade found one by its tree is kept, and looked up, under a key with
-//! the trees in it (`ofTrees`). Blink had the tree in its key as well, took it out
-//! for the same reason (crbug.com/1473836), and keeps no style with such a name
-//! (MatchedPropertiesCache::IsCacheable, HasTreeScopedReference; read for the
-//! design).
+//! the trees in it (`ofTrees`).
 //!
 //! One per Document's StyleEngine, used on its Browser's window-agent thread
 //! only, as the groups it holds are (css/computed_style.zig, "Storage").
@@ -153,8 +131,8 @@ const Longhand = css.properties.Longhand;
 
 /// The pseudo-elements whose styles may serve a hit: none, ::before,
 /// ::after, ::marker. Every other one (highlights, arguments) is resolved
-/// every time (WebKit isCacheable: highlight pseudo-elements and a
-/// pseudo-element name argument).
+/// every time: a highlight's style is made of its element's too, and an
+/// argument is no part of the key.
 pub const Pseudo = enum(u8) {
     none,
     before,
@@ -247,7 +225,7 @@ pub const MatchedPropertiesCache = struct {
     buckets: std.AutoArrayHashMapUnmanaged(u64, Bucket) = .empty,
     /// Entries across every bucket.
     entries: u32 = 0,
-    /// A virtual clock for least-recently-used order (Blink's `clock_`): it
+    /// A virtual clock for least-recently-used order: it
     /// may wrap, which only evicts the wrong entry, never shares a wrong
     /// value.
     clock: u32 = 0,
@@ -298,12 +276,10 @@ pub const MatchedPropertiesCache = struct {
     /// leaves it as it is and lets the entries go.
     custom_reads: css.custom_reads.Sets,
 
-    /// Tuning values, not spec facts: chosen to match the sizes the cited
-    /// engines publish for their own caches (Blink's
-    /// matched_properties_cache.cc for `limit` and `prune_target`, WebKit's
-    /// MatchedDeclarationsCache.cpp for `per_key`; `most` is half of its
-    /// 16,384 keys, for an entry of a real page is some 1.5 KB). TODO(perf):
-    /// derive them from Crane's own measurement.
+    /// Choices of memory against speed, not facts of a specification: how many
+    /// entries a key has at most, with how many a cache begins and to how many
+    /// of them a prune goes, and how many there are ever (an entry of a real
+    /// page is some 1.5 KB). To be counted on Crane's own pages (GitHub #2343).
     pub const per_key = 4;
     pub const limit = 500;
     pub const prune_target = 300;
@@ -508,8 +484,8 @@ pub const MatchedPropertiesCache = struct {
     }
 
     /// The kept style that stands for the cascade of `lookup` (borrowed: the
-    /// caller holds it as well, `retain`), or null. Blink
-    /// MatchedPropertiesCache::Find, most recent entry first.
+    /// caller holds it as well, `retain`), or null. The newest entry is asked
+    /// first: what was matched last is matched next, down a list.
     pub fn find(self: *MatchedPropertiesCache, lookup: Lookup) ?*ComputedStyle {
         var ignored = false;
         return self.findReporting(&lookup, &ignored);
@@ -631,9 +607,7 @@ pub const MatchedPropertiesCache = struct {
             gop.value_ptr.* = .{};
             break :made gop.value_ptr;
         };
-        // A full key keeps the entries it has (as WebKit's
-        // MatchedDeclarationsCache::add does once a hash holds its
-        // maximum). The key carries the parent's record and
+        // A full key keeps the entries it has. The key carries the parent's record and
         // inherited groups, so a key fills only with four parents that share
         // those and differ in what explicit inheritance or the adjustments
         // read (no grid page key filled: census b3); replacing the least
@@ -664,8 +638,7 @@ pub const MatchedPropertiesCache = struct {
         self.adoption_compares +%= scan.compared;
     }
 
-    /// Adoption, the most recent entry first (Blink's Find scans
-    /// backwards): every group and custom property record the cascade
+    /// Adoption, the most recent entry first: every group and custom property record the cascade
     /// made that holds an entry's values becomes the entry's. The scan
     /// is bounded by what is left to share (lane style1 b4): a group
     /// adopted from one entry is compared with no other, and one that no
@@ -803,8 +776,7 @@ pub const MatchedPropertiesCache = struct {
         return @max(1, std.mem.min(u32, &latest));
     }
 
-    /// Keep the most recently used entries, three fifths of the room (as Blink's
-    /// CleanMatchedPropertiesCache does once over its limit), or make more room.
+    /// Keep the most recently used entries, a share of the room (`targetOf`), or make more room.
     fn prune(self: *MatchedPropertiesCache) void {
         const again = self.asked_again;
         self.asked_again = 0;
@@ -892,10 +864,10 @@ const justify_items: css.computed_style.Place = blk: {
 fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const ComputedStyle) bool {
     const cached = hit.parent.?;
     // CSS Variables 1: var() and inherited registered properties read the
-    // parent's record (WebKit find: the same inheritedCustomProperties).
+    // parent's record.
     if (cached.custom != parent.custom) return false;
-    // adjust() and the base-appearance / forced-colors bits (Blink
-    // IsCacheCompatible, WebKit inBaseAppearanceSubtree).
+    // What adjust() reads of a parent, and the bits of the base appearance and
+    // of forced colors.
     if (cached.flags.in_base_appearance != parent.flags.in_base_appearance or
         cached.flags.zoomed != parent.flags.zoomed or
         cached.font_size_origin != parent.font_size_origin or
@@ -905,11 +877,10 @@ fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const
         cached.flags.box_context != parent.flags.box_context or
         cached.flags.holds_inline != parent.flags.holds_inline) return false;
     if (css.cascade.blockifiesChildren(cached) != css.cascade.blockifiesChildren(parent)) return false;
-    // Align 3 7.1: every element's justify-items `legacy` reads its parent's
-    // (Blink IsCacheCompatible: the parent's JustifyItems).
+    // Align 3 7.1: every element's justify-items `legacy` reads its parent's.
     if (!cached.identicalAt(parent, justify_items)) return rejectedAt(hit, justify_items);
-    // Blink InheritedEqual, then - under explicit inheritance - the
-    // non-inherited values too (HasExplicitInheritance + NonInheritedEqual).
+    // What is inherited, then - where the cascade read one by an explicit
+    // `inherit` - the values that are not.
     if (cached.firstUnidentical(parent, .inherited)) |place| return rejectedAt(hit, place);
     if (hit.parent_non_inherited) {
         if (cached.custom_own != parent.custom_own) return false;
@@ -981,9 +952,7 @@ pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fres
 /// The cache key of an element's matched declarations (in cascade order) for
 /// `pseudo` under `parent`: each block - a rule's by address, an element's
 /// own by its content hash - with its Source but for the tree (`ofTrees`), and the
-/// parent's custom property record and inherited groups by address (WebKit's
-/// MatchedDeclarationsCache::computeHash hashes &inheritedCustomProperties;
-/// Blink's key hashes the parent's inherited variables and inherited fields).
+/// parent's custom property record and inherited groups by address.
 /// Equal parents hold the same objects - a hit hands an element the entry's,
 /// a miss adopts an entry's equal ones (`add`) - so a key finds the entries
 /// made under parents with the same inherited data. A few multiply-rotate
@@ -1179,7 +1148,7 @@ test "there is room for a few times what the page asks for at once, and no more"
     }
 }
 
-test "a full key takes no style kept only for adoption (WebKit's maxEntriesPerHash)" {
+test "a full key takes no style kept only for adoption" {
     const allocator = testing.allocator;
     const cache = try MatchedPropertiesCache.create(allocator);
     defer cache.destroy();
@@ -1319,7 +1288,7 @@ test "an input the cascade read of the element's own makes the style serve no hi
     }
 }
 
-test "a parent whose inherited values differ is another parent (Blink InheritedEqual)" {
+test "a parent whose inherited values differ is another parent" {
     const cache = try MatchedPropertiesCache.create(testing.allocator);
     defer cache.destroy();
     var scene: Scene = undefined;
@@ -1336,7 +1305,7 @@ test "a parent whose inherited values differ is another parent (Blink InheritedE
     try testing.expect(wrong == .longhand);
 }
 
-test "a parent with another custom property record is another parent (WebKit: the same inheritedCustomProperties)" {
+test "a parent with another custom property record is another parent" {
     const cache = try MatchedPropertiesCache.create(testing.allocator);
     defer cache.destroy();
     var scene: Scene = undefined;
@@ -1351,7 +1320,7 @@ test "a parent with another custom property record is another parent (WebKit: th
     try testing.expect(cache.find(scene.lookup(scene.parent)) != null);
 }
 
-test "explicit inheritance of a non-inherited value needs the parent's non-inherited values (Blink HasExplicitInheritance)" {
+test "explicit inheritance of a non-inherited value needs the parent's non-inherited values" {
     const cache = try MatchedPropertiesCache.create(testing.allocator);
     defer cache.destroy();
     var scene: Scene = undefined;
@@ -1372,7 +1341,7 @@ test "explicit inheritance of a non-inherited value needs the parent's non-inher
     try testing.expect(cache.find(plain.lookup(other.style)) != null);
 }
 
-test "the parent inputs of the adjustments must match (Blink StyleAdjuster::IsCacheCompatible)" {
+test "the parent inputs of the adjustments must match" {
     inline for (.{
         .{ "display: block", "display: flex" }, // blockification
         .{ "justify-items: legacy center", "justify-items: legacy left" }, // justify-items legacy

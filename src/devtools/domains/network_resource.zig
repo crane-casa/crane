@@ -196,6 +196,8 @@ fn numberOf(why: NetError) f64 {
         .ssl_protocol_error => -107,
         .address_unreachable => -109,
         .tunnel_connection_failed => -111,
+        .proxy_connection_failed => -130,
+        .socks_connection_failed => -120,
         .connection_timed_out => -118,
         .cert_authority_invalid => -202,
         .invalid_url => -300,

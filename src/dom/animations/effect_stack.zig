@@ -681,6 +681,9 @@ const ValueOps = struct {
     pub fn accumulate(self: ValueOps, a: Value, b: Value) Allocator.Error!Value {
         return interpolation.accumulate(self.allocator, self.longhand, a, b);
     }
+    pub fn isMatrix(_: ValueOps, v: Value) bool {
+        return interpolation.isMatrix(v);
+    }
     pub fn retain(_: ValueOps, v: Value) Value {
         v.retain();
         return v;
@@ -1350,6 +1353,10 @@ const CustomOps = struct {
     pub fn accumulate(self: CustomOps, underlying: CustomValue, value: CustomValue) Allocator.Error!CustomValue {
         if (try self.combine(underlying, value, 1, .accumulate)) |v| return v;
         return self.retain(value);
+    }
+    pub fn isMatrix(_: CustomOps, v: CustomValue) bool {
+        const text = (v orelse return false).bytes;
+        return std.mem.indexOf(u8, text, "matrix") != null or std.mem.indexOf(u8, text, "perspective") != null;
     }
     pub fn retain(_: CustomOps, v: CustomValue) CustomValue {
         if (v) |text| text.retain();

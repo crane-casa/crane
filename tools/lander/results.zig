@@ -93,6 +93,14 @@ pub const Failure = struct {
     names: []const []const u8 = &.{},
     /// What to read, without what only repeats it.
     lines: []const []const u8,
+
+    /// Whether it says what is lost or fails: a test, a file of the web tests, a row, a file that does not compile.
+    pub fn isNamed(self: *const Failure) bool {
+        return self.names.len > 0 and switch (self.kind) {
+            .compile, .@"test", .web, .row => true,
+            .step, .unexplained => false,
+        };
+    }
 };
 
 /// A step with several failing tests as one failure for each, with what that test said.
@@ -166,6 +174,15 @@ pub fn isNeverChance(failure: Failure) bool {
         if (std.mem.find(u8, line, word) != null) return true;
     } else if (std.mem.find(u8, line, "  first failure: ") != null) {
         for ([_][]const u8{ ": crash", ": leak", ": race" }) |end| if (std.mem.endsWith(u8, line, end)) return true;
+    };
+    return false;
+}
+
+/// Whether one of the integrator's programs says that the browser ended or that its checked build
+/// found a fault of memory: "lander: web <file> crashed", "...; the fault-finding build: ...".
+pub fn isCrash(failure: Failure) bool {
+    for (failure.lines) |line| for ([_][]const u8{ " crashed", "the fault-finding build" }) |word| {
+        if (std.mem.find(u8, line, word) != null) return true;
     };
     return false;
 }

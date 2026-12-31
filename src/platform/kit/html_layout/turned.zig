@@ -10,6 +10,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
+const table = @import("table.zig");
 const list_box = @import("list_box.zig");
 const flex = @import("flex.zig");
 const Turn = @import("turn.zig").Turn;
@@ -158,8 +159,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         const beside: [2]f64 = .{ style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false) };
         break :held style_mod.clamp(style, block.heldByRatio(style, wide, false, around[0], beside[0], beside[1]), style.min_height, style.max_height, around[1], beside[1]);
     }, around);
-    // (A percentage says nothing here, whoever asks: its widths are kept.)
-    const of_table = saidOfTable(tree, index, style, null, 0);
+    // (A percentage says nothing here, whoever asks: its widths are kept. And no row of an empty table fills the width that this says: Chrome 159, Firefox 162 and Safari 27.3, GitHub #2359.)
+    const of_table = if (block.holdsTable(tree, index) and table.hasRow(tree, own)) saidOfTable(tree, index, style, null, 0) else null;
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. What is in it goes by that width then, and makes it no wider but for what needs more.)
     const extra: [2]f64 = if (style.aspect_ratio > 0) .{ style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, true), style_mod.sizingExtra(style, style_mod.paddings(style, 0), style.border, false) } else undefined;
     const by_ratio: ?f64 = if (style.aspect_ratio > 0 and !block.holdsTable(tree, index)) block.ratioWidth(style, line, extra[0], extra[1]) else null;
@@ -334,7 +335,7 @@ fn heldByLines(ctx: *block.Context, index: Index, own: Index, line: f64, around:
         const said = switch (length.kind) {
             .min_content => wants.min,
             .max_content => wants.max,
-            .fit_content => @max(wants.min, @min(wants.max, roomFor(ctx, index, own, around).inside)),
+            .fit_content => @max(wants.min, @min(wants.max, roomSaid(ctx, index, own, around, length, if (is_most) std.math.inf(f64) else 0))),
             else => continue,
         };
         out = if (is_most) @min(out, said) else @max(out, said);
@@ -407,6 +408,14 @@ fn roomFor(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64)
     return .{ .all = room, .inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom], .is_known = known != null };
 }
 
+/// `roomFor`, or what `length`, one of the heights of box `index` that is `fit-content()`, says of it: `cyclic` for a percentage of what nobody knows.
+fn roomSaid(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64, length: platform.LayoutLength, cyclic: f64) f64 {
+    const room = roomFor(ctx, index, own, around);
+    const style = ctx.tree.get(index).style;
+    const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around[0] orelse 0), style.border, false);
+    return style_mod.roomToFit(style, length, around[1] orelse room.all, extra, room.inside, cyclic);
+}
+
 /// The room that there is along the lines of box `index`, whose lines cross those around it and of whose height nobody knows a whole.
 pub fn roomAlong(ctx: *const block.Context, index: Index) ?f64 {
     const own = ctx.tree.turnedIn(index);
@@ -425,6 +434,7 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     switch (style.height.kind) {
         .min_content => return wants.min,
         .max_content => return wants.max,
+        .fit_content => if (style.height.says_room) return @max(wants.min, @min(wants.max, roomSaid(ctx, index, own, around, style.height, std.math.inf(f64)))),
         else => {},
     }
     const room = roomFor(ctx, index, own, around);

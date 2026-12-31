@@ -51,6 +51,12 @@
 #include <cppgc/testing.h>
 #include <cppgc/visitor.h>
 #include <thread>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -1574,6 +1580,16 @@ void v8_FreeErrorInfo(V8ErrorInfo* info) {
     }
 
     delete info;
+}
+
+/// What the inspector reads of `info` (v8_Inspector_ExceptionThrown), for a report that is
+/// made later: which script threw, and the stack there. The caller frees it.
+V8ErrorInfo* v8_ErrorInfo_KeepSite(Isolate* isolate, const V8ErrorInfo* info) {
+    HandleScope handle_scope(isolate);
+    V8ErrorInfo* kept = new V8ErrorInfo();
+    kept->script_id = info->script_id;
+    if (info->thrown_at) kept->thrown_at = new Global<StackTrace>(isolate, *info->thrown_at);
+    return kept;
 }
 
 /// "Extract error information" for a thrown value that did not arrive through a
@@ -3264,6 +3280,64 @@ static bool isOfCollection(const SourceLocation& location) {
 /// worker_threads.zig: whether the system gives this process a thread, now.
 extern "C" bool crane_WorkerThreads_canBeMade();
 
+#if defined(__x86_64__) && defined(__linux__)
+/// Abseil's (absl/base/internal/sysinfo.h, which V8's headers do not bring): the
+/// rate of the processor's clock, found out once in a process.
+extern "C++" {
+namespace absl::base_internal {
+double NominalCPUFrequency();
+}
+}
+
+/// Has a worker thread ask for the rate of the processor's clock, before V8 does.
+///
+/// The first isolate of a process asks for it (16.0.141.32 src/libsampler/sampler.cc,
+/// Sampler::Sampler, from V8FileLogger::SetUp), whether anything is ever profiled or
+/// not. Linux does not tell the rate on this processor, so Abseil measures it: it
+/// sleeps for 1 and 2 ms, and on until two measures agree. That was a third of the
+/// time that a command for a small page took from start to end, all of it on the
+/// thread that the page waited for (GitHub #2231). Asked for here, it is measured
+/// while V8 starts, and that thread waits for what is left.
+///
+/// Where the workers are held (CranePlatform::holdWorkers) a thread is there for this alone
+/// (`ClockRateThread`). Where they cannot be made the isolate comes first and measures as before.
+class AskForClockRate final : public Task {
+ public:
+    static void ask() {
+        absl::base_internal::NominalCPUFrequency();
+#if CRANE_FOR_TESTS
+        g_platform.clock_rate_asked.store(true, std::memory_order_release);
+#endif
+    }
+    void Run() override { ask(); }
+};
+
+/// The one that asks where V8's workers are held: in a process that is copied for each page, whose first page waits for
+/// the isolate (GitHub #2330). Once there is an isolate it has gone, and the kernel has taken it off the list of the process's threads:
+/// nobody copies a process with a thread that nobody knows of.
+class ClockRateThread {
+ public:
+    /// Without one the isolate measures as before.
+    void start() { runs_.store(pthread_create(&thread_, nullptr, run, this) == 0, std::memory_order_release); }
+    /// After the first isolate, which has waited for what it measures.
+    void end() {
+        if (!runs_.exchange(false, std::memory_order_acq_rel)) return;
+        pthread_join(thread_, nullptr);
+        // (Who has joined a thread knows that its stack is free. It is counted for a moment longer.)
+        while (syscall(SYS_tgkill, getpid(), number_, 0) == 0) sched_yield();
+    }
+ private:
+    static void* run(void* self) {
+        static_cast<ClockRateThread*>(self)->number_ = static_cast<pid_t>(syscall(SYS_gettid));
+        AskForClockRate::ask();
+        return nullptr;
+    }
+    std::atomic<bool> runs_ = false;
+    pthread_t thread_{};
+    pid_t number_ = 0;
+};
+#endif
+
 /// V8's worker threads are V8's own (libplatform's default platform): one at once, and the others as there is work for them. The time for
 /// them is V8's start, or that of a copy (`makeWorkers`), and no work of V8's: a thread has its maker's rights on memory with a protection
 /// key, and V8 gives all of them what the maker of the first has (default-worker-threads-task-runner.cc, baseline_pku_register_).
@@ -3287,6 +3361,24 @@ class CranePlatform final : public Platform {
             held_ = held;
         }
         if (!held) makeWorkers();
+    }
+    /// Beside V8's start: AskForClockRate.
+    void askForClockRate() {
+#if defined(__x86_64__) && defined(__linux__)
+        bool is_held;
+        {
+            std::lock_guard<std::mutex> guard(workers_mutex_);
+            is_held = held_;
+        }
+        if (is_held) clock_rate_.start();
+        else PostTaskOnWorkerThread(TaskPriority::kUserBlocking, std::make_unique<AskForClockRate>());
+#endif
+    }
+    /// There is an isolate: what was done beside V8's start is over (ClockRateThread::end).
+    void isolateMade() {
+#if defined(__x86_64__) && defined(__linux__)
+        clock_rate_.end();
+#endif
     }
     /// engine.EngineOptions.most_threads. Before V8 starts, which asks for their number as it works.
     void limitWorkers(int most) {
@@ -3461,39 +3553,10 @@ class CranePlatform final : public Platform {
     /// How many of `waiting_` are offers of help.
     size_t offers_ = 0;
     bool made_before_threads_;
-};
-
 #if defined(__x86_64__) && defined(__linux__)
-/// Abseil's (absl/base/internal/sysinfo.h, which V8's headers do not bring): the
-/// rate of the processor's clock, found out once in a process.
-extern "C++" {
-namespace absl::base_internal {
-double NominalCPUFrequency();
-}
-}
-
-/// Has a worker thread ask for the rate of the processor's clock, before V8 does.
-///
-/// The first isolate of a process asks for it (16.0.141.32 src/libsampler/sampler.cc,
-/// Sampler::Sampler, from V8FileLogger::SetUp), whether anything is ever profiled or
-/// not. Linux does not tell the rate on this processor, so Abseil measures it: it
-/// sleeps for 1 and 2 ms, and on until two measures agree. That was a third of the
-/// time that a command for a small page took from start to end, all of it on the
-/// thread that the page waited for (GitHub #2231). Asked for here, it is measured
-/// while V8 starts, and that thread waits for what is left.
-///
-/// Where the workers are held or cannot be made (CranePlatform::makeWorkers), the
-/// isolate comes first and measures as before.
-class AskForClockRate final : public Task {
- public:
-    void Run() override {
-        absl::base_internal::NominalCPUFrequency();
-#if CRANE_FOR_TESTS
-        g_platform.clock_rate_asked.store(true, std::memory_order_release);
+    ClockRateThread clock_rate_;
 #endif
-    }
 };
-#endif
 
 static Platform* defaultPlatform() {
     return static_cast<CranePlatform*>(g_platform.platform)->backend();
@@ -3972,9 +4035,7 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             // allocator (CranePlatform::GetThreadIsolatedAllocator).
             if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
             static_cast<CranePlatform*>(g_platform.platform)->makeWorkers();
-#if defined(__x86_64__) && defined(__linux__)
-            g_platform.platform->PostTaskOnWorkerThread(TaskPriority::kUserBlocking, std::make_unique<AskForClockRate>());
-#endif
+            static_cast<CranePlatform*>(g_platform.platform)->askForClockRate();
             // Flags before all of V8: V8 reads them from InitializePlatform on and
             // freezes them in Initialize (crbug.com/v8/11043).
             if (flags && *flags) V8::SetFlagsFromString(flags);
@@ -13078,6 +13139,7 @@ Isolate* v8_Isolate_NewWithOptions(const CraneIsolateOptions* options) {
     IsolateData* data = record.release();
     isolate->SetData(kIsolateDataSlot, data);
     Isolate::Initialize(isolate, create_params);
+    static_cast<CranePlatform*>(g_platform.platform)->isolateMade();
     adoptCppHeap(data);
     countHandlesApart(isolate);
     installGCPauseRecorder(isolate);
@@ -25769,6 +25831,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     }
     isolate->SetData(kIsolateDataSlot, isolate_data);
     Isolate::Initialize(isolate, create_params);
+    static_cast<CranePlatform*>(g_platform.platform)->isolateMade();
     adoptCppHeap(isolate_data);
     countHandlesApart(isolate);
     installGCPauseRecorder(isolate);

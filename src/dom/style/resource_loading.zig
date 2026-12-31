@@ -1403,6 +1403,45 @@ pub fn fontsForRead(document: *runtime.Instance) void {
     defer state.selection_reads += selection.style_reads;
     font_loading.selectUsedFonts(set, &selection, .{ .touched = texts }) catch return state.touchTexts();
     state.texts_looked = state.touched.items.len;
+    _ = figuresAsked(style_engine);
+}
+
+/// Whether `figuresForRead` has something to do before a script is told of a length in the document of `style_engine`, some of which are made of a font's figures: `ex`, `ch` and their like.
+pub fn figuresWait(style_engine: *StyleEngine) bool {
+    if (style_engine.fontFiguresKept() == null) return false;
+    const state = style_engine.resourceState() orelse return false;
+    return (state.face_rules_moved or style_engine.rare.?.figures_wanted) and !state.selecting and !state.unshown;
+}
+
+/// A script asks for such a length, in whose realm this runs, and for no box: the faces that the sheets of `document` say now are its set's, and the fonts that lengths were made of the figures of are
+/// asked for. One that is at hand is there for this answer, then, and not only for the one behind the next box, which would be another in the same script (GitHub #2334). Chrome 160 and Safari 27.3
+/// have it so. Firefox 162 has the font later, for boxes too, and it does not change its answer either.
+pub fn figuresForRead(document: *runtime.Instance) void {
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    if (state.selecting or !document_activity.fullyActive(document, state.document_generation)) return;
+    const wanted = figuresAsked(style_engine);
+    const set = (documentFaces(state) catch return) orelse return;
+    if (!wanted) return;
+    state.selecting = true;
+    defer state.selecting = false;
+    font_loading.selectUsedFonts(set, null, .{ .touched = &.{} }) catch return state.touchTexts();
+}
+
+/// Whether a length was made of the figures of a font that nobody had asked for, which is done now.
+fn figuresAsked(style_engine: *StyleEngine) bool {
+    const rare = style_engine.rare orelse return false;
+    defer rare.figures_wanted = false;
+    return rare.figures_wanted;
+}
+
+/// The faces that the sheets of `document` say now are its set's before a canvas measures or draws a text, which asks for those that it needs itself (font_loading.selectForText).
+pub fn facesForRead(document: *runtime.Instance) void {
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    if (state.selecting or !document_activity.fullyActive(document, state.document_generation)) return;
+    if (style_engine.sheetsWait()) _ = style_engine.ensureActive(document) catch return;
+    if (state.face_rules_moved) _ = documentFaces(state) catch {};
 }
 
 /// The images and the fonts of the elements that were touched since the last selection, or of every element, whose styles stand.
@@ -1428,6 +1467,7 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
     state.every_image = false;
     state.every_text = false;
+    if (hooks.engineOf(state.document)) |style_engine| _ = figuresAsked(style_engine);
     const root = instance_bridge.getNodeBase(state.document) orelse return;
     // A look at many is a walk of the tree, whose styles are read on the way down (`TreeStyleReader.open`), and not each from the root on. No script runs in it.
     var reader: @import("engine.zig").TreeStyleReader = .init(state.allocator);

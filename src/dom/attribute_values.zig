@@ -1154,8 +1154,7 @@ pub const Table = struct {
         return id;
     }
 
-    /// The table after a removal (dom.element_name.Table's rule: WTF's
-    /// HashTable shrinks below a sixth full).
+    /// The table after a removal (dom.element_name.Table's rule).
     fn afterRemove(self: *Table) void {
         const live = self.records.count;
         if (self.records.len <= kept_places) return;

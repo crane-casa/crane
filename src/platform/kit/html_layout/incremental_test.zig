@@ -4479,7 +4479,19 @@ const Fuzz = struct {
         self.asColumns(&s);
         if (self.version == 51) self.asTrimmed(&s);
         if (self.version == 55 and (s.column_count != 0 or !std.math.isNan(s.column_width))) self.asRows(&s);
+        if (self.version == 56) self.asFitting(&s);
         return s;
+    }
+
+    /// Sizes along the lines of a box are `fit-content()` of a length or a percentage.
+    fn asFitting(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        const along = if (s.writing_mode == .horizontal_tb) [_]*LayoutLength{ &s.width, &s.min_width, &s.max_width, &s.flex_basis } else [_]*LayoutLength{ &s.height, &s.min_height, &s.max_height, &s.flex_basis };
+        for (along) |length| if (r.uintLessThan(u8, 4) == 0) {
+            length.* = if (r.boolean()) LayoutLength.percentage(@floatFromInt(r.uintLessThan(u32, 150))) else LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 200)));
+            length.kind = .fit_content;
+            length.says_room = true;
+        };
     }
 
     /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
@@ -5430,6 +5442,8 @@ const Model = struct {
     held_back: ?*usize = null,
     /// It is painted after each read (`Painting`).
     paints: bool = false,
+    /// Half of the elements that are transformed are on a path in what contains them (`TestTree.paths`).
+    paths: bool = false,
 };
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -5440,6 +5454,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     defer f.deinit();
     f.marks = model.marks;
     f.tree.draws = version >= 29;
+    f.tree.paths = model.paths;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -7032,6 +7047,11 @@ test "a fuzz round that once differed (version 55): a table with a break in it w
     try fuzzRoundWith(0x5ccef96353e30036, 55, .{ .marks = true, .changes = 40 });
 }
 
+test "fuzz (version 56): widths, limits and flex bases that are fit-content() of a length or a percentage: every box is where the whole layout has it (GitHub #1745)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1745);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 56, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
 test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1602);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 55, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
@@ -7355,4 +7375,56 @@ test "fuzz rounds that once differed (versions 32, 45 and 53): what its contents
     try fuzzRoundWith(0x90165a72acc80e18, 45, .{ .marks = false, .changes = 40 });
     try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = false, .changes = 40 });
     try fuzzRoundWith(0x55a08b74c5904a2b, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz: transformed boxes whose place is one in what contains them, in columns too: they reach as far as in the whole layout (GitHub #2332)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2332);
+    for ([_]u8{ 23, 25, 27, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
+        for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .paths = true });
+    }
+}
+
+test "a stretched item that its contents hold is laid out as high as its line or its area is once something with a percentage of its height came into it, or came to have one (GitHub #2345, #2349)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]platform.LayoutDisplay.Inner{ .flex, .grid }) |inner| for ([_]bool{ true, false }) |comes| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var row = sized(test_tree.block(), 200, 100);
+        row.display.inner = inner;
+        if (inner == .grid) try testing.expect(try test_grid.declare(arena.allocator(), &row, "grid-template-rows", "100px"));
+        const around = try f.tree.element(body, "div", row);
+        var held = test_tree.block();
+        held.max_height = .{ .kind = .min_content };
+        const item = try f.tree.element(around, "div", held);
+        _ = try f.tree.element(item, "div", sized(test_tree.block(), 30, 20));
+        const there = if (comes) null else try f.tree.element(item, "div", sized(test_tree.block(), 10, null));
+        try f.start();
+        try testing.expectEqual(@as(f64, 20), (try f.rect(item)).height);
+        var half = sized(test_tree.block(), 10, null);
+        half.height = LayoutLength.percentage(50);
+        const part = there orelse try f.tree.element(item, "div", half);
+        if (comes) f.inserted(item, part) else {
+            f.tree.at(part).style = half;
+            f.restyled(part);
+        }
+        try f.expectWhole();
+        // It is half of the 100 px that the item is stretched to, and the two hold that one: in Chrome 159. (So it is with the part in there from the first in each: Firefox 162 has 50 and an item of 100; Safari 27.3 50
+        // and 100 in the grid, 10 and 20 in the flex container.)
+        try testing.expectEqual(@as(f64, 50), (try f.rect(part)).height);
+        try testing.expectEqual(@as(f64, 70), (try f.rect(item)).height);
+    };
+}
+
+test "fuzz rounds that once differed (versions 28, 32 and 37): something with a percentage of its height came into an item that its contents hold (GitHub #2345, #2349)" {
+    for ([_]bool{ true, false }) |marks| {
+        try fuzzRoundWith(0xbed64a80a476f201, 28, .{ .marks = marks, .changes = 3 });
+        try fuzzRoundWith(0x68007a636121651, 32, .{ .marks = marks, .changes = 40 });
+        try fuzzRoundWith(0xa60194d1a428338b, 37, .{ .marks = marks, .changes = 40 });
+    }
+}
+
+test "a fuzz round that once differed (version 32): `max-height: stretch` was the room of the container for an item in which something had had a percentage of its height, and else its line" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xbc8ae49760f4677e, 32, .{ .marks = marks, .changes = 3 });
 }

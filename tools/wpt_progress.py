@@ -725,6 +725,8 @@ LOSS_KEYS = {
 }
 # A test-bug entry lists every subtest the bug can fail: subtest.1, subtest.2, ...
 SUBTEST_KEY = re.compile(r'subtest\.[1-9][0-9]*')
+# How many of them the bug can fail together, where that is more than one (GitHub #2326).
+TEST_BUG_OPTIONAL = {'at_once'}
 # A timing-bound entry's resolved state (lane gatefix2, [ruling gatefix2-4]): the three
 # together or none. A fix that takes the sub-tick gap out of the result (resolved_by, merged)
 # ends what the entry explains: like a `fixed` entry, it explains a loss only in a generation
@@ -811,7 +813,9 @@ def timing_bound_for(path, generation, dispositions):
 # other's referrer. It names the upstream issue, Crane's issue, Crane's corrected copy of
 # the test (the control: a real loss fails it too) and every subtest the bug can fail. It
 # explains a loss of ONE subtest, in its own generation and every later one; two at once
-# are not that chance. tools/merge_gate.zig reads the same entries.
+# are not that chance, unless the entry says how many the bug fails together (`at_once`: a
+# web font that is there for all of a file's rows or for none, GitHub #2326).
+# tools/merge_gate.zig reads the same entries, for one subtest.
 def test_bug_for(path, generation, dispositions):
     """The latest test-bug entry for `path` recorded at or before `generation`."""
     entries = [e for (p, g), e in dispositions.items()
@@ -920,7 +924,7 @@ def parse_loss_dispositions(text, worklist, repo=None):
     out, cur = {}, None
     first_flake = {}
     common = {'generation', 'kind', 'why'}
-    allowed = common.union(*LOSS_KEYS.values(), RESOLVED_KEYS)
+    allowed = common.union(*LOSS_KEYS.values(), RESOLVED_KEYS, TEST_BUG_OPTIONAL)
     in_worklist = set(worklist)
 
     def finish(entry):
@@ -946,7 +950,7 @@ def parse_loss_dispositions(text, worklist, repo=None):
             error(f'missing "{key}" for {kind}')
         optional = RESOLVED_KEYS if kind == 'timing-bound' else set()
         if kind == 'test-bug':
-            optional = {k for k in values if SUBTEST_KEY.fullmatch(k)}
+            optional = {k for k in values if SUBTEST_KEY.fullmatch(k)} | TEST_BUG_OPTIONAL
         for key in sorted(values.keys() - required - optional):
             error(f'key "{key}" is not evidence for {kind}')
         if kind == 'flake':
@@ -995,6 +999,8 @@ def parse_loss_dispositions(text, worklist, repo=None):
             names = [k for k in values if SUBTEST_KEY.fullmatch(k)]
             if {f'subtest.{n}' for n in range(1, len(names) + 1)} != set(names):
                 error('the subtests are numbered from 1, without a gap')
+            if 'at_once' in values and not (re.fullmatch(r'[1-9][0-9]*', values['at_once']) and 2 <= int(values['at_once']) <= len(names)):
+                error('at_once must be how many of the listed subtests the bug can fail together, from 2 to all of them')
         elif kind == 'timing-bound':
             if not re.fullmatch(r'[1-9][0-9]*', values['tick_us']):
                 error('tick_us must be the coarsening tick in microseconds (a positive integer)')
@@ -1114,9 +1120,9 @@ def loss_disposition(generation, loss, dispositions, head=None, repo=None):
     if entry is None:
         # A timing-bound entry also explains every later generation's loss of its path.
         entry = timing_bound_for(loss['path'], generation, dispositions)
-        # So does a test-bug entry, for the loss of one subtest.
+        # So does a test-bug entry, for the loss of one subtest or of as many as it says.
         entry = entry or test_bug_for(loss['path'], generation, dispositions)
-    if entry and entry['kind'] == 'test-bug' and loss['before'] - loss['after'] != 1:
+    if entry and entry['kind'] == 'test-bug' and not 1 <= loss['before'] - loss['after'] <= int(entry.get('at_once', '1')):
         return None
     if entry and entry['kind'] == 'upstream-test-change':
         # A disposition for different (or unidentified) snapshots explains nothing.
@@ -6178,7 +6184,8 @@ subtest.2 = b sends two
 def _check_test_bug_disposition():
     """A bug in the test itself, filed upstream (lane mg733, GitHub #375): the entry names
     the issue, Crane's corrected copy and the subtests it can fail. It explains a loss of
-    ONE subtest of the path, in its generation and every later one."""
+    ONE subtest of the path, in its generation and every later one, or of as many together
+    as it says."""
     wl = ['a.html', 'crane/a-unique.html']
     parsed = parse_loss_dispositions(_TEST_BUG_ENTRY, wl)
     entry = parsed[('a.html', 240)]
@@ -6210,6 +6217,14 @@ def _check_test_bug_disposition():
     # Two subtests at once are no id drawn twice.
     assert loss_disposition(247, dict(one, after=5), parsed) is None
     assert loss_disposition(240, dict(one, after=5), parsed) is None
+    # A bug that fails them together says how many (GitHub #2326): a font that is there for all of a file's rows or for none.
+    together = parse_loss_dispositions(_TEST_BUG_ENTRY + 'at_once = 2\n', wl)
+    for after, explained in ((6, True), (5, True), (4, False), (0, False)):
+        assert (loss_disposition(247, dict(one, after=after), together) is not None) is explained, after
+    assert loss_disposition(239, dict(one, after=5), together) is None
+    for wrong in ('0', '1', '3', 'all', '-2'):
+        invalid(_TEST_BUG_ENTRY + f'at_once = {wrong}\n', 'at_once must be')
+    invalid(_LOSS_FIXTURE + 'at_once = 2\n', 'not evidence for flake')
     # The latest entry for the path decides, whatever its kind.
     later = parse_loss_dispositions(_TEST_BUG_ENTRY + _TEST_BUG_ENTRY.replace('240', '244'), wl)
     assert loss_disposition(245, one, later)['generation'] == '244'

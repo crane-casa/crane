@@ -351,7 +351,8 @@ pub fn mergedBranch(subject: []const u8) ?[]const u8 {
     return if (std.mem.eql(u8, first, "branch")) words.next() else first;
 }
 
-fn revertedMerge(body: []const u8) ?[]const u8 {
+/// The commit that a revert's own words name, in git's form: "This reverts commit 849ff474...".
+pub fn revertedMerge(body: []const u8) ?[]const u8 {
     const head = "This reverts commit ";
     const at = std.mem.find(u8, body, head) orelse return null;
     const rest = body[at + head.len ..];

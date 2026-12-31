@@ -2156,6 +2156,8 @@ pub const max_layout_length: f64 = 1 << 25;
 pub const LayoutLength = extern struct {
     kind: Kind = .auto,
     has_percent: bool = false,
+    /// `fit-content(<length-percentage>)` (CSS Sizing 4 4.3), whose length is this one's, where `kind` is `fit_content`: that is what it has room for, and not what there is.
+    says_room: bool = false,
     first_step: u16 = 0,
     step_count: u16 = 0,
     px: f64 = 0,
@@ -2759,7 +2761,8 @@ pub const LayoutStyle = extern struct {
     pub const TextTransform = enum(u8) { none = 0, uppercase = 1, lowercase = 2, capitalize = 3, other = 4 };
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
-    pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
+    /// `manual`: `normal`, but where a language has no spaces between its words no line ends between two of them (CSS Text 4 6.1).
+    pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3, manual = 4 };
     pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
     pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
@@ -3752,6 +3755,9 @@ pub const BoxTransforms = extern struct {
     /// What the boxes in it are seen through: `perspective` about
     /// `perspective-origin`.
     contents: [16]f64 = in_place,
+    /// It is made of where the box stands in `TransformBox.holder` too, or of how large that is (Motion Path 1). Such a one is asked for again whenever either may be another, with nothing said of the
+    /// box; any other is of the box's own size and its style alone, as `translate` in percent is.
+    of_holder: bool = false,
 
     pub const in_place: [16]f64 = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 };

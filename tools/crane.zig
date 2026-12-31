@@ -616,7 +616,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
                 .default_host = own_host,
-                .page_processes = if (comptime !browser_cli.page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
+                .page_processes = if (comptime !browser_cli.page_processes_built_in) null else if (processes) browser_cli.pageProgram(&options) else null,
                 .first_window = browser_cli.firstWindow(&options),
                 .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,
@@ -998,10 +998,10 @@ pub fn main(init: std.process.Init) !u8 {
     // starts with it - never a file found beside it or in the current
     // directory, which may be any build's. A build that carries none says
     // why when the process starts.
-    // Where every page has a process of its own the first one's starts beside this one's, which
+    // Where every page has a process of its own the first of them starts beside this one, which
     // has no engine to start.
     if (comptime browser_cli.page_processes_built_in) if (options.process_per_tab) {
-        options.page_process = devtools.remote_renderer.Program.startProcess(.{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts) }) catch null;
+        options.page_process = browser_cli.pageProgram(&options).startFirst() catch null;
     };
     var process = try browser_mod.Process.init(.{ .system_fonts = options.system_fonts, .runs_pages = !options.process_per_tab });
     defer process.deinit();

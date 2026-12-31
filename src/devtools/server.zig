@@ -348,6 +348,10 @@ pub const Server = struct {
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?ipc.Only(remote_renderer.Started) = null,
+    /// When it has waited for long enough (platform.monotonicMillis), if ever: `Program.ready_stays_ms`.
+    ready_until_ms: ?i64 = null,
+    /// How many of them waited for so long that they were let go (`readyRested`).
+    ready_rests: u64 = 0,
     /// With a process for each page: who looks whether they rest (`hasLetGo`). Settled by `start`, before there is a thread of a client's: those
     /// read this, and nothing of `options` that anybody writes while the server runs.
     pages_rest: ?ipc.Channel.AfterRead = null,
@@ -407,6 +411,10 @@ pub const Server = struct {
         if (started) |process| {
             started = null;
             try self.prepareOne(process);
+        } else if (comptime remote_renderer.has_copies) {
+            // The first page is a copy as the later ones are, whoever starts the server. (Where there is no process to copy, the page's own is
+            // started, or its record hears why not.)
+            if (options.page_processes) |_| if (self.options.page_processes.?.keeps_one_ready) self.prepareOne(self.options.page_processes.?.startFirst()) catch |err| log.warn("devtools: no page's process waits ready: {t}", .{err});
         }
         // The default context: the embedder's Browser, installed before a
         // connection can come, with its tabs announced
@@ -815,6 +823,7 @@ pub const Server = struct {
             self.checkAbortWatches();
             self.checkFarewells();
             self.checkDisposals(null);
+            self.checkReady();
         }
     }
 
@@ -1054,10 +1063,10 @@ pub const Server = struct {
         }
     }
 
-    /// The wait until the nearest navigation's deadline or abort renewal
-    /// (null: none).
+    /// The wait until the nearest navigation's deadline or abort renewal, or
+    /// the end of the process that waits (null: none).
     fn nextWatchWaitNs(self: *Server) ?u64 {
-        var nearest: i64 = std.math.maxInt(i64);
+        var nearest: i64 = self.ready_until_ms orelse std.math.maxInt(i64);
         for (self.farewells.items) |f| nearest = @min(nearest, f.deadline_ms);
         for (self.disposals.items) |d| nearest = @min(nearest, d.deadline_ms);
         for (self.page_watches.items) |w| if (!w.ended) {
@@ -1323,7 +1332,9 @@ pub const Server = struct {
     /// a rule: a page that has something else gets a process of its own (`startRemote`).
     fn prepareOne(self: *Server, process: platform.Error!platform.PageProcess) !void {
         const settings = self.settingsOf(&self.options.context_config);
-        self.ready = try self.madeOf(try process, settings);
+        const waiting = try self.madeOf(try process, settings);
+        self.ready = waiting;
+        self.ready_until_ms = if (waiting.copier == null) if (self.options.page_processes.?.ready_stays_ms) |ms| platform.monotonicMillis() + ms else null else null;
     }
 
     /// `config` as a page's process has it. All of them measure their times from one moment, the browser's
@@ -1342,6 +1353,7 @@ pub const Server = struct {
     fn takeReady(self: *Server, waiting: remote_renderer.Started, program: remote_renderer.Program, settings: remote_renderer.Settings) ?remote_renderer.Started {
         const copier = waiting.copier orelse {
             self.ready = null;
+            self.ready_until_ms = null;
             return waiting;
         };
         if (self.endReadyIfOver(waiting)) return null;
@@ -1378,9 +1390,25 @@ pub const Server = struct {
         }
     }
 
+    /// The process that waits has waited for long enough (`Program.ready_stays_ms`): it goes. (A test says so itself.) The devtools thread's.
+    ///
+    /// A tab that is asked for has taken it by then, or asks after this and starts its own: both are this thread's work, one after the other.
+    pub fn readyRested(self: *Server) void {
+        const waiting = self.ready orelse return;
+        if (waiting.copier != null) return;
+        self.ready_rests += 1;
+        self.endReadyProcess();
+    }
+
+    fn checkReady(self: *Server) void {
+        const until = self.ready_until_ms orelse return;
+        if (platform.monotonicMillis() >= until) self.readyRested();
+    }
+
     fn endReadyProcess(self: *Server) void {
         if (self.ready) |ready| ready.end(self.allocator);
         self.ready = null;
+        self.ready_until_ms = null;
     }
 
     /// The server ends: every page's process has gone after this, and the thread that heard it.

@@ -85,6 +85,36 @@ test "an engine whose threads were held as its agent was made compiles on them o
     if (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(compile, 30_000)) return error.V8CompilesNothing;
 }
 
+/// How many threads this process has: proc_pid_stat(5), field 20.
+fn threadCount() !u32 {
+    var buffer: [1024]u8 = undefined;
+    const text = try std.Io.Dir.cwd().readFile(testing.io, "/proc/self/stat", &buffer);
+    var fields = std.mem.tokenizeScalar(u8, text[std.mem.lastIndexOfScalar(u8, text, ')').? + 1 ..], ' ');
+    for (3..20) |_| _ = fields.next();
+    return std.fmt.parseInt(u32, fields.next().?, 10);
+}
+
+test "an engine whose threads are held has the rate of the processor's clock asked for beside its agent's start, and no thread more once there is an agent (GitHub #2330)" {
+    // Everywhere else the rate is read, and nobody sleeps for it.
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag != .linux) return error.SkipZigTest;
+    // (Where another test in this process has started V8, it was asked for then.)
+    if (ffi.v8_Platform_IsInitialized()) return error.SkipZigTest;
+    const before = try threadCount();
+    engine.holdThreads();
+    const page = page: {
+        errdefer ffi.v8_Platform_HoldWorkers(false);
+        test_process.start();
+        break :page try Page.start();
+    };
+    defer page.end();
+    // From here on the process may be copied, and is not where it has a thread that nobody knows of.
+    const asked = ffi.v8_test_Platform_ClockRateAsked();
+    const after = try threadCount();
+    _ = engine.agentCopied(page.agent);
+    try testing.expect(asked);
+    try testing.expectEqual(before, after);
+}
+
 /// The system gives this process, and every other of its user, no thread more, until `end`.
 const NoThreads = struct {
     before: std.c.rlimit,

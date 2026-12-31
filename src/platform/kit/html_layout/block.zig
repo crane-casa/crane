@@ -1565,7 +1565,7 @@ pub const Midway = struct {
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
-            content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), style_mod.roomToFit(style, style.width, cb_width, extra_h, fill, fill), if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
             if (style.width.kind != .stretch and !crossesLines(style)) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
@@ -1952,7 +1952,8 @@ pub const Midway = struct {
         // Its container has said it.
         if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) {
             const said = level.specified_height.?;
-            return if (item.offered.held) withinHeight(level.style, said, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents)) else said;
+            // (By its own style: as a limit `stretch` is the line or the area here, which is what it is given, and no more the container that there was before these.)
+            return if (item.offered.held) withinHeight(box.style, said, percentHeightBasis(ctx, box, available.*), level.extra_v, level.ofItself(ctx.tree, index, contents)) else said;
         };
         if (box.part() == .cell) return contents;
         const style = level.style;
@@ -2898,7 +2899,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
     const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
-    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
+    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else if (style.width.says_room) ofContents(of, style_mod.roomToFit(style, style.width, available.width, extra_h, 0, 0), .fit_content) else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
         // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
         // (WPT css/CSS2/floats/floats-wrap-bfc-with-margin-001.html; Chrome, Firefox and Safari).
         const sides = style_mod.margins(style, available.width);
@@ -3154,9 +3155,9 @@ pub fn isNamed(length: platform.LayoutLength) bool {
 /// for one that `isHeldByContents`; `room` is what `fit-content` may take.
 pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, sizes: ?Intrinsic, room: f64) f64 {
     const own = sizes orelse return style_mod.clamp(style, width, style.min_width, style.max_width, basis, extra);
-    const most = if (isNamed(style.max_width)) ofContents(own, room, style.max_width.kind) else style_mod.clamp(style, width, .{}, style.max_width, basis, extra);
+    const most = if (isNamed(style.max_width)) ofContents(own, style_mod.roomToFit(style, style.max_width, basis, extra, room, std.math.inf(f64)), style.max_width.kind) else style_mod.clamp(style, width, .{}, style.max_width, basis, extra);
     const held = @min(width, most);
-    const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
+    const least = if (isNamed(style.min_width)) ofContents(own, style_mod.roomToFit(style, style.min_width, basis, extra, room, 0), style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
     return @max(held, least, if (isTable(style)) own.min else 0);
 }
 
@@ -3532,6 +3533,13 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
             switch (style.width.kind) {
                 .min_content => inner.max = inner.min,
                 .max_content => inner.min = inner.max,
+                // (As wide as that in whatever it is, but by a percentage: css/css-sizing/fit-content-length-percentage-011.html and -012.html.)
+                .fit_content => if (style.width.says_room) {
+                    inner = .{
+                        .min = ofContents(inner, style_mod.roomToFit(style, style.width, null, extra, 0, 0), .fit_content),
+                        .max = ofContents(inner, style_mod.roomToFit(style, style.width, null, extra, 0, std.math.inf(f64)), .fit_content),
+                    };
+                },
                 else => {},
             }
             if (!crossesLines(style)) inner = bothByRatio(style, inner, basis, extra, extra_v);
