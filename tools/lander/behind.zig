@@ -1155,6 +1155,81 @@ test "a check that may take its time takes the newest commit that the quick ones
     try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false, &.{}));
 }
 
+test "in the evening every check takes one and the same commit next, for the nightly; without one the nightly has what stands in front and the web tests" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    const proven = struct {
+        fn proven(desk: *land.Desk, a: Allocator) ![]const u8 {
+            return (try desk.world.repository.git.run(a, &.{ "ls-remote", desk.settings.remote, "refs/heads/proven" })).?[0..40];
+        }
+    }.proven;
+    const at = struct {
+        /// The commit at which `check` runs or ran last.
+        fn at(desk: *const land.Desk, check: []const u8) []const u8 {
+            var last: []const u8 = "";
+            for (desk.fake.started.items) |a| if (std.mem.eql(u8, a.name, check)) {
+                last = a.commit;
+            };
+            return last;
+        }
+    }.at;
+    // December 31, 2026, 8:00 PM ET.
+    const eight = 1_798_765_200;
+    d.lander.now = eight - 2 * std.time.s_per_hour;
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    d.fake.slow = &.{"mac"};
+    try t.work(arena);
+    const first = try d.at("main");
+    // Eight o'clock comes with the slow check still at the first one, and one landing more. What lands later is not the night's.
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const second = try d.at("main");
+    d.lander.now = eight;
+    try t.work(arena);
+    try d.handIn("three", "main", "src/c.zig", "3", 7);
+    try t.work(arena);
+    const third = try d.at("main");
+    try testing.expectEqualStrings(third, at(d, "web"));
+    try testing.expectEqualStrings(first, at(d, "mac"));
+    d.lander.now = eight + std.time.s_per_hour;
+    d.fake.slow = &.{try std.fmt.allocPrint(arena, "mac@{s}", .{second[0..12]})};
+    try t.work(arena);
+    try testing.expectEqualStrings(second, at(d, "mac"));
+    try testing.expectEqualStrings(first, try proven(d, arena));
+    // It has passed everything: the nightly is made of it.
+    d.fake.slow = &.{};
+    try t.work(arena);
+    try testing.expectEqualStrings(third, try good(&d.lander, arena) orelse "");
+    try testing.expectEqualStrings(third, try proven(d, arena));
+    // Half past one: there is a newer one than the last nightly had, and nobody is told anything.
+    d.lander.now = eight + 5 * std.time.s_per_hour + 31 * std.time.s_per_min;
+    try t.work(arena);
+    try testing.expectEqual(0, std.mem.count(u8, try d.told(), "for_the_night\n"));
+    // The next night the slow check has no end at all: at half past one the nightly gets what the web tests passed, and that is said once.
+    d.lander.now = eight + std.time.s_per_day;
+    d.fake.slow = &.{"mac"};
+    try d.handIn("four", "main", "src/d.zig", "4", 8);
+    try t.work(arena);
+    const fourth = try d.at("main");
+    d.lander.now = eight + std.time.s_per_day + 5 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqualStrings(third, try proven(d, arena));
+    d.lander.now += 31 * std.time.s_per_min;
+    try t.work(arena);
+    try testing.expectEqualStrings(fourth, try proven(d, arena));
+    d.lander.now += 60;
+    try t.work(arena);
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "for_the_night\n"));
+    // And it stays there: what has passed everything is older.
+    try testing.expectEqualStrings(fourth, try proven(d, arena));
+}
+
 test "a daily check begins once a day, on the commit that the others have passed, and holds nothing back" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
