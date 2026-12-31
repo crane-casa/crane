@@ -234,6 +234,14 @@ pub fn enqueueUpgrade(element: *runtime.Instance, definition: *Definition) !void
     try enqueue(state, element, reaction);
 }
 
+/// Whether an upgrade of `element` waits in the current element queue. What waits for an element in the "undefined" state is an upgrade: it
+/// gets no other reaction before.
+pub fn upgradeWaits(element: *runtime.Instance) bool {
+    const node = dom.instance_bridge.getNodeBase(element) orelse return false;
+    if (node.element.customElementState() != .undefined) return false;
+    return (existingStateForRealm(element.ctx) orelse return false).waitsHere(element);
+}
+
 /// `function`, `definition`'s callback for `kind`, as its call for `element` wants it.
 fn asCalled(function: engine.CallbackFunction, definition: *const Definition, kind: CallbackType, element: *runtime.Instance) engine.CallbackFunction {
     var callback = function;

@@ -4214,6 +4214,13 @@ pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text
     return impl.textInk(browser, style, text);
 }
 
+/// Calls `draw` with a writer of letters for `to`, for as long as that takes: who writes a drawing into a list outside of any page's (`LayoutSource.paint` has its writer of the layout) needs one
+/// for the texts in it (GitHub #1798). `font_file` is as `textGlyphs` has it. False: `draw` said so, or the renderer draws no letters, and then `draw` was not called.
+pub inline fn withLetterWriter(browser: *BrowserPlatform, font_file: @FieldType(LayoutSource, "fontFile"), to: *display_list.Builder, context: *anyopaque, draw: *const fn (context: *anyopaque, writer: *const LetterWriter) callconv(.c) bool) bool {
+    comptime gate(.layout, "withLetterWriter");
+    return impl.withLetterWriter(browser, font_file, to, context, draw);
+}
+
 /// The letters of `text` (UTF-8) in `style`, written into `to` as `GlyphRun`s (GitHub #717): what a canvas's fillText() and strokeText() draw (HTML 4.12.5.1.12). They stand on one line that begins at 0, 0
 /// on the alphabetic baseline, not rounded, each where `textInk` counts it, so that the last one ends at that `width`. `outline` is `GlyphRun.outline`: how wide the line around them is, 0 for the
 /// letters filled. Of `style` the font and the two spacings count. `font_file` has the files of the fonts that a page loaded (LayoutSource.fontFile). Of no document, and from the thread of any agent.
