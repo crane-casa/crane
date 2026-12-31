@@ -155,6 +155,8 @@ pub const InternalState = struct {
     /// the page's first Window also stored its Location on a script-visible
     /// `__internal` object.
     location: ?*runtime.Instance = null,
+    /// What the Location navigates, for the one that is made (dom.window_globals.setNavigableOfWindow).
+    navigable: ?struct { callback: @import("dom").window_globals.NavigateCallback, context: ?*anyopaque } = null,
     history: ?*runtime.Instance = null,
     /// A Navigator this Window made itself (`get_navigator`) is kept by an
     /// edge from the Window's global object (engine.traceChild), as
@@ -448,6 +450,7 @@ pub fn installHooks() void {
         .adopt_browsing_context = &replaceBrowsingContext,
         .swap_current_event = &swapCurrentEvent,
         .location = &locationOf,
+        .set_navigable = &setNavigable,
         .perform_scroll = &performViewportScroll,
         .scroll_position = &scrollPositionOf,
         .last_scroll_position = &lastScrollPositionOf,
@@ -1743,7 +1746,17 @@ pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return err;
     };
     internal.location = location;
+    // What an earlier one would have been told (setNavigable).
+    @import("dom").window_globals.setLocationWindow(location, instance);
+    if (internal.navigable) |navigable| @import("dom").window_globals.setLocationNavigable(location, navigable.callback, navigable.context);
     return location;
+}
+
+/// dom.window_globals.setNavigableOfWindow.
+fn setNavigable(instance: *runtime.Instance, callback: @import("dom").window_globals.NavigateCallback, context: ?*anyopaque) void {
+    const internal = getInternal(instance) orelse return;
+    internal.navigable = .{ .callback = callback, .context = context };
+    if (internal.location) |location| @import("dom").window_globals.setLocationNavigable(location, callback, context);
 }
 
 /// The Window's members its global object keeps by an edge
