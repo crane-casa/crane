@@ -283,7 +283,7 @@ pub const Picturing = struct {
             defer self.depth -= 1;
             try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
             try to.add(.transform, .{ .a = number(at.width / size.width), .b = 0, .c = 0, .d = number(at.height / size.height), .e = at.x, .f = at.y });
-            _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = size.width, .height = size.height }, to) catch return error.OutOfMemory;
+            try listOf(browser, document, .{ .width = size.width, .height = size.height }, to);
             try to.pop();
             return to.pop();
         };
@@ -942,6 +942,13 @@ fn embeddedDrawing(asked: *const Asked, style: *const ComputedStyle, document: *
     return true;
 }
 
+/// What is seen of `document`, which another one shows, in `area` of it. It may be laid out for this alone, and then the layout is to hear of what changes in it from here on, as of any
+/// page that somebody has asked about (html's `layout_reads.shownDocument`): else the next picture had it as it was in this one (GitHub #2434).
+fn listOf(browser: *platform.BrowserPlatform, document: *Instance, area: platform.Rect, to: *dl.Builder) error{OutOfMemory}!void {
+    _ = refcount.watchLayout(document);
+    _ = platform.displayList(browser, layout_source.nodeId(document), area, to) catch return error.OutOfMemory;
+}
+
 /// The page that a frame shows, in its content box: a list of its own in this one's place, by the same renderer.
 fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) Error!void {
     // (As deep as a page may have frames in frames; one that shows itself has an end.)
@@ -957,7 +964,7 @@ fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) E
     try inner.clip(asked.to);
     try asked.to.add(.transform, .translation(inner.rect.x, inner.rect.y));
     if (try canvasInFrame(style, document)) |color| try asked.to.add(.fill_rect, .{ .rect = .of(0, 0, inner.rect.width, inner.rect.height), .paint = .of(color) });
-    _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to) catch return error.OutOfMemory;
+    try listOf(browser, document, .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to);
     try asked.to.pop();
     try asked.to.pop();
 }

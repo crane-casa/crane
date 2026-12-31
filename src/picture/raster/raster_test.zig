@@ -87,13 +87,20 @@ const Fault = struct { x: usize, y: usize, mine: [4]u8, theirs: [4]u8, around: [
 
 /// Draws `list` both ways. The plain one is drawn with so much `around` it that what lies outside throws its blur in.
 fn faultOf(list: *const dl.List, width: u32, height: u32, comptime around: u32, allowed: Allowed) !?Fault {
+    return faultIn(list, .{ .width = width, .height = height }, around, allowed);
+}
+
+/// `faultOf`, of a picture as `area` says.
+fn faultIn(list: *const dl.List, area: raster.Area, comptime around: u32, allowed: Allowed) !?Fault {
     const allocator = testing.allocator;
-    const mine = try raster.draw(allocator, list, .{ .width = width, .height = height });
+    const width = area.width;
+    const height = area.height;
+    const mine = try raster.draw(allocator, list, area);
     defer allocator.free(mine);
     // Held to one another multiplied with alpha: what colour a pixel has that is hardly there nobody sees.
     multiply(mine);
     const wide = width + 2 * around;
-    const all = try plain.draw(allocator, list, wide, height + 2 * around, .{ .x = -@as(f64, around), .y = -@as(f64, around) });
+    const all = try plain.draw(allocator, list, wide, height + 2 * around, .{ .x = area.x - @as(f64, around) / area.scale, .y = area.y - @as(f64, around) / area.scale, .scale = area.scale, .device_scale = area.device_scale });
     defer allocator.free(all);
     multiply(all);
     var worst: ?Fault = null;
@@ -852,5 +859,97 @@ test "a canvas's pattern: a picture again and again, or once" {
         const color: [4]u8 = if (x % 2 == 0) .{ 255, 0, 0, 255 } else .{ 0, 0, 255, 255 };
         try testing.expectEqual(color, small.at(x, 1));
         try testing.expectEqual(if (x == 3) .{ 255, 0, 0, 255 } else if (x == 4) .{ 0, 0, 255, 255 } else [4]u8{ 0, 0, 0, 0 }, small.at(x, 5));
+    }
+}
+
+/// A picture as `area` has it, by both, without what is outside: where they are too far from one another.
+fn expectAlike(name: []const u8, list: *const dl.List, area: raster.Area) !void {
+    const allocator = testing.allocator;
+    const mine = try raster.draw(allocator, list, area);
+    defer allocator.free(mine);
+    const theirs = try plain.draw(allocator, list, area.width, area.height, .{ .scale = area.scale, .device_scale = area.device_scale, .x = area.x, .y = area.y });
+    defer allocator.free(theirs);
+    for (mine, theirs, 0..) |a, b, i| {
+        const off = @max(a, b) - @min(a, b);
+        errdefer std.debug.print("{s} at {d}, {d}, scale {d}: {d} and {d}\n", .{ name, i / 4 % area.width, i / 4 / area.width, area.scale, a, b });
+        // (The plain one asks forty lines of a pixel: a side between two of them is off by one of them, and by two where a clip is there too.)
+        try testing.expect(off <= 2 * 255 / 40 + 2);
+    }
+}
+
+/// 24 lines of one pixel across and 24 down, each a little further from the last than a whole number.
+fn hairlines(allocator: std.mem.Allocator) !dl.Owned {
+    var b: dl.Builder = .init(allocator);
+    errdefer b.deinit();
+    for (0..24) |i| {
+        const at = 7 + @as(f32, @floatFromInt(i)) * 11.3;
+        try b.add(.fill_rect, .{ .rect = .of(0, at, 300, 1), .paint = .of(.black) });
+        try b.add(.fill_rect, .{ .rect = .of(400 + at, 0, 1, 300), .paint = .of(.black) });
+    }
+    return b.finish(.{ .x = 700, .y = 300 });
+}
+
+test "a line of one pixel is as much of one in a picture that is smaller than the device's, wherever it falls" {
+    const allocator = testing.allocator;
+    var owned = try hairlines(allocator);
+    defer owned.deinit();
+    for ([_]f64{ 320.0 / 980.0, 0.5, 0.75 }) |scale| {
+        const width: u32 = @intFromFloat(@round(700 * scale));
+        const height: u32 = @intFromFloat(@round(300 * scale));
+        const area: raster.Area = .{ .width = width, .height = height, .scale = scale, .device_scale = 1 };
+        const picture = try raster.draw(allocator, &owned.list, area);
+        defer allocator.free(picture);
+        for (0..24) |i| {
+            const at = @round(7 + @as(f64, @floatFromInt(i)) * 11.3) * scale;
+            // Down the middle of those that go across, and across the middle of the others.
+            for ([_]bool{ true, false }) |goes_across| {
+                var ink: f64 = 0;
+                const first: usize = @intFromFloat(@floor(at + if (goes_across) 0 else 400 * scale) - 1);
+                for (first..first + 4) |place| {
+                    const x, const y = if (goes_across) .{ width / 5, place } else .{ place, height / 2 };
+                    const dark = 1 - @as(f64, @floatFromInt(picture[(y * width + x) * 4])) / 255;
+                    // Never all of a pixel.
+                    errdefer std.debug.print("line {d}, across: {}, scale {d}: {d} at {d}\n", .{ i, goes_across, scale, dark, place });
+                    try testing.expect(dark < @max(scale, 0.5) + 0.01);
+                    ink += dark;
+                }
+                errdefer std.debug.print("line {d} at scale {d}: {d}\n", .{ i, scale, ink });
+                try testing.expectApproxEqAbs(scale, ink, 0.02);
+            }
+        }
+        try expectAlike("lines", &owned.list, area);
+    }
+}
+
+test "a picture that is smaller than the device's is as the plain drawer has it, and one that is not is as it was" {
+    const allocator = testing.allocator;
+    for (dl.samples.all) |sample| {
+        var owned = try sample.make(allocator);
+        defer owned.deinit();
+        // (So much around it that one of the device's pixels begins there: 40, 32 and 40 pixels.)
+        inline for (.{ .{ 0.5, 1, 40 }, .{ 320.0 / 980.0, 1, 32 }, .{ 0.75, 1.5, 40 } }) |row| {
+            const scale: f64, const device_scale: f64, const around = row;
+            const area: raster.Area = .{ .width = @intFromFloat(sample.size.x * scale), .height = @intFromFloat(sample.size.y * scale), .scale = scale, .device_scale = device_scale };
+            // (Where a gradient goes from one colour to the next at once, through the middle of a pixel, the two may differ at any scale but 1.)
+            const on_its_own: raster.Area = .{ .width = area.width, .height = area.height, .scale = scale };
+            const differs = try faultIn(&owned.list, on_its_own, around, .{ .edge = 40 }) != null;
+            if (if (differs) null else try faultIn(&owned.list, area, around, .{ .edge = 40 })) |fault| {
+                std.debug.print("scale {d}: ", .{scale});
+                say(sample.name, &fault);
+                return error.AnotherPicture;
+            }
+            for ([_]u32{ 1, 13 }) |rows| try expectSameInBands(&owned.list, area, rows, 1);
+        }
+        for ([_]f64{ 1, 1.5, 2 }) |scale| {
+            const width: u32 = @intFromFloat(@round(sample.size.x * scale));
+            const height: u32 = @intFromFloat(@round(sample.size.y * scale));
+            const plainly = try raster.draw(allocator, &owned.list, .{ .width = width, .height = height, .scale = scale });
+            defer allocator.free(plainly);
+            for ([_]f64{ 1, scale }) |device_scale| {
+                const known = try raster.draw(allocator, &owned.list, .{ .width = width, .height = height, .scale = scale, .device_scale = device_scale });
+                defer allocator.free(known);
+                try testing.expectEqualSlices(u8, plainly, known);
+            }
+        }
     }
 }

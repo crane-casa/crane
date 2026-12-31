@@ -243,7 +243,7 @@ fn listWithin(svg: *runtime.Instance, rect: *runtime.Instance, reference: ?*runt
     // Step 3: a static NodeList.
     const list = try interfaces.NodeList.init(allocator, svg.ctx);
     errdefer runtime.gc.releaseOwned(list);
-    try descendants.insert(allocator, 0, dom.node_holds.ListNodes.no_find);
+    try descendants.insertSlice(allocator, 0, &dom.node_holds.ListNodes.no_finds);
     try dom.node_lists.setFound(list, node, &descendants, false);
     return list;
 }

@@ -26,11 +26,17 @@ pub const Options = struct {
     y: f64 = 0,
     /// What is under everything.
     background: dl.Color = .white,
+    /// How many the device has, where the picture is one of a page that is shown there: the sides of boxes are on whole ones of those, and a pixel of a smaller picture that
+    /// is covered in part is painted in part. Null, or no more than `scale`: they are on whole pixels of the picture.
+    device_scale: ?f64 = null,
 };
 
 /// The picture of `list`, `width` by `height` pixels: red, green, blue, alpha, not multiplied with it. The caller owns it.
 pub fn draw(allocator: Allocator, list: *const List, width: u32, height: u32, options: Options) Allocator.Error![]u8 {
     var painter: Painter = .{ .gpa = allocator, .arena = allocator, .list = list, .width = width, .height = height };
+    if (options.device_scale) |device| if (options.scale < device) {
+        painter.grain = options.scale / device;
+    };
     const sheet = try allocator.alloc(Rgba, @as(usize, width) * height);
     defer allocator.free(sheet);
     @memset(sheet, multiplied(options.background));
@@ -247,6 +253,9 @@ const Painter = struct {
     list: *const List,
     width: u32,
     height: u32,
+    /// How long one of the pixels is that sides are on (`Options.device_scale`), and where one of them begins.
+    grain: f64 = 1,
+    from: P = .{ .x = 0, .y = 0 },
 
     const State = struct {
         sheet: []Rgba,
@@ -303,7 +312,7 @@ const Painter = struct {
                     for (&m, p.m) |*to, n| to.* = n;
                     now.matrix = multiply(now.matrix, m);
                 },
-                .clip_rect => |clip| now.clip = try self.clipped(now.clip, try (try self.box(&clip.shape, clip.edges, now.matrix)).coverage(arena, self.width, self.height, .nonzero)),
+                .clip_rect => |clip| now.clip = try self.clipped(now.clip, try (try self.clipBox(&clip.shape, clip.edges, now.matrix)).coverage(arena, self.width, self.height, .nonzero)),
                 .clip_path => |clip| now.clip = try self.clipped(now.clip, try (try (try self.path(clip.path)).under(arena, now.matrix)).coverage(arena, self.width, self.height, clip.rule)),
                 .layer => |layer| {
                     const sheet = try arena.alloc(Rgba, now.sheet.len);
@@ -425,9 +434,21 @@ const Painter = struct {
         if (edges == .exact or !keepsRectangles(m)) return (try self.roundRect(x0, y0, x1, y1, &shape.radii, 1, 1)).under(self.arena, m);
         const a = mapped(m, .{ .x = x0, .y = y0 });
         const b = mapped(m, .{ .x = x1, .y = y1 });
-        const left, const right = whole(@min(a.x, b.x), @max(a.x, b.x));
-        const top, const bottom = whole(@min(a.y, b.y), @max(a.y, b.y));
+        const left, const right = self.whole(@min(a.x, b.x), @max(a.x, b.x), self.from.x);
+        const top, const bottom = self.whole(@min(a.y, b.y), @max(a.y, b.y), self.from.y);
         return self.onWhole(shape, left, top, right, bottom, m);
+    }
+
+    /// What a clip lets through: on whole pixels of the picture, where the device's are finer. (Two beside one another share a side, and nothing is to shine through between them.) One
+    /// with round corners is where such a box is.
+    fn clipBox(self: *Painter, shape: *const dl.RoundRect, edges: dl.Edges, m: Matrix) Allocator.Error!Shape {
+        const on = try self.box(shape, edges, m);
+        if (self.grain == 1 or edges == .exact or shape.isRound() or !keepsRectangles(m) or on.points.items.len != 4) return on;
+        const p = on.points.items[0];
+        const q = on.points.items[2];
+        const left, const right = wholeOf(p.x, q.x);
+        const top, const bottom = wholeOf(p.y, q.y);
+        return .rect(self.arena, left, top, right, bottom);
     }
 
     /// `shape` in what is `outer`, of which each side is at the nearest whole pixel, no pixel between two of them at the least; where it has one of `outer` it is that.
@@ -440,16 +461,17 @@ const Painter = struct {
             mapped(m, .{ .x = r.x, .y = r.y }),
             mapped(m, .{ .x = @as(f64, r.x) + r.width, .y = @as(f64, r.y) + r.height }),
         };
-        const left, const right = wholeIn(@min(a.x, b.x), @max(a.x, b.x), @min(c.x, d.x), @max(c.x, d.x));
-        const top, const bottom = wholeIn(@min(a.y, b.y), @max(a.y, b.y), @min(c.y, d.y), @max(c.y, d.y));
+        const left, const right = self.wholeIn(@min(a.x, b.x), @max(a.x, b.x), @min(c.x, d.x), @max(c.x, d.x), self.from.x);
+        const top, const bottom = self.wholeIn(@min(a.y, b.y), @max(a.y, b.y), @min(c.y, d.y), @max(c.y, d.y), self.from.y);
         return self.onWhole(shape, left, top, right, bottom, m);
     }
 
-    fn wholeIn(outer_from: f64, outer_to: f64, from: f64, to: f64) struct { f64, f64 } {
-        const least, const most = whole(outer_from, outer_to);
-        const first = if (@abs(from - outer_from) < 1.0 / 1024.0) least else @min(@max(@floor(from + 0.5), least), most);
-        const last = if (@abs(to - outer_to) < 1.0 / 1024.0) most else @min(@max(@floor(to + 0.5), least), most);
-        return .{ first, @max(first, last) };
+    fn wholeIn(self: *const Painter, outer_from: f64, outer_to: f64, from: f64, to: f64, at_: f64) struct { f64, f64 } {
+        const g = self.grain;
+        const least, const most = wholeOf(self.toDevice(outer_from, at_), self.toDevice(outer_to, at_));
+        const first = if (@abs(from - outer_from) < g / 1024.0) least else @min(@max(@floor(self.toDevice(from, at_) + 0.5), least), most);
+        const last = if (@abs(to - outer_to) < g / 1024.0) most else @min(@max(@floor(self.toDevice(to, at_) + 0.5), least), most);
+        return .{ first * g + at_, @max(first, last) * g + at_ };
     }
 
     /// `shape` with its sides on these pixels.
@@ -462,8 +484,19 @@ const Painter = struct {
         return (try self.roundRect(@min(p.x, q.x), @min(p.y, q.y), @max(p.x, q.x), @max(p.y, q.y), &shape.radii, 1, 1)).under(self.arena, m);
     }
 
-    /// Two sides at the nearest whole pixels, and a pixel between them where there is more than a sixteenth of one.
-    fn whole(from: f64, to: f64) struct { f64, f64 } {
+    /// Two sides at the nearest whole pixels of the device, one of which is at `at_`.
+    fn whole(self: *const Painter, from: f64, to: f64, at_: f64) struct { f64, f64 } {
+        const first, const last = wholeOf(self.toDevice(from, at_), self.toDevice(to, at_));
+        return .{ first * self.grain + at_, last * self.grain + at_ };
+    }
+
+    /// (A side in the middle between two pixels is not off by its last digit.)
+    fn toDevice(self: *const Painter, place: f64, at_: f64) f64 {
+        return if (self.grain == 1) place - at_ else (place - at_) / self.grain + 1.0 / @as(f64, 1 << 20);
+    }
+
+    /// Two sides at the nearest whole numbers, and one between them where there is more than a sixteenth.
+    fn wholeOf(from: f64, to: f64) struct { f64, f64 } {
         const first = @floor(from + 0.5);
         const last = @floor(to + 0.5);
         return .{ first, if (last == first and to - from > 1.0 / 16.0) first + 1 else last };
@@ -778,7 +811,10 @@ const Painter = struct {
         const width = self.width + 2 * around;
         const height = self.height + 2 * around;
         const moved = multiply(.{ 1, 0, @floatFromInt(around), 0, 1, @floatFromInt(around), 0, 0, 1 }, now.matrix);
-        const thrown = try (try self.box(&shadow.shape, .snapped, moved)).coverage(self.arena, width, height, .nonzero);
+        self.from = .{ .x = @floatFromInt(around), .y = @floatFromInt(around) };
+        const thrown_on = try self.box(&shadow.shape, .snapped, moved);
+        self.from = .{ .x = 0, .y = 0 };
+        const thrown = try thrown_on.coverage(self.arena, width, height, .nonzero);
         const sheet = try self.arena.alloc(Rgba, @as(usize, width) * height);
         @memset(sheet, nothing);
         var pixels = thrown.pixels();

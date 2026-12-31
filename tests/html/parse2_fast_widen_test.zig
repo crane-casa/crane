@@ -198,7 +198,12 @@ test "parse2: a tag name read as a word is the name: any byte in place of any of
                     if (std.mem.eql(u8, other, std.ascii.lowerString(&lower, bytes))) break true;
                 } else false;
                 // A name the parser takes at the top (no li, no table part, no void element).
-                const expected = known and try takesName(&fast_parser, lower[0..name.len], after);
+                // And a custom element's, which has a hyphen behind a letter, and no upper-case letter: those are ASCII letters, digits,
+                // "_" and "." here.
+                const custom = for (bytes) |c| {
+                    if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and std.mem.indexOfScalar(u8, "-_.", c) == null) break false;
+                } else std.ascii.isLower(bytes[0]) and std.mem.indexOfScalar(u8, bytes, '-') != null;
+                const expected = custom or (known and try takesName(&fast_parser, lower[0..name.len], after));
                 const actual = try takesName(&fast_parser, bytes, after);
                 if (actual != expected) {
                     std.log.err("<{f}>: taken {}, expected {}", .{ std.zig.fmtString(bytes), actual, expected });

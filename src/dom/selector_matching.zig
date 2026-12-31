@@ -246,6 +246,8 @@ pub fn rememberEvery(scope: *const NodeBase, entry: *SelectorQueryCache.Entry, a
 /// same every address is the element that it was. Of a node in no document this is not so: it can end with nothing changed, and another
 /// one be made in its place.
 ///
+/// And it keeps no array: it goes with the last list that the page was given of it (selector.answer).
+///
 /// Only a search that did some work is remembered, or one with more than a few finds. One that is not asked again pays for what it can
 /// not know: a look at one word before it, and a few stores after it.
 ///
@@ -278,14 +280,10 @@ const Remembered = struct {
     }
 
     fn keep(call: *const DomCall, scope: *const NodeBase, entry: *SelectorQueryCache.Entry, found: LastFound) void {
-        const caches = call.caches() orelse return;
-        const counts = countsOf(scope) orelse return;
-        // An idle loop finds the arrays by the document's index.
-        if (found.isShared() and !tree_ordered_map.hasIndexPlace(caches, call.document orelse return, counts.referencing_nodes)) return;
         var answer = found;
-        answer.stamp = stampOf(call, counts);
+        answer.stamp = stampOf(call, countsOf(scope) orelse return);
         answer.scope = @intFromPtr(scope);
-        caches.selectors.remember(entry, answer, query_index.Index.most_held *| @as(usize, counts.referencing_nodes));
+        entry.remember(answer);
     }
 
     /// Debug: what is remembered is what a search finds now, which nobody counts.

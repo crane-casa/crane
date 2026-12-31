@@ -50,6 +50,9 @@ pub const Area = struct {
     height: u32,
     /// How many pixels a CSS pixel has.
     scale: f64 = 1,
+    /// How many the device has, where the picture is one of a page that is shown there: the sides of boxes are on whole ones of those, and blended where the picture has fewer
+    /// (`geometry.Grid`). Null, or no more than `scale`: they are on whole pixels of the picture.
+    device_scale: ?f64 = null,
     /// What is under everything. Null: nothing, a see-through picture.
     background: ?dl.Color = .white,
     /// The letters of earlier pictures, for who makes several. Null: those of this one go with it.
@@ -136,6 +139,9 @@ pub const Bands = struct {
             on.most = area.most;
             const more: f64 = @floatFromInt(self.margin);
             const above: f64 = @floatFromInt(self.made);
+            if (area.device_scale) |device| if (area.scale < device) {
+                on.grid = .{ .grain = area.scale / device, .x = more, .y = more - above };
+            };
             on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale - above, 0, 0, 1 } });
             if (self.player == null) self.player = try .init(self.allocator, self.list, &on, area.masks orelse &self.masks);
             const player = &self.player.?;
