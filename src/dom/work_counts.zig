@@ -61,6 +61,8 @@ pub const Counts = struct {
     keyframe_cascades: u64 = 0,
     /// Styles made of an element's own and the values that its animations give it now (style/engine.zig `resolveAnimated`).
     animated_styles: u64 = 0,
+    /// Those that were made without a cascade, of the keyframes of the last one and the style without them (animations/effect_stack.zig `moved`).
+    styles_moved: u64 = 0,
     /// Effects that were put in the index of who animates what, for the first time or again (animations/effect_stack.zig `current`).
     effects_indexed: u64 = 0,
     /// Animations that a frame looked at, once for each time (animations/registry.zig `awakeTimedBy`), and that it went through for what
