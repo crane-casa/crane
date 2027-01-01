@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const Client = @import("session_site.zig").Client;
 const Page = @import("session_site.zig").Page;
+const webdriver = @import("webdriver");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 const pages = [_]Page{
@@ -58,6 +59,11 @@ test "a page is left without a question, whatever the session's capabilities say
         try client.expect("\"one\"", .GET, "/title", "");
         try client.expect("no such alert", .GET, "/alert/text", "");
     }
+}
+
+test "the server takes certificates that its sessions trust beside the system's" {
+    try testing.expectEqualStrings("/certs/mine.pem", webdriver.Config.parse(&.{ "--ca-bundle=/certs/mine.pem", "--port", "4444" }).run.ca_bundle.?);
+    try testing.expectEqual(null, webdriver.Config.parse(&.{}).run.ca_bundle);
 }
 
 fn expectError(client: *Client, path: []const u8, body: []const u8, what: []const u8, why: []const u8) !void {

@@ -665,6 +665,8 @@ fn refusal(allocator: Allocator, session: *const Session, err: SessionError) !Co
         // chromedriver's words for it.
         error.TabCrashed => errorResponse(allocator, .unknown_error, "tab crashed"),
         error.Timeout => errorResponse(allocator, .timeout, "The browser did not do it in time"),
+        error.NoPage => errorResponse(allocator, .unknown_error, session.failure orelse "no page came"),
+        error.InsecureCertificate => errorResponse(allocator, .insecure_certificate, session.failure orelse "the certificate is not trusted"),
         error.InvalidUrl => errorResponse(allocator, .invalid_argument, "Invalid URL"),
         error.NoSuchAlert => errorResponse(allocator, .no_such_alert, "No user prompt is open"),
         error.ElementNotInteractable => errorResponse(allocator, .element_not_interactable, "The open prompt takes no text"),
