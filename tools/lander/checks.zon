@@ -90,6 +90,10 @@
     // As somebody builds it from source. The releases above are made in parts, and in one piece the
     // compiler meets the types in another order: on December 29, 2026 only this one failed (GitHub #2185).
     .{ .name = "source-mac", .command = "zig build crane -Doptimize=ReleaseSafe -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    // Main as quick builds (docs/building.md, "A quick build"): what LLVM makes of its code is kept for every tree
+    // of a machine, and so it is there when somebody's change is built.
+    .{ .name = "quick-linux", .program = "quick-linux", .stands = .behind, .within = 5, .minutes = 90 },
+    .{ .name = "quick-mac", .program = "quick-mac", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
     .{
         .name = "links-mac",
         .command = "zig build check-cross-links -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -Dchannel=nightly -frosetta -j2 --summary line",
