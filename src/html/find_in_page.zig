@@ -131,8 +131,7 @@ const Reference = struct { start: Point, end: Point };
 const Point = struct { node: *NodeBase, offset: u32 };
 
 fn referenceRange(selection: *Instance) !?Reference {
-    const range = dom.selection.rangeOf(selection) orelse return null;
-    const bounds = dom.range_boundaries.of(range) orelse return null;
+    const bounds = dom.selection.boundsOf(selection) orelse return null;
     const start = dom.instance_bridge.getNodeBase(bounds.start_container) orelse return null;
     const end = dom.instance_bridge.getNodeBase(bounds.end_container) orelse return null;
     if (!start.isConnected() or !end.isConnected()) return null;
