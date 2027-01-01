@@ -7,10 +7,14 @@
 //! - After each change, of a class, an ID, a property or the tree, whoever was read before it, each highlight is the one that a copy of the page has.
 //! - Chrome 159 has these values too, and so has Safari 27.3, but where the innermost element alone was read before the class came. Firefox 161 has nothing
 //!   from the element above, before the change and after it.
+//! - The picture of a page shows its selection by them, from one picture to the next.
 //! - Counted: a highlight that is as it was is resolved for nobody.
 const std = @import("std");
 const builtin = @import("builtin");
 const dom = @import("dom");
+const html = @import("html");
+const interfaces = @import("interfaces");
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const a = std.testing.allocator;
@@ -105,4 +109,44 @@ fn madeForNobody() !void {
 
 test "a highlight that is as it was is not made again, and one above that is another has those below it made alone" {
     try helpers.onFreshThread(madeForNobody);
+}
+
+/// What a picture of the page is made of now.
+fn pictureOf(page: helpers.Page) ![]u8 {
+    const window = page.browser.traversableWindow(page.browser.hostTraversableId() orelse return error.NoPage) orelse return error.NoPage;
+    var picture = (try html.page_picture.of(try interfaces.Window.get_document(window), .{ .width = 200, .height = 150 }, a)) orelse return error.NoPicture;
+    defer picture.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    errdefer out.deinit();
+    try platform.display_list.write(&picture.list.list, &out.writer);
+    return out.toOwnedSlice();
+}
+
+fn picturesShowIt() !void {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>body { margin: 0; font: 20px/20px monospace } .marked::selection { background-color: rgb(0, 200, 0); color: rgb(0, 0, 9) }</style>';
+        \\document.body.innerHTML = '<div id=a><p id=b>one <i>two</i></p><p>three</p></div>'; globalThis.select = () => getSelection().selectAllChildren(document.body); select();
+    );
+    // (Two of each: the second has what the first one found.)
+    a.free(try pictureOf(page));
+    const plain = try pictureOf(page);
+    defer a.free(plain);
+    for ([_][]const u8{ "document.getElementById('a').className = 'marked';", "document.getElementById('a').className = '';" }) |change| {
+        try page.run(change);
+        a.free(try pictureOf(page));
+        const kept = try pictureOf(page);
+        defer a.free(kept);
+        try page.run("document.body.replaceChildren(document.body.firstChild.cloneNode(true)); select();");
+        const anew = try pictureOf(page);
+        defer a.free(anew);
+        try std.testing.expectEqualStrings(anew, kept);
+        try std.testing.expectEqual(std.mem.endsWith(u8, change, "'';"), std.mem.eql(u8, plain, kept));
+    }
+}
+
+test "the picture of a selection has the colours of a class that comes to an element around it, and goes" {
+    try helpers.onFreshThread(picturesShowIt);
 }
