@@ -251,6 +251,8 @@ pub const protocol = struct {
         // -Dplatform-without=pdf_viewer.
         c.pdf_viewer = .native;
         c.downloads = .native;
+        // The gamepads that the embedder supplies (kit/browser_state; GitHub #276). Deviation: none of the system's own.
+        c.gamepad = .emulated;
         // The HTML headless renderer's approximate layout (kit/html_layout,
         // GitHub #511; the user, 2026-12-15: on everywhere). Deviations: an
         // approximation - block and inline layout with per-face advance
@@ -535,7 +537,11 @@ pub const protocol = struct {
     pub const openDevice = headless.openDevice;
     pub const closeDevice = headless.closeDevice;
     pub const deviceRequest = headless.deviceRequest;
-    pub const gamepads = headless.gamepads;
+    pub const gamepads = State.gamepads;
+    pub const supplyGamepads = State.supplyGamepads;
+    pub const playGamepadEffect = State.playGamepadEffect;
+    pub const stopGamepadEffect = State.stopGamepadEffect;
+    pub const hearGamepadEffects = State.hearGamepadEffects;
     pub const canMakePayment = headless.canMakePayment;
     pub const showPayment = headless.showPayment;
     pub const completePayment = headless.completePayment;

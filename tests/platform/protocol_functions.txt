@@ -136,6 +136,7 @@ genericFontFace
 getCredential
 grantedDevices
 gridTracks
+hearGamepadEffects
 hideVirtualKeyboard
 hitTest
 hkdf
@@ -202,6 +203,7 @@ pauseTransfer
 pbkdf2
 platformAuthenticatorAvailable
 platformPermissionState
+playGamepadEffect
 pollEventLoopPort
 pollWebSocketHandshake
 preferredLanguages
@@ -281,6 +283,7 @@ startSensor
 startTransfer
 stickyBoxes
 stopDeviceOrientation
+stopGamepadEffect
 stopIdleDetection
 stopPressureObserver
 stopRecognition
@@ -290,6 +293,7 @@ storeDeleteRange
 storeGet
 storePut
 storeSize
+supplyGamepads
 systemFont
 systemTrustAnchors
 systemVisibility

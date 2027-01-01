@@ -220,6 +220,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "permissions", .description = "Permissions API" },
     .{ .name = "geolocation", .description = "W3C Geolocation API" },
     .{ .name = "gpc", .description = "Global Privacy Control" },
+    .{ .name = "gamepad", .description = "Gamepad" },
     .{ .name = "storage", .description = "the Storage standard" },
     // Lane clip1 (GitHub #125, [ruling clip1-1]): the Clipboard API and events.
     .{ .name = "clipboard-apis", .description = "Clipboard API and events" },

@@ -6634,15 +6634,82 @@ pub const DeviceResponse = extern struct {
     data: Bytes = .{},
 };
 
+/// One button of a gamepad, as GamepadButton has it: how far it is pressed, from 0 to 1, whether that is pressed - a switch says
+/// so itself, and of an analog one its provider knows from where on - and whether it is touched (as pressed, where nothing
+/// feels a touch).
+pub const GamepadButtonState = extern struct {
+    value: f64 = 0,
+    pressed: bool = false,
+    touched: bool = false,
+};
+
+/// The layout of a gamepad's buttons and axes: GamepadMappingType.
+pub const GamepadMapping = enum(u8) { none, standard };
+
+/// What a gamepad can be asked to do to a hand: GamepadHapticEffectType.
+pub const GamepadEffects = extern struct {
+    dual_rumble: bool = false,
+    trigger_rumble: bool = false,
+};
+
+/// A finger on one of a gamepad's touch surfaces, its place from -1 to 1 across and down.
+pub const GamepadTouch = extern struct {
+    /// The same one for as long as the finger stays.
+    id: u32 = 0,
+    surface: u32 = 0,
+    x: f64 = 0,
+    y: f64 = 0,
+};
+
+/// A touch surface, in units of its device; 0 by 0 where it does not say.
+pub const GamepadTouchSurface = extern struct {
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
+/// A gamepad that is connected, and how it stands now. Its provider has brought it to the specification's terms: buttons and axes
+/// in the order of `mapping`, an axis from -1 to 1 (left and up are -1), a button from 0 to 1.
 pub const GamepadState = extern struct {
-    index: u32,
-    connected: bool,
-    id: [64]u8 = @as([64]u8, @splat(0)),
-    timestamp: Instant = .{ .ns = 0 },
-    axes: [8]f64 = @as([8]f64, @splat(0)),
+    /// Its provider's name for it, the same for as long as it is connected.
+    device: u64,
+    /// What a page reads as its `id`: the product, never the one piece of it (no serial number). UTF-8, `id_length` bytes.
+    id: [256]u8 = @splat(0),
+    id_length: u32 = 0,
+    mapping: GamepadMapping = .none,
+    effects: GamepadEffects = .{},
     axis_count: u32 = 0,
-    buttons: [32]f64 = @as([32]f64, @splat(0)),
     button_count: u32 = 0,
+    /// No page reads the touches yet: no browser has `Gamepad.touches`.
+    touch_count: u32 = 0,
+    touch_surface_count: u32 = 0,
+    axes: [32]f64 = @splat(0),
+    /// A flight stick may say that it has 128.
+    buttons: [128]GamepadButtonState = @splat(.{}),
+    touches: [16]GamepadTouch = @splat(.{}),
+    touch_surfaces: [4]GamepadTouchSurface = @splat(.{}),
+};
+
+/// GamepadHapticEffectType.
+pub const GamepadEffectKind = enum(u8) { dual_rumble, trigger_rumble };
+
+/// A vibration that a page asked for: GamepadEffectParameters. The magnitudes are from 0 to 1.
+pub const GamepadEffect = extern struct {
+    kind: GamepadEffectKind,
+    /// Milliseconds: both together are no more than 5,000.
+    start_delay: u32 = 0,
+    duration: u32 = 0,
+    strong_magnitude: f64 = 0,
+    weak_magnitude: f64 = 0,
+    left_trigger: f64 = 0,
+    right_trigger: f64 = 0,
+};
+
+/// Who moves the motors of the gamepads that the embedder supplies (`hearGamepadEffects`).
+pub const GamepadEffectListener = extern struct {
+    context: ?*anyopaque,
+    /// Play `effect` on `device` from now on, in place of the one that it plays; null: be still. BORROWED for the call. On the
+    /// thread that asked for it, the Browser's.
+    call: *const fn (context: ?*anyopaque, device: u64, effect: ?*const GamepadEffect) callconv(.c) void,
 };
 
 /// The chooser: requestDevice / requestPort / Bluetooth requestDevice.
@@ -6675,10 +6742,36 @@ pub inline fn deviceRequest(handle: *DeviceHandle, request: *const DeviceRequest
     return impl.deviceRequest(handle, request, reply);
 }
 
-/// Gamepad API snapshot into `out`; the count written.
+/// The gamepads that are connected now, as many as `out` has room for; the answer is how many there are. Any thread.
 pub inline fn gamepads(browser: *BrowserPlatform, out: []GamepadState) usize {
     comptime gate(.gamepad, "gamepads");
     return impl.gamepads(browser, out);
+}
+
+/// The embedder's gamepads, all of them, as they are now: what `gamepads` answers from here on. What differs from the last list is
+/// told as `gamepads_changed`. BORROWED for the call. Any thread.
+pub inline fn supplyGamepads(browser: *BrowserPlatform, pads: []const GamepadState) Error!void {
+    comptime gate(.gamepad, "supplyGamepads");
+    return impl.supplyGamepads(browser, pads);
+}
+
+/// Play `effect` on `device`, in place of the one that it plays. False: it has no such device, or nobody moves its motors. Crane
+/// counts the time itself, and says nothing at the end.
+pub inline fn playGamepadEffect(browser: *BrowserPlatform, device: u64, effect: *const GamepadEffect) bool {
+    comptime gate(.gamepad, "playGamepadEffect");
+    return impl.playGamepadEffect(browser, device, effect);
+}
+
+/// `device` is to be still now.
+pub inline fn stopGamepadEffect(browser: *BrowserPlatform, device: u64) void {
+    comptime gate(.gamepad, "stopGamepadEffect");
+    return impl.stopGamepadEffect(browser, device);
+}
+
+/// Who hears of the effects that pages play on the embedder's gamepads; null: nobody. It is copied. The Browser's thread.
+pub inline fn hearGamepadEffects(browser: *BrowserPlatform, listener: ?*const GamepadEffectListener) void {
+    comptime gate(.gamepad, "hearGamepadEffects");
+    return impl.hearGamepadEffects(browser, listener);
 }
 
 // ---- 6.10.10 Payments, credentials, sharing, input and UI ----
@@ -7491,7 +7584,8 @@ pub const PlatformEventKind = enum(u16) {
     sensor_reading,
     orientation,
     device_event,
-    gamepad_connected,
+    /// `gamepads` has a new answer.
+    gamepads_changed,
     battery_changed,
     idle_changed,
     pressure_changed,
@@ -7511,7 +7605,7 @@ pub const NotificationAction = enum(u8) { click, close };
 pub const PlatformEvent = extern struct {
     kind: PlatformEventKind,
     tab: TabId = 0,
-    /// online_changed, capture_muted, gamepad_connected: the new value.
+    /// online_changed, capture_muted: the new value.
     flag: bool = false,
     screen: ScreenInfo = std.mem.zeroes(ScreenInfo),
     preferences: UserPreferences = .{},
@@ -7534,8 +7628,6 @@ pub const PlatformEvent = extern struct {
     sensor: ?*SensorHandle = null,
     /// device_event.
     device: ?*DeviceHandle = null,
-    /// gamepad_connected.
-    index: u32 = 0,
     /// window_rect_changed, virtual_keyboard_geometry.
     rect: Rect = .{},
     /// Readings, messages and payloads (sensor values, push data, key session

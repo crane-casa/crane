@@ -880,6 +880,7 @@ INCLUDE = [
     # "stable" there), while Gecko and WebKit have no accuracyMode in
     # PositionOptions (Firefox's standards position: negative; WebKit's:
     # support). Same results at fe0710b861 (2026-11-30).
+    ('gamepad/',                   'Gamepad: the names, the permissions policy and a document that is not active; the tests a person does are left out (GitHub #276)'),
     ('geolocation/',               'W3C Geolocation API (CR 2026-03-26) and §12 emulation'),
     # Lane rc9 Part C survey (2026-11-26): the 6 non-geometry IntersectionObserver
     # API testharness files (35/35 PASS, 0 blockers on server1; the other 144 files
@@ -1858,6 +1859,8 @@ EXCLUDE = [
     ('css/css-text/text-align/text-align-last-empty-inline.html', 'no browser passes it: 0 of 1'),
     ('css/css-text/text-fit/text-autospace.html', 'no browser passes it: 0 of 2'),
     ('css/css-values/viewport-units-scrollbars-root-properties-001.html', 'no browser passes it: 0 of 1'),
+    ('gamepad/gamepad-default-permissions-policy.https.sub.html', 'no browser passes it, each times out: 0 of 3, and so does Crane'),
+    ('gamepad/gamepad-supported-by-permissions-policy.html', 'no browser passes it: 0 of 1: document.permissionsPolicy'),
     ('css/cssom-view/cssom-geometryutils-connected-callback.html', 'no browser passes it: 0 of 2: GeometryUtils'),
     ('css/cssom-view/cssom-geometryutils-convertPointFromNode.html', 'no browser passes it: 0 of 20: GeometryUtils'),
     ('css/cssom-view/cssom-geometryutils-convertQuadFromNode.html', 'no browser passes it: 0 of 18: GeometryUtils'),
@@ -2010,7 +2013,6 @@ OUT_FOLDERS = {
     'contacts': "a phone's contacts",
     'device-posture': 'a folding screen; Chrome alone',
     'digital-credentials': 'a wallet of the system',
-    'gamepad': 'a gamepad',
     'generic-sensor': 'sensors',
     'gyroscope': 'a gyroscope',
     'html-media-capture': "a phone's camera: the attribute capture",

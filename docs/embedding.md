@@ -84,6 +84,18 @@ With `prompt_unload` the page is asked first: its `beforeunload` listeners run, 
 
 `.close_wait_ms` is the time, in milliseconds (500 by default).
 
+### Gamepads
+
+Crane reads no gamepad itself: the program that it is in has its own way to its devices, and gives the Browser the whole list, as its gamepads stand now, at the pace at which it reads them (`navigator.getGamepads()`, `gamepadconnected`). From any thread:
+
+```zig
+var pad: crane.GamepadState = .{ .device = 1, .mapping = .standard, .axis_count = 4, .button_count = 17, .effects = .{ .dual_rumble = true } };
+pad.buttons[0] = .{ .value = 1, .pressed = true, .touched = true };
+try browser.setGamepads(&.{pad}); // what is in no list any more was disconnected
+```
+
+From C it is `crane_browser_set_gamepads`. A page learns of a gamepad once somebody has pressed a button or moved a stick while the page was shown, and a frame needs the `gamepad` permissions policy. When a page wants a gamepad to vibrate, the Browser's listeners hear `gamepad_effect` (C: `CRANE_EVENT_GAMEPAD_EFFECT`) with the strength and the time, and with no effect when it is to be still at once.
+
 ## Embedding Crane from C
 
 The `libcrane-<tag>` release has `libcrane-<tag>-<target>.tar.gz` for each target. `lib/libcrane.a` is one self-contained static library - Crane, its JavaScript engine, the engine's C++ runtime and the C libraries Crane compiles in - so a C program links nothing else of Crane's; it keeps its debug information, so it is large. It is built with the checks the release crane is built with ([what the shipped build checks](building.md#what-the-shipped-build-checks)). `lib/crane-link.txt` holds the system libraries and frameworks to link beside it (on Linux, glibc's `-lm -lpthread -ldl -lrt` too: a system `cc` links only what it is told), and `include/crane.h` the API. The engine's startup snapshot is inside `libcrane.a`: `crane_process_init` with no `snapshot_path` starts from it (a path overrides it, [`include/crane.h`](../include/crane.h)):

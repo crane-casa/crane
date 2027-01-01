@@ -360,7 +360,7 @@ src/webidl/*/MIDI*.zig	-	Web MIDI: no worklist directory
 src/webidl/*/RTC*.zig	-	WebRTC: no worklist directory
 src/webidl/*/Speech*.zig	-	Web Speech: no worklist directory
 src/webidl/*/Payment*.zig	-	Payment Request: no worklist directory
-src/webidl/*/Gamepad*.zig	-	Gamepad: no worklist directory
+src/webidl/*/Gamepad*.zig	gamepad	Gamepad
 src/webidl/*/Sensor*.zig	-	sensors: no worklist directory
 src/webidl/*/*Sensor.zig	-	sensors: no worklist directory
 src/webidl/*/Presentation*.zig	-	Presentation API: no worklist directory
@@ -583,6 +583,7 @@ src/html/details.zig	html/semantics/interactive-elements	details
 src/html/fullscreen.zig	fullscreen	fullscreen
 src/html/pointer_lock.zig	pointerlock,fullscreen	the pointer lock
 src/html/geolocation.zig	geolocation	geolocation
+src/html/gamepads.zig	gamepad	Gamepad
 src/html/screen_orientation.zig	screen-orientation	screen
 src/html/screen_info.zig	css/mediaqueries,css/cssom-view,screen-orientation	screen
 src/html/async_clipboard.zig	clipboard-apis	clipboard
