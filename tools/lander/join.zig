@@ -56,7 +56,8 @@ pub const Joined = struct {
 
 /// The order in which they are taken: what takes a change out first, then the urgent,
 /// then who waits the longest. A change that stands on another one's commits comes behind it.
-pub fn order(arena: Allocator, git: Git, candidates: []const Candidate) ![]const Candidate {
+pub fn order(arena: Allocator, git: Git, main: []const u8, candidates: []const Candidate) ![]const Candidate {
+    _ = main;
     const sorted = try arena.dupe(Candidate, candidates);
     std.mem.sort(Candidate, sorted, {}, struct {
         fn before(_: void, a: Candidate, b: Candidate) bool {
@@ -285,7 +286,7 @@ test "changes are joined each with a commit of its own; one that conflicts goes 
     try w.change("on-clash", "lane/clash", "b", "1\n2\non\n", 300);
     try w.change("two", "main", "b", "two\n2\n3\n", 400);
     try w.change("more", "main", "c", "more\n", 500);
-    const queue = try order(arena, w.round, w.candidates.items);
+    const queue = try order(arena, w.round, w.main, w.candidates.items);
     const joined = try join(arena, w.round, null, w.main, queue, 2);
     try testing.expectEqualStrings("+one +two xclash ~on-clash ~more", try w.names(joined));
     try testing.expectEqualDeep(@as([]const []const u8, &.{"a"}), joined.back[0].files);
@@ -318,8 +319,34 @@ test "who takes a change out is first, then the urgent, then who waits longest; 
     w.candidates.items[3].rank = .urgent;
     w.candidates.items[4].rank = .takes_out;
     var text: std.ArrayList(u8) = .empty;
-    for (try order(arena, w.round, w.candidates.items)) |c| try text.print(arena, "{s} ", .{c.change});
+    for (try order(arena, w.round, w.main, w.candidates.items)) |c| try text.print(arena, "{s} ", .{c.change});
     try testing.expectEqualStrings("out base top urgent old ", text.items);
+}
+
+test "a change is joined before those that stand on an older commit of it, whoever waits longer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var w: World = try .init(arena, &tmp.sub_path);
+    try w.change("base", "main", "a", "base\n", 900);
+    const first = w.candidates.items[0].commit;
+    try w.repository.do(&.{ "update-ref", "--create-reflog", "refs/heads/ready/base", first });
+    // One that goes on from it, and one that merges it.
+    try w.change("top", "lane/base", "b", "top\n", 200);
+    try w.change("beside", "main", "c", "beside\n", 300);
+    try w.repository.do(&.{ "merge", "-q", "--no-ff", "-m", "with the other", first });
+    w.candidates.items[2].commit = (try w.repository.git.commit(arena, "HEAD")).?;
+    // It went back meanwhile, and is handed in again, the last of all.
+    try w.repository.do(&.{ "switch", "-q", "lane/base" });
+    try World.write(arena, w.repository.git, "a", "base, repaired\n");
+    w.candidates.items[0].commit = try w.repository.commit("repaired", 950);
+    try w.repository.do(&.{ "update-ref", "refs/heads/ready/base", w.candidates.items[0].commit });
+    try w.change("alone", "main", "d", "alone\n", 250);
+    var text: std.ArrayList(u8) = .empty;
+    for (try order(arena, w.round, w.main, w.candidates.items)) |c| try text.print(arena, "{s} ", .{c.change});
+    try testing.expectEqualStrings("base top alone beside ", text.items);
 }
 
 test "two changes that both moved the web tests are joined there; two that changed one test go back" {
