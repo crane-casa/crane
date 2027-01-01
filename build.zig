@@ -317,7 +317,10 @@ fn saysAsItEnds(run: *std.Build.Step.Run) void {
 /// every other step that has a word to say waits for that at its end, and gives back its share of the memory, and lets go
 /// what depends on it, only then. One that writes to the output itself is such a run, and one that says nothing of its
 /// output and is never a cache hit; a run that expects an exit code is not: what it says is collected, and shown as it ends.
-fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step) void {
+///
+/// A step may be there with an option alone: `check`, which `check-configure-cache` builds under each of its flag sets,
+/// fails with them too.
+fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step, check: *std.Build.Step) void {
     for (tops) |top| {
         const under = stepsUnder(b.allocator, top);
         var steps = under.keyIterator();
@@ -329,7 +332,10 @@ fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step) void {
                 .infer_from_args => run.has_side_effects,
                 else => false,
             };
-            if (holds) top.dependOn(&b.addFail(b.fmt("build.zig: the step `{s}` under `{s}` holds the build's output while it runs, and every other step waits: expect its exit code (`expectExitCode(0)`), and what it says is shown as it ends", .{ run.step.name, top.name })).step);
+            if (!holds) continue;
+            const fail = b.addFail(b.fmt("build.zig: the step `{s}` under `{s}` holds the build's output while it runs, and every other step waits: expect its exit code (`expectExitCode(0)`), and what it says is shown as it ends", .{ run.step.name, top.name }));
+            top.dependOn(&fail.step);
+            check.dependOn(&fail.step);
         }
     }
 }
@@ -9153,7 +9159,7 @@ pub fn build(b: *std.Build) void {
     // it - builds check-configure-environment, which fails on any Run step
     // that carries an environment of its own. Nothing else is built.
     const configure_cache_step = b.step("check-configure-cache", "Check that no configure of this build poisons Zig's configure cache or copies the configure-time environment into a Run step: a sub-build per flag set with --cache-poison=disallowed (nothing is compiled)");
-    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own (check-configure-cache builds it under each flag set)");
+    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own, or that holds the build's output while it runs (check-configure-cache builds it under each flag set)");
     // The flag sets: the gates' own, and each one under which the configure
     // used to read the checkout or ask the machine (the one-binary layout's
     // module roots, git, the system network library's features), with this build's
@@ -11212,7 +11218,7 @@ pub fn build(b: *std.Build) void {
 
     lintsSideBySide(b, lints_step, quietly);
 
-    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, lints_step });
+    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, lints_step }, configure_environment_step);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
