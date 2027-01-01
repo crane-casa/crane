@@ -288,6 +288,7 @@ const Judging = struct {
         }
         if (kind == .@"test" and !is_sure) {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
+            if (try self.couldNotAsk(alone, left.items[0], left.items.len, self.round.head())) return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
                 // What fails here lands by no other answer than a change that goes back.
@@ -363,6 +364,21 @@ const Judging = struct {
             .found => |m| return if (main_answered) self.sendOut(m, .its_merge, check, whole, log),
             .try_ => |trees| if (!try q.ask(trees)) return,
         };
+    }
+
+    /// Whether a question had no answer because the build failed and not the test. That says nothing of any change: the
+    /// round stands, and whoever looks hears which build it is. On January 1, 2027 a change of the build made each run of a test by its name fail.
+    fn couldNotAsk(self: *Judging, done: Done, failure: Failure, asked: usize, commit: []const u8) !bool {
+        const arena = self.d.arena;
+        if (done.exit == 0 or try answerOf(arena, done, failure, asked) != .nothing) return false;
+        for (try results.failures(arena, done.log, done.exit)) |f| if (f.kind == .step or f.kind == .compile) {
+            const words = for (f.lines) |line| {
+                if (std.mem.find(u8, line, "error: ") != null) break line;
+            } else f.step;
+            self.stuck = try std.fmt.allocPrint(arena, "nobody could be asked about {s} at {s}, the build fails there: {s}: {s}", .{ failure.names[0], commit[0..9], words, done.path });
+            return true;
+        };
+        return false;
     }
 
     /// Asks whose each failure of these checks is: of all, or of the tests in front alone that failed each time.
@@ -501,6 +517,7 @@ const Judging = struct {
                         .nothing => unclear = true,
                         .passes => {},
                     };
+                    if (unclear and !fails and try j.couldNotAsk(done, self.left[0], there, merge)) return false;
                     if (unclear and !fails) {
                         j.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whose {s} is hangs on it: {s}/{s}/{s}.log", .{ self.name, merge[0..9], self.left[0].names[0], j.d.settings.runs, merge, self.name });
                         return false;
@@ -618,10 +635,13 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
     return .{ .kind = group[0].kind, .step = group[0].step, .names = names.items, .lines = lines.items };
 }
 
-/// The name of the job that asks for tests by their names, in a build of this form.
+/// The name of the job that asks for tests by their names, with this seed, in a build of this form. Its answer stays
+/// beside the commit for whoever asks the same, and nobody else may take it for his: what an ordinary build said is none
+/// for the thread checker, and what passed with other seeds none for a random page that fails with its own. On January 1,
+/// 2027 a landing that had nothing to do with it would have come out again for such an answer, two hours old.
 pub fn questionName(arena: Allocator, tests_and_form: []const u8, seed: []const u8) ![]const u8 {
-    _ = seed;
-    return std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, tests_and_form)))});
+    const what = try std.mem.concat(arena, u8, &.{ tests_and_form, " ", seed });
+    return std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, what)))});
 }
 
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
