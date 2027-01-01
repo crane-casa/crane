@@ -120,7 +120,8 @@ const routes = [_]http.Route{
     .{ .path = "/tick-holder", .content_type = "text/plain", .body = "t" },
     .{ .path = "/tick-held", .content_type = "text/plain", .body = "t" },
     .{ .path = "/tick-xo", .content_type = "text/plain", .body = "t" },
-    .{ .path = "/tick-hop", .content_type = "text/plain", .body = "t" },
+    // (Long on its way: what the server has counted by some moment says nothing of who had run by then, GitHub #2612.)
+    .{ .path = "/tick-hop", .content_type = "text/plain", .body = "t", .on_its_way_ms = 150 },
     .{ .path = "/bye-light", .content_type = "text/plain", .body = "b" },
     .{ .path = "/bye-outer", .content_type = "text/plain", .body = "b" },
     .{ .path = "/bye-inner", .content_type = "text/plain", .body = "b" },
