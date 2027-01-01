@@ -3970,6 +3970,11 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return module;
 }
 
+/// What gives a program's errors their values, by a list (src/base/error_order.zig): the type of its `main`'s argument.
+fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
+    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
+}
+
 /// tools/browser_cli.zig - the crane CLI's command line, first window,
 /// Browser configuration and stdio MCP server - as a module of one graph.
 /// One per graph: a test executable that joins several directories' tests
@@ -3978,11 +3983,6 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 /// program's own crash_handler module: one file is one module per compile.
 /// tools/crane_channel.zig (std only): the release channel's names, for the
 /// CLI, the release tool and their tests.
-/// What gives a program's errors their values, by a list (src/base/error_order.zig): the type of its `main`'s argument.
-fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
-    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
-}
-
 fn craneChannelModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.builtin.OptimizeMode) *std.Build.Module {
     return b.createModule(.{
         .root_source_file = b.path("tools/crane_channel.zig"),
@@ -6749,8 +6749,10 @@ pub fn build(b: *std.Build) void {
     });
 
     // Add all imports to crane-webdriver executable
+    // (crane_check compiles it and crane as one program, in which each file is of one module.)
+    const error_order = errorOrder(b, target, optimize);
     const crane_webdriver_imports = [_]std.Build.Module.Import{
-        errorOrder(b, target, optimize),
+        error_order,
         .{ .name = "runtime", .module = runtime_mod },
         .{ .name = "interfaces", .module = interfaces_mod },
         .{ .name = "namespaces", .module = namespaces_mod },
@@ -7033,7 +7035,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const crane_cli_imports = [_]std.Build.Module.Import{
-        errorOrder(b, target, optimize),
+        error_order,
         .{ .name = "engine", .module = crane_graph.engine },
         .{ .name = "browser", .module = crane_graph.browser },
         .{ .name = "console", .module = crane_graph.console },
