@@ -492,7 +492,7 @@ pub fn targetOs(target_cpu: []const u8) ?TimingOs {
 pub fn modesProblem(modes: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, modes, "\n"), '\n');
     const optimize = lines.next() orelse return "the modes file is empty";
-    if (journal.isCountingConsole(optimize)) return counting_problem;
+    if (journal.isQuickBuild(optimize)) return quick_problem;
     if (journal.hasCountedProfile(optimize)) return counted_problem;
     const cpu = lines.next() orelse return "the modes file has no target_cpu line";
     if (lines.next() != null) return "the modes file has more than its two lines";
@@ -512,12 +512,12 @@ pub fn modesProblem(modes: []const u8) ?[]const u8 {
 }
 
 /// Why the console a BUILD_INFO describes is no side of a window, or null: a
-/// freeze names a counting console there.
+/// freeze names a quick build there.
 pub fn buildInfoProblem(info: []const u8) ?[]const u8 {
-    return if (journal.isCountingConsole(info)) counting_problem else null;
+    return if (journal.isQuickBuild(info)) quick_problem else null;
 }
 
-const counting_problem = "a " ++ journal.counting_console ++ " (zig build crane-release -Dcounting-console): it counts a lane's own work between two builds of its own, and is never a cost pair, a release or a published number";
+const quick_problem = "a " ++ journal.quick_build ++ " (zig build crane-release -Dquick-release): it counts a lane's own work between two builds of its own, and is never a cost pair, a release or a published number";
 
 const counted_problem = "a release with a " ++ journal.counted_profile ++ ": it was told how often the code of one tree runs, and a pair would charge a change for the counts that its own code no longer has; build both sides with -Dcounted-profile=none";
 
@@ -2567,12 +2567,12 @@ test "a release with a counted profile is no side of a pair (#790)" {
     try testing.expect(std.mem.indexOf(u8, said, "-Dcounted-profile=none") != null);
 }
 
-test "a counting console is refused by its name, whether its modes or its BUILD_INFO say it (#805)" {
-    const modes = "optimize=" ++ engines.counting_modes_prefix ++ comptime engines.craneModes(.crane);
+test "a quick build is refused by its name, whether its modes or its BUILD_INFO say it (#805)" {
+    const modes = "optimize=" ++ engines.quick_modes_prefix ++ comptime engines.craneModes(.crane);
     const said = modesProblem(modes ++ "\ntarget_cpu=x86_64+sse4_2\n") orelse return error.TestUnexpectedResult;
-    try testing.expect(std.mem.indexOf(u8, said, journal.counting_console) != null);
+    try testing.expect(std.mem.indexOf(u8, said, journal.quick_build) != null);
     // One whose modes file was put right by hand is still named by its freeze.
-    try testing.expect(std.mem.indexOf(u8, buildInfoProblem("host=linux-2 kind=counting console v8=15.7.112.43 commit=635d7dfd6") orelse return error.TestUnexpectedResult, journal.counting_console) != null);
+    try testing.expect(std.mem.indexOf(u8, buildInfoProblem("host=linux-2 kind=quick build v8=15.7.112.43 commit=635d7dfd6") orelse return error.TestUnexpectedResult, journal.quick_build) != null);
     try testing.expectEqual(@as(?[]const u8, null), buildInfoProblem("host=linux-2 v8=15.7.112.43 commit=635d7dfd6"));
 }
 

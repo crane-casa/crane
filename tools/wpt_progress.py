@@ -237,15 +237,16 @@ def is_crane(rec):
 # The WPT runner's two builds (tests/wpt_runner/build_mode.zig RunnerBuild; the user, 2026-11-09:
 # WPT runs Crane only "with the exact same configuration and memory setup that Crane would have
 # running in a production environment"). Each journal record names the build that wrote it; only
-# the PRODUCTION run is published. A record naming none predates the split (the hybrid runner of
-# generation 213 and before).
-BUG_FINDING = 'bug-finding'
+# the PRODUCTION run is published, and no other that there is or will be: not the bug-finding run's,
+# not a quick build's ('quick', -Dquick-release). A record naming none predates the split (the
+# hybrid runner of generation 213 and before).
+PRODUCTION = 'production'
 CONFIGURATION_CHANGE_PRODUCTION = 'configuration change: production build'
 
 
-def is_bug_finding(rec):
-    """Whether a record is the bug-finding run's: never published, never timed."""
-    return rec.get('build') == BUG_FINDING
+def is_not_published(rec):
+    """Whether a record names a build that is not the production run's: never published, never timed."""
+    return rec.get('build') not in (None, PRODUCTION)
 
 
 def generation_build(worklist, records):
@@ -1566,12 +1567,12 @@ def load_results():
     if dropped:
         print(f"wpt_progress: dropped {len(dropped)} record{'s' if len(dropped) != 1 else ''} "
               f"of another engine from {STATE}: a reference run is never Crane's")
-    # Nor is a bug-finding run's record ever published (lane wptcfg).
-    dropped_bug = [p for p, r in records.items() if is_bug_finding(r)]
-    for p in dropped_bug:
-        del records[p]
-    if dropped_bug:
-        print(f"wpt_progress: dropped {len(dropped_bug)} bug-finding record{'s' if len(dropped_bug) != 1 else ''} "
+    # Nor is a record of another build than the production run's ever published (lane wptcfg).
+    for build in sorted({r['build'] for r in records.values() if is_not_published(r)}):
+        others = [p for p, r in records.items() if r.get('build') == build]
+        for p in others:
+            del records[p]
+        print(f"wpt_progress: dropped {len(others)} {build} record{'s' if len(others) != 1 else ''} "
               f"from {STATE}: only the production run is published")
     # A reference.json is read only from wpt-results/reference/<run>/, and never as Crane's.
     for fn in sorted(glob.glob(os.path.join(RESULTS, 'reference.json')) +
@@ -1579,7 +1580,7 @@ def load_results():
         print(f"wpt_progress: ignored {os.path.relpath(fn, RESULTS)}: a reference run is read only "
               f"from wpt-results/{REFERENCE_SUBDIR}/<run>/reference.json, never as Crane's")
     refused = collections.Counter()
-    bug_finding = collections.Counter()
+    other_builds = collections.Counter()
     # High-water marks kept under an older rule are rebuilt from the journals
     # present, and from the record itself (`high_water` counts it).
     revisions = {}
@@ -1611,8 +1612,8 @@ def load_results():
             if 'path' in rec and not is_crane(rec):
                 refused[(os.path.relpath(fn, RESULTS), str(rec.get('engine')))] += 1
                 continue
-            if 'path' in rec and is_bug_finding(rec):
-                bug_finding[os.path.relpath(fn, RESULTS)] += 1
+            if 'path' in rec and is_not_published(rec):
+                other_builds[os.path.relpath(fn, RESULTS), rec['build']] += 1
                 continue
             if 'path' in rec:
                 rec['_journal'] = journal
@@ -1629,11 +1630,12 @@ def load_results():
                 # a floor only when it measured the same WPT snapshot.
                 records[rec['path']] = merge_result(rec, prev)
 
-    if bug_finding:
-        named = ', '.join(f'{rel} ({n} record{"s" if n != 1 else ""})' for rel, n in sorted(bug_finding.items()))
-        sys.exit(f"wpt_progress: refused a bug-finding run given as a generation: {named}. Only the "
+    if other_builds:
+        named = ', '.join(f'{rel} ({n} record{"s" if n != 1 else ""} of a {build} build)' for (rel, build), n in sorted(other_builds.items()))
+        sys.exit(f"wpt_progress: refused a run that is not the production one given as a generation: {named}. Only the "
                  "production run (wpt_runner) is published; the bug-finding run's (wpt_runner_bug_finding) "
-                 "summary goes to the held-files report, never under wpt-results/ (lane wptcfg).")
+                 "summary goes to the held-files report, never under wpt-results/ (lane wptcfg), and a quick "
+                 "build's answers are for who made the change (docs/building.md, \"A quick build\").")
     for (rel, engine), n in sorted(refused.items()):
         print(f"wpt_progress: refused {n} record{'s' if n != 1 else ''} of engine {engine} in {rel}: "
               f"a reference run is never Crane's; it belongs in wpt-results/{REFERENCE_SUBDIR}/<run>/ "
@@ -5947,9 +5949,9 @@ def _check_reference_render():
 def _check_production_journal_only():
     """Only the production run is published (the user, 2026-11-09: WPT runs Crane only "with the
     exact same configuration and memory setup that Crane would have running in a production
-    environment"; lane wptcfg): a production record is read, a bug-finding journal given as a
-    generation is refused - the report stops, naming it - and a bug-finding record already in the
-    state is dropped."""
+    environment"; lane wptcfg): a production record is read; a bug-finding journal, a quick build's or
+    one of a build that nobody knows yet given as a generation is refused - the report stops, naming
+    it - and such a record already in the state is dropped."""
     import tempfile, io, contextlib
     global RESULTS, STATE
     saved = RESULTS, STATE
@@ -5976,30 +5978,32 @@ def _check_production_journal_only():
             assert records['dom/a.html']['passed'] == 3 and records['dom/a.html']['build'] == 'production'
             assert records['dom/b.html']['passed'] == 2
 
-            # A bug-finding run's journal copied where the generations are read.
-            journal('sweep-def5678/journal.jsonl', [
-                {'path': 'dom/a.html', 'status': 'CRASH', 'passed': 0, 'build': 'bug-finding'}], mt + 1)
-            out = io.StringIO()
-            try:
-                with contextlib.redirect_stdout(out):
-                    load_results()
-            except SystemExit as err:
-                assert 'bug-finding' in str(err) and 'sweep-def5678/journal.jsonl' in str(err), str(err)
-            else:
-                raise AssertionError('a bug-finding journal was read as a generation')
+            # Another build's journal copied where the generations are read.
+            for build in ('bug-finding', 'quick', 'of-later'):
+                journal('sweep-def5678/journal.jsonl', [
+                    {'path': 'dom/a.html', 'status': 'CRASH', 'passed': 0, 'build': build}], mt + 1)
+                out = io.StringIO()
+                try:
+                    with contextlib.redirect_stdout(out):
+                        load_results()
+                except SystemExit as err:
+                    assert build in str(err) and 'sweep-def5678/journal.jsonl' in str(err), str(err)
+                else:
+                    raise AssertionError(f'a journal of a {build} build was read as a generation')
 
-            # A bug-finding record in the state (put there by hand, or by an older report) is dropped.
+            # Such a record in the state (put there by hand, or by an older report) is dropped.
             os.remove(os.path.join(d, 'sweep-def5678', 'journal.jsonl'))
-            with open(STATE) as f:
-                state = json.load(f)
-            state['dom/c.html'] = {'path': 'dom/c.html', 'status': 'OK', 'passed': 1, 'build': 'bug-finding'}
-            with open(STATE, 'w') as f:
-                json.dump(state, f)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                records, _ = load_results()
-            assert 'dom/c.html' not in records, records.keys()
-            assert 'bug-finding' in out.getvalue()
+            for build in ('bug-finding', 'quick'):
+                with open(STATE) as f:
+                    state = json.load(f)
+                state['dom/c.html'] = {'path': 'dom/c.html', 'status': 'OK', 'passed': 1, 'build': build}
+                with open(STATE, 'w') as f:
+                    json.dump(state, f)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    records, _ = load_results()
+                assert 'dom/c.html' not in records, records.keys()
+                assert build in out.getvalue()
     finally:
         RESULTS, STATE = saved
 

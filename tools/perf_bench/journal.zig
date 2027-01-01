@@ -183,13 +183,16 @@ pub const Engine = struct {
     flags: []const []const u8,
 };
 
-/// What a COUNTING CONSOLE is called wherever a build says what it is: in its
-/// crane.modes (tests/wpt_runner/build_mode.zig `countingConsole`), and so in
+/// What a QUICK BUILD is called wherever a build says what it is: in its
+/// crane.modes (tests/wpt_runner/build_mode.zig `quickBuild`), and so in
 /// its pins and in every record it made; and in the BUILD_INFO of a frozen
 /// one. It counts a lane's own work between two builds of its own. It is never
 /// a release, a cost pair, a smoke or a published number (GitHub #805), and
 /// what makes one of those refuses it by this name.
-pub const counting_console = "counting console";
+pub const quick_build = "quick build";
+
+/// What one was called until January 2027: frozen ones and their journals lie on the hosts of a pool.
+const quick_build_before = "counting console";
 
 /// What the modes of a build end in whose optimizer was told how often each
 /// block of Crane runs (GitHub #790, tests/wpt_runner/build_mode.zig
@@ -204,15 +207,15 @@ pub fn hasCountedProfile(modes: []const u8) bool {
     return std.mem.endsWith(u8, std.mem.trimEnd(u8, modes, "\n"), ", " ++ counted_profile);
 }
 
-/// Whether `text` - a build's modes, or a BUILD_INFO - is a counting console's.
-pub fn isCountingConsole(text: []const u8) bool {
-    return std.mem.indexOf(u8, text, counting_console) != null;
+/// Whether `text` - a build's modes, or a BUILD_INFO - is a quick build's.
+pub fn isQuickBuild(text: []const u8) bool {
+    return std.mem.find(u8, text, quick_build) != null or std.mem.find(u8, text, quick_build_before) != null;
 }
 
-/// The first record a counting console made, or null: what a verdict, a
+/// The first record a quick build made, or null: what a verdict, a
 /// report and a published round look for before they read a journal.
-pub fn countedByCountingConsole(records: []const Record) ?*const Record {
-    for (records) |*r| if (isCountingConsole(r.engine.optimize orelse "")) return r;
+pub fn firstOfQuickBuild(records: []const Record) ?*const Record {
+    for (records) |*r| if (isQuickBuild(r.engine.optimize orelse "")) return r;
     return null;
 }
 
@@ -1169,12 +1172,13 @@ test "Ladybird is a browser engine in the journal format" {
     try testing.expect(!r.engine.name.isCrane());
 }
 
-test "a counting console's records are known by their build's modes (#805)" {
-    try testing.expect(isCountingConsole("counting console, never a release: root ReleaseSafe, Crane modules ReleaseSafe"));
-    try testing.expect(!isCountingConsole("root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc"));
+test "a quick build's records are known by their build's modes (#805)" {
+    try testing.expect(isQuickBuild("quick build, never a release: root ReleaseSafe, Crane modules ReleaseSafe"));
+    try testing.expect(isQuickBuild("counting console, never a release: root ReleaseSafe, Crane modules ReleaseSafe"));
+    try testing.expect(!isQuickBuild("root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc"));
     const plain = sampleTimed();
     var counted = [_]Record{ plain, plain };
-    try testing.expectEqual(@as(?*const Record, null), countedByCountingConsole(&counted));
-    counted[1].engine.optimize = "counting console, never a release: root ReleaseSafe";
-    try testing.expectEqual(@as(?*const Record, &counted[1]), countedByCountingConsole(&counted));
+    try testing.expectEqual(@as(?*const Record, null), firstOfQuickBuild(&counted));
+    counted[1].engine.optimize = "quick build, never a release: root ReleaseSafe";
+    try testing.expectEqual(@as(?*const Record, &counted[1]), firstOfQuickBuild(&counted));
 }
