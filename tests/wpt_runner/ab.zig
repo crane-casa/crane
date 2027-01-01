@@ -986,13 +986,19 @@ pub fn storeClass(arena: Allocator, runners: u32, places: ?u32) ![]const u8 {
 // ---------------------------------------------------------------------------
 // Places at the test server (server_share.zig; GitHub #1580, [ruling cmds1-31]).
 
-/// Whether `runner` takes `--server-places=N`: a runner says what it supports
-/// when it is asked, and one from before there was a number runs as with 0.
-fn takesPlaces(arena: Allocator, io: Io, runner: []const u8) bool {
-    const r = std.process.run(arena, io, .{ .argv = &.{ runner, "--capabilities" } }) catch return false;
-    for ([_][]const u8{ r.stdout, r.stderr }) |text| if (std.mem.indexOf(u8, text, "server-places") != null) return true;
-    return false;
+/// What `runner` says when it is asked what it supports: of the options here, `server-places` (one from before there was a number runs
+/// as with 0) and `first-page`.
+fn capabilitiesOf(arena: Allocator, io: Io, runner: []const u8) Allocator.Error![]const u8 {
+    const r = std.process.run(arena, io, .{ .argv = &.{ runner, "--capabilities" } }) catch return "";
+    return std.mem.concat(arena, u8, &.{ r.stdout, r.stderr });
 }
+
+/// The page that each new browser opens before files that are asked again (GitHub #2552). Ten upstream files measure letters of the web
+/// font Ahem and do not wait for it, so the first of them that a browser opens fails, in Chrome 160, Firefox 162 and Safari 27.3 as in
+/// Crane (#2256, #2326). A file that is asked again is soon that first one, and a loss by chance would come again each time. This page,
+/// an upstream test, waits for the font, and every later page has it. The comparison itself opens no such page: its numbers are
+/// published, and what they say is what a browser gives.
+const first_page = "css/css-text/white-space/trailing-space-before-br-001.html";
 
 /// How many places the run that wrote `records` had.
 fn placesOf(records: []const journal.Record) u32 {
@@ -1498,6 +1504,9 @@ const Window = struct {
     /// runners that take the number (server_share.zig).
     places: u32 = 0,
     take_places: []const []const u8 = &.{},
+    /// What a run that asks files again is given beside its list: the page that each new browser opens first (`first_page`), when both
+    /// sides' runners take one.
+    again: []const []const u8 = &.{},
 
     fn nowS(w: *const Window) i64 {
         return @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_s));
@@ -1794,8 +1803,10 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     // other, or each of them waits longer for it on that side: a generation
     // had what its run says, and a runner from before there was a number has
     // as many as there are.
-    const tip_takes = takesPlaces(arena, io, tip.runner);
-    const base_takes = if (base) |b| takesPlaces(arena, io, b.runner) else false;
+    const tip_says = try capabilitiesOf(arena, io, tip.runner);
+    const base_says = if (base) |b| try capabilitiesOf(arena, io, b.runner) else "";
+    const tip_takes = std.mem.indexOf(u8, tip_says, "server-places") != null;
+    const base_takes = std.mem.indexOf(u8, base_says, "server-places") != null;
     const old = !tip_takes or (generation == null and !base_takes);
     w.places = if (old) 0 else if (generation) |g| placesOf(try w.readRecords(g)) else opts.server_places;
     var takers: std.ArrayList([]const u8) = .empty;
@@ -1807,6 +1818,9 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
         if (w.places > 0) try std.fmt.allocPrint(arena, "{d}", .{w.places}) else "as many as there are",
         if (old) ", for a runner from before there was a number" else if (generation != null) ", as in the generation's run" else "",
     });
+    const first_on_both = std.mem.indexOf(u8, tip_says, "first-page") != null and (base == null or std.mem.indexOf(u8, base_says, "first-page") != null);
+    if (first_on_both) w.again = &.{"--first=" ++ first_page};
+    w.say("check: files that are asked again come {s}", .{if (first_on_both) "behind a page with the tests' font in each new browser (" ++ first_page ++ ")" else "alone: a runner from before there was a first page"});
 
     // The tree, the wrapper.
     w.wpt_root = opts.wpt_root orelse if (opts.base_generation) |g| try std.fs.path.join(arena, &.{ g, "tests", "wpt" }) else return input(&w, "--wpt-root=<the WPT tree the runs serve> (the mirror's tests/wpt)", .{});
@@ -1970,7 +1984,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                             var pair: [2]RerunSide = undefined;
                             for ([_]bool{ false, true }) |is_tip| {
                                 const name = try std.fmt.allocPrint(arena, "rerun{d}-{s}", .{ i, if (is_tip) "tip" else "base" });
-                                const rr = try w.sweep(name, if (is_tip) tip.runner else base.?.runner, pre, opts.runners, &.{});
+                                const rr = try w.sweep(name, if (is_tip) tip.runner else base.?.runner, pre, opts.runners, w.again);
                                 const rows = try w.readRecords(rr.dir);
                                 const ee = try w.endLine(name, rr.rc, rows, pre);
                                 if (!ee.complete) return ended(&w, .incomplete);
@@ -2060,7 +2074,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     var i: u32 = 1;
                     while (i <= opts.reruns) : (i += 1) {
                         const name = try std.fmt.allocPrint(arena, "bug-rerun{d}-tip", .{i});
-                        const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, &.{});
+                        const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, w.again);
                         const rows = try w.readRecords(rr.dir);
                         const ee = try w.endLine(name, rr.rc, rows, again);
                         if (!ee.complete) return ended(&w, .incomplete);
@@ -2094,7 +2108,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                             pair[k] = .{ .records = rows[k], .run = &ab_base_run };
                             continue;
                         };
-                        const r = try w.sweep(name, runner, changed, opts.runners, &.{});
+                        const r = try w.sweep(name, runner, changed, opts.runners, w.again);
                         rows[k] = try w.readRecords(r.dir);
                         const e = try w.endLine(name, r.rc, rows[k], changed);
                         if (!e.complete) return ended(&w, .incomplete);

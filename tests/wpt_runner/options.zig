@@ -160,6 +160,10 @@ pub const Options = struct {
     /// host, have the test server hand their messages about
     /// (server_share.zig); 0: as many as there are.
     server_places: u32 = server_share.places,
+    /// `--first=<page under the WPT root>`: a page that each new browser opens before the files of the run, and that no
+    /// journal and no report has. What files that are asked again are given (ab.zig): a test that measures letters of a
+    /// web font and does not wait for it loses in the browser that it is the first page of (GitHub #2552).
+    first_page: ?[]const u8 = null,
     /// `--capabilities`: print what this runner supports and exit, so a script
     /// can tell a runner with the shared queue from a frozen one without it.
     capabilities: bool = false,
@@ -329,7 +333,7 @@ pub const ChildRun = struct {
 /// The command line of a supervised child. A static child gets only the
 /// options every runner's child has always taken (a frozen runner from before
 /// `--repeat` runs as a repeat child); a child of the shared queue adds its
-/// queue, runner and spawn, and the run's `--stop-file` and
+/// queue, runner and spawn, and the run's `--stop-file`, `--first` and
 /// `--files-per-runner`. A child that is this very runner has the run's
 /// `--server-places`. Neither gets the supervisor's own: no `--parallel`,
 /// `--repeat*`, `--load`, `--retry-failures`, `--resume`, and never the
@@ -356,6 +360,7 @@ pub fn childArgv(arena: std.mem.Allocator, options: Options, run: ChildRun) ![]c
         });
         if (options.stop_file) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--stop-file={s}", .{p}));
         if (options.handle_baseline) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{p}));
+        if (options.first_page) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--first={s}", .{p}));
         if (options.files_per_runner > 0) try argv.append(arena, try std.fmt.allocPrint(arena, "--files-per-runner={d}", .{options.files_per_runner}));
     }
     if ((run.queue != null or run.this_runner) and options.server_places != server_share.places) try argv.append(arena, try std.fmt.allocPrint(arena, "--server-places={d}", .{options.server_places}));
@@ -479,6 +484,8 @@ pub fn parseArgsDiagnosed(allocator: std.mem.Allocator, args: []const []const u8
             options.files_per_runner = std.fmt.parseInt(usize, arg["--files-per-runner=".len..], 10) catch 0;
         } else if (std.mem.startsWith(u8, arg, "--server-places=")) {
             options.server_places = std.fmt.parseInt(u32, arg["--server-places=".len..], 10) catch server_share.places;
+        } else if (std.mem.startsWith(u8, arg, "--first=")) {
+            options.first_page = arg["--first=".len..];
         } else if (std.mem.eql(u8, arg, "--capabilities")) {
             options.capabilities = true;
         } else if (std.mem.startsWith(u8, arg, "-")) {

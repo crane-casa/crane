@@ -334,6 +334,16 @@ git submodule deinit -f tests/wpt
 git submodule update --init tests/wpt
 ```
 
+### Asked Again
+
+A comparison of two builds asks every file that changed again, on both sides, in fresh browsers (`wpt_ab`, its re-runs): what is lost each time is a loss, what is lost once is chance.
+
+Some tests race themselves. Ten upstream files link `/fonts/ahem.css` and measure their boxes in a script at the end of the body, without waiting for the font. The first of them that a browser opens measures its own font and fails, each later one finds the font in the cache and passes: in Crane, and in Chrome 160, Firefox 162 and Safari 27.3 alike (GitHub #2256, reported upstream: #2326). In a run of everything, which of the ten comes first changes from run to run. In a re-run of a few files it is soon the same one each time, and chance looks like a loss.
+
+So each new browser of a re-run opens one page before its files, on both sides: `--first=css/css-text/white-space/trailing-space-before-br-001.html`, a test that waits for the font. It is in no journal and no report. A runner from before the option (`--capabilities` says `first-page`) has neither side open it.
+
+The run that is published opens no such page: what it says is what a browser gives. There the ten files go on to waver, and their lines stay in `tools/wpt_build_differences.txt` until the tests wait for their font.
+
 ### Test Timeouts
 
 **Problem**: Many tests timing out
