@@ -1243,6 +1243,8 @@ const Navigation = struct {
     /// the source document can go while the fetch is in flight. Null with
     /// no source document.
     csp_reporter: ?dom_module.csp_violations.GuardedReporter = null,
+    /// The source document may run no scripts (`SourceSnapshot.runs_no_scripts`).
+    asker_runs_no_scripts: bool = false,
     /// "cspNavigationType", which "navigate to a javascript: URL" step 5 asks
     /// CSP 4.2.4 with.
     csp_navigation_type: @import("csp").navigation_check.NavigationType = .other,
@@ -2067,6 +2069,9 @@ pub const SourceSnapshot = struct {
     /// sandboxing to navigate the target (html.user_activation.
     /// sandboxBlocksNavigation).
     sandbox_blocked: bool = false,
+    /// sourceDocument's active sandboxing flag set has the sandboxed scripts
+    /// browsing context flag: it starts no script, here or elsewhere.
+    runs_no_scripts: bool = false,
     /// Not a spec step: the framebusting rule for a top-level target
     /// (html.user_activation.topNavigationBlocked).
     top_navigation_blocked: bool = false,
@@ -2179,6 +2184,7 @@ fn takeSourceSnapshot(source: *runtime.Instance, target: *html_core.BrowsingCont
 
 fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, target: *html_core.BrowsingContext, url: []const u8, options: SnapshotOptions) error{ OutOfMemory, NoPolicyContainer }!void {
     const allocator = snapshot.allocator;
+    snapshot.runs_no_scripts = dom_module.document_scripts.scriptsSandboxed(source);
     snapshot.top_navigation_blocked = html_module.user_activation.topNavigationBlocked(source, target, url);
     snapshot.sandbox_blocked = html_module.user_activation.sandboxBlocksNavigation(source, target);
     snapshot.url = try documentUrlOf(source, allocator);
@@ -2483,6 +2489,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         .asked_at = if (asker == .user) html_core.navigation.apply_history_step.timeOf(browsing_context) else 0,
         .page_transition = if (options.user_involvement == .browser_ui) options.page_transition else null,
         .navigation_start = navigation_start,
+        .asker_runs_no_scripts = source != null and source.?.runs_no_scripts,
         .csp_navigation_type = options.csp_navigation_type,
         .first_navigation = first_navigation,
         // Step 8: "Let targetSnapshotParams be the result of snapshotting
@@ -7962,7 +7969,8 @@ fn javascriptNavigation(integration: *IFrameIntegration, record: *Navigation) vo
 
 fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigation) void {
     // Step 6: "evaluate a javascript: URL".
-    const result = evaluateJavascriptUrl(integration, record.url);
+    // (A document that may run no scripts starts none in another one either, which may: as if it ran and gave nothing. GitHub #2547; docs/deviations.md.)
+    const result = if (record.asker_runs_no_scripts) null else evaluateJavascriptUrl(integration, record.url);
     const html = result orelse {
         // Step 7: no new document. On initial insertion into an initial
         // about:blank document, the iframe load event steps still run.
