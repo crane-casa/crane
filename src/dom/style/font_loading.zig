@@ -3643,7 +3643,7 @@ pub const Set = struct {
         kept.destroy(self.allocator);
     }
 
-    /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
+    /// What the face of the family `name` that is there and is asked first (its last rule's, CSS Fonts 4 5.2) says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
     /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all. `zero`: how wide the "0" is that was
     /// asked for, in ems, where that is not as the font says of itself, and whether it goes by the font size (`layout_fonts.zeroOf`).
     pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, view: css.font_request.View, letter: enum { space, zero }) Allocator.Error!union(enum) {
@@ -3655,7 +3655,11 @@ pub const Set = struct {
         const described = try self.takeDescribed();
         defer self.giveDescribed(described);
         const at = Described.indexIn(described.families, name) orelse return .undeclared;
-        for (described.choose(&described.families[at], request)) |place| {
+        const places = described.choose(&described.families[at], request);
+        var left = places.len;
+        while (left > 0) {
+            left -= 1;
+            const place = places[left];
             if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
             const font = face.font orelse {

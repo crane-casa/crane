@@ -218,11 +218,14 @@ pub fn waitsOf(keep: Allocator, node: *NodeBase, style: *const ComputedStyle) Al
             if (hooks.knowsFamily(document, name)) break;
             continue;
         };
-        const first = before;
-        for (described.choose(at, requestOf(view))) |place| {
+        const places = described.choose(at, requestOf(view));
+        var left = places.len;
+        while (left > 0) {
+            left -= 1;
+            const place = places[left];
             const face = described.faceAt(place) orelse continue;
             if (face.font != null) before += 1;
-            if (face.isWaitedFor()) for (described.faces[place].ranges) |range| try waits.append(keep, .{ .first = range.first, .last = range.last, .before = first });
+            if (face.isWaitedFor()) for (described.faces[place].ranges) |range| try waits.append(keep, .{ .first = range.first, .last = range.last, .before = before });
         }
     }
     return waits.items;
@@ -358,7 +361,13 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             behind += @intFromBool(append(entry, name));
             continue;
         };
-        for (described.choose(at, request)) |place| {
+        // "If the unicode ranges overlap for a set of composite faces, the later rules win" (CSS Fonts 4 5.2, step 5; its "last defined font face is checked first"): the
+        // layout takes a letter from the first of its faces that has it.
+        const places = described.choose(at, request);
+        var left = places.len;
+        while (left > 0) {
+            left -= 1;
+            const place = places[left];
             const face = described.faceAt(place) orelse continue;
             const font = face.font orelse continue;
             var features = try font_features.withRules(arena, asked.features, face, asked.style, document, name);
