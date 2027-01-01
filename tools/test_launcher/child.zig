@@ -23,6 +23,7 @@ const Largest = @import("report.zig").Largest;
 const Slots = @import("slots.zig").Slots;
 const Spawner = @import("spawn.zig").Spawner;
 const instructions = @import("instructions.zig");
+const standing = @import("standing.zig");
 /// tests/test_runner/poisoning.zig: the CRANE_POISON_FREES switch the Crane
 /// test runner reads, so the launcher reads it the same way.
 const poisoning = @import("poisoning");
@@ -295,7 +296,7 @@ pub const Executor = struct {
             const header = p.client.receiveMessageWithMultiReader(&p.mr, timeout) catch |err| switch (err) {
                 error.Timeout => {
                     const ns = elapsed(io, began);
-                    const out = try e.stderrSnapshot(p, "timed out", test_ns);
+                    const out = try e.timedOut(p, test_ns, retired_before);
                     _ = e.finish(w, .kill);
                     return .{ .status = .timeout, .ns = ns, .output = out };
                 },
@@ -353,10 +354,17 @@ pub const Executor = struct {
         return .{ .status = .crash, .ns = ns, .output = out };
     }
 
-    fn stderrSnapshot(e: *Executor, p: *Proc, what: []const u8, ns: u64) ![]u8 {
-        return std.fmt.allocPrint(e.gpa, "launcher: test {s} after {d} s\n{s}", .{
-            what, ns / std.time.ns_per_s, p.mr.reader(1).buffered(),
-        });
+    /// What a test that has reached its limit printed, and what its process does now (standing.zig).
+    fn timedOut(e: *Executor, p: *Proc, limit_ns: u64, retired_before: ?u64) ![]u8 {
+        var out: Io.Writer.Allocating = .init(e.gpa);
+        defer out.deinit();
+        const w = &out.writer;
+        try w.print("launcher: test timed out after {d} s\n", .{limit_ns / std.time.ns_per_s});
+        try standing.write(w, e.gpa, e.io, &e.spawner, p.child.id.?, p.retired, retired_before);
+        // (With what it printed in that second more.)
+        readReady(&p.mr);
+        try w.writeAll(p.mr.reader(1).buffered());
+        return out.toOwnedSlice();
     }
 
     const Ending = enum { exit, wait, kill };
@@ -984,6 +992,9 @@ test "of a test that reaches its limit it is said whether it computes or waits, 
         for (want.kinds) |kind| {
             if (std.mem.find(u8, result.output, kind) != null) break;
         } else return error.NotSaid;
+        // What the system itself says: of each thread on Linux, and of the machine.
+        if (builtin.os.tag == .linux) try testing.expect(std.mem.find(u8, result.output, "launcher: thread ") != null);
+        try testing.expect(std.mem.find(u8, result.output, "launcher: the machine: load ") != null and std.mem.find(u8, result.output, "load  on") == null);
         // A machine without a debugger says so in that place.
         try testing.expect(std.mem.find(u8, result.output, "launcher: stacks (") != null or std.mem.find(u8, result.output, "launcher: no stacks: ") != null);
     }
