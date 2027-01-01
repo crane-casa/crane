@@ -3906,8 +3906,9 @@ pub fn call_focus(instance: *runtime.Instance) anyerror!void {
     // false, then return."
     if (!focus.allowFocusSteps(document)) return;
     // 4. "Run the focusing steps with current": a navigable's focus target
-    // is its active document (the focusing steps' step 2).
-    focus.focusingSteps(document, null, .other);
+    // is its active document (the focusing steps' step 2), or what has the
+    // focus in it.
+    focus.focusingSteps(focus.areaIn(document), null, .other);
     // 5. A top-level traversable's notification to the user: Crane draws
     // nothing.
 }
