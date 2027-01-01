@@ -1,10 +1,10 @@
-//! Random pages whose every style after a change is held against those of a copy of the page in another document: what sites2_values_alone_test.zig and
-//! sites2_has_anchors_test.zig have in common.
+//! Random pages whose every style after a change is held against those of a copy of the page in another document (sites2_values_alone_test.zig).
 //!
 //! A copy has all its styles made from nothing, and that is most of what such a test costs. So a page is compared after every few steps, and after
-//! each again if it differs then: the failure says which step it was. Between two comparisons its styles are read as before. What is wrong after one
-//! step alone is not found so. But a style that a change did not reach stays wrong, and more pages find more: with a fault in `:has()`, four pages that
-//! are compared after every fourth step saw it in four runs of six, and two pages that are compared after each, for as many instructions, in one.
+//! each again if it differs then: the failure says which step it was. Between two comparisons its styles are read as before.
+//!
+//! This is for what stays wrong once it is. A style that the next change makes right again is not found so: where that is the fault, each step is
+//! compared (`every` 1), and whoever takes another number shows with the fault put back that the test sees it as often as before.
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
 

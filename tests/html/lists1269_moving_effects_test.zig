@@ -98,16 +98,11 @@ const helpers_of_page =
     \\globalThis.make = (at) => { document.head.innerHTML = '<style>* { margin: 0 } body { font: 10px/10px monospace; height: 90px } div { width: 60px; height: 40px }' + sheet + '</style>'; document.body.innerHTML = body; document.body.offsetWidth; move(at); };
     \\// Three questions, in an order of the caller's: a style that is read tells the layout by itself, and the boxes behind it would be right for that.
     \\globalThis.all = (order = 0) => { const out = [], round = (n) => Math.round(n * 100) / 100, elements = [...document.body.querySelectorAll('*')];
-    \\  const hits = () => { out[0] = points.map(([x, y]) => document.elementsFromPoint(x, y).map(e => e.id || '.').join('')).join(' '); };
+    \\  const hits = () => { let rows = ''; for (let y = 2; y < 120; y += 13) { for (let x = 2; x < 200; x += 13) rows += document.elementsFromPoint(x, y).map(e => e.id || '.').join('') + ' '; rows += '/'; } out[0] = rows; };
     \\  const boxes = () => { for (let i = elements.length; i-- > 0;) { const e = elements[i], r = e.getBoundingClientRect(); out[1 + i] = [e.id, r.x, r.y, r.width, r.height].map(v => typeof v == 'number' ? round(v) : v).join(' '); } out[1 + elements.length] = document.documentElement.scrollWidth + ' ' + document.documentElement.scrollHeight; };
     \\  const styles = () => elements.forEach((e, i) => { const s = getComputedStyle(e), t = getComputedStyle(e, '::after'); out[2 + elements.length + i] = [e.id, s.opacity, s.transform, s.color, s.filter, s.zIndex, t.transform, t.opacity].join(' '); });
     \\  for (const ask of [[hits, boxes, styles], [boxes, hits, styles], [styles, boxes, hits]][order]) ask(); return out.join('\n'); };
     \\globalThis.times = [0, .3, .55, .8, .1, 0, .99];
-    \\// The points that are asked what is there: the middle and a corner of each element at each of the times, and lines across the page, the first two of them close: most of the texts are there, and they run while their animations do.
-    \\globalThis.points = [];
-    \\globalThis.look = () => { const there = new Set(); for (let y = 2; y < 120; y += 13) for (let x = 2; x < 200; x += y < 16 ? 13 : 60) there.add(y * 1000 + x);
-    \\  for (const at of times) { make(at); for (const e of document.body.querySelectorAll('*')) { const r = e.getBoundingClientRect(); for (const [x, y] of [[r.x + r.width / 2, r.y + r.height / 2], [r.x + 2, r.y + 2]]) if (x >= 0 && x < 200 && y >= 0 && y < 120) there.add(Math.round(y) * 1000 + Math.round(x)); } }
-    \\  points = [...there].map((p) => [p % 1000, Math.floor(p / 1000)]); };
     \\// What is read between two moves decides what is kept: everything, nothing, one box, one style.
     \\globalThis.reads = [all, () => {}, () => c.getBoundingClientRect(), () => getComputedStyle(b).opacity, () => document.elementFromPoint(9, 9)];
     \\// The first line that is another one. (A time that was read from an animation of another length is not that time to the last digit.)
@@ -154,7 +149,7 @@ fn seenAsMadeAnew(first: usize) !void {
         const source = try std.mem.concat(testing.allocator, u8, &.{ "globalThis.sheet = `", case.sheet, "`; globalThis.body = `", case.body, "`;", helpers_of_page });
         defer testing.allocator.free(source);
         try page.run(source);
-        try page.run("look(); make(0); runs()");
+        try page.run("make(0); runs()");
         try until(page, "globalThis.over === true");
         const got = try page.evaluate("differs()");
         defer testing.allocator.free(got);
