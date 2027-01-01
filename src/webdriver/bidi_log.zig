@@ -8,7 +8,7 @@
 //! Console Standard's Printer output reaches its Browser's developer console
 //! (dom.developer_console, as Chrome's reaches the DevTools protocol's
 //! Runtime.consoleAPICalled, which chromium-bidi turns into log.entryAdded).
-//! While a subscription to log.entryAdded stands, a host is attached to it;
+//! While a subscription to log.entryAdded stands, it is listened to;
 //! the host keeps each console message of a subscribed context's realm as a
 //! log.ConsoleLogEntry and arms a 0 ms timer of the Browser's loop, which
 //! hands the entries to the session's event sink (the local end).
@@ -64,7 +64,7 @@ pub const Events = struct {
     attached: bool = false,
     timer: ?runtime.TimerInterface = null,
     timer_id: ?runtime.TimerId = null,
-    /// The Browser whose developer console the host is attached to.
+    /// The Browser whose developer console is listened to.
     browser: *browser_mod.Browser,
 
     pub fn init(allocator: std.mem.Allocator, browser: *browser_mod.Browser) Events {
@@ -88,7 +88,7 @@ pub const Events = struct {
 
     fn detach(self: *Events) void {
         if (!self.attached) return;
-        dom.developer_console.detach(self.browser.scope);
+        dom.developer_console.stopListening(self.browser.scope, self);
         self.attached = false;
     }
 
@@ -189,7 +189,7 @@ pub const Events = struct {
         };
         if (!self.attached) {
             self.timer = remote.timers();
-            dom.developer_console.attach(self.browser.scope, self.host()) catch {
+            dom.developer_console.listen(self.browser.scope, self.host()) catch {
                 if (contexts) |c| self.allocator.free(c);
                 return remote_end.failWith(completion, out_of_memory);
             };

@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const rules_in_one_read = @import("rules_in_one_read.zig");
 
 fn sharedMatches(page: helpers.Page) !usize {
     if (comptime builtin.mode != .debug) return error.SkipZigTest;
@@ -72,9 +73,9 @@ const random_page =
     \\  const names = ['a', 'b', 'c', 'd'], tags = ['i', 'b', 'p', 'input', 'button'], states = [':checked', ':focus', ':disabled', ':empty', ':first-child', ':nth-child(2n)', '[title]', ':has(> .a)', ':not(.b)', ':focus-within', ':enabled'];
     \\  const compound = () => ['.' + names[next(4)], '.' + names[next(4)], '#' + names[next(4)], tags[next(5)], tags[next(5)] + '.' + names[next(4)], states[next(11)], '.' + names[next(4)] + states[next(11)]][next(7)];
     \\  const selector = () => { let s = compound(); for (let i = next(3); i > 0; i--) s += [' ', ' ', ' > ', ' + ', ' ~ '][next(5)] + compound(); return s; };
-    \\  const selectors = Array.from({ length: 30 }, selector), text = (s, k) => `${s} { --r${k}: on }`;
+    \\  const selectors = Array.from({ length: 30 }, selector), text = (s, k) => `${s} { --r${k}: ${k} }`;
     \\  const sheet = document.createElement('style'), root = document.createElement('main');
-    \\  sheet.textContent = selectors.map(text).join('\n') + ' .c { color: rgb(1, 1, 1) } .d > * { letter-spacing: 1px }';
+    \\  sheet.textContent = selectors.map(text).join('\n') + ' .c { color: rgb(1, 1, 1) } .d > * { letter-spacing: 1px }' + allRules(30);
     \\  const all = [root]; const dress = (e) => { e.className = Array.from({ length: next(3) }, () => names[next(4)]).join(' '); if (next(4)) e.removeAttribute('id'); else e.id = names[next(4)]; if (next(3)) e.removeAttribute('title'); else e.title = 'x'; };
     \\  // Rows that are alike but for a few, as the lists of a page are.
     \\  // (What is in a field has no style.)
@@ -82,8 +83,8 @@ const random_page =
     \\  for (let i = 0; i < 60; i++) { const e = document.createElement(tags[i % 3 ? next(5) : 2]); if (i % 2) dress(e); (i % 5 && holds(all[all.length - 1]) ? all[all.length - 1] : root).append(e); all.push(e); }
     \\  document.body.replaceChildren(sheet, root);
     \\  const wrong = (e, when) => {
-    \\    const style = getComputedStyle(e);
-    \\    for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]); if ((style.getPropertyValue('--r' + k) === 'on') !== wanted) return `${when}: ${selectors[k]} is not ${wanted} of ${e.localName}.${e.className}`; }
+    \\    const style = getComputedStyle(e), has = rulesOf(style);
+    \\    for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]); if (has.has(k) !== wanted) return `${when}: ${selectors[k]} is not ${wanted} of ${e.localName}.${e.className}`; }
     \\    if (!e.getAnimations().length && style.color !== (e.classList.contains('c') ? 'rgb(1, 1, 1)' : e === root ? 'rgb(0, 0, 0)' : style.color)) return when + ': color ' + style.color;
     \\    return '';
     \\  };
@@ -111,13 +112,13 @@ const random_page =
     \\  for (const a of document.getAnimations()) a.cancel();
     \\  return '';
     \\};
-    \\for (let k = 0; k < 30; k++) CSS.registerProperty({ name: '--r' + k, syntax: '*', inherits: false });
+    \\tellRules(30);
 ;
 
 fn randomReads() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(random_page);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_page);
     // Eight pages, others in each run: which, says the seed of the launch, and a failure names its page. (There were the same 30 in every run before, which took 21 s: GitHub #1894.)
     var source: [200]u8 = undefined;
     try check(page, try std.fmt.bufPrint(&source, "for (let k = 1; k <= 8; k++) {{ const seed = {d} + k, bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }}", .{(testing.random_seed % 100_000) * 8}));
