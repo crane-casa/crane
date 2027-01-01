@@ -6797,6 +6797,12 @@ pub fn writeDelegateFunctions(
         if (getter_steps == .impl and implemented.hidden(sanitized_name) == null) try writeImplementedGate(writer, impl_name, get_prefix, sanitized_name, attr.name);
         if (getter_steps_over_stub) try writeStubGate(writer, impl_name, get_prefix, sanitized_name);
 
+        // An object of a generated cache has an owner that somebody named. (A model without the impls, as most tests build one, cannot say what
+        // has its steps.)
+        if (caches and getter_steps == .impl and !getter_stub and implemented.stubs != null and std.mem.eql(u8, return_type, "*runtime.Instance")) {
+            try same_object_children.requireWord(attr.mixin orelse options.owner.interface_name, attr.name);
+        }
+
         // Use caching for [SameObject] attributes (all attributes here are own)
         // NOTE: Static attributes cannot use instance caching - they don't have instance state
         if (rare_field) |field| {

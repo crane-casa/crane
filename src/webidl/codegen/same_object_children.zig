@@ -15,8 +15,9 @@
 //! - an entry: the impl made it for this miss (`made_by` says where) - a
 //!   failed keep frees it whole, or nothing ever would
 //!   (same_object_cache.Made.per_miss);
-//! - no entry, the default: the impl may keep it itself (DOMQuad's points,
-//!   Document.plugins, which is embeds' object) - a failed keep leaves it
+//! - no entry, the default: the impl keeps it itself (DOMQuad's points,
+//!   Document.plugins, which is embeds' object) and is named in `impl_kept`,
+//!   or the generation fails - a failed keep leaves it
 //!   to the impl, uncached (Made.impl_keeps). Freeing such a child would
 //!   free it under its impl, so the default is the safe answer (AGENTS.md,
 //!   "a safe-to-dispose gate is an allowlist"; [ruling leak2-5]'s rule).
@@ -103,6 +104,10 @@ pub const entries = [_]Entry{
     // Made per call, never declared before (lane keptchild1's audit): a failed
     // keep left each to nobody. Each destructor frees only its own state.
     .{ .definer = "BaseAudioContext", .attribute = "audioWorklet", .made_by = "impls/BaseAudioContext.zig get_audioWorklet: a new AudioWorklet; Worklet's deinit destroys its own record" },
+    // Nobody had said so (GitHub #2514): a failed keep left each to nobody.
+    .{ .definer = "CSSFunctionDeclarations", .attribute = "style", .made_by = "impls/CSSFunctionDeclarations.zig get_style: a new CSSFunctionDescriptors (keepFrom wraps it)" },
+    .{ .definer = "Window", .attribute = "visualViewport", .made_by = "impls/Window.zig get_visualViewport: a new VisualViewport" },
+    .{ .definer = "Navigator", .attribute = "clipboard", .made_by = "impls/Navigator.zig get_clipboard: a new Clipboard" },
     .{ .definer = "CSSFontFaceRule", .attribute = "style", .made_by = "impls/CSSFontFaceRule.zig get_style: a new descriptors declaration; CSSStyleDeclaration's deinit unrefs only the rule it ref'd" },
     .{ .definer = "CSSKeyframeRule", .attribute = "style", .made_by = "impls/CSSKeyframeRule.zig get_style: a new declaration (dom.style.objects.keepFrom wraps it)" },
     .{ .definer = "CSSMarginRule", .attribute = "style", .made_by = "impls/CSSMarginRule.zig get_style: a new declaration (keepFrom wraps it)" },
@@ -407,6 +412,84 @@ pub const held_nodes = [_]HeldNode{
     .{ .interface = "TreeWalker", .attribute = "root", .held_by = "impls/TreeWalker.zig InternalState.root_hold" },
 };
 
+/// A [SameObject] member whose object its impl keeps, and where it does.
+pub const ImplKept = struct {
+    /// As `Entry.definer`.
+    definer: []const u8,
+    attribute: []const u8,
+    /// What keeps the object, and frees it: the evidence.
+    kept_by: []const u8,
+};
+
+/// The [SameObject] members with a generated cache whose object is not that cache's alone. Each member that has steps is here or among
+/// `entries`, or the generation fails (`requireWord`): one that is in neither leaks its object when the first wrap of it runs out of memory,
+/// and nothing else shows it. An event's members need no word (`givenToItsEvent`).
+pub const impl_kept = [_]ImplKept{
+    .{ .definer = "CSSImportRule", .attribute = "styleSheet", .kept_by = "dom/style/objects.zig sheetObject: the sheet's record names it" },
+    .{ .definer = "DOMQuad", .attribute = "p1", .kept_by = "impls/DOMQuad.zig: its constructor's point" },
+    .{ .definer = "DOMQuad", .attribute = "p2", .kept_by = "as p1" },
+    .{ .definer = "DOMQuad", .attribute = "p3", .kept_by = "as p1" },
+    .{ .definer = "DOMQuad", .attribute = "p4", .kept_by = "as p1" },
+    .{ .definer = "DataTransfer", .attribute = "items", .kept_by = "impls/DataTransfer.zig InternalState.items, by its own edge" },
+    .{ .definer = "DataTransfer", .attribute = "files", .kept_by = "impls/DataTransfer.zig InternalState.files, by its own edge" },
+    .{ .definer = "Document", .attribute = "plugins", .kept_by = "the object that embeds answers, which has an entry" },
+    .{ .definer = "DocumentOrShadowRoot", .attribute = "styleSheets", .kept_by = "impls/Document.zig InternalState.style_sheets_kept; a shadow root's: dom/shadow_hosts.zig styleSheetsOf" },
+    .{ .definer = "ElementInternals", .attribute = "states", .kept_by = "impls/ElementInternals.zig InternalState.states, by its own edge" },
+    .{ .definer = "HTMLFieldSetElement", .attribute = "validity", .kept_by = "forms' ValidityState of the element, by its own edge" },
+    .{ .definer = "HTMLMediaElement", .attribute = "audioTracks", .kept_by = "impls/HTMLMediaElement.zig keptList" },
+    .{ .definer = "HTMLMediaElement", .attribute = "videoTracks", .kept_by = "impls/HTMLMediaElement.zig keptList" },
+    .{ .definer = "HTMLMediaElement", .attribute = "textTracks", .kept_by = "impls/HTMLMediaElement.zig keptList" },
+    .{ .definer = "IDBCursor", .attribute = "request", .kept_by = "the request that made the cursor" },
+    .{ .definer = "IDBIndex", .attribute = "objectStore", .kept_by = "the store that the index was asked of" },
+    .{ .definer = "IDBObjectStore", .attribute = "transaction", .kept_by = "the transaction that the store was asked of" },
+    .{ .definer = "IDBTransaction", .attribute = "db", .kept_by = "the connection that made the transaction" },
+    .{ .definer = "Performance", .attribute = "eventCounts", .kept_by = "dom/event_timing.zig eventCountsOf: the timeline's, by its own edge" },
+    .{ .definer = "ServiceWorkerGlobalScope", .attribute = "registration", .kept_by = "service_worker/realm.zig: the environment's registration objects" },
+    .{ .definer = "ServiceWorkerGlobalScope", .attribute = "serviceWorker", .kept_by = "service_worker/realm.zig: the environment's worker objects" },
+    .{ .definer = "URL", .attribute = "searchParams", .kept_by = "impls/URL.zig InternalState.query_params_instance, which the URL's end frees" },
+    .{ .definer = "WindowOrWorkerGlobalScope", .attribute = "indexedDB", .kept_by = "dom/global_settings.zig Objects, which the global's end frees" },
+    .{ .definer = "WindowOrWorkerGlobalScope", .attribute = "caches", .kept_by = "as indexedDB" },
+    .{ .definer = "WindowOrWorkerGlobalScope", .attribute = "crypto", .kept_by = "as indexedDB" },
+    .{ .definer = "XMLHttpRequest", .attribute = "upload", .kept_by = "impls/XMLHttpRequest.zig InternalState.upload_edge" },
+    .{ .definer = "Bluetooth", .attribute = "referringDevice", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRFrame", .attribute = "body", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRGPUSubImage", .attribute = "depthStencilTexture", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRGPUSubImage", .attribute = "motionVectorTexture", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRInputSource", .attribute = "gripSpace", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRInputSource", .attribute = "gamepad", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRInputSource", .attribute = "hand", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRPose", .attribute = "linearVelocity", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRPose", .attribute = "angularVelocity", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRView", .attribute = "camera", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRWebGLLayer", .attribute = "framebuffer", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRWebGLSubImage", .attribute = "depthStencilTexture", .kept_by = "no object yet: the getter answers null" },
+    .{ .definer = "XRWebGLSubImage", .attribute = "motionVectorTexture", .kept_by = "no object yet: the getter answers null" },
+};
+
+/// Whether `definer` is an event, whose members are what the dictionary of its constructor gave it: script or the sender of the event made
+/// them, and its impl holds them.
+fn givenToItsEvent(definer: []const u8) bool {
+    return std.mem.endsWith(u8, definer, "Event");
+}
+
+/// Whether somebody has said whose the object of `definer`'s [SameObject] `attribute` is.
+pub fn hasWord(definer: []const u8, attribute: []const u8) bool {
+    if (lookup(definer, attribute) != null or needsNoCache(definer, attribute) or givenToItsEvent(definer)) return true;
+    for (impl_kept) |kept| if (std.mem.eql(u8, kept.definer, definer) and std.mem.eql(u8, kept.attribute, attribute)) return true;
+    return false;
+}
+
+/// Refuses a [SameObject] member that has steps and a generated cache, and of which nobody has said whose its object is.
+pub fn requireWord(definer: []const u8, attribute: []const u8) CheckError!void {
+    if (hasWord(definer, attribute)) return;
+    std.debug.print(
+        \\  error: {s}.{s} is [SameObject] and has its steps, and src/webidl/codegen/same_object_children.zig does not say whose its object is.
+        \\  Where its impl makes the object on each call and keeps nothing, it goes into `entries`; where the impl keeps it, into `impl_kept`.
+        \\
+    , .{ definer, attribute });
+    return error.SameObjectChild;
+}
+
 /// The [SameObject] attributes whose object the thing that their owner is a view of names, for as long as the object lives, and keeps for
 /// script by a walk of its own (GitHub #621): the object is one whoever asks, and which other object asks. As of a held node, nothing more is
 /// kept for it: no generated cache, no edge, no tie of the two wrappers.
@@ -605,4 +688,19 @@ test "every entry names its definer and attribute, says which impl makes it, and
     // Document.plugins returns embeds' object: never made per miss.
     try testing.expect(lookup("Document", "plugins") == null);
     try testing.expect(lookup("Document", "embeds") != null);
+}
+
+test "a [SameObject] member with steps says whose its object is, once, and where" {
+    try requireWord("Navigator", "clipboard");
+    try requireWord("Document", "plugins");
+    try requireWord("MutationRecord", "target");
+    try requireWord("XRSessionEvent", "session");
+    try testing.expect(!hasWord("Window", "anewmember"));
+    for (impl_kept, 0..) |kept, i| {
+        try testing.expect(kept.kept_by.len > 0);
+        try testing.expect(lookup(kept.definer, kept.attribute) == null);
+        for (impl_kept[i + 1 ..]) |other| {
+            try testing.expect(!(std.mem.eql(u8, kept.definer, other.definer) and std.mem.eql(u8, kept.attribute, other.attribute)));
+        }
+    }
 }
