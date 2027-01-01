@@ -536,6 +536,7 @@ pub const Longhand = enum(u16) {
     text_size_adjust,
     view_transition_name,
     view_transition_class,
+    view_transition_group,
     zoom,
 
     // Grammar longhands, batch 2 (lane cssprop1, cluster C01b): Masking 1
@@ -929,6 +930,8 @@ pub const Grammar = enum {
     view_transition_name,
     /// View Transitions 2 §4.1: none | <custom-ident>+.
     view_transition_class,
+    /// View Transitions 2 §3.3: normal | contain | nearest | <custom-ident>.
+    view_transition_group,
     /// Viewport 1 §3.1: normal | <number [0,∞]> | <percentage [0,∞]>.
     zoom,
     /// Masking 1 Appendix A: rect() | auto.
@@ -1498,6 +1501,7 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .text_size_adjust, .inherited = true, .initial = Value.kw(.auto), .grammar = .text_size_adjust },
         .{ .longhand = .view_transition_name, .inherited = false, .initial = Value.kw(.none), .grammar = .view_transition_name },
         .{ .longhand = .view_transition_class, .inherited = false, .initial = Value.kw(.none), .grammar = .view_transition_class },
+        .{ .longhand = .view_transition_group, .inherited = false, .initial = Value.kw(.normal), .grammar = .view_transition_group },
         // Viewport 1 §3.1: not inherited (the effective zoom multiplies
         // down the tree; the property's computed value does not).
         .{ .longhand = .zoom, .inherited = false, .initial = .{ .number = 1 }, .grammar = .zoom },
@@ -2891,6 +2895,11 @@ pub fn parseLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Alloca
         .view_transition_class => {
             if (takeKeyword(stream, &.{.none})) |k| return Value.kw(k);
             return customIdents(options, stream, true);
+        },
+        .view_transition_group => {
+            // (`none` is a name as any other here: what has it is in no group of that name, for `view-transition-name: none` is no name.)
+            if (takeKeyword(stream, &.{ .normal, .contain, .nearest, .none })) |k| return Value.kw(k);
+            return customIdents(options, stream, false);
         },
         .zoom => {
             // Viewport 1 §3.1 lists <number [0,∞]> | <percentage [0,∞]>;

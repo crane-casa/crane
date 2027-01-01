@@ -1619,7 +1619,8 @@ fn defaultStyle(tag: Tag) Style {
 
 fn isBlockLevel(display: Display) bool {
     return switch (display.box) {
-        .normal => display.outer == .block or display.list_item,
+        // (The parts of a formula stand beside one another.)
+        .normal => (display.outer == .block and display.inner != .math) or display.list_item,
         .internal => display.internal != .table_cell and display.internal != .ruby_base and display.internal != .ruby_text and
             display.internal != .ruby_base_container and display.internal != .ruby_text_container and
             display.internal != .table_column and display.internal != .table_column_group,

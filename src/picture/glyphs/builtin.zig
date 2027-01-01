@@ -23,6 +23,8 @@ pub const Face = enum(u8) {
     dejavu_sans,
     dejavu_sans_bold,
     dejavu_sans_mono,
+    /// Signs of formulas alone, each with what makes it larger, and no letter: nothing is written in it, and no page can ask for it (`names`).
+    math,
 
     fn file(face: Face) []const u8 {
         return switch (face) {
@@ -56,6 +58,7 @@ const names = [_]struct { Face, []const []const u8 }{
     .{ .dejavu_sans, &.{ "DejaVu Sans", "DejaVuSans" } },
     .{ .dejavu_sans_bold, &.{ "DejaVu Sans Bold", "DejaVuSans-Bold" } },
     .{ .dejavu_sans_mono, &.{ "DejaVu Sans Mono", "DejaVuSansMono" } },
+    .{ .math, &.{} },
 };
 
 test "each font of ours has a name, and no name is that of two" {

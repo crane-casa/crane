@@ -19,6 +19,7 @@ relying on it, and update it when a newer version exists, as its own commit.
 copyright line, the day (`lint-notices` fails without it). A standard whose terms do not let a copy be
 given on is linked and not kept: ITU-T X.690, the encoding rules of ASN.1, is at
 https://www.itu.int/rec/T-REC-X.690-202102-I/en.
+So is OpenType, whose `MATH` table MathML Core is laid out by: https://learn.microsoft.com/typography/opentype/spec/math.
 `specs/mcp/<version>/` has the pages of the Model Context Protocol that Crane's MCP
 server is built from, one file a page (GitHub #1494).
 `specs/whatwg/` is gitignored (local only; worktrees link it). `specs/idl/` is

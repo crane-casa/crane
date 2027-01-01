@@ -21,6 +21,7 @@ const gaps = @import("gaps.zig");
 const hit_test = @import("hit_test.zig");
 const inline_layout = @import("inline.zig");
 const markers = @import("markers.zig");
+const math = @import("math.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -58,6 +59,10 @@ pub const Painter = struct {
     to: *dl.Builder,
     /// All of the page that the picture may show, in the viewport's coordinates.
     canvas: Rect,
+    /// What is seen of the page, where that is known: a box that has nothing in it is left out (`isUnseen`). Null: everything may be.
+    seen: ?Rect = null,
+    /// How far from itself each box is seen that was asked for that, with what is around it; less than nothing for any other.
+    reaches: []f64 = &.{},
     /// The box of the element whose own picture this is, and of no other (`Layout.elementList`); `none` for the page's.
     alone: Index = box_tree.none,
     corners: Corners,
@@ -574,7 +579,7 @@ pub const Painter = struct {
         if (!tree.any_blends) return;
         for (order) |index| {
             const box = tree.get(index);
-            if (box.kind == .text or !box.style.blends or box.style.top_layer) continue;
+            if (box.kind == .text or !box.style.blends or box.isTopLayer()) continue;
             var at = box.parent;
             while (at != box_tree.none and tree.get(at).parent != box_tree.none and !hit_test.isStackingContext(tree, at)) at = tree.get(at).parent;
             if (at != box_tree.none) try self.isolated.put(self.kept, at, {});
@@ -1028,6 +1033,7 @@ pub const Painter = struct {
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
         const has_shapes = box.replaced == .svg and box.kind != .text;
         if (box.style.visibility != .visible and !is_group and !has_shapes) return;
+        if (self.seen != null and try self.isUnseen(index)) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
         if (self.isElsewhere(index)) return;
         try self.open(try self.under(index));
@@ -1045,6 +1051,7 @@ pub const Painter = struct {
         // (Nor of a pseudo-element with `display: contents`.)
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
+        if (box.html_role == .formula) try self.signs(index);
         if (self.row) |*row| if (row.now + 1 != row.middles.len) return;
         if (self.caret) |*caret| if (caret.where != .in_text and caret.node.id == box.node.id) try self.caretBeside(index, caret);
         if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
@@ -1059,6 +1066,58 @@ pub const Painter = struct {
         if (box.part() == .column or box.part() == .column_group) return;
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.kept, .{ .box = index, .layer = self.layerAround(index) });
+    }
+
+    /// Whether box `index` is so far from all that is seen that nothing of it is: a window shows a screen of a page that may have a hundred, and most of the work of a picture is in the boxes.
+    fn isUnseen(self: *Painter, index: Index) Error!bool {
+        const seen = self.seen.?;
+        // (A letter hangs over its box by less than that, and so do a marker, a caret and a line under a text.)
+        const near = 1000;
+        if (fragments.standsIn(self.tree, self.frame, index, widened(seen, near))) return false;
+        const thrown = try self.reachOf(index);
+        return thrown != std.math.inf(f64) and (thrown == 0 or !fragments.standsIn(self.tree, self.frame, index, widened(seen, near + thrown)));
+    }
+
+    fn widened(rect: Rect, by: f64) Rect {
+        return .{ .x = rect.x - by, .y = rect.y - by, .width = rect.width + 2 * by, .height = rect.height + 2 * by };
+    }
+
+    /// How far from box `index` something is seen of it, or of what is in it: by its own shadows and filters, and those of all that it is in. Infinite where a matrix moves it, or a part of it may be
+    /// anywhere.
+    fn reachOf(self: *Painter, index: Index) Error!f64 {
+        const tree = self.tree;
+        if (self.reaches.len == 0) {
+            self.reaches = try self.kept.alloc(f64, tree.boxes.items.len);
+            @memset(self.reaches, -1);
+        }
+        // Up to one that is known, and down again.
+        var way: std.ArrayList(Index) = .empty;
+        var at = index;
+        var sum: f64 = 0;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            if (self.reaches[at] >= 0) {
+                sum = self.reaches[at];
+                break;
+            }
+            try way.append(self.scratch(), at);
+            // (Nothing that is around what is in the top layer moves it.)
+            if (tree.get(at).isTopLayer()) break;
+        }
+        while (way.pop()) |one_| {
+            sum += if (sum == std.math.inf(f64)) 0 else try self.ownReach(one_);
+            self.reaches[one_] = sum;
+        }
+        return sum;
+    }
+
+    fn ownReach(self: *Painter, index: Index) Error!f64 {
+        const box = self.tree.get(index);
+        if (box.isTransformed()) return std.math.inf(f64);
+        // (A text throws what its element says, and an anonymous box nothing.)
+        if (box.kind == .text or box.node.id == 0) return 0;
+        const nowhere: Rect = .{};
+        const said = try self.askOf(box.node, .{ .part = .reach, .box = nowhere, .whole = nowhere, .viewport = nowhere });
+        return if (said == platform.BoxToPaint.Part.anywhere) std.math.inf(f64) else @floatFromInt(said);
     }
 
     /// On paper: where box `index` leads to, and those around it whose lines it stands on, which are no higher than their letters. (What is on a sheet again is no other place.)
@@ -1104,7 +1163,7 @@ pub const Painter = struct {
     /// Whether what box `index` has behind it in the top layer is in no box: nothing that it has in it is.
     fn hasBackdropBehind(self: *const Painter, index: Index) bool {
         const box = self.tree.get(index);
-        return box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text;
+        return box.isTopLayer() and (box.replaced != .no or box.style.content_visibility_hidden);
     }
 
     /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.
@@ -1626,7 +1685,7 @@ pub const Painter = struct {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             try around.append(allocator, at);
             // Nothing around what is in the top layer moves it or clips it, and nothing that is around one has a part in its own picture.
-            if (at == self.alone or tree.get(at).style.top_layer and tree.get(at).kind != .text) break;
+            if (at == self.alone or tree.get(at).isTopLayer()) break;
         }
         var clips: std.ArrayList(Index) = .empty;
         at = tree.scrolledIn(index);
@@ -1891,6 +1950,29 @@ pub const Painter = struct {
         return self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
+    /// The bar of a fraction or of a root, and the root sign, of element `index` of a formula: in the colour of its text (MathML Core 3.3.2.1, 3.3.3.1). (By 3.1.4 they are over what is in it, where
+    /// nothing else is: a part of the formula that is moved into one is over that here.)
+    noinline fn signs(self: *Painter, index: Index) Error!void {
+        const record = self.tree.formulaOf(index) orelse return;
+        // (That of an operator stands in the place of its text, and is drawn with that.)
+        const root: ?*const @import("math_fonts.zig").Sign = if (record.facts.kind != .operator) (if (record.operator.sign) |*own| own else null) else null;
+        if (root == null and record.bar == null) return;
+        const box = self.tree.get(index);
+        var look: platform.TextLook = .{};
+        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, box.node, &look)) return;
+        const place = try self.placeOf(index);
+        const border = box.border();
+        const x = place.x + border[3] + box.padding[3];
+        const y = place.y + border[0] + box.padding[0];
+        if (root) |own| {
+            const at: platform.Point = .{ .x = x + record.sign_at.x, .y = y + record.sign_at.y };
+            if (own.is_mirrored) try self.to.add(.transform, .{ .a = -1, .e = number(2 * at.x + own.width) });
+            try self.text.writeSign(own, box.style, at, &look);
+            if (own.is_mirrored) try self.to.pop();
+        }
+        if (record.bar) |bar| if (look.color.alpha != 0) try self.to.add(.fill_rect, .{ .rect = text_writer.rectOf(.{ .x = x + bar.x, .y = y + bar.y, .width = bar.width, .height = bar.height }), .paint = .of(look.color) });
+    }
+
     /// Box `index` keeps the room of the sign for a picture beside the text that stands in for it (box_tree.zig `signIn`).
     fn sign(self: *Painter, index: Index) Error!void {
         const node = self.tree.get(self.tree.get(index).parent).node;
@@ -2148,6 +2230,8 @@ pub const Painter = struct {
             text.beside = self.text.beside;
         }
         defer self.text.beside = .{ 0, 0, 0 };
+        self.text.sign = if (self.tree.formulas != null) math.signOf(self.tree, index) else null;
+        defer self.text.sign = null;
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)

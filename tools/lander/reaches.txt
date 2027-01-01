@@ -9,7 +9,7 @@ tests/wpt_runner/**	wpt_runner
 tests/support/**	-
 tests/benchmarks/**	-
 tests/c_abi/**	-
-tests/cli/**	-
+tests/cli/**	cli
 tests/frameworks/**	-
 tests/js_bindings/**	-
 tests/linked_libraries/**	-
@@ -19,6 +19,8 @@ tests/test_runner/**	-
 tests/test_runner_fixture/**	-
 tests/eventsource/**	-
 tests/*/**	=
+tools/crane.zig	cli
+tools/browser_cli.zig	cli
 src/platform/kit/html_layout/**	html
 src/platform/**	platform
 src/runtime/engines/v8/**	v8,runtime

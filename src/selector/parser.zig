@@ -898,7 +898,7 @@ pub const PseudoElementSelector = struct {
 /// One of the named view transition pseudo-elements' names (View
 /// Transitions 1 §5.2.1), as the parser keeps them (lowercase).
 pub fn isNamedViewTransitionName(name: []const u8) bool {
-    for ([_][]const u8{ "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new" }) |named| {
+    for ([_][]const u8{ "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new", "view-transition-group-children" }) |named| {
         if (std.mem.eql(u8, name, named)) return true;
     }
     return false;
@@ -2203,6 +2203,10 @@ pub const Parser = struct {
                     try self.serializeName(token);
                     break :blk known;
                 }
+                if (self.user_agent) if (knownPseudoElement(token.value, &internal_pseudo_elements)) |known| {
+                    try self.serializeName(token);
+                    break :blk known;
+                };
                 // Appendix B: "All other pseudo-elements whose names begin
                 // with "-webkit-" ... and that are not functional notations
                 // must be treated as valid at parse time."
@@ -2280,11 +2284,14 @@ pub const Parser = struct {
         "view-transition",
     };
 
+    /// Those of a user agent style sheet alone: the line that a details element without a summary shows in its place.
+    const internal_pseudo_elements = [_][]const u8{"-internal-legend"};
+
     const functional_pseudo_elements = [_][]const u8{
-        "slotted",             "part",                  "highlight",
-        "cue",                 "view-transition-group", "view-transition-image-pair",
-        "view-transition-old", "view-transition-new",   "picker",
-        "scroll-button",
+        "slotted",             "part",                           "highlight",
+        "cue",                 "view-transition-group",          "view-transition-image-pair",
+        "view-transition-old", "view-transition-new",            "picker",
+        "scroll-button",       "view-transition-group-children",
     };
 
     /// 16: <legacy-pseudo-element-selector> = ':' [before | after | first-line | first-letter].

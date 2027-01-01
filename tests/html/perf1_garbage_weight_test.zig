@@ -119,9 +119,16 @@ test "lists replaced by innerHTML inside one script stay bounded by the queue's 
 // Inside a callback (lane mem1, follow-up A)
 // ============================================================================
 
-/// The joins a run makes: past the undo history's 1,000 steps, each join's
-/// step drops the trees of the join 1,000 before it.
-const joins_total = 3000;
+/// The joins a run makes, and what each one drops besides its paragraphs: a
+/// list of 1,001 nodes of its host, which no script has an object of.
+///
+/// (They were 3,000 joins with nothing beside them, 14 objects each: too few
+/// for what this is about. The undo history keeps 1,000 of them in either
+/// shape, and with no tree freed inside a callback (`runFreshTrees`) one
+/// callback peaked at 38,809 objects as with them freed, 1.62 times the
+/// spread ones.)
+const joins_total = 60;
+const joins_each = 10;
 
 /// The peak of the Browser's platform objects while `shape` runs edit4's
 /// delete-join row `joins_total` times in a contenteditable host: the most
@@ -142,7 +149,7 @@ const joins_total = 3000;
 const JoinShape = enum {
     /// ONE timer callback runs them all: the way a page runs a long loop.
     one_callback,
-    /// Timer callbacks of 100, the loop idle between them.
+    /// Timer callbacks of `joins_each`, the loop idle between them.
     spread,
 };
 
@@ -181,6 +188,7 @@ fn joinPeak(shape: JoinShape) !JoinRun {
             \\host.focus();
             \\globalThis.joins = (n) => {
             \\  for (let i = 0; i < n; i++) {
+            \\    host.innerHTML = '<ul>' + '<li>x</li>'.repeat(500) + '</ul>';
             \\    host.innerHTML = '<p><b>foo</b></p><p><span style="color:red">bar</span></p>';
             \\    const r = document.createRange();
             \\    r.setStart(host.lastChild.firstChild.firstChild, 0);
@@ -197,8 +205,8 @@ fn joinPeak(shape: JoinShape) !JoinRun {
                 try page.run(std.fmt.comptimePrint("setTimeout(() => joins({d}), 0);", .{joins_total}));
                 try loop_settle.settle(browser);
             },
-            .spread => for (0..joins_total / 100) |_| {
-                try page.run("setTimeout(() => joins(100), 0);");
+            .spread => for (0..joins_total / joins_each) |_| {
+                try page.run(std.fmt.comptimePrint("setTimeout(() => joins({d}), 0);", .{joins_each}));
                 try loop_settle.settle(browser);
             },
         }
@@ -226,30 +234,18 @@ fn joinPeak(shape: JoinShape) !JoinRun {
 /// this, nothing was freed until the callback returned: 8,000 joins in one
 /// timer callback peaked at 56.6 MB Zig-side against 5.8 MB spread over 80
 /// callbacks (gc_bench, chat2), with 56,000 Ranges and 57,000 queued nodes
-/// waiting at the callback's end. Here (server1, Debug, slab objects at the
-/// peak): 42,075 in one callback against 12,750 spread (3.3x); 40,290 with
-/// the trees' rule alone; 24,225 (1.9x) with the finalizers' too - and the
-/// same with the fresh node wrappers' releases (tests/v8/
-/// mem1_fresh_node_release_test pins those), and the same again with the
-/// queue's byte bound at half the live DOM instead of all of it, with 2,560
-/// nodes freed inside the callback in every variant. The bound is 2.5x on
-/// those measurements. What the remaining 1.9x is, by a census of live
-/// objects by interface at each callback's end (lane mem1): the trees the
-/// queue holds under its byte bound's 2 MB FLOOR - 14,440 queued nodes,
-/// 2,025,600 bytes dying against 638,928 live, where max(2 MB, live) is the
-/// floor - against 800 queued nodes and 112,000 bytes for the largest
-/// spread callback; the paragraphs, spans, texts and b elements are 11,060
-/// of the 11,210 extra objects, Ranges 156. The floor is V8's own smallest
-/// step for its old generation's limit in its conservative mode
-/// (MemoryController::MinimumAllocationLimitGrowingStep, 2 pages of at
-/// least 1 MB; 8 otherwise: V8 15.7.112.43 src/heap/heap-controller.cc:
-/// 134-142), so a test whose live DOM is under 2 MB keeps up to 2 MB of it.
+/// waiting at the callback's end. Here one callback drops 60,000 nodes, and
+/// has a few thousand at most, as each of six has that share them. (What a
+/// collection finds dead inside a callback: mem1_callback_report_test, and
+/// tests/v8 and tests/runtime beside it.)
 fn oneCallbackStaysNearTheSpreadPeak() !void {
     const spread = try joinPeak(.spread);
     const one = try joinPeak(.one_callback);
-    std.debug.print("{d} joins: one callback peaked at {d} objects ({d} nodes freed inside callbacks), callbacks of 100 at {d} ({d})\n", .{ joins_total, one.peak, one.freed_in_callbacks, spread.peak, spread.freed_in_callbacks });
-    std.debug.print("slots taken: one callback {d} (at most {d} with no live object in them), callbacks of 100 {d} (at most {d})\n", .{ one.capacity, one.retained_bound, spread.capacity, spread.retained_bound });
-    if (2 * one.peak > 5 * spread.peak) return error.OneCallbackPeakUnbounded;
+    errdefer {
+        std.debug.print("{d} joins: one callback peaked at {d} objects ({d} nodes freed inside callbacks), callbacks of {d} at {d} ({d})\n", .{ joins_total, one.peak, one.freed_in_callbacks, joins_each, spread.peak, spread.freed_in_callbacks });
+        std.debug.print("slots taken: one callback {d} (at most {d} with no live object in them), callbacks of {d} {d} (at most {d})\n", .{ one.capacity, one.retained_bound, joins_each, spread.capacity, spread.retained_bound });
+    }
+    if (2 * one.peak > 3 * spread.peak) return error.OneCallbackPeakUnbounded;
     // What delayed reuse keeps taken is bounded by the quarantine and the
     // claim, in either shape.
     for ([_]JoinRun{ one, spread }) |run| {
@@ -257,6 +253,6 @@ fn oneCallbackStaysNearTheSpreadPeak() !void {
     }
 }
 
-test "3,000 delete-joins in one timer callback peak within 2.5x of the same joins spread over callbacks of 100" {
+test "delete-joins in one timer callback, each of which drops a long list, peak as the same ones spread over callbacks do" {
     try onFreshThread(oneCallbackStaysNearTheSpreadPeak);
 }
