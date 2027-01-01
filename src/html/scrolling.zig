@@ -19,21 +19,44 @@ const scroll_snap = @import("scroll_snap.zig");
 
 const Instance = runtime.Instance;
 const Point = platform.Point;
+const smooth_scrolls = dom.smooth_scrolls;
+pub const Behavior = smooth_scrolls.Behavior;
 
 /// CSSOM View 1 "scroll an element" of `element` to (`left`, `top`) - on an axis
 /// with none, where it is: clamped to its scrolling area, at once whatever
-/// `scroll-behavior` says, as the viewport's scrolls are, and where it snaps from
-/// there (scroll_snap.zig). Whether it moved, and so gets its scroll events; an
-/// element with no box that scrolls does not.
+/// `scroll-behavior` says, and where it snaps from there (scroll_snap.zig).
+/// Whether it moved, and so gets its scroll events; an element with no box that
+/// scrolls does not.
 pub fn scrollElement(element: *Instance, left: ?f64, top: ?f64) bool {
+    return scrollElementWith(element, left, top, .instant);
+}
+
+/// The same with `behavior`: a smooth one has moved nothing yet where this is true
+/// (dom.smooth_scrolls), and its events come with its frames.
+pub fn scrollElementWith(element: *Instance, left: ?f64, top: ?f64, behavior: Behavior) bool {
+    const own = documentOf(element);
+    // Step 1: "Abort any ongoing smooth scroll for box."
+    if (own) |document| smooth_scrolls.end(document, element);
     const before = layout_reads.scrollPosition(element);
     const to = scroll_snap.restingPlace(element, before, .{ .x = left orelse before.x, .y = top orelse before.y }, .to);
     if (to.x == before.x and to.y == before.y) return false;
+    // Step 5.
+    if (own) |document| if (smooth_scrolls.isWanted(document, element, behavior)) if (setOut(document, element, before, to)) |goes| return goes;
     layout_reads.setScrollPosition(element, to);
     const after = layout_reads.scrollPosition(element);
     if (after.x == before.x and after.y == before.y) return false;
-    if (documentOf(element)) |document| dom.scroll_events.queueTargetScroll(document, element, true);
+    if (own) |document| dom.scroll_events.queueTargetScroll(document, element, true);
     return true;
+}
+
+/// `element`, or the page of `document`, sets out from `from` to `to` or as near as it can be: whether it goes anywhere. Null: there is no smooth scroll here, and it is to go
+/// at once.
+pub fn setOut(document: *Instance, element: ?*Instance, from: Point, to: Point) ?bool {
+    // (The renderer alone knows how far a box goes: there and back, and no event tells of it.)
+    const end = layout_reads.putAt(document, element, to) orelse return null;
+    _ = layout_reads.putAt(document, element, from);
+    if (std.meta.eql(end, from)) return false;
+    return if (smooth_scrolls.begin(document, element, from, end)) true else null;
 }
 
 /// Where `reveal` puts something along one axis of a scrolling box.
@@ -77,6 +100,8 @@ pub const Reveal = struct {
     snaps: bool = false,
     /// Who wants to see it.
     by: dom.window_globals.Scroller = .nobody,
+    /// How the boxes go there. At once for a user and a client, who go on with what they see: Chrome 160's DOM.scrollIntoViewIfNeeded too, whatever the style says.
+    behavior: Behavior = .instant,
 };
 
 /// "Scroll a target into view" for `target`, an element, with `along` its block
@@ -87,7 +112,7 @@ pub const Reveal = struct {
 /// ResolveToPhysicalAlignment has the element's style), and so does Crane:
 /// `inline: "start"` shows where the element's lines begin, on a page of the
 /// other direction too (docs/deviations.md).
-pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bool, by: dom.window_globals.Scroller) void {
+pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bool, by: dom.window_globals.Scroller, behavior: Behavior) void {
     var how: Reveal = .{ .x = across, .y = along, .nearest_only = nearest_only, .by = by };
     if (dom.style.computedStyle(target, null) catch null) |held| {
         defer held.release();
@@ -102,6 +127,7 @@ pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bo
         }
     }
     how.is_target = by == .nobody;
+    how.behavior = behavior;
     _ = reveal(target, how);
 }
 
@@ -110,7 +136,7 @@ pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bo
 /// where a part of it is in view or, with `to_center`, to the middle where none is.
 pub fn intoViewIfNeeded(target: *Instance, to_center: bool) void {
     const how: Align = if (to_center) .if_needed else .nearest;
-    _ = reveal(target, .{ .x = how, .y = how, .enough_across = std.math.inf(f64), .by = .script });
+    _ = reveal(target, .{ .x = how, .y = how, .enough_across = std.math.inf(f64), .by = .script, .behavior = .auto });
 }
 
 /// An area of a page, in its viewport's coordinates.
@@ -201,8 +227,8 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
             const stretch = layout_reads.stretchOf(clip.element);
             const own: [2]?Align = if (snaps) scroll_snap.alignmentIn(node, clip.element, how.is_target) else .{ null, null };
             snaps = false;
-            if (scrollElement(clip.element, before.x + towards(how.x, own[0], area.left, area.right, port.left, port.right, how.enough_across, .{ how.margin.left, how.margin.right }) / stretch[0], before.y + towards(how.y, own[1], area.top, area.bottom, port.top, port.bottom, null, .{ how.margin.top, how.margin.bottom }) / stretch[1])) {
-                const after = layout_reads.scrollPosition(clip.element);
+            if (scrollElementWith(clip.element, before.x + towards(how.x, own[0], area.left, area.right, port.left, port.right, how.enough_across, .{ how.margin.left, how.margin.right }) / stretch[0], before.y + towards(how.y, own[1], area.top, area.bottom, port.top, port.bottom, null, .{ how.margin.top, how.margin.bottom }) / stretch[1], how.behavior)) {
+                const after = restOf(documentOf(clip.element) orelse return whole, clip.element) orelse return whole;
                 area.moveBy((before.x - after.x) * stretch[0], (before.y - after.y) * stretch[1]);
             }
             whole = whole and area.isIn(port);
@@ -222,9 +248,9 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
         // it is asked last: most of what is asked for is in view.)
         if (does == .ask) {
             if (!area.isIn(port)) return false;
-        } else if (x != before.x or y != before.y) if (movedByViewport(at)) |moved| {
-            dom.window_globals.performScroll(window, if (moved[0]) x else before.x, if (moved[1]) y else before.y, how.by);
-            const after = layout_reads.viewportScrollPosition(document) orelse return whole;
+        } else if (x != before.x or y != before.y or smooth_scrolls.goal(document, null) != null) if (movedByViewport(at)) |moved| {
+            dom.window_globals.performScroll(window, if (moved[0]) x else before.x, if (moved[1]) y else before.y, how.by, how.behavior);
+            const after = restOf(document, null) orelse return whole;
             area.moveBy(before.x - after.x, before.y - after.y);
         };
         whole = whole and area.isIn(port);
@@ -243,6 +269,11 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
         at = container;
     }
     return whole;
+}
+
+/// Where `element` of `document`, or its page, is scrolled to once it is there: what is in it is measured from there on.
+fn restOf(document: *Instance, element: ?*Instance) ?Point {
+    return smooth_scrolls.goal(document, element) orelse layout_reads.positionOf(document, element);
 }
 
 /// What `element` shows of what is in it: its client box. Null where it has no box.

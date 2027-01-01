@@ -52,7 +52,7 @@ fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
             // Step 3.5: "Scroll target into view, with behavior set to "auto",
             // block set to "start", and inline set to "nearest"."
             const html = @import("html");
-            html.scrolling.intoView(target, .start, .nearest, false, .nobody);
+            html.scrolling.intoView(target, .start, .nearest, false, .nobody, wayOf(document));
             keepInView(document, live);
             // Step 3.6: "Run the focusing steps for target, with the Document's
             // viewport as the fallback target."
@@ -121,7 +121,7 @@ fn goBack(document: *runtime.Instance, page: Loading.Page) void {
 fn goTo(window: *runtime.Instance, position: [2]f64) [2]f64 {
     const now = window_globals.scrollPosition(window);
     if (now[0] == position[0] and now[1] == position[1]) return now;
-    window_globals.performScroll(window, position[0], position[1], .nobody);
+    window_globals.performScroll(window, position[0], position[1], .nobody, .instant);
     return window_globals.scrollPosition(window);
 }
 
@@ -233,7 +233,7 @@ pub fn loaded(document: *runtime.Instance) void {
     const html = @import("html");
     const now = html.layout_reads.viewportScrollPosition(document) orelse return;
     if (!target.element.isLive() or now.x != target.x or now.y != target.y) return;
-    html.scrolling.intoView(target.element.instance, .start, .nearest, false, .nobody);
+    html.scrolling.intoView(target.element.instance, .start, .nearest, false, .nobody, .instant);
 }
 
 /// The load event of `document` has been fired.
@@ -255,7 +255,13 @@ pub fn settled(document: *runtime.Instance) void {
 /// browsing context (no Window) has no viewport.
 pub fn scrollToTheBeginningOfTheDocument(document: *runtime.Instance) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    window_globals.performScroll(window, 0, 0, .nobody);
+    window_globals.performScroll(window, 0, 0, .nobody, wayOf(document));
+}
+
+/// How `document` goes to its fragment: with the "auto" of the steps, so smoothly where the style of its root element says so, as in Chrome 160, Firefox 162 and Safari 27.3. But a
+/// page that still loads begins there (Firefox too; Chrome and Safari show its way from the top).
+fn wayOf(document: *runtime.Instance) @import("smooth_scrolls.zig").Behavior {
+    return if (@import("document_lifecycle.zig").isCompletelyLoaded(document)) .auto else .instant;
 }
 
 /// "For an HTML document document, its indicated part is the result of

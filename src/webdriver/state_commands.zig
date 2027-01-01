@@ -118,8 +118,8 @@ pub fn screenshot(remote: *RemoteEnd, element: ?*Instance, completion: Completio
         return remote_end.failWith(completion, no_such_window);
     const allocator = remote.allocator;
     if (element) |node| {
-        // 17.2 step 5: "Scroll into view the element."
-        if (interfaces.Element.call_scrollIntoView(node, .notPassed())) |result| {
+        // 17.2 step 5: "Scroll into view the element", whose steps (12.5) say "behavior: instant".
+        if (interfaces.Element.call_scrollIntoView(node, .passed(.{ .scroll_into_view_options = .{ .base = .{ .behavior = ._instant_ } } }))) |result| {
             (engine.Owned{ .value = result }).release();
         } else |_| {}
     }

@@ -199,7 +199,7 @@ fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
         const after = switch (does) {
             .move => after: {
                 const rest = scroll_snap.restingPlace(document, before, .{ .x = to_x, .y = to_y }, way.intent());
-                dom.window_globals.performScroll(window, rest.x, rest.y, .user);
+                dom.window_globals.performScroll(window, rest.x, rest.y, .user, .instant);
                 break :after layout_reads.viewportScrollPosition(document);
             },
             .ask => after: {

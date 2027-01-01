@@ -742,6 +742,18 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
     }
 }
 
+/// Where `element` of `document`, or its page, is scrolled to. Null for a page that no window shows, and with no renderer.
+pub fn positionOf(document: *runtime.Instance, element: ?*runtime.Instance) ?platform.Point {
+    return if (element) |box| scrollPosition(box) else viewportScrollPosition(document);
+}
+
+/// Scrolls `element` of `document`, or its page, to `point` or as near as it can be, and tells nobody. Where it is then, or null as `positionOf`.
+pub fn putAt(document: *runtime.Instance, element: ?*runtime.Instance, point: platform.Point) ?platform.Point {
+    const box = element orelse return scrollViewportTo(document, point.x, point.y);
+    setScrollPosition(box, point);
+    return scrollPosition(box);
+}
+
 /// Where in the text that `node` shows the place `at` is, and which line it is on
 /// (protocol 6.9 textPlace): of a text area and a field, of a Text node, of what is in
 /// an element, and from there on to another line. Null where it has no box, and with no

@@ -27,7 +27,8 @@
 //! the page links to, or null.
 //!
 //! And `Crane._craneSettle`, for `crane --screenshot` of such a page: answered with `{}` once what moves in it and ends soon has ended and what
-//! it shows has come (browser.page_picture.Settling). The picture is then Page.captureScreenshot's.
+//! it shows has come (browser.page_picture.Settling). The picture is then Page.captureScreenshot's. With `scrolls`, as the MCP server asks before its own picture, it waits
+//! for the smooth scrolls alone (GitHub #1406), and is answered at once where there is none.
 
 const std = @import("std");
 const html = @import("html");
@@ -80,7 +81,7 @@ pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *co
         .dump => dumpDocument(session, arena, command.params),
         .served => servedMarkdown(session, arena),
         .settle => settled: {
-            const is_later = Settle.begins(session, command.id) catch |err| break :settled @as(anyerror![]const u8, err);
+            const is_later = Settle.begins(session, command.id, boolParam(command.params, "scrolls")) catch |err| break :settled @as(anyerror![]const u8, err);
             if (is_later) return true;
             break :settled "{}";
         },
@@ -137,7 +138,7 @@ const Settle = struct {
     settling: *page_picture.Settling,
 
     /// Whether it is answered later. False: there is nothing to wait for.
-    fn begins(session: *PageSession, id: i64) std.mem.Allocator.Error!bool {
+    fn begins(session: *PageSession, id: i64, scrolls_alone: bool) std.mem.Allocator.Error!bool {
         const browser = session.browser orelse return false;
         const allocator = session.allocator;
         const settles = &session.states.Crane.settles;
@@ -145,7 +146,8 @@ const Settle = struct {
         const self = try allocator.create(Settle);
         errdefer allocator.destroy(self);
         self.* = .{ .session = session, .id = id, .settling = undefined };
-        self.settling = try page_picture.Settling.of(browser, session.tab, allocator, self, over) orelse {
+        const settling = if (scrolls_alone) page_picture.Settling.ofScrolls(browser, session.tab, allocator, self, over) else page_picture.Settling.of(browser, session.tab, allocator, self, over);
+        self.settling = try settling orelse {
             allocator.destroy(self);
             return false;
         };
