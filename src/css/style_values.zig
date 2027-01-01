@@ -146,6 +146,7 @@ pub const Keyword = enum(u16) {
     xxx_large,
     larger,
     smaller,
+    math,
     // font-style / weight
     italic,
     oblique,

@@ -3534,6 +3534,8 @@ const Builder = struct {
     /// that comes from the parent's smaller than 6px, and WebKit none smaller
     /// than 9px (its minimumLogicalFontSize).
     fn computeFontSize(self: *const Builder, v: Value) f64 {
+        // "Special mathematical scaling rules" (CSS Fonts 4 2.5) scale the parent's size by how much deeper `math-depth` is: no formula is laid out yet (GitHub #2435), and nothing is deeper.
+        if (v.isKeyword(.math)) return self.inheritedFontSize();
         const origin = &self.style.font_size_origin;
         const keyword: computed_mod.SizeKeyword = switch (v) {
             .keyword => |k| switch (k) {
