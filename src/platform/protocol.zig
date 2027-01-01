@@ -2225,6 +2225,16 @@ pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 
 /// pixel, and so are the sums and differences of positions.
 pub const max_layout_length: f64 = 1 << 25;
 
+/// `px` and `percent` of `basis`, in whole 64ths of a px, and of what is left nothing: so six boxes of 16.667% are no wider than what they are in, where together they would reach out of it by a 40th of a px.
+/// Blink and WebKit count every length in 64ths and cut it so; Gecko counts in 60ths and takes the nearest (asked: Chrome 160, Firefox 162, Safari 27.3, GitHub #2569). A length without a
+/// percentage is not cut here: it is what the page says, and `1ch` is as wide as a letter. (A product that lacks a whole one by no more than a number of 32 bits can say is that.)
+pub fn wholeLayoutSum(px: f64, percent: f64, basis: f64) f64 {
+    const length = @trunc(percent * basis * (of_64ths / 100.0) + px * of_64ths) * (1.0 / 64.0);
+    return @min(@max(length, -max_layout_length), max_layout_length);
+}
+
+const of_64ths = 64 * (1 + 0x1p-24);
+
 /// A computed size, margin, padding or inset (CSS Values 4 <length-percentage>,
 /// CSS Sizing 3's keywords): `.length` is `px + percent% of the basis` - a
 /// length has no percentage, a percentage no px, a computed calc() both, and
