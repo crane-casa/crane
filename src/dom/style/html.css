@@ -489,7 +489,9 @@ button, input:is([type=reset i], [type=button i], [type=submit i]) {
  background-color: ButtonFace;
  cursor: default;
 }
+/* (As large as that with any padding and border, and with `appearance: none`: these are its `width` and `height`. So in Chrome 160; 64 by 32 in Firefox 162 and 44 by 23 in Safari 27.3.) */
 input[type=color i] {
+ inline-size: 50px; block-size: 27px;
  border: 1px solid ButtonBorder;
  color: ButtonText;
  background-color: ButtonFace;

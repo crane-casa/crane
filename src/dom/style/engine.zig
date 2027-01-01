@@ -7763,7 +7763,7 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// - `inherit` of a non-inherited value (`explicit`: the style's
 ///   child_explicit_inheritance; Blink ChildHasExplicitInheritance);
 /// - its display, which blockifies a flex or grid container's children
-///   (css.cascade.blockifiesChildren; Blink kDescendantAffecting on a
+///   (`Flags.holds`; Blink kDescendantAffecting on a
 ///   BlockifiesChildren change) and takes a display: none subtree out of
 ///   rendering;
 /// - a query container's (container-type, container-name): its
