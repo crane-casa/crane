@@ -79,7 +79,7 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
         defer testing.allocator.free(pdf);
         try testing.expect(std.mem.startsWith(u8, pdf, "%PDF-"));
         try testing.expectEqual(3, count(pdf, "/Type/Page/"));
-        try testing.expectEqual(3, count(pdf, "/MediaBox[0 0 612 792 ]"));
+        try testing.expectEqual(3, count(pdf, "/MediaBox [0 0 612 792]"));
         try testing.expectEqual(1, count(pdf, "/URI(https://example.com/)"));
         // The other link leads to a place in the document itself.
         try testing.expectEqual(1, count(pdf, "/URI("));
@@ -93,7 +93,7 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
     {
         const pdf = try file(page, .{ .landscape = true, .paperWidth = 5, .paperHeight = 7, .pageRanges = "2-", .generateDocumentOutline = true });
         defer testing.allocator.free(pdf);
-        try testing.expectEqual(2, count(pdf, "/MediaBox[0 0 504 360 ]"));
+        try testing.expectEqual(2, count(pdf, "/MediaBox [0 0 504 360]"));
         try testing.expectEqual(1, count(pdf, "/Type/Outlines"));
     }
 }
@@ -292,8 +292,8 @@ test "each sheet is as large as the page that is on it says, and what is on it i
     try page.go("/named");
     const pdf = try file(page, .{ .preferCSSPageSize = true });
     defer testing.allocator.free(pdf);
-    try testing.expectEqual(2, count(pdf, "/MediaBox[0 0 300 150 ]/Group"));
-    try testing.expectEqual(2, count(pdf, "/MediaBox[0 0 450 150 ]/Rotate 270/Group"));
+    try testing.expectEqual(2, count(pdf, "/MediaBox [0 0 300 150]/Group"));
+    try testing.expectEqual(2, count(pdf, "/MediaBox [0 0 450 150]/Rotate 270/Group"));
     var texts: Texts = try .of(pdf);
     defer texts.deinit();
     const expected = [_][]const u8{ "one\n2\n", "two\n4\n", "two more\n6\n", "three\n8\n" };
