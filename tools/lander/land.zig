@@ -881,6 +881,13 @@ pub const Desk = struct {
         return out.items;
     }
 
+    /// What was said, with its words.
+    fn toldInFull(self: *Desk, arena: Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (try self.lander.journal(arena)) |e| try out.print(arena, "{t}: {s}\n", .{ e.what, e.text });
+        return out.items;
+    }
+
     pub fn at(self: *Desk, rev: []const u8) ![]const u8 {
         return (try self.world.repository.git.commit(self.arena, rev)) orelse "";
     }
@@ -1582,6 +1589,44 @@ test "the web tests stand at the round's commit of them before its first job, an
     try d.work();
     try testing.expectEqualStrings("began\nback one\nround_red\n", try d.told());
     try testing.expectEqualStrings(before, (try tests.git.commit(arena, "HEAD")).?);
+}
+
+test "whoever moves the web tests while a round runs, or between two, finds them where the lander's jobs need them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const r = &d.world.repository;
+    const tests: change_times.Repository = try .init(arena, try std.fmt.allocPrint(arena, "{s}/tests", .{&tmp.sub_path}));
+    const mains = (try tests.git.commit(arena, "main")).?;
+    try r.do(&.{ "update-index", "--add", "--cacheinfo", try std.fmt.allocPrint(arena, "160000,{s},tests/wpt", .{mains}) });
+    _ = try r.commit("the web tests", 1_700_000_300);
+    try r.do(&.{ "push", "-q", d.settings.remote, "main" });
+    try join.World.write(arena, tests.git, "crane/other.html", "x");
+    const other = try tests.commit("another's", 1_700_000_400);
+    d.lander.tests = tests.git;
+    // Nothing waits, and a comparison of an older commit has put them elsewhere.
+    try testing.expectEqual(.idle, try d.lander.step(arena));
+    try testing.expectEqualStrings(mains, (try tests.git.commit(arena, "HEAD")).?);
+    const words = try std.fmt.allocPrint(arena, "note: the web tests stood at {s}, and are at {s} again\n", .{ other[0..9], mains[0..9] });
+    try testing.expectEqualStrings(words, try d.toldInFull(arena));
+    // In the middle of a round.
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    try tests.do(&.{ "checkout", "-q", other });
+    _ = try d.lander.step(arena);
+    try testing.expectEqualStrings(mains, (try tests.git.commit(arena, "HEAD")).?);
+    // Somebody's work there is his: the round goes on, and it is said once.
+    try tests.do(&.{ "checkout", "-q", other });
+    try join.World.write(arena, tests.git, "crane/other.html", "his work");
+    _ = try d.lander.step(arena);
+    _ = try d.lander.step(arena);
+    try testing.expectEqualStrings(other, (try tests.git.commit(arena, "HEAD")).?);
+    const text = try d.toldInFull(arena);
+    try testing.expectEqual(1, std.mem.count(u8, text, try std.fmt.allocPrint(arena, "the web tests stand at {s} and cannot go to {s}", .{ other[0..9], mains[0..9] })));
 }
 
 test "a change whose commit of the web tests nobody has goes back before a round begins; one that the fork alone has is fetched" {
