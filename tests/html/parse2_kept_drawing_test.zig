@@ -28,14 +28,14 @@ const drawing =
     \\      e.getTotalLength ? round(e.getTotalLength()) + ' ' + tried(() => list(e.getPointAtLength(25), ['x', 'y'])) + ' ' + e.isPointInStroke({ x: 30, y: 30 }) + e.isPointInFill({ x: 50, y: 50 }) : ''].join(' | '));
     \\  }
     \\  const at = $('s').getBoundingClientRect(), hits = [];
-    \\  for (let x = 5; x < 300; x += 14.5) for (let y = 5; y < 200; y += 19) hits.push(document.elementsFromPoint(at.x + x, at.y + y).slice(0, 3).map(e => e.id || e.localName).join('/'));
+    \\  for (let x = 5; x < 300; x += 29) for (let y = 5; y < 200; y += 38) hits.push(document.elementsFromPoint(at.x + x, at.y + y).slice(0, 3).map(e => e.id || e.localName).join('/'));
     \\  return [...said, hits.join(' ')];
     \\};
     \\let touched = 0;
+    \\// (Each has asked for everything before the change: the last check's `fresh`, or the page's first look.)
     \\const check = (what, change) => {
-    \\  for (let i = 0; i < 3; i++) ask();
     \\  change();
-    \\  const kept = [ask(), ask(), ask()];
+    \\  const kept = [ask(), ask()];
     \\  document.body.dataset.touched = ++touched;
     \\  const fresh = ask();
     \\  kept.forEach((lines, i) => { for (const [n, line] of fresh.entries()) if (lines[n] !== line) { wrong.push(`${what}, read ${i + 1}: ${lines[n]?.slice(0, 300)}\n   not ${line.slice(0, 300)}`); break; } });

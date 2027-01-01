@@ -15,6 +15,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const rules_in_one_read = @import("rules_in_one_read.zig");
 
 fn openWith(html: []const u8) !helpers.Page {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
@@ -99,20 +100,20 @@ const random_pages =
     \\    case 8: return ':where(.' + w(names[next(9)]) + '.' + w(names[next(9)]) + ', p.' + w(names[next(9)]) + ')';
     \\    case 9: return ':has(' + compound(w, depth + 1) + ')'; } };
     \\  const selector = (w) => { let s = compound(w, 0); for (let i = next(3); i > 0; i--) s += [' ', ' > ', ' + ', ' ~ '][next(4)] + compound(w, 0); return s; };
-    \\  const [sheetA, sheetB] = both((w) => { let s = ''; for (let k = 0; k < 40; k++) s += next(6) ? `${selector(w)} { --r${k}: on }\n` : `${selector(w)}::before { content: "x"; --r${k}: on }\n`; return s; });
+    \\  const [sheetA, sheetB] = both((w) => { let s = ''; for (let k = 0; k < 40; k++) s += next(6) ? `${selector(w)} { --r${k}: ${k} }\n` : `${selector(w)}::before { content: "x"; --r${k}: ${k} }\n`; return s; });
     \\  const classes = (w) => { let s = ''; for (let i = next(4); i > 0; i--) s += (s ? ' ' : '') + w(names[next(9)]); return s; };
     \\  const [bodyA, bodyB] = both((w) => { let s = '', open = []; for (let i = 0; i < 30; i++) { const t = ['i', 'b', 'p'][next(3)]; if (t === 'p') { while (open.length) s += `</${open.pop()}>`; } s += `<${t} class="${classes(w)}"${next(4) ? '' : ` id="${w(names[next(9)])}"`}>`; open.push(t); while (open.length && next(2)) s += `</${open.pop()}>`; } while (open.length) s += `</${open.pop()}>`; return s; });
     \\  const frames = [['', sheetA, bodyA], ['<!doctype html>', sheetB, bodyB]].map(([type, sheet, body]) => {
     \\    const frame = document.body.appendChild(document.createElement('iframe')), inner = frame.contentDocument;
-    \\    inner.open(); inner.write(`${type}<style>${sheet}</style><body>${body}</body>`); inner.close();
+    \\    inner.open(); inner.write(`${type}<style>${sheet}${allRules(40)}</style><body>${body}</body>`); inner.close();
     \\    // (What a rule sets is the element's own: no child has it too.)
-    \\    for (let k = 0; k < 40; k++) frame.contentWindow.CSS.registerProperty({ name: '--r' + k, syntax: '*', inherits: false });
+    \\    tellRules(40, frame.contentWindow);
     \\    return { frame, inner, view: frame.contentWindow, all: [...inner.body.querySelectorAll('*')] };
     \\  });
     \\  const [quirks, plain] = frames;
     \\  if (quirks.inner.compatMode !== 'BackCompat' || plain.inner.compatMode !== 'CSS1Compat') return quirks.inner.compatMode + ' ' + plain.inner.compatMode;
     \\  if (quirks.all.length !== plain.all.length) return 'two trees';
-    \\  const read = ({ view, all }) => all.map((e) => { let s = ''; for (const where of ['', '::before']) { const style = view.getComputedStyle(e, where || null); for (let k = 0; k < 40; k++) if (style.getPropertyValue('--r' + k)) s += where + k + ' '; } return s; });
+    \\  const read = ({ view, all }) => all.map((e) => ['', '::before'].map((where) => where + ' ' + [...rulesOf(view.getComputedStyle(e, where || null))].join(' ')).join(' '));
     \\  const compare = (when) => { const a = read(quirks), b = read(plain); for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return `${when}: element ${i} of class "${quirks.all[i].className}" and ID "${quirks.all[i].id}" has the rules ${a[i]}| with a doctype ${b[i]}\n${sheetA}`; return ''; };
     \\  let wrong = compare('at first');
     \\  for (let step = 0; step < 12 && !wrong; step++) {
@@ -128,7 +129,7 @@ const random_pages =
 fn randomPages() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(random_pages);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_pages);
     // (24 pages took half a minute, and on a full machine the five that the launcher gives a test.)
     try check(page, "for (let seed = 1; seed <= 8; seed++) { const wrong = random(seed * 7919); if (wrong) return 'page ' + seed + ', ' + wrong; }");
 }

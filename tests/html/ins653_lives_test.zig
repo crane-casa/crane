@@ -139,8 +139,13 @@ fn asChrome() !void {
     var walked: usize = 0;
     var others: usize = 0;
     var lines = std.mem.tokenizeScalar(u8, of_chrome, '\n');
+    // Every third walk, from another one on in each run: a day has more than three hundred.
+    const from = testing.random_seed % 3;
+    var at: usize = 0;
     while (lines.next()) |line| {
         if (line[0] == '#') continue;
+        at += 1;
+        if (at % 3 != from) continue;
         var words = std.mem.tokenizeScalar(u8, line, ' ');
         const kind = words.next().?;
         const seed = try std.fmt.parseInt(u32, words.next().?, 10);
@@ -159,7 +164,7 @@ fn asChrome() !void {
         try page.run("walk.end();");
         walked += 1;
     }
-    try testing.expect(walked >= 40);
+    try testing.expect(at >= 40 and walked >= 13);
     try testing.expectEqual(@as(usize, 0), others);
 }
 

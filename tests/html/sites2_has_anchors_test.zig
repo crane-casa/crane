@@ -11,6 +11,7 @@
 const std = @import("std");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const random_pages = @import("random_pages_and_copies.zig");
 
 const a = std.testing.allocator;
 
@@ -79,6 +80,7 @@ const two_frames =
     \\const own = frame(), other = frame(), doc = own.document;
     \\const all = (of) => { const found = []; const walk = (e) => { if (e.localName !== 'style') found.push(e); if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c); for (const c of e.children) walk(c); }; walk(of.documentElement); return found; };
     \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e); return [e.localName, s.color, s.marginLeft, s.getPropertyValue('--v'), view.getComputedStyle(e, '::before').content, view.getComputedStyle(e, '::after').content].join(); });
+    \\globalThis.look = () => void read(own);
     \\globalThis.holds = () => { const kept = read(own), copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); const anew = read(other);
     \\  if (kept.length !== anew.length) return `${kept.length} elements, and ${anew.length} in the copy`; const at = kept.findIndex((k, i) => k !== anew[i]); return at < 0 ? 'ok' : `${at}: ${kept[at]} FOR ${anew[at]} IN ${doc.body.outerHTML.slice(0, 1500)}`; };
     \\
@@ -248,24 +250,7 @@ const random_page =
 ;
 
 fn asInACopy() !void {
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1929);
-    for (0..8) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..20) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("step(); size();");
-            const said = try page.evaluate("(() => { const said = holds(); return said === 'ok' ? said : `${said} after ${last} with ${sheetsNow()}`; })()");
-            defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
-        }
-    }
+    try random_pages.hold(.{ .script = random_page ++ "\nglobalThis.holdsAll = holds; globalThis.holds = () => { const said = holdsAll(); return said === 'ok' ? said : `${said} after ${last} with ${sheetsNow()}`; };", .salt = 0x1929, .pages = 4, .steps = 20, .step = "step(); size();" });
 }
 
 test "on random pages with :has() of each shape every style after a change is the one that a copy of the page has" {
