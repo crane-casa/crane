@@ -236,3 +236,55 @@ test "who wants a file waits for the word of the process whose page has it, and 
     try testing.expectEqual(0, home.files.opens.count());
     try testing.expectError(error.NotFound, one.done(.{ .write = .{ .open = first, .offset = 0, .bytes = "x" } }));
 }
+
+test "each answer of a process is that of the one who was asked for first, and its end answers all" {
+    var home: Home = undefined;
+    try home.start();
+    defer home.stop();
+    const store = &home.files;
+    const Kept = struct {
+        fn contend(_: *anyopaque, _: u64) files.store.Contention {
+            return .asked;
+        }
+        fn gone(_: *anyopaque) void {}
+    };
+    const Wants = struct {
+        waiter: files.store.Waiter = .{ .ready = ready },
+        heard: ?bool = null,
+
+        fn ready(waiter: *files.store.Waiter, is_free: bool) void {
+            const self: *@This() = @fieldParentPtr("waiter", waiter);
+            std.debug.assert(self.heard == null);
+            self.heard = is_free;
+        }
+    };
+    try store.getChild(home.browser, site, &.{}, "a", .file, true);
+    var nobody: u8 = 0;
+    var asking: files.store.Asking = .{ .holder = .{ .context = &nobody, .contend = Kept.contend, .deinit = Kept.gone } };
+    defer asking.deinit(testing.allocator);
+    const open = (try store.openStream(home.browser, site, &.{"a"}, false, &asking)).open;
+    try testing.expectError(error.Locked, store.openHandle(home.browser, site, &.{"a"}, &asking));
+    const in_way = asking.in_way.items;
+    try testing.expectEqual(1, in_way.len);
+
+    var wants: [4]Wants = @splat(.{});
+    for (wants[0..2]) |*one| try testing.expectEqual(.asked, store.makeWay(in_way, &one.waiter));
+    // Nobody waits for the third answer, and it is not the fourth's.
+    try testing.expectEqual(.closed, store.makeWay(in_way, null));
+    for (wants[2..]) |*one| try testing.expectEqual(.asked, store.makeWay(in_way, &one.waiter));
+    const Said = struct {
+        fn expect(all: *const [4]Wants, heard: [4]?bool) !void {
+            for (all, heard) |*one, its| try testing.expectEqual(its, one.heard);
+        }
+    };
+    store.contentionAnswered(open, false);
+    try Said.expect(&wants, .{ false, null, null, null });
+    store.contentionAnswered(open, false);
+    store.contentionAnswered(open, false);
+    try Said.expect(&wants, .{ false, false, null, null });
+    store.holderGone(open);
+    try Said.expect(&wants, .{ false, false, true, true });
+    try testing.expectEqual(.free, store.makeWay(in_way, null));
+    // An answer to nothing is nothing.
+    store.contentionAnswered(open, true);
+}

@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const store = @import("store.zig");
 const FileStore = store.FileStore;
+const dropping = @import("dropping");
 
 /// A locator's path (File System 2.1) without the empty name of the root.
 pub const Path = []const []const u8;
@@ -104,7 +105,7 @@ pub fn isValidName(name: []const u8) bool {
 /// whether it may be tried again, and may have by now: nothing of this step is the caller's any more.
 pub fn perform(files: *FileStore, browser: *platform.BrowserPlatform, allocator: Allocator, site: []const u8, work: *const Work, asking: *store.Asking) ?Outcome {
     for (0..2) |_| {
-        asking.in_way.clearRetainingCapacity();
+        dropping.all(&asking.in_way);
         return performOrFail(files, browser, allocator, site, work, asking) catch |err| {
             if (err == error.Locked) switch (files.makeWay(asking.in_way.items, asking.waiter)) {
                 .free => continue,

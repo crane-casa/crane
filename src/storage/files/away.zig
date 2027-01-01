@@ -159,7 +159,7 @@ pub const FileRelay = struct {
             self.is_over = true;
             std.mem.swap(@TypeOf(left), &left, &self.opened);
         }
-        for (left.keys()) |open| self.files.contentionAnswered(open, true);
+        for (left.keys()) |open| self.files.holderGone(open);
         self.release();
     }
 

@@ -399,7 +399,7 @@ test "borrowAllowSharedBufferSourceBytes reads and writes in place, a buffer, sh
             defer ffi.v8_Value_Dispose(handle);
             const bytes = engine.borrowAllowSharedBufferSourceBytes(test_realm.?, runtime.JSValue.fromHandle(handle)) orelse return error.NotBorrowed;
             try std.testing.expectEqual(case[1], bytes.len);
-            try std.testing.expectEqual(if (case[1] == 6) 1 else 9, bytes[case[1] - 1]);
+            try std.testing.expectEqual(@as(u8, if (case[1] == 6) 1 else 9), bytes[case[1] - 1]);
             @memset(bytes, 1);
             const whole = try eval("new Uint8Array(whole)");
             const read = try convert(whole);
