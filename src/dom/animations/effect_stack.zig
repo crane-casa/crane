@@ -616,7 +616,14 @@ pub fn effectsOf(element: *runtime.Instance) ?[]const Link {
 /// A cached style keeps its serials as u32s (four in the 16 bytes two u64s
 /// took), so they are compared within one epoch only (`beginStyleRead`).
 pub fn nextStyleSerial(realm: runtime.Context) u64 {
-    const registry = registry_mod.of(realm) orelse return 0;
+    return nextStyleSerialOn(registry_mod.of(realm));
+}
+
+/// `nextStyleSerial` on the registry of the realm, found by the caller: an
+/// update of the styles takes one for each style that it makes, and finds
+/// the registry once (`beginStyleReadOn`; GitHub #2333).
+pub fn nextStyleSerialOn(found: ?*registry_mod.Registry) u64 {
+    const registry = found orelse return 0;
     registry.style_serial +%= 1;
     if (registry.style_serial == 0) registry.style_serial = 1;
     return registry.style_serial;
