@@ -4365,23 +4365,17 @@ pub fn call_close(instance: *runtime.Instance) anyerror!void {
     if (bc.parent != null or bc.is_closed) return;
     // "3. If thisTraversable's is closing is true, then return."
     if (bc.is_closing or internal.closed) return;
-    // Steps 4-6. Not modelled, stated: step 6's second condition - the
-    // incumbent global's browsing context familiar with browsingContext.
+    // Steps 4-6, with the first condition of step 6.
     if (!bc.isScriptClosable()) return;
     // Step 5: "Let sourceSnapshotParams be the result of snapshotting source
-    // snapshot params given thisTraversable's active document." Step 6's
-    // third condition: "the incumbent global object's navigable is allowed
-    // by sandboxing to navigate thisTraversable, given sourceSnapshotParams".
+    // snapshot params given the incumbent global object's associated
+    // Document." Step 6's second and third condition: its browsing context is
+    // "familiar with" browsingContext, and it is "allowed by sandboxing to
+    // navigate thisTraversable": who may not navigate it may not close it.
     if (windowOfRealm(engine.incumbentRealm())) |incumbent| {
-        if (getInternal(incumbent)) |incumbent_internal| {
-            if (internal.document) |document| {
-                const flags = @import("dom").document_scripts.activeSandboxingFlags(document);
-                if (!html_core.navigation.sandbox_navigation.allowedBySandboxingToNavigate(incumbent_internal.browsing_context, bc, .{
-                    .sandboxing_flags = flags,
-                    .has_transient_activation = @import("html").user_activation.hasTransientActivation(instance),
-                })) return;
-            }
-        }
+        if (getInternal(incumbent)) |incumbent_internal| if (incumbent_internal.document) |source| {
+            if (@import("html").user_activation.navigationDisallowed(source, bc)) return;
+        };
     }
     // Step 6.1: "Set thisTraversable's is closing to true."
     bc.is_closing = true;

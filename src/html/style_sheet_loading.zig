@@ -1400,13 +1400,16 @@ fn processResponse(sheet: *Sheet, outcome: fetch.algorithms.FetchError!fetch.alg
     // and the Content-Type metadata of the external resource is not a
     // supported style sheet type, the user agent must instead assume it to
     // be text/css." An import: "If parentStylesheet is in quirks mode and
-    // response is CORS-same-origin, let content type be "text/css"." No
+    // response is CORS-same-origin, let content type be "text/css"" - which
+    // is asked as the link is, by the origin: a data: URL has one of its own,
+    // and another site's leave to read a text makes it no style sheet
+    // (html/links/stylesheet/quirk-origin-check*.html). No
     // Content-Type, or one that does not parse, is the stylesheet link
     // type's default type, text/css (4.2.4.2).
     const cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect;
     var mime = fetch.internal.mime.extractMimeType(load.allocator, &response.header_list) catch return fail(load);
     defer if (mime) |*m| m.deinit();
-    if (!(load.quirks and cors_same_origin)) {
+    if (!(load.quirks and isOfDocument(load, response.url() orelse sheet.url))) {
         if (mime) |m| {
             const essence = fetch.internal.mime.essenceBytes(load.allocator, m) catch return fail(load);
             defer load.allocator.free(essence);
@@ -1442,6 +1445,13 @@ fn processResponse(sheet: *Sheet, outcome: fetch.algorithms.FetchError!fetch.alg
     sheet.referrer_policy = fetch.internal.policy_container.parseReferrerPolicyHeader(policy_header);
     deliver(load, sheet, decoded.text, location);
     fetchImports(load, sheet, decoded.text, location);
+}
+
+/// Whether `url` has the same origin as the load's document.
+fn isOfDocument(load: *const Load, url: []const u8) bool {
+    if (!load.documentIsLive()) return false;
+    const origin = (dom.document_origin.shareable(load.document) catch null) orelse return false;
+    return fetch.internal.origins.sameOrigin(load.allocator, origin.serialized orelse return false, url) catch false;
 }
 
 /// HTML stylesheet and CSSOM 6.3.4 environment-encoding steps 1–2, and
