@@ -133,6 +133,10 @@ pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
     return 0;
 }
 
+pub fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
+    _ = .{ browser, document };
+}
+
 pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
     _ = .{ browser, document, node };
     return null;

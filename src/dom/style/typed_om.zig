@@ -959,6 +959,14 @@ fn propertyName(name: []const u8) !css.typed_om.property_names.Name {
     return css.typed_om.property_names.lookup(name) orelse error.TypeError;
 }
 
+/// A value that asks for an anchor is computed by the layout: "anchor() ... resolves at computed value time to a <length>" (CSS Anchor Positioning 1 3.2, and 5.1 of
+/// `anchor-size()`). Null for any other, and where there is no box.
+fn usedOfAnchor(map: *const PropertyMap, style: *const css.computed_style.ComputedStyle, longhand: properties.Longhand) ?css.style_values.Value {
+    if (!css.used_values.asksAnchor(style, longhand)) return null;
+    const box = @import("used_values.zig").boxFor(map.owner.get() orelse return null, null, style, .{ .longhand = longhand }) orelse return null;
+    return .{ .length = .{ .value = css.used_values.valueOf(style, longhand, &box) orelse return null, .unit = .px } };
+}
+
 /// Snapshot borrowed assignments with the stable ComputedStyle.get accessor.
 /// Never index the storage that cascadefast2 owns. A computed map's are
 /// borrowed from `computed`, the style its caller holds while it uses them.
@@ -969,7 +977,7 @@ fn readAssignments(map: *const PropertyMap, computed: ?*const css.computed_style
     };
     if (map.kind == .computed) {
         const style = computed orelse return null;
-        for (longhands, 0..) |longhand, index| output[index] = .{ .longhand = longhand, .value = .{ .value = style.get(longhand) } };
+        for (longhands, 0..) |longhand, index| output[index] = .{ .longhand = longhand, .value = .{ .value = usedOfAnchor(map, style, longhand) orelse style.get(longhand) } };
         return output[0..longhands.len];
     }
     const block = try map.block() orelse return null;

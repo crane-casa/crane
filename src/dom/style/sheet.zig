@@ -1073,6 +1073,8 @@ pub const Contents = struct {
     keyframes_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Its @counter-style rules (CSS Counter Styles 3 2), found by name as those are.
     counter_style_rules: std.ArrayList(KeyframesRuleData) = .empty,
+    /// Its @position-try rules (CSS Anchor Positioning 1 6.4), found by name as those are.
+    position_try_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// CSS Mixins 1 §2.1: the @function rules, in order of appearance, and
     /// their bodies' declaration runs.
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
@@ -1392,6 +1394,7 @@ pub const Contents = struct {
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
         self.counter_style_rules.deinit(a);
+        self.position_try_rules.deinit(a);
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
@@ -2074,8 +2077,12 @@ const Compiler = struct {
             // which no navigation here starts; it styles nothing.
             .view_transition => self.contents.other_global_rules = true,
             // Anchor Position 1 §6.5 applies these only while trying a
-            // geometry-dependent fallback; they are not author rules.
-            .position_try => self.contents.other_global_rules = true,
+            // geometry-dependent fallback; they are not author rules
+            // (engine.zig `fallbackStyle`).
+            .position_try => {
+                self.contents.other_global_rules = true;
+                try self.contents.position_try_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // CSS Animations 1 §3: a @keyframes rule, for the style engine's
             // animation-name lookup (lane anim1 C2); its keyframe blocks are
             // read from the rule tree when an animation is made from it.

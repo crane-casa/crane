@@ -4239,35 +4239,32 @@ const Fuzz = struct {
             }
             out.around = &[1]Name{.{ .tree = 1, .name = 0 }};
             out.around_count = 1;
-            out.default = r.enumValue(Anchors.Default);
-            out.default_name = .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) };
-            if (self.elements.items.len != 0) out.implicit = .{ .id = self.elements.items[r.uintLessThan(usize, self.elements.items.len)] };
-            const questions = try room.alloc(Anchors.Question, 6);
-            var steps: std.ArrayList(platform.LayoutStep) = .empty;
-            if (s.step_count != 0) try steps.appendSlice(room, s.steps.?[0..s.step_count]);
-            for (questions, 0..) |*question, i| {
-                question.* = .{ .name = if (r.boolean()) .{} else .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) }, .what = r.enumValue(Anchors.Question.What), .part = r.float(f64) };
-                if (i > 2) question.what = @fromBackingInt(@backingInt(Anchors.Question.What.size) + r.uintLessThan(u8, 7));
-                const slots = [_]*platform.LayoutLength{ &s.width, &s.height, &s.min_width, &s.min_height, &s.max_width, &s.max_height };
-                const own = if (i < 3) &s.inset[r.uintLessThan(usize, 4)] else if (r.uintLessThan(u8, 4) == 0) &s.margin[r.uintLessThan(usize, 4)] else slots[r.uintLessThan(usize, 6)];
-                if (r.uintLessThan(u8, 3) == 0) continue;
-                const first = steps.items.len;
-                const instead = r.boolean();
-                if (instead) try steps.append(room, .{ .px = 7, .percent = if (r.boolean()) 10 else 0 });
-                try steps.append(room, .{ .kind = .question, .px = @floatFromInt(i), .count = @intFromBool(instead) });
-                if (r.boolean()) try steps.appendSlice(room, &.{ .{ .px = 20, .percent = if (r.boolean()) 30 else 0 }, .{ .kind = if (r.boolean()) .max else .add } });
-                own.* = .{ .kind = .length, .has_percent = true, .first_step = @intCast(first), .step_count = @intCast(steps.items.len - first) };
-            }
-            s.steps = steps.items.ptr;
-            s.step_count = @intCast(steps.items.len);
-            out.questions = questions.ptr;
-            out.question_count = 6;
-            if (r.boolean()) out.area = self.areaOf();
+            const plain = s.*;
+            try self.askAnchors(s, &out);
             if (r.boolean()) {
                 const options = try room.alloc(Anchors.Option, 1 + r.uintLessThan(usize, 3));
                 for (options) |*option| {
                     option.* = .{};
-                    if (r.boolean()) option.area = self.areaOf() else {
+                    // (As an `@position-try` rule has it, whose name may be nobody's: the box's style with other insets, sizes and anchors.)
+                    const way = r.uintLessThan(u8, 8);
+                    if (way < 3) {
+                        const its = try room.create(LayoutStyle);
+                        its.* = plain;
+                        for (&its.inset) |*side| if (r.boolean()) {
+                            side.* = if (r.boolean()) .{} else .fixed(@floatFromInt(r.uintLessThan(u32, 60)));
+                        };
+                        for ([_]*LayoutLength{ &its.width, &its.height }) |size| if (r.uintLessThan(u8, 3) == 0) {
+                            size.* = .fixed(@floatFromInt(r.uintLessThan(u32, 90)));
+                        };
+                        var says: Anchors = .{ .around = out.around, .around_count = out.around_count };
+                        if (r.boolean()) try self.askAnchors(its, &says);
+                        const kept = try room.create(Anchors);
+                        kept.* = says;
+                        its.anchors = kept;
+                        option.style = its;
+                    }
+                    option.is_none = way == 3;
+                    if (way == 4) option.area = self.areaOf() else if (way > 4 or r.boolean()) {
                         option.tactic_count = 1 + r.uintLessThan(u8, 3);
                         for (&option.tactics) |*tactic| tactic.* = r.enumValue(Anchors.Tactic);
                     }
@@ -4276,13 +4273,44 @@ const Fuzz = struct {
                 out.option_count = @intCast(options.len);
                 out.order = r.enumValue(Anchors.Order);
             }
-            for ([_]*platform.LayoutAlign{ &s.justify_self, &s.align_self }) |own| if (r.uintLessThan(u8, 4) == 0) {
-                own.* = .{ .position = .center, .by_anchor = true, .safe = r.uintLessThan(u8, 4) == 0 };
-            };
         }
         const kept = try room.create(Anchors);
         kept.* = out;
         s.anchors = kept;
+    }
+
+    /// What box `s` asks for as `out` says it: its default anchor, its insets, its margins and its sizes by an anchor's, an area beside it or the middle of it.
+    fn askAnchors(self: *Fuzz, s: *LayoutStyle, out: *platform.LayoutAnchors) !void {
+        const r = self.rand;
+        const room = self.grids.allocator();
+        const Anchors = platform.LayoutAnchors;
+        out.default = r.enumValue(Anchors.Default);
+        out.default_name = .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) };
+        if (self.elements.items.len != 0) out.implicit = .{ .id = self.elements.items[r.uintLessThan(usize, self.elements.items.len)] };
+        const questions = try room.alloc(Anchors.Question, 6);
+        var steps: std.ArrayList(platform.LayoutStep) = .empty;
+        if (s.step_count != 0) try steps.appendSlice(room, s.steps.?[0..s.step_count]);
+        for (questions, 0..) |*question, i| {
+            question.* = .{ .name = if (r.boolean()) .{} else .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) }, .what = r.enumValue(Anchors.Question.What), .part = r.float(f64) };
+            if (i > 2) question.what = @fromBackingInt(@backingInt(Anchors.Question.What.size) + r.uintLessThan(u8, 7));
+            const slots = [_]*platform.LayoutLength{ &s.width, &s.height, &s.min_width, &s.min_height, &s.max_width, &s.max_height };
+            const own = if (i < 3) &s.inset[r.uintLessThan(usize, 4)] else if (r.uintLessThan(u8, 4) == 0) &s.margin[r.uintLessThan(usize, 4)] else slots[r.uintLessThan(usize, 6)];
+            if (r.uintLessThan(u8, 3) == 0) continue;
+            const first = steps.items.len;
+            const instead = r.boolean();
+            if (instead) try steps.append(room, .{ .px = 7, .percent = if (r.boolean()) 10 else 0 });
+            try steps.append(room, .{ .kind = .question, .px = @floatFromInt(i), .count = @intFromBool(instead) });
+            if (r.boolean()) try steps.appendSlice(room, &.{ .{ .px = 20, .percent = if (r.boolean()) 30 else 0 }, .{ .kind = if (r.boolean()) .max else .add } });
+            own.* = .{ .kind = .length, .has_percent = true, .first_step = @intCast(first), .step_count = @intCast(steps.items.len - first) };
+        }
+        s.steps = steps.items.ptr;
+        s.step_count = @intCast(steps.items.len);
+        out.questions = questions.ptr;
+        out.question_count = 6;
+        if (r.boolean()) out.area = self.areaOf();
+        for ([_]*platform.LayoutAlign{ &s.justify_self, &s.align_self }) |own| if (r.uintLessThan(u8, 4) == 0) {
+            own.* = .{ .position = .center, .by_anchor = true, .safe = r.uintLessThan(u8, 4) == 0 };
+        };
     }
 
     fn areaOf(self: *Fuzz) platform.LayoutAnchors.Area {
@@ -5729,6 +5757,8 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     for (0..30) |_| {
         if (version == 7) f.doc().report_limit = 1 + rand.uintLessThan(usize, 12);
         if (model.changes > 3) fuzz.chooseFew();
+        // (A frame, now and then.)
+        if (model.anchors != null and rand.boolean()) f.layout.noteFallbacks(TestTree.document);
         for (0..1 + rand.uintLessThan(usize, model.changes)) |_| try fuzz.mutate();
         try fuzz.read();
         f.note("read | ", .{});

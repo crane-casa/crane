@@ -1281,7 +1281,8 @@ pub const Value = union(enum) {
     position_area: @import("position_area.zig").Area,
     position_visibility: @import("position_visibility.zig").Value,
     containment: @import("containment.zig").Value,
-    try_fallbacks: struct { list: *@import("anchor_fallbacks.zig").Fallbacks, computed: bool = false },
+    /// `scope`: the tree of nodes that says it, where the rules of its names are looked for first (CSS Scoping 1, tree-scoped references).
+    try_fallbacks: struct { list: *@import("anchor_fallbacks.zig").Fallbacks, computed: bool = false, scope: u64 = 0 },
     /// Kept as its serialization when no structured value is needed.
     text: *SharedText,
     pending: *@import("pending_values.zig").Pending,
@@ -1509,7 +1510,7 @@ pub const Value = union(enum) {
             .position_area => |a_area| a_area.eql(b.position_area),
             .position_visibility => |v| std.meta.eql(v, b.position_visibility),
             .containment => |v| std.meta.eql(v, b.containment),
-            .try_fallbacks => |f| f.computed == b.try_fallbacks.computed and f.list.eql(b.try_fallbacks.list),
+            .try_fallbacks => |f| f.computed == b.try_fallbacks.computed and f.scope == b.try_fallbacks.scope and f.list.eql(b.try_fallbacks.list),
             .text => |t| t == b.text or std.mem.eql(u8, t.bytes, b.text.bytes),
             .pending => |pending| pending.eql(b.pending),
             .cursor => |c| c.eql(b.cursor),

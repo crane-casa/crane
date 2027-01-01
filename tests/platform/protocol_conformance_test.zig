@@ -167,8 +167,10 @@ test "conformance: the bound platform matches every operation" {
     // laid out for the question; GitHub #2249); 320 since lineEnds (6.9: whether a line
     // is cut off, or ends within a word; GitHub #2370); 321 since currentProcessNumber
     // (what a client's trace of the pages calls each of them; GitHub #415); 322 since
-    // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798).
-    try testing.expectEqual(@as(usize, 322), count);
+    // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798); 323 since
+    // noteFallbacks (6.9: which of its fallbacks a box is placed by, once in a frame;
+    // GitHub #2410).
+    try testing.expectEqual(@as(usize, 323), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

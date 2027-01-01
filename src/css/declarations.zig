@@ -67,7 +67,7 @@ pub const Says = packed struct(u8) {
     loads: bool = false,
     /// It is of a transition-* or an animation-* (`Entry.animates`).
     animates: bool = false,
-    /// It has a size remembered (`Entry.remembers`).
+    /// It has a size remembered, or a fallback (`Entry.remembers`).
     remembers: bool = false,
     /// It is of a scroll-margin-* or a scroll-padding-*.
     scroll_sides: bool = false,
@@ -144,12 +144,12 @@ pub const Entry = union(enum) {
     }
 
     /// A declaration of contain-intrinsic-* that says `auto`, by which an element remembers how large it was (CSS Sizing 4 5.2.1), or one of content-visibility that
-    /// does, by which it is found at each update whether anybody sees it (CSS Contain 2 4); or one that may say it: it has a function in it that is replaced at
-    /// computed-value time.
+    /// does, by which it is found at each update whether anybody sees it (CSS Contain 2 4), or one of position-try-fallbacks that says some, of which an update notes the
+    /// one that a box is placed by (CSS Anchor Positioning 1 6.5.1.1); or one that may say it: it has a function in it that is replaced at computed-value time.
     pub fn remembers(self: *const Entry) bool {
         return switch (self.*) {
             .typed => |d| remembering_longhands[@backingInt(d.longhand)] and switch (d.value) {
-                .value => |value| value == .text_values or value == .pending or (value == .keyword and value.keyword == .auto),
+                .value => |value| if (d.longhand == .position_try_fallbacks) !value.isKeyword(.none) else value == .text_values or value == .pending or (value == .keyword and value.keyword == .auto),
                 .css_wide => false,
             },
             .unparsed => |u| namesRemembered(u.name),
@@ -194,7 +194,8 @@ const values_say: [@typeInfo(values.Value).@"union".field_names.len]Says = blk: 
 };
 
 fn namesRemembered(name: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-") or std.ascii.eqlIgnoreCase(name, "content-visibility");
+    return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-") or std.ascii.eqlIgnoreCase(name, "content-visibility") or
+        std.ascii.eqlIgnoreCase(name, "position-try-fallbacks") or std.ascii.eqlIgnoreCase(name, "position-try");
 }
 
 fn namesSnapping(name: []const u8) bool {
