@@ -3606,6 +3606,14 @@ fn startFetch(record: *Navigation) void {
         record.response = htmlResponse(allocator, url, "") catch navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
         return queueCommit(record);
     }
+    // Another page of the browser's own, which it has not: there is no such address, and whoever went there is told so by the error page. So
+    // does Chrome 160 with a name of this scheme that it has no page for. (Lighthouse leaves the page that it measures for `chrome://terms`, to
+    // see whether it comes back from the back/forward cache, and waits for the load event of what stands there; GitHub #2460.)
+    if (navigate_steps.isOwnPage(url) and (record.browser_initiated or record.traversal_entry != 0) and record.integration.iframe_element == null) {
+        record.response = navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
+        record.response.?.net_error = .invalid_url;
+        return queueCommit(record);
+    }
 
     // Deviation, stated: a frame's navigation to a URL that two of its
     // ancestors already show, fragments excluded, is canceled here, as the
