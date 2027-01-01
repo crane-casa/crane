@@ -6764,10 +6764,18 @@ pub fn build(b: *std.Build) void {
     });
 
     // Add all imports to crane-webdriver executable
+    // (crane_check compiles it and crane as one program, in which each file is of one module.)
+    const error_order = errorOrder(b, target, optimize);
+    const log_function = logFunction(b, target, optimize, false);
+    const crash_handler_mod = b.createModule(.{
+        .root_source_file = b.path("tools/crash_handler.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const crane_webdriver_imports = [_]std.Build.Module.Import{
-        errorOrder(b, target, optimize),
-        logFunction(b, target, optimize, false),
-        .{ .name = "crash_handler", .module = b.createModule(.{ .root_source_file = b.path("tools/crash_handler.zig"), .target = target, .optimize = optimize }) },
+        error_order,
+        log_function,
+        .{ .name = "crash_handler", .module = crash_handler_mod },
         .{ .name = "runtime", .module = runtime_mod },
         .{ .name = "interfaces", .module = interfaces_mod },
         .{ .name = "namespaces", .module = namespaces_mod },
@@ -7044,14 +7052,9 @@ pub fn build(b: *std.Build) void {
     // `zig build crane-release`: builds zig-out/bin/crane over the production
     // graph in ReleaseSafe with strip=false so crash reports keep symbolized
     // stack traces, static external libraries, and CDP+MCP enabled.
-    const crash_handler_mod = b.createModule(.{
-        .root_source_file = b.path("tools/crash_handler.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
     const crane_cli_imports = [_]std.Build.Module.Import{
-        errorOrder(b, target, optimize),
-        logFunction(b, target, optimize, false),
+        error_order,
+        log_function,
         .{ .name = "engine", .module = crane_graph.engine },
         .{ .name = "browser", .module = crane_graph.browser },
         .{ .name = "console", .module = crane_graph.console },
