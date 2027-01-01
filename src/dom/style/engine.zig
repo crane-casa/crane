@@ -3476,7 +3476,7 @@ const LayerTree = struct {
     }
 };
 
-fn isQuirks(document: *runtime.Instance) bool {
+pub fn isQuirks(document: *runtime.Instance) bool {
     return document_internals.getMode(document) == .quirks;
 }
 
