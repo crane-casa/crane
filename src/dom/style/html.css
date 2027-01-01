@@ -349,7 +349,7 @@ thead, tbody, tfoot, tr { border-color: inherit; }
 /* 15.3.8 Tables */
 @namespace "http://www.w3.org/1999/xhtml";
 
-:is(table, thead, tbody, tfoot, tr) > form { display: none !important; }
+:is(table, thead, tbody, tfoot, tr) > form:-internal-in-html-document { display: none !important; }
 
 /* 15.3.10 Form controls */
 @namespace "http://www.w3.org/1999/xhtml";

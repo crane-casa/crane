@@ -45,6 +45,8 @@ pub const Stubs = struct {
     names: std.StringHashMapUnmanaged(void) = .empty,
     /// The first one, or null.
     partial: ?Partial = null,
+    /// False where the impl has no file: a model made without the impls beside it, as the tests' are.
+    has_file: bool = true,
 
     pub fn deinit(self: *Stubs, gpa: std.mem.Allocator) void {
         if (self.partial) |partial| gpa.free(partial.name);
@@ -185,7 +187,7 @@ pub const Index = struct {
             defer self.gpa.free(source);
             break :blk try classify(self.gpa, source);
         } else |err| switch (err) {
-            error.FileNotFound => .{},
+            error.FileNotFound => .{ .has_file = false },
             else => return err,
         };
         errdefer stubs.deinit(self.gpa);
@@ -202,5 +204,11 @@ pub const Index = struct {
         errdefer self.gpa.free(key);
         try self.by_impl.put(self.gpa, key, stubs);
         return stubs.contains(function);
+    }
+
+    /// Whether the impl has `function` with steps of its own: not where its file is missing, of which nothing can be said.
+    pub fn hasSteps(self: *Index, alias: []const u8, function: []const u8) !bool {
+        if (self.dir == null or try self.isStub(alias, function)) return false;
+        return self.by_impl.getPtr(implOfAlias(alias)).?.has_file;
     }
 };

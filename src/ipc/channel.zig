@@ -57,6 +57,7 @@ pub const Service = enum(u16) {
     network,
     cookies,
     local_storage,
+    session_storage,
     indexed_db,
     cache_storage,
     permissions,

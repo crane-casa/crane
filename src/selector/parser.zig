@@ -746,6 +746,8 @@ pub const PseudoClassKind = union(enum) {
     InternalFirstInBodyOrCell,
     InternalLastInCell,
     InternalBlank,
+    /// An element of an HTML document, and not of an XML one: some rules are for those alone (HTML 15.3.8).
+    InternalInHtmlDocument,
     Playing,
     Paused,
     Seeking,
@@ -1954,6 +1956,7 @@ pub const Parser = struct {
         .{ "-internal-first-in-body-or-cell", .InternalFirstInBodyOrCell },
         .{ "-internal-last-in-cell", .InternalLastInCell },
         .{ "-internal-blank", .InternalBlank },
+        .{ "-internal-in-html-document", .InternalInHtmlDocument },
     });
 
     /// 3.6.3: "This specification allows any pseudo-element to be followed

@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
 const h = @import("harness.zig");
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==";
 const page = "<!doctype html><style>@media print{p{background:url(" ++ pixel ++ ")}}</style><title>A page</title><p>printed";
@@ -68,6 +69,60 @@ test "a print that waits is answered when its session ends" {
 test "Print Page is of the frame that the page has coming, with what it has on paper alone (18.1)" {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try h.onFreshThread(prints);
+}
+
+/// A page whose address takes requests and answers none.
+fn neverAnswered(comptime script: []const u8, comptime check: fn (harness: *h.Harness) anyerror!void) !void {
+    var listener: LoopbackListener = try .open(.{});
+    var is_open = true;
+    defer if (is_open) listener.close();
+    var url: [64]u8 = undefined;
+    var harness = try h.Harness.startAt("<!doctype html><title>A page</title><p>printed", try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}/", .{listener.port()}));
+    defer harness.deinit();
+    testing.allocator.free(try harness.eval(script));
+    try check(&harness);
+    listener.close();
+    is_open = false;
+}
+
+fn printedAtOnce(harness: *h.Harness) !void {
+    var heard: Heard = .{};
+    harness.remote.run(.{ .command = .print_page, .parameters = .{ .object = .empty } }, .{ .context = &heard, .done = Heard.done });
+    try testing.expectEqual(Heard{ .times = 1 }, heard);
+}
+
+/// (For two seconds at the most, as Chrome 160 waits. No test holds a clock to that.)
+fn isAwaited(harness: *h.Harness) !void {
+    // The frame that the page has coming holds a print up too. (The page is never idle: its request is open.)
+    for (0..4) |_| _ = try harness.browser.runEventLoopUntilIdle(25);
+    var heard: Heard = .{};
+    harness.remote.run(.{ .command = .print_page, .parameters = .{ .object = .empty } }, .{ .context = &heard, .done = Heard.done });
+    try testing.expectEqual(0, heard.times);
+    // Its end answers it.
+    harness.remote.destroy();
+    harness.remote = try h.RemoteEnd.create(testing.allocator, harness.browser);
+    try testing.expectEqual(1, heard.times);
+}
+
+fn heldByNoScript() !void {
+    try neverAnswered("void fetch('/open'); const asked = new XMLHttpRequest(); asked.open('GET', '/one-more'); asked.send();", printedAtOnce);
+}
+
+fn heldByWhatIsShown() !void {
+    try neverAnswered("document.body.append(Object.assign(new Image(), { src: '/picture' }));", isAwaited);
+    try neverAnswered("const font = new FontFace('never', 'url(/font)'); document.fonts.add(font); void font.load();", isAwaited);
+    try neverAnswered("document.head.insertAdjacentHTML('beforeend', '<link rel=stylesheet href=/sheet>');", isAwaited);
+}
+
+// (GitHub #2584. A page with a long poll has a request open always.)
+test "what a script of the page fetches holds no print up" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try h.onFreshThread(heldByNoScript);
+}
+
+test "a picture, a font or a sheet that is on its way holds a print up" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try h.onFreshThread(heldByWhatIsShown);
 }
 
 fn times(comptime text: []const u8, comptime n: usize) []const u8 {

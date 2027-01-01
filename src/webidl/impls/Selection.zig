@@ -26,6 +26,7 @@ const dom = @import("dom");
 const boundary_points = dom.boundary_points;
 const Link = @import("dom").same_object.Link;
 const page_lines = @import("html").page_lines;
+const caret_sides = @import("html").caret_sides;
 
 const engine = @import("engine");
 
@@ -549,8 +550,8 @@ fn takeRangeForUser(selection: *runtime.Instance, range: *runtime.Instance) anye
     return addRangeAs(selection, range, .users);
 }
 
-fn modifyForUser(selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) anyerror!void {
-    return modifyAs(selection, is_extend, is_forward, granularity, .users);
+fn modifyForUser(selection: *runtime.Instance, is_extend: bool, heading: dom.selection.Heading, granularity: []const u8) anyerror!void {
+    return modifyAs(selection, is_extend, heading, granularity, .users);
 }
 
 fn put(internal: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction, who: Whose) !void {
@@ -1022,7 +1023,7 @@ fn selectChildrenAs(instance: *runtime.Instance, node: *runtime.Instance, who: W
 ///
 /// direction: "forward" | "backward" | "left" | "right"
 ///   - In LTR text, "forward"/"right" and "backward"/"left" are equivalent
-///   - In RTL text, they differ (not yet supported)
+///   - In RTL text, they differ (steps 7 and 8: src/html/caret_sides.zig)
 ///
 /// granularity: "character" | "word" | "sentence" | "line" | "paragraph" |
 ///              "lineboundary" | "sentenceboundary" | "paragraphboundary" | "documentboundary"
@@ -1044,17 +1045,18 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
     const is_extend = std.ascii.eqlIgnoreCase(alter_slice, "extend");
     if (!is_extend and !std.ascii.eqlIgnoreCase(alter_slice, "move")) return;
     const direction_slice = if (direction.was_passed) direction.value.asSlice() else "";
-    const is_forward = std.ascii.eqlIgnoreCase(direction_slice, "forward") or std.ascii.eqlIgnoreCase(direction_slice, "right");
-    if (!is_forward and !std.ascii.eqlIgnoreCase(direction_slice, "backward") and !std.ascii.eqlIgnoreCase(direction_slice, "left")) return;
+    const heading = inline for (@typeInfo(dom.selection.Heading).@"enum".field_names) |name| {
+        if (std.ascii.eqlIgnoreCase(direction_slice, name)) break @field(dom.selection.Heading, name);
+    } else return;
     const granularity_slice = if (granularity.was_passed) granularity.value.asSlice() else "";
     const valid_granularity = for ([_][]const u8{ "character", "word", "sentence", "line", "paragraph", "lineboundary", "sentenceboundary", "paragraphboundary", "documentboundary" }) |keyword| {
         if (std.ascii.eqlIgnoreCase(granularity_slice, keyword)) break true;
     } else false;
     if (!valid_granularity) return;
-    return modifyAs(instance, is_extend, is_forward, granularity_slice, whose(getInternal(instance) orelse return));
+    return modifyAs(instance, is_extend, heading, granularity_slice, whose(getInternal(instance) orelse return));
 }
 
-fn modifyAs(instance: *runtime.Instance, is_extend: bool, is_forward: bool, granularity_slice: []const u8, who: Whose) !void {
+fn modifyAs(instance: *runtime.Instance, is_extend: bool, heading: dom.selection.Heading, granularity_slice: []const u8, who: Whose) !void {
     // Step 4: an empty selection is unchanged.
     const focus = (endsForEngine(instance) orelse return).focus;
     const focus_node = focus.node;
@@ -1067,6 +1069,27 @@ fn modifyAs(instance: *runtime.Instance, is_extend: bool, is_forward: bool, gran
     // could (visible_position.zig logicalLineBoundary); elsewhere it stays.
     const is_lineboundary = std.ascii.eqlIgnoreCase(granularity_slice, "lineboundary");
     const is_line = std.ascii.eqlIgnoreCase(granularity_slice, "line");
+    // Steps 5-8. ("right" by lines is the next one, whichever way the text runs: Chrome, Safari.)
+    var is_forward = heading == .forward or heading == .right;
+    var from: @import("html").page_text.Position = .{ .node = focus_node, .offset = focus_offset };
+    const side: ?caret_sides.Side = switch (heading) {
+        .right => .right,
+        .left => .left,
+        .forward, .backward => null,
+    };
+    if (side) |to| {
+        if (is_lineboundary or is_character and !is_extend and !isCollapsed(visibleBoundaries(getInternal(instance) orelse return) orelse return)) {
+            is_forward = caret_sides.isForwardIn(from, to);
+        } else if (is_word) {
+            is_forward = caret_sides.isForwardAt(from, to);
+        } else if (is_character) switch (caret_sides.step(from, if (caretOf(instance)) |caret| caret.upstream else false, to)) {
+            .to => |place| return takeCaretAs(instance, .{ .position = place.position, .upstream = place.upstream }, is_extend, who),
+            .along => |along| {
+                is_forward = along.is_forward;
+                from = along.from;
+            },
+        };
+    }
     if ((is_line or is_lineboundary) and try modifyByLine(instance, is_extend, if (is_line) (if (is_forward) .down else .up) else (if (is_forward) .line_end else .line_start), who)) return;
     const is_documentboundary = std.ascii.eqlIgnoreCase(granularity_slice, "documentboundary");
     if (is_character or is_word or is_lineboundary or is_documentboundary) {
@@ -1077,11 +1100,12 @@ fn modifyAs(instance: *runtime.Instance, is_extend: bool, is_forward: bool, gran
         // returns false and the selection stays.
         const vp = @import("html").execcommand.visible_position;
         const internal = getInternal(instance) orelse return;
-        var selection: vp.Selection = .{ .focus = .{ .node = focus_node, .offset = focus_offset } };
+        var selection: vp.Selection = .{ .focus = .{ .node = from.node, .offset = from.offset } };
         // The Position the previous modify made, while the selection is the
         // one it left.
         if (internal.modify_focus) |kept| {
-            if (std.meta.eql(kept.selection, snapshot(internal))) selection.focus_form = kept.form;
+            const is_there = from.node == focus_node and from.offset == focus_offset;
+            if (is_there and std.meta.eql(kept.selection, snapshot(internal))) selection.focus_form = kept.form;
         }
         const bounds = visibleBoundaries(internal) orelse return;
         if (isInTwoTrees(internal)) {

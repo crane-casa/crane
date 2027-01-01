@@ -135,6 +135,9 @@ pub const Keyframe = struct {
     easing: easing_mod.Easing = .{},
     /// The keyframe-specific composite operation; `.auto` is unset.
     composite: CompositeOrAuto = .auto,
+    /// `properties` stand in the order of their declarations, which says which of two counts: those of a @keyframes rule (CSS Animations 2 3.2 step 2.3.1). Else the
+    /// rules of 5.3.3 do (`declarationBlock`).
+    in_order: bool = false,
     properties: std.ArrayListUnmanaged(Property) = .empty,
     /// `properties`, parsed: by `List.resolve` where they name a resource, and
     /// else by the first sample (`declarations`).
@@ -148,7 +151,7 @@ pub const Keyframe = struct {
     }
 
     fn clone(self: *const Keyframe, allocator: Allocator) Allocator.Error!Keyframe {
-        var copy: Keyframe = .{ .offset = self.offset, .computed_offset = self.computed_offset, .range = self.range, .composite = self.composite };
+        var copy: Keyframe = .{ .offset = self.offset, .computed_offset = self.computed_offset, .range = self.range, .composite = self.composite, .in_order = self.in_order };
         errdefer copy.deinit(allocator);
         copy.easing = try self.easing.clone(allocator);
         try copy.properties.ensureTotalCapacity(allocator, self.properties.items.len);
@@ -806,7 +809,8 @@ pub fn parsedProperty(allocator: Allocator, property: []const u8, value: []const
 /// IDL name wins), then logical longhands, then physical ones (rules 1 and
 /// 3) - a later declaration of a longhand replaces an earlier one in the
 /// block, and between a logical and a physical declaration of one side the
-/// cascade's last tie-break is declaration order.
+/// cascade's last tie-break is declaration order. (Of a @keyframes rule that order is
+/// the one in which the pairs stand: `Keyframe.in_order`; GitHub #2499.)
 ///
 /// Every declaration is normal: a keyframe value never carries !important
 /// (6.6.3 step 8.1 parsed it with the property's grammar, which rejects the
@@ -818,7 +822,7 @@ fn declarationBlock(allocator: Allocator, frame: *const Keyframe, origin: ?Origi
     const order = try allocator.alloc(usize, frame.properties.items.len);
     defer allocator.free(order);
     for (order, 0..) |*slot, i| slot.* = i;
-    sorting.stable(usize, order, frame, conflictOrderLessThan);
+    if (!frame.in_order) sorting.stable(usize, order, frame, conflictOrderLessThan);
     for (order) |index| {
         const property = frame.properties.items[index];
         // (What names a resource is read again, against the URL that it is of.)

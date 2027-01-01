@@ -76,6 +76,11 @@ fn showsNestedContent(instance: *runtime.Instance) bool {
     return embedded_content.showsContents(internal.content);
 }
 
+/// dom.embedded_rendering: an object around it shows what is in it.
+fn nestedContentShown(instance: *runtime.Instance) void {
+    embedded_content.nowShown((getInternal(instance) orelse return).content);
+}
+
 /// dom.image_sources: the image that the object represents.
 fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     return (getInternal(instance) orelse return null).content.image;
@@ -111,6 +116,7 @@ pub fn installHooks() void {
     // Its layout box: replaced, or (fallback) an ordinary element (HTML
     // 15.4.1; dom.embedded_rendering).
     dom.embedded_rendering.install(.{ .represents_nested_content = &representsNestedContent, .shows_nested_content = &showsNestedContent });
+    dom.embedded_rendering.installNested(.object, &nestedContentShown);
     dom.image_sources.installEmbedded(.object_picture, &pictureOf);
     embedded_content.installDocumentAbort();
     // The parser takes it off its stack: its children - the fallback

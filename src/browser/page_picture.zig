@@ -95,12 +95,21 @@ fn shownIn(browser: *Browser, id: u64) ?*runtime.Instance {
 }
 
 /// Whether nothing is on its way to traversable `id`'s page or to a frame of it, and each picture that has come has been read.
-pub fn isAtRest(browser: *Browser, id: u64) bool {
+fn isAtRest(browser: *Browser, id: u64) bool {
+    return isNothingOnItsWay(browser, id, Browser.networkRequestsInFlight);
+}
+
+/// The same of what the page shows alone, its pictures, sheets and fonts: a request that a script has open may be open for as long as the page is.
+pub fn hasWhatItShows(browser: *Browser, id: u64) bool {
+    return isNothingOnItsWay(browser, id, Browser.shownRequestsInFlight);
+}
+
+fn isNothingOnItsWay(browser: *Browser, id: u64, comptime inFlight: fn (*Browser, u64) u32) bool {
     const document = shownIn(browser, id) orelse return true;
-    if (browser.networkRequestsInFlight(id) != 0) return false;
+    if (inFlight(browser, id) != 0) return false;
     var documents = dom.navigables.inclusiveDescendantDocuments(document, browser.allocator);
     defer documents.deinit(browser.allocator);
-    for (documents.items) |entry| if (entry.browsing_context) |context| if (browser.networkRequestsInFlight(context.id) != 0) return false;
+    for (documents.items) |entry| if (entry.browsing_context) |context| if (inFlight(browser, context.id) != 0) return false;
     return !awaitsImage(documents.items);
 }
 

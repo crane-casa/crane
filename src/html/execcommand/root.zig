@@ -662,7 +662,7 @@ pub fn deleteWordByKey(target: *Instance, forward: bool) void {
     const original = (edit.rangeStart() catch return) orelse return;
     const was_collapsed = edit.rangeCollapsed() catch return;
     if (was_collapsed) {
-        dom.selection.modify(edit.selection, true, forward, "word") catch return;
+        dom.selection.modify(edit.selection, true, if (forward) .forward else .backward, "word") catch return;
         // No word in that direction: nothing to delete.
         if (edit.rangeCollapsed() catch true) return;
     }

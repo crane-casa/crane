@@ -173,7 +173,11 @@ fn isFocusableByDefault(element: *Instance) bool {
     // that are valid links are focusable" (Chrome 157.0.8103.78, Firefox
     // 159.0.1 and Safari 27.2 focus such a link with no tabindex: WebDriver
     // probe, 2026-11-24, lane a11y1; crane/a11y1-svg-link-focus.html).
-    if (named(element, "a")) return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
+    if (named(element, "a")) {
+        if (!dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false)) return false;
+        // One that the user edits is text: a press on it leaves the focus with the editor, and Tab goes past it (Chrome, Firefox and Safari).
+        return isEditingHost(element) or (@import("execcommand/common.zig").editingHostOf(element) catch null) == null;
+    }
     if (element.stateAs(interfaces.HTMLOptionElement.State) != null) return @import("forms/select_picker.zig").optionFocusable(element);
     if (form_associated.isSelect(element)) return !(@import("forms/select_picker.zig").isListbox(element) and @import("forms/select_picker.zig").baseAppearance(element));
     if (form_associated.isButton(element) or form_associated.isTextArea(element)) return true;
@@ -928,7 +932,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         }
         // focus() step 4, here (`focusInView`).
         if (reveal) |how| if (entry == new_focus_target) {
-            const seen = scrolling.reveal(entry, how);
+            // (Of an editor its caret: one that is higher than the window is at its caret when its user begins to write, and where that is seen nothing moves.)
+            const seen: scrolling.Revealed = if (@import("caret_view.zig").revealIn(entry, how)) .whole else scrolling.reveal(entry, how);
             @import("field_caret.zig").focused(entry, if (seen == .in_part) how else null);
         };
         // Steps 4.2-4.4, as 2.2-2.4.

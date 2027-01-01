@@ -54,6 +54,11 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return Own.get(instance);
 }
 
+/// dom.embedded_rendering: an object around it shows what is in it.
+fn nestedContentShown(instance: *runtime.Instance) void {
+    embedded_content.nowShown((getInternal(instance) orelse return).content);
+}
+
 /// dom.image_sources: the image that the embed represents.
 fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     return (getInternal(instance) orelse return null).content.image;
@@ -71,6 +76,7 @@ pub fn installHooks() void {
     // "Has its src attribute set, changed, or removed or its type attribute
     // set, changed, or removed".
     dom.attribute_change_steps.install("embed", InternalState.node_steps.attribute_changed.?);
+    dom.embedded_rendering.installNested(.embed, &nestedContentShown);
     dom.image_sources.installEmbedded(.embed_picture, &pictureOf);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }

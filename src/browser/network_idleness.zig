@@ -80,6 +80,7 @@ const DocumentRef = observer.DocumentRef;
 const Counted = struct {
     navigable: u64,
     document: DocumentRef,
+    is_shown: bool,
 };
 
 /// One navigable's count, for its current document, and the document's
@@ -88,6 +89,8 @@ const Frame = struct {
     navigable: u64,
     document: DocumentRef,
     in_flight: u32 = 0,
+    /// Those of them for what the page shows: a picture, a sheet or a font.
+    shown: u32 = 0,
     detector: ?idleness.Detector = null,
     /// The armed check's timer, its ticket (OWNED by the timer while armed)
     /// and when it comes due (the Browser's clock, ns); 0 / null for none.
@@ -178,8 +181,13 @@ pub const NetworkIdleness = struct {
         const document = refOf(bc) orelse return;
         const frame = self.frameFor(bc.id, document) orelse return;
         self.requests_guard.beforeInsert(&self.requests);
-        self.requests.put(self.allocator, request, .{ .navigable = bc.id, .document = document }) catch return;
+        const is_shown = switch (request.destination) {
+            .image, .style, .font => true,
+            else => false,
+        };
+        self.requests.put(self.allocator, request, .{ .navigable = bc.id, .document = document, .is_shown = is_shown }) catch return;
         frame.in_flight += 1;
+        frame.shown += @intFromBool(is_shown);
         self.moved(frame);
     }
 
@@ -194,6 +202,7 @@ pub const NetworkIdleness = struct {
         if (!sameDocument(frame.document, counted.document)) return;
         // Counted up for this document as it started: never below zero.
         frame.in_flight -|= 1;
+        frame.shown -|= @intFromBool(counted.is_shown);
         self.moved(frame);
     }
 
@@ -201,6 +210,12 @@ pub const NetworkIdleness = struct {
     pub fn inFlight(self: *NetworkIdleness, navigable: u64) u32 {
         const frame = self.frameOf(navigable) orelse return 0;
         return frame.in_flight;
+    }
+
+    /// Those of them for what the page shows.
+    pub fn shownInFlight(self: *NetworkIdleness, navigable: u64) u32 {
+        const frame = self.frameOf(navigable) orelse return 0;
+        return frame.shown;
     }
 
     fn moved(self: *NetworkIdleness, frame: *Frame) void {

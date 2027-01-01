@@ -155,26 +155,49 @@ pub fn sourceTypeSupported(allocator: std.mem.Allocator, text: []const u8) bool 
     return platform.imageMimeTypeSupported(.from(essence));
 }
 
+/// 4.8.4.3.8: the source set of one element's attributes, normalized: each of its candidates with its density, in their order.
+pub const SourceSet = struct {
+    allocator: std.mem.Allocator,
+    /// The `src` of an img; empty for a source element.
+    default_source: []const u8 = "",
+    srcset: Srcset,
+    sizes: []const u8,
+    /// What `auto` is in `sizes`, the width that the img is laid out with; null where it is ignored.
+    auto: ?f64 = null,
+    environment: dom.style.css.media_queries.MediaValues,
+    size: ?f64 = null,
+    width_seen: bool = false,
+    density_one_seen: bool = false,
+    ended: bool = false,
+
+    pub fn next(self: *SourceSet) ?ImageSource {
+        if (self.ended) return null;
+        if (self.srcset.next()) |candidate| {
+            self.width_seen = self.width_seen or candidate.width != null;
+            self.density_one_seen = self.density_one_seen or candidate.density == 1;
+            const density = candidate.density orelse if (candidate.width) |width| blk: {
+                if (self.size == null) self.size = sourceSize(self.allocator, self.sizes, self.auto, self.environment);
+                break :blk width / self.size.?;
+            } else 1;
+            return .{ .url = candidate.url, .density = density };
+        }
+        self.ended = true;
+        if (self.width_seen or self.density_one_seen or self.default_source.len == 0) return null;
+        return .{ .url = self.default_source, .density = 1 };
+    }
+
+    /// 4.8.4.3.12, "select an image source".
+    pub fn select(self: *SourceSet) ?ImageSource {
+        var chosen: ?ImageSource = null;
+        while (self.next()) |candidate| considerSource(&chosen, candidate, self.environment.resolution);
+        return chosen;
+    }
+};
+
 /// 4.8.4.3.8/12: normalize and select from one element's attributes. `auto`: what `auto` is in `sizes`, the width that the img is laid out with; null where it is ignored.
 pub fn selectFromAttributes(allocator: std.mem.Allocator, default_source: []const u8, srcset: []const u8, sizes: []const u8, auto: ?f64, environment: dom.style.css.media_queries.MediaValues) ?ImageSource {
-    var candidates: Srcset = .{ .input = srcset };
-    var chosen: ?ImageSource = null;
-    var width_seen = false;
-    var density_one_seen = false;
-    var size: ?f64 = null;
-    while (candidates.next()) |candidate| {
-        width_seen = width_seen or candidate.width != null;
-        density_one_seen = density_one_seen or candidate.density == 1;
-        const density = candidate.density orelse if (candidate.width) |width| blk: {
-            if (size == null) size = sourceSize(allocator, sizes, auto, environment);
-            break :blk width / size.?;
-        } else 1;
-        considerSource(&chosen, .{ .url = candidate.url, .density = density }, environment.resolution);
-    }
-    if (!width_seen and !density_one_seen and default_source.len > 0) {
-        considerSource(&chosen, .{ .url = default_source, .density = 1 }, environment.resolution);
-    }
-    return chosen;
+    var set: SourceSet = .{ .allocator = allocator, .default_source = default_source, .srcset = .{ .input = srcset }, .sizes = sizes, .auto = auto, .environment = environment };
+    return set.select();
 }
 
 fn considerSource(chosen: *?ImageSource, candidate: ImageSource, resolution: f64) void {

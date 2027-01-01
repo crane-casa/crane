@@ -372,6 +372,7 @@ pub const page_text = @import("page_text.zig");
 /// The lines of a page, for a caret that goes over them.
 pub const line_axes = @import("line_axes.zig");
 pub const page_lines = @import("page_lines.zig");
+pub const caret_sides = @import("caret_sides.zig");
 /// The rectangles of a Range.
 pub const range_rects = @import("range_rects.zig");
 /// Where the caret of a field is, for its user and for the page.

@@ -4139,7 +4139,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch_mod.algorithms.FetchError!fetch
             // same).
             record.fetch = null;
             terminateFetch(f);
-            record.coop_sandbox_error_at_hop = true;
+            record.coop_sandbox_error_at_hop = if (record.integration.browsing_context) |navigable| navigable.parent == null else false;
             record.response = navigation_fetch.networkErrorResult(record.allocator, record.url) catch return endNavigation(record.navigables, record.id);
             return queueCommit(record);
         }
@@ -4431,7 +4431,9 @@ fn navigationBlockedByCSP(record: *Navigation, current_url: []const u8, redirect
 /// step 21.12.3 makes the response a network error, counted on the target
 /// snapshot's sandboxing flags as for the last response
 /// (`sandboxedOpenerPolicyBlocks` says why). A child navigable has no step
-/// 21.12. Out of memory decides nothing: the redirect is followed.
+/// 21.12, and step 21.13 for each response: its parent's embedder policy may
+/// refuse a redirect as it may the page (require-corp.https.html). Out of
+/// memory decides nothing else: the redirect is followed.
 ///
 /// The browsers enforce each redirect the same way: Chromium's
 /// NavigationRequest::OnRequestRedirected calls
@@ -4449,8 +4451,13 @@ fn navigationBlockedByCSP(record: *Navigation, current_url: []const u8, redirect
 fn enforceRedirectHop(record: *Navigation, f: *fetch_mod.algorithms.AsyncFetch, r: *const fetch_mod.algorithms.FetchResult) bool {
     const integration = record.integration;
     const browsing_context = integration.browsing_context orelse return false;
-    if (browsing_context.parent != null) return false;
     const allocator = record.allocator;
+    if (browsing_context.parent != null) {
+        if (!isUnderEmbedderPolicy(integration)) return false;
+        var hop = navigation_fetch.resultFromResponse(allocator, record.url, r.response) catch return true;
+        defer hop.deinit();
+        return resourcePolicyBlocks(integration, record, &hop);
+    }
     var hop = navigation_fetch.resultFromResponse(allocator, record.url, r.response) catch return false;
     defer hop.deinit();
     const hop_url = if (hop.final_url.len > 0) hop.final_url else record.url;
@@ -5655,6 +5662,19 @@ fn crossOriginHeadersOf(response: *const navigation_fetch.NavigationFetchResult)
     };
 }
 
+/// Whether a child navigable's parent has an embedder policy that may
+/// refuse something: neither check restricts anything otherwise - with forNavigation, the first allows every response
+/// under "unsafe-none" (Fetch 3.7's internal check step 1), and step 4 asks
+/// only a compatible value. Nothing is allocated.
+fn isUnderEmbedderPolicy(integration: *IFrameIntegration) bool {
+    const browsing_context = integration.browsing_context orelse return false;
+    // "If navigable is not a child navigable, then return true."
+    if (browsing_context.parent == null) return false;
+    const parent = containerDocumentOf(integration) orelse return false;
+    const policy = (dom_module.policy_containers.of(parent) orelse return false).embedderPolicy();
+    return policy.value.compatibleWithCrossOriginIsolation() or policy.report_only_value.compatibleWithCrossOriginIsolation();
+}
+
 /// Whether a child navigable's parent's embedder policy refuses `response`:
 ///
 /// - "Create navigation params by fetching" step 21.13: "the result of
@@ -5672,20 +5692,17 @@ fn crossOriginHeadersOf(response: *const navigation_fetch.NavigationFetchResult)
 /// relevant settings object (`queueEmbedderPolicyReport`). Out of memory
 /// blocks: never a document its parent's policy did not allow.
 fn embedderPolicyBlocks(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) bool {
-    if (response.is_network_error) return false;
-    const browsing_context = integration.browsing_context orelse return false;
-    // "If navigable is not a child navigable, then return true."
-    if (browsing_context.parent == null) return false;
+    if (response.is_network_error or !isUnderEmbedderPolicy(integration)) return false;
+    return resourcePolicyBlocks(integration, record, response) or adherenceBlocks(integration, record, response);
+}
+
+/// Step 21.13 of a navigation under such a policy, for the page or for a
+/// redirect on the way to it.
+fn resourcePolicyBlocks(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) bool {
     const parent = containerDocumentOf(integration) orelse return false;
-    const parent_container = dom_module.policy_containers.of(parent) orelse return false;
-    const parent_policy = parent_container.embedderPolicy();
+    const parent_policy = (dom_module.policy_containers.of(parent) orelse return false).embedderPolicy();
     const allocator = integration.allocator;
     const response_url = if (response.final_url.len > 0) response.final_url else record.url;
-    // Neither of the parent's values restricts anything: with
-    // forNavigation, the check allows every response under "unsafe-none"
-    // (Fetch 3.7's internal check step 1), and step 4 asks only a
-    // compatible value. Nothing is allocated.
-    if (!parent_policy.value.compatibleWithCrossOriginIsolation() and !parent_policy.report_only_value.compatibleWithCrossOriginIsolation()) return false;
     // Step 21.13: only a response from the network has the header.
     // Browser deviation (Chrome and Firefox; Safari 6/9): a blob: or data:
     // response skips the CORP check - its embedder policy is inherited, and
@@ -5719,8 +5736,17 @@ fn embedderPolicyBlocks(integration: *IFrameIntegration, record: *Navigation, re
         const destination = containerLocalName(integration);
         if (check.report_only_blocks) queueEmbedderPolicyReport(parent, reported_url, .{ .corp = destination }, parent_policy.report_only_reporting_endpoint, true);
         if (check.enforced_by_embedder_policy) queueEmbedderPolicyReport(parent, reported_url, .{ .corp = destination }, parent_policy.reporting_endpoint, false);
-        if (check.result == .blocked) return true;
+        return check.result == .blocked;
     };
+    return false;
+}
+
+/// Step 4 of one under such a policy.
+fn adherenceBlocks(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) bool {
+    const parent = containerDocumentOf(integration) orelse return false;
+    const parent_policy = (dom_module.policy_containers.of(parent) orelse return false).embedderPolicy();
+    const response_url = if (response.final_url.len > 0) response.final_url else record.url;
+    const reported_url = record.url;
     // Step 4: a response with a reserved environment. "Create navigation
     // params from a srcdoc resource" makes none. A non-initial about:blank
     // is a fetch scheme's URL, so "attempt to populate the history entry's
@@ -8079,9 +8105,11 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
         // Step 7: no new document. On initial insertion into an initial
         // about:blank document, the iframe load event steps still run.
         const initial = if (activeDocumentOf(integration)) |doc| document_lifecycle.isInitialAboutBlank(doc) else false;
-        if (record.initial_insertion and initial) {
-            if (integration.iframe_element) |element| return runIframeLoadEventSteps(@ptrCast(@alignCast(element)));
-        }
+        // (A frame element's load event is its "completely finish loading" step 5's: the-frame-element/frame-javascript-url-load-event.html.)
+        if (record.initial_insertion and initial) if (containerElement(integration)) |element| {
+            const is_frame = element.stateAs(State) != null or element.stateAs(interfaces.HTMLFrameElement.State) != null;
+            if (is_frame and contentNavigableLoadEventSteps(element)) return;
+        };
         endLoadDelayOfScript(integration);
         return;
     };
@@ -8116,6 +8144,9 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     // document would cancel the navigation"); trusted-types/
     // trusted-types-navigation.html's report-only cases depend on it.
     if (integration.ongoing_navigation != .none) return;
+    // And so does a form that it has submitted into this navigable, which is planned yet (Chrome, Firefox and Safari: form-submission-0/
+    // jsurl-form-submit.tentative.html).
+    if (dom_module.form_submission.hasPlannedNavigationTo(integration.browsing_context.?)) return endLoadDelayOfScript(integration);
 
     // Steps 9-12: the new document's URL is the active entry's URL - a
     // javascript: URL is never a document's URL.
@@ -9511,7 +9542,8 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     }
     // Step 4: "Navigate an iframe or frame given element, url, the empty
     // string, null, and initialInsertion."
-    navigateContainer(element, integration, url, null, null, initial_insertion);
+    // (Its `referrerpolicy` attribute, which HTML does not have, says nothing.)
+    navigateContainer(element, integration, url, null, .empty, initial_insertion);
 }
 
 /// The first navigation of a frame just made, when a traversal loaded its

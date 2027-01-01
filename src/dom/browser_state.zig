@@ -162,16 +162,21 @@ pub fn tabOf(realm: runtime.Context) ?*TabScope {
 /// allow" session storage there.
 pub fn sessionStorageShedOf(realm: runtime.Context) ?*storage.StorageShed {
     const tab = TabScope.ofRealm(realm) orelse return null;
-    return sessionStorageShedIn(tab);
+    return sessionStorageShedIn(tab, realm.browserScope());
 }
 
-/// `tab`'s storage shed, made on first use. Null for a closed tab or out of
+/// `tab`'s storage shed, made on first use, in the Browser of `scope`. Null for a closed tab or out of
 /// memory.
-pub fn sessionStorageShedIn(tab: *TabScope) ?*storage.StorageShed {
+pub fn sessionStorageShedIn(tab: *TabScope, scope: ?*runtime.BrowserScope) ?*storage.StorageShed {
     if (tab.get(.session_storage, storage.StorageShed)) |shed| return shed;
     if (tab.closed) return null;
     const shed = tab.allocator.create(storage.StorageShed) catch return null;
     shed.* = storage.initTraversableStorageShed(tab.allocator);
+    shed.tab = tab.id;
+    // (In a page's process the Browser has its storage from its start on.)
+    if (scope) |browser| if (browser.existing(storage.UserAgentStorage)) |its| {
+        shed.away = its.session_away;
+    };
     if (!tab.put(.session_storage, storage.StorageShed, shed)) return null;
     return shed;
 }

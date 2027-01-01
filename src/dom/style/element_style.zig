@@ -253,9 +253,24 @@ pub const Generated = packed struct(u8) {
     }
 };
 
+/// The element itself, or one of the three pseudo-elements that an update looks for at each element.
+pub const Part = enum(u8) {
+    itself,
+    before,
+    after,
+    marker,
+
+    /// The one of these that the pseudo-element `name` is.
+    pub fn of(name: []const u8) ?Part {
+        return if (std.meta.stringToEnum(Part, name)) |part| (if (part == .itself) null else part) else null;
+    }
+};
+
 pub const PseudoCached = struct {
     /// The pseudo-element's name, lowercase (`before`).
     name: []u8,
+    /// `Part.of(name)`: an update looks for these at each element, by a number.
+    part: ?Part,
     cached: Cached,
 };
 
@@ -452,13 +467,32 @@ pub const ElementStyle = struct {
         }
 
         fn setPseudo(self: *LayoutRead, name: []const u8, value: bool) void {
-            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (value and isOfOwn(name)) self.own = true;
+            if (Part.of(name)) |part| self.setPart(part, value) else if (value and isOfOwn(name)) self.own = true;
         }
 
         /// One that few elements have: another style of it is one of the element.
         fn isOfOwn(name: []const u8) bool {
             for ([_][]const u8{ "backdrop", "file-selector-button", "checkmark", "picker-icon", "-internal-legend" }) |its| if (std.mem.eql(u8, name, its)) return true;
             return false;
+        }
+
+        /// The bit of a pseudo-element of these.
+        pub fn setPart(self: *LayoutRead, part: Part, value: bool) void {
+            switch (part) {
+                .itself => self.own = value,
+                .before => self.before = value,
+                .after => self.after = value,
+                .marker => self.marker = value,
+            }
+        }
+
+        pub fn partChanged(self: LayoutRead, part: Part) bool {
+            return switch (part) {
+                .itself => self.own,
+                .before => self.before,
+                .after => self.after,
+                .marker => self.marker,
+            };
         }
     };
 
@@ -827,9 +861,23 @@ pub const ElementStyle = struct {
         for (self.pseudo.items) |*p| p.cached.rendered = .no;
     }
 
+    /// `pseudoCached` of one of these.
+    pub fn partCached(self: *ElementStyle, part: Part) ?*PseudoCached {
+        for (self.pseudo.items) |*p| if (p.part == part) return p;
+        return null;
+    }
+
     pub fn pseudoCached(self: *ElementStyle, name: []const u8) ?*PseudoCached {
         for (self.pseudo.items) |*p| if (std.mem.eql(u8, p.name, name)) return p;
         return null;
+    }
+
+    /// `setPseudoCached` of one of these that has a style already.
+    pub fn replacePart(self: *ElementStyle, part: Part, cached: Cached) callconv(hot) void {
+        self.layout.setPart(part, true);
+        const existing = self.partCached(part).?;
+        existing.cached.release();
+        existing.cached = cached;
     }
 
     /// Replace the cached style of pseudo-element `name` (taken). A value
@@ -844,7 +892,7 @@ pub const ElementStyle = struct {
         errdefer cached.release();
         const copy = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(copy);
-        try self.pseudo.append(self.allocator, .{ .name = copy, .cached = cached });
+        try self.pseudo.append(self.allocator, .{ .name = copy, .part = .of(name), .cached = cached });
     }
 };
 

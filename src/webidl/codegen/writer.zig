@@ -6389,6 +6389,13 @@ const ImplementedTable = struct {
         return index.isStub(self.impl_name, function);
     }
 
+    /// Whether the impl's function `<prefix><name>` is there with steps (stubs.zig `Index.hasSteps`).
+    fn hasSteps(self: *const ImplementedTable, prefix: []const u8, name: []const u8) !bool {
+        const index = self.stubs orelse return false;
+        var buf: [512]u8 = undefined;
+        return index.hasSteps(self.impl_name, try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name }));
+    }
+
     /// The member `<name>` that this module declares, when it is off the
     /// objects (GitHub #145, unshipped_members.zig). It has its steps: Zig
     /// code may call its delegate, which no gate closes.
@@ -6796,6 +6803,12 @@ pub fn writeDelegateFunctions(
         }
         if (getter_steps == .impl and implemented.hidden(sanitized_name) == null) try writeImplementedGate(writer, impl_name, get_prefix, sanitized_name, attr.name);
         if (getter_steps_over_stub) try writeStubGate(writer, impl_name, get_prefix, sanitized_name);
+
+        // An object of a generated cache has an owner that somebody named. (A model without the impls, as most tests build one, cannot say what
+        // has its steps.)
+        if (caches and getter_steps == .impl and try implemented.hasSteps(get_prefix, sanitized_name) and std.mem.eql(u8, return_type, "*runtime.Instance")) {
+            try same_object_children.requireWord(attr.mixin orelse options.owner.interface_name, attr.name);
+        }
 
         // Use caching for [SameObject] attributes (all attributes here are own)
         // NOTE: Static attributes cannot use instance caching - they don't have instance state
