@@ -53,6 +53,10 @@ pub const Programs = struct {
     /// how to divide it. Any other division would cost speed: LLVM copies a function only into one
     /// that is in the same part.
     first_parts: usize = 1,
+    /// In how many parts a release is made whose objects are kept (`make`; split.zig, `Choice.ofKept`).
+    kept_parts: usize = 1,
+    /// Where the objects are kept for the next build, and for other trees'. Null: in this build's own cache.
+    kept: ?LazyPath = null,
     /// A counted profile, which says what of a release runs (what_runs.zig). Null: a release is
     /// one part.
     runs: ?LazyPath = null,
@@ -247,14 +251,14 @@ pub const Programs = struct {
         return objects;
     }
 
-    /// Makes `program` in parts. LLVM's object of each part. A release is one part, whose functions
+    /// Makes `program` in parts. LLVM's object of each part. A release is `kept_parts`, in which functions
     /// of `callconv(hot)` are LLVM's to copy.
     pub fn make(self: *Programs, program: *Compile) []const LazyPath {
         const b = self.b;
         const root = program.root_module;
         const said = nameOf(program);
         const release = (root.optimize orelse .debug) != .debug;
-        const analysed = self.analyse(program, if (release) 1 else self.parts, release);
+        const analysed = self.analyse(program, if (release) self.kept_parts else self.parts, release);
         const files = analysed.files;
         const sums = analysed.sums;
 
@@ -270,7 +274,7 @@ pub const Programs = struct {
             llvm.setName(b.fmt("LLVM {s}, part {d} of {d}", .{ said, number, files.len }));
             llvm.step.max_rss = self.llvm_memory;
             llvm.addArg("object");
-            llvm.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
+            llvm.addDirectoryArg2(self.kept orelse .{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
             // The build reads what is an input to know whether it is another one. The sum says it.
             llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
             llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });

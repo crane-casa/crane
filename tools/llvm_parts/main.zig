@@ -17,6 +17,9 @@
 //! in the first part, and what one part alone uses is private to it (split.zig, `Choice`). A
 //! profile that does not say it leaves the program in one part.
 //!
+//! A release in several parts without `--runs` is one of parts that are kept: each is optimized by itself and
+//! once (split.zig, `Choice.ofKept`).
+//!
 //! `--names`: a sum of the name of each function that a release has, for the recording of a profile
 //! (what_runs.zig, `Seen.known`).
 //!
@@ -54,6 +57,9 @@
 //! each analysis writes its parts in a place of their own. So a change of the source
 //! that changes nothing in the program - a comment, a test, a function that this program
 //! does not have - costs its analysis alone.
+//!
+//! Where the caches are and where the tree is says nothing of the object. So the directory may be one
+//! for all trees of a machine (build.zig, -Dkept-objects), on another disk than the cache too.
 //!
 //!   llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...
 //!
@@ -309,7 +315,8 @@ pub fn main(init: std.process.Init) !void {
     // is recorded in it says by those names what runs.
     if (worth > 1 or (lists.items.len > 0 and !as_it_is)) {
         const file = if (lines_only) try bitstream.padded(arena, text) else padded;
-        var splitter = split.Splitter.init(arena, file, worth, if (lists.items.len > 0) .ofRelease(functions.items, if (runs) |*of| of else null, linked_names) else .{}) catch |err| fail(refused, .{err});
+        const choice: split.Choice = if (lists.items.len == 0) .{} else if (runs == null and worth > 1) .ofKept(functions.items) else .ofRelease(functions.items, if (runs) |*of| of else null, linked_names);
+        var splitter = split.Splitter.init(arena, file, worth, choice) catch |err| fail(refused, .{err});
         // What it made of the file that the same compiler gave before.
         var known: ?Known = if (stayed) |answer| try .read(arena, io, answer.base, try sumOfTool(arena, io), worth) else null;
         var checker: check.Checker = .init(std.heap.smp_allocator, file, try splitter.namesOfAll(), splitter.alike);
@@ -499,20 +506,49 @@ const default_least = 1 << 20;
 fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list: ?[]const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
     // Its place is another one each time, and says nothing of what is in it.
     const of = if (list) |path| &sumOf(try std.mem.concat(arena, u8, &.{ sum, try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) })) else sum;
-    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, of, argv) });
+    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, of, try withoutPlaces(arena, argv)) });
     try Io.Dir.cwd().createDirPath(io, kept);
     // The build gives a step the same place for the same inputs, so it may be here from
     // another time. It is a kept one's second name then: it goes, and is not written to.
     Io.Dir.cwd().deleteFile(io, out) catch |err| if (err != error.FileNotFound) return err;
-    if (Io.Dir.cwd().hardLink(known, .cwd(), out, io, .{})) |_| return else |err| if (err != error.FileNotFound) return err;
+    if (giveAnotherName(arena, io, known, out)) |_| return else |err| if (err != error.FileNotFound) return err;
     const told: []const []const u8 = if (list) |path| &.{ "-mllvm", try std.mem.concat(arena, u8, &.{ copied.option, path }) } else &.{};
     const command = try std.mem.concat(arena, []const u8, &.{ argv, told, &.{ "--", part, try std.fmt.allocPrint(arena, "-femit-bin={s}", .{out}) } });
     var child = try std.process.spawn(io, .{ .argv = command });
     const term = try child.wait(io);
     if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ part, term });
     // One file under two names. Another build may have made it meanwhile.
-    Io.Dir.cwd().hardLink(out, .cwd(), known, io, .{}) catch |err| if (err != error.PathAlreadyExists) return err;
+    giveAnotherName(arena, io, out, known) catch |err| if (err != error.PathAlreadyExists) return err;
     try dropUnused(io, kept, .now(io, .real));
+}
+
+/// `argv` without the directories of this tree and of its caches.
+fn withoutPlaces(arena: Allocator, argv: []const []const u8) ![]const []const u8 {
+    var left: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        for ([_][]const u8{ "--cache-dir", "--global-cache-dir", "--build-root", "--zig-lib-dir" }) |place| {
+            if (std.mem.eql(u8, argv[i], place)) break;
+        } else {
+            try left.append(arena, argv[i]);
+            continue;
+        }
+        i += 1;
+    }
+    return left.items;
+}
+
+/// `to` is the file `from` too, or where the two are on different disks a copy of it, which is there whole or not at all.
+fn giveAnotherName(arena: Allocator, io: Io, from: []const u8, to: []const u8) !void {
+    Io.Dir.cwd().hardLink(from, .cwd(), to, io, .{}) catch |err| {
+        if (err != error.CrossDevice) return err;
+        const text = try Io.Dir.cwd().readFileAlloc(io, from, arena, .limited(4 << 30));
+        var own: [8]u8 = undefined;
+        io.random(&own);
+        const beside = try std.fmt.allocPrint(arena, "{s}.{x}", .{ to, own });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
+        try Io.Dir.rename(.cwd(), beside, .cwd(), to, io);
+    };
 }
 
 /// Has LLVM optimize `code` as `argv` says, clang's arguments. `list`: the file of the functions
@@ -792,6 +828,21 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
     }
     try text.writer.writeByte('\n');
     return text.written();
+}
+
+test "an object is known by what LLVM was told, wherever the tree and its caches are" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const zig = try std.process.executablePathAlloc(io, arena);
+    const told = [_][]const u8{ zig, "build-obj", "-fstrip", "--cache-dir", "/a/cache", "--global-cache-dir", "/g", "--build-root", "/a", "--zig-lib-dir", "/z", "-cflags", "-O3" };
+    var there = told;
+    there[4] = "/b/cache";
+    there[8] = "/b";
+    try std.testing.expectEqualStrings(try nameOf(arena, io, "sum", try withoutPlaces(arena, &told)), try nameOf(arena, io, "sum", try withoutPlaces(arena, &there)));
+    there[12] = "-O2";
+    try std.testing.expect(!std.mem.eql(u8, try nameOf(arena, io, "sum", try withoutPlaces(arena, &told)), try nameOf(arena, io, "sum", try withoutPlaces(arena, &there))));
 }
 
 test {

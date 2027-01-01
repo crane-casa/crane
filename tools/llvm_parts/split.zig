@@ -262,6 +262,14 @@ pub const Choice = struct {
     /// what they are in. Null: all go by that.
     runs: ?*const what_runs.Runs = null,
 
+    /// How a release goes to LLVM whose objects are kept from build to build, here and for others: LLVM optimizes each
+    /// part once, by itself. It is a program for answers and not for speed (docs/building.md, "A build of kept parts"): what
+    /// stands in more than one part is made again in each of them after a change, so little does. `functions`: those that the
+    /// source says LLVM has to copy. Two that nothing tells apart are one, for a program that no profile is recorded of.
+    pub fn ofKept(functions: []const copied.Declared) Choice {
+        return .{ .functions = functions, .small = most_that_is_lent_to_kept, .constants = 512, .keeps_private = true };
+    }
+
     /// How a release goes to LLVM. In one part too, where nobody says what runs, all that is private
     /// stays so: LLVM leaves out what nothing uses, and changes how a function takes its arguments,
     /// only of what it knows to be private. `functions`: those that it copies.
@@ -285,6 +293,11 @@ pub const Choice = struct {
         };
     }
 };
+
+/// How many instructions a function may have for each part of such a release that calls it to have its body, and LLVM to
+/// copy it there or not. Above that a call from one part to another stays a call, and a function that changes is in one
+/// part alone.
+const most_that_is_lent_to_kept = 12;
 
 /// How many instructions a function may have to be with what runs because that calls it
 /// (`Choice.follows_what_runs`). LLVM copies a small one into its caller, whose variables then stay

@@ -1628,8 +1628,15 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory };
-    for (programs.items) |program| _ = made.make(program);
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory, .kept = releases.kept };
+    for (programs.items) |program| {
+        // One with debug information - the library, which ships - is in one part, as an embedder's linker gets it.
+        made.kept_parts = if (program.root_module.strip == true) releases.kept_parts else 1;
+        // However small they are: what is in a part is what a change has made again.
+        made.least = if (made.kept_parts > 1) 1 else null;
+        if (made.kept_parts > 1) made.llvm_memory = 1_700_000_000;
+        _ = made.make(program);
+    }
 }
 
 /// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
@@ -7098,8 +7105,10 @@ pub fn build(b: *std.Build) void {
     const counting_console = b.option(
         bool,
         "counting-console",
-        "crane-release builds a COUNTING CONSOLE, zig-out/counting/crane: the release crane's code without link-time optimization or debug information, in a fraction of the time, to count a change's instructions between two builds of your own. Never a release, a cost pair, a smoke or a published number: crane.modes names it, and the tools refuse it by that name",
+        "crane-release builds a COUNTING CONSOLE, zig-out/counting/crane: the release crane's code without link-time optimization or debug information, in a fraction of the time, to count a change's instructions between two builds of your own. Never a release, a cost pair, a smoke or a published number: crane.modes names it, and the tools refuse it by that name. wpt-runner and crane-webdriver-release are built so too, beside it, for the answers of a change's web tests",
     ) orelse false;
+    releases.kept_parts = b.option(u32, "counting-parts", "In how many parts LLVM gets such a program, each optimized by itself, and its object kept for the next build: a change has the parts made again that it is in (default 128; 1: in one)") orelse 128;
+    releases.kept = if (b.option([]const u8, "kept-objects", "Where those objects are kept, for every tree of this machine (default: in this tree's own cache)")) |path| .{ .cwd_relative = path } else null;
     const crane_release_modes = if (counting_console) runner_build_mode.countingConsole(production_build.modes) else production_build.modes;
     const crash_handler_release_mod = b.createModule(.{
         .root_source_file = b.path("tools/crash_handler.zig"),
@@ -7147,17 +7156,17 @@ pub fn build(b: *std.Build) void {
     // do what pages do is the same in both (GitHub #2475).
     const webdriver_release = addProgram(b, &engine, .{
         .name = "crane-webdriver",
-        .modes = production_build.modes,
-        .link = engineRequest(production_build.modes),
+        .modes = crane_release_modes,
+        .link = engineRequest(crane_release_modes),
         .apart = &releases,
         .optimizer = counted_profile_tool,
-        .counts = if (production_build.modes.counted_profile) release_counts else .none,
+        .counts = if (crane_release_modes.counted_profile) release_counts else .none,
         .program = b.createModule(.{
             .root_source_file = b.path("src/webdriver/main.zig"),
             .target = target,
-            .optimize = production_build.modes.root,
-            .sanitize_c = production_build.modes.sanitize_c,
-            .strip = strip_programs,
+            .optimize = crane_release_modes.root,
+            .sanitize_c = crane_release_modes.sanitize_c,
+            .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
                 errorOrder(b, target),
                 .{ .name = "runtime", .module = production_graph.runtime },
@@ -7175,9 +7184,10 @@ pub fn build(b: *std.Build) void {
     });
     if (production_c.compilesFull()) webdriver_release.exe.bundle_ubsan_rt = true;
     platform_build.linkArtifact(webdriver_release.exe.root_module, target);
+    const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
     const webdriver_release_step = b.step("crane-webdriver-release", "Build the WebDriver browser as the release crane is built (zig-out/bin/crane-webdriver)");
     // (Its link has another name where it is a step of its own, kit_build.zig `linkName`.)
-    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release.exe, .{ .dest_sub_path = "crane-webdriver" }).step);
+    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release.exe, .{ .dest_dir = if (counting_console) .{ .override = counting_dir } else .default, .dest_sub_path = "crane-webdriver" }).step);
 
     // The program that a counted profile is recorded in, from the release
     // crane's own compile: zig-out/recording/crane, and the names of its
@@ -7195,7 +7205,6 @@ pub fn build(b: *std.Build) void {
         recording_step.dependOn(&b.addInstallArtifact(counted_profile_tool, .{ .dest_dir = .{ .override = recording_dir } }).step);
     } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a counting console; there is no counted profile of it").step);
 
-    const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
     // What ships is the linked program with what its linker cannot do.
     const crane_release_program = platform_build.finished(b, crane_release_exe);
     const install_crane_release = b.addInstallFileWithDir(crane_release_program, if (counting_console) counting_dir else .bin, channel.binaryName());
@@ -7924,11 +7933,12 @@ pub fn build(b: *std.Build) void {
         "Enable debug log output (std.log.debug) during WPT tests",
     ) orelse false;
 
-    const wpt_runner_exe = addWptRunner(b, .production, production_build, production_graph, production_c, .{
+    const wpt_runner_exe = addWptRunner(b, .production, .{ .modes = crane_release_modes, .platform = production_build.platform }, production_graph, production_c, .{
         .target = target,
         .poisoning = poisoning_module,
         .wpt_debug = wpt_debug,
-        .strip = strip_programs,
+        .strip = crane_release_modes.counting_console or strip_programs,
+        .into = if (counting_console) counting_dir else null,
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
@@ -11442,8 +11452,10 @@ const WptRunnerContext = struct {
     poisoning: *std.Build.Module,
     /// -Dwpt-debug.
     wpt_debug: bool,
-    /// -Dstrip-programs.
+    /// -Dstrip-programs, or a counting console's.
     strip: bool,
+    /// Where it is installed; null: among the programs.
+    into: ?std.Build.InstallDir = null,
     check_target: *std.Build.Step,
     /// The build's engine, which the runner links.
     engine: *const engine_build.Engine,
@@ -11580,7 +11592,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     // libraries are `.trap`, which calls no handler, so it links no runtime -
     // as the release console links none (build_mode.zig needsUbsanRuntimeFor).
     if (c_libraries.compilesFull()) exe.bundle_ubsan_rt = true;
-    const install = b.addInstallArtifact(exe, .{ .dest_sub_path = which.binaryName() });
+    const install = b.addInstallArtifact(exe, .{ .dest_dir = if (ctx.into) |directory| .{ .override = directory } else .default, .dest_sub_path = which.binaryName() });
     b.getInstallStep().dependOn(&install.step);
 
     const check = addCompileCheck(b, b.fmt("{s}_check", .{which.binaryName()}), "tests/wpt_runner/main.zig", ctx.target, config.modes.root, imports, ctx.engine);
