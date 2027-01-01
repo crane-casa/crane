@@ -419,9 +419,9 @@ pub const Suite = struct {
 /// A file has one program, the one that is rooted at it. A spec has the suites
 /// that build.zig adds for it. It adds some whatever the spec is, for
 /// `zig build test` runs them beside its lints: the tests of the build's own
-/// tools and files and of the WPT runner's parts. Those answer to a spec of their
-/// own name alone: -Dspec=release has tools/release's, -Dspec=wpt_runner the
-/// runner's.
+/// tools and files, of the WPT runner's parts and of a page's picture. Those answer
+/// to a spec of their own name alone: -Dspec=release has tools/release's,
+/// -Dspec=wpt_runner the runner's, and -Dspec=html the picture's.
 ///
 /// Before the build asked, -Dtest-file made 165 programs where one was wanted,
 /// four of them with the whole engine in it, and -Dspec=html made 102 where
@@ -429,7 +429,9 @@ pub const Suite = struct {
 pub fn launched(suite: Suite, file: ?[]const u8, spec: ?[]const u8) bool {
     if (file) |named| return if (suite.root) |root| std.mem.eql(u8, root, named) else false;
     const named = spec orelse return true;
-    if (std.mem.eql(u8, named, "all") or !isOfTheBuild(suite.name)) return true;
+    if (std.mem.eql(u8, named, "all")) return true;
+    if (suite.root) |root| if (std.mem.startsWith(u8, root, "src/picture/")) return std.mem.eql(u8, named, of_pictures);
+    if (!isOfTheBuild(suite.name)) return true;
     // Its own name: "wpt_runner-ab" is wpt_runner's.
     if (std.mem.startsWith(u8, suite.name, named) and suite.name.len > named.len and suite.name[named.len] == '-') return true;
     // Or its directory's: tools/release/linkage.zig is release's.
@@ -437,6 +439,10 @@ pub fn launched(suite: Suite, file: ?[]const u8, spec: ?[]const u8) bool {
     while (parts.next()) |part| if (std.mem.eql(u8, part, named)) return true;
     return false;
 }
+
+/// The spec that has the parts of a page's picture: the one that a change of them asks (tools/lander/reaches.txt). They
+/// know no other part of Crane, and take half a minute of a processor: each directory of each proof ran them as well.
+const of_pictures = "html";
 
 /// Whether the suite called `name` tests a tool, a part of the test or the WPT
 /// runner, or a file of the build: what build.zig adds whatever the spec is.
