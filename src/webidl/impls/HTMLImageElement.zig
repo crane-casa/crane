@@ -789,7 +789,7 @@ fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
     const internal = getInternal(instance) orelse return null;
     if (internal.current.state != .completely_available) return null;
     const image = internal.current.image orelse return null;
-    return .{ .encoded = image.encoded orelse return null, .url = internal.current.url, .is_drawing = image.vector, .size = .{ image.width, image.height } };
+    return .{ .encoded = image.encoded orelse return null, .url = internal.current.url, .is_drawing = image.vector, .size = .{ image.width, image.height }, .request = internal.current.generation };
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next

@@ -1,6 +1,6 @@
 //! An AVIF is one by its first bytes, whatever type its server gives it
 //! (GitHub #171): MIME Sniffing's table has no line for it, and all three
-//! browsers know it (docs/deviations.md).
+//! browsers know it (docs/deviations.md). And a picture is one under an XML type too (upstream: fetch/nosniff/image.html).
 
 const std = @import("std");
 const mimesniff = @import("mimesniff");
@@ -30,8 +30,16 @@ test "a file with a brand of AVIF's is image/avif, whatever its server says" {
         try expectType("image/avif", supplied, box("mif1", "miafavif"));
         try expectType("image/avif", supplied, box("avif", ""));
     }
-    // An XML type stays one (step 1).
-    try expectType("image/svg+xml", "image/svg+xml", box("avif", "mif1"));
+}
+
+test "a picture that its server calls XML is one by its first bytes, and a text is what its type says" {
+    const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    for ([_][]const u8{ "application/xml", "text/xml", "application/blah+xml", "image/svg+xml" }) |supplied| {
+        try expectType("image/png", supplied, png);
+        try expectType("image/avif", supplied, box("avif", "mif1"));
+        try expectType(supplied, supplied, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        try expectType(supplied, supplied, "");
+    }
 }
 
 test "a file without one is what its server says" {

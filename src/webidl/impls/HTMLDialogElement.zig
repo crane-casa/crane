@@ -570,13 +570,21 @@ fn closeDialog(instance: *Instance, return_value: webidl.Opt(runtime.DOMString),
         internal.previous_focus = null;
         if (previous) |element| {
             const document = try nodeDocument(subject);
-            const focused_inside = if (focus.designatedAreaOf(document)) |current| shadowDescendant(current, subject) else false;
+            const focused_inside = if (focus.designatedAreaOf(document)) |current| shadowDescendant(current, subject) or shownIn(current, subject) else false;
             if (was_modal or focused_inside) focus.focusingSteps(element, null, .other);
         }
     }
     // Step 13: queue an element task on the user interaction task source
     // given subject to fire an event named close at subject.
     _ = dom.node_holds.ElementTask(DialogClose).queue(.{subject}, .{});
+}
+
+/// Whether `node` is shown in `subject` by a slot of it: it goes out of sight with the dialog, as its own descendants do. Step 12 names those alone; Chrome,
+/// Firefox and Safari give the focus back for both (the-dialog-element/dialog-focus-previous-outside.html; docs/deviations.md).
+fn shownIn(node: *Instance, subject: *Instance) bool {
+    var current = dom.style.engine.flatTreeParentElement(node);
+    while (current) |element| : (current = dom.style.engine.flatTreeParentElement(element)) if (element == subject) return true;
+    return false;
 }
 
 fn shadowDescendant(node: *Instance, ancestor: *Instance) bool {

@@ -79,6 +79,10 @@ pub const Profile = struct {
         watches_memory: bool = true,
         /// How long its end waits at most for what goes on without the page's process that asked for it (BrowserConfig.send_wait_ms).
         send_wait_ms: u32 = 1000,
+        /// What the files of sites take in memory at most, for all Profiles and Browsers that are given the same one
+        /// (BrowserConfig.file_memory). BORROWED, until its end. Null: this Profile has a quarter of the memory for itself, so a host
+        /// with many has to give them one.
+        file_memory: ?*storage.files.Bound = null,
     };
 
     /// The version of the Crane that used the profile directory last, as it says
@@ -144,6 +148,7 @@ pub const Profile = struct {
         // the same maps, each under the storage's lock, and hears the
         // others' changes (storage.UserAgentStorage `shared`).
         (try scope.of(storage.UserAgentStorage)).shared = true;
+        if (options.file_memory) |bound| (try scope.of(storage.FileStore)).bound = bound;
         // Its thread (B5c-1): the profile directory's commit timers and the
         // answer to memory pressure, apart from any Browser. Its HTTP cache
         // gives memory back there (`releaseMemory`), and the Profile heap's

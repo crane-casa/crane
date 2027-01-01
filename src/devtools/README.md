@@ -205,6 +205,8 @@ answered or kept its reply.
 - Storage.getUsageAndQuota says how much a site keeps, by kind (service_worker.site_usage, which the page's
   own estimate() has too): on the storage sequence of a Profile with a directory, behind what its pages
   have written, else at once.
+- Storage.overrideQuotaForOrigin sets what a site may have in the browser context of the session's page: the
+  files that it writes (storage.FileStore) are refused past it, and estimate() says it.
 - A storage key has Chrome's written form (`storage_keys.write` and `read`), which Storage.getStorageKey
   answers and the DOMStorage domain names an area by.
 

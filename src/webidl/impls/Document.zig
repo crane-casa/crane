@@ -6220,6 +6220,8 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
+    // Gamepad, "Handling visibility change".
+    if (state == ._hidden_) @import("html").gamepads.hidden(document);
     // Step 7: "Fire an event named visibilitychange at document, with its
     // bubbles attribute initialized to true."
     fireEvent(document, document, "visibilitychange", true);

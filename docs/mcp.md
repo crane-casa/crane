@@ -179,7 +179,7 @@ A client that subscribes gets `notifications/resources/updated` when a read woul
 
 ## Why a page is slow
 
-`performance_start_trace` records what a page does while it loads, and says it in text: when its first byte came, when the first of its content was seen, when its document and all of it were there, and what its thread was busy with in between. `performance_analyze_insight` has more of each of these, by its name:
+`performance_start_trace` records what a page does while it loads, and says it in text: when its first byte came, when the first of its content was seen and when the largest, when its document and all of it were there, and what its thread was busy with in between. `performance_analyze_insight` has more of each of these, by its name:
 
 | Insight | What it lists |
 |---|---|
@@ -192,7 +192,7 @@ A client that subscribes gets `notifications/resources/updated` when a read woul
 
 By itself the trace loads the page anew and ends five seconds after the load. For what a page does on a click, begin with `reload: false` and `autoStop: false`, do it, and call `performance_stop_trace`. With `filePath` the whole trace is a file (`trace.json`, or `trace.json.gz`) that Chrome DevTools' Performance panel and Perfetto open.
 
-The names of the insights are Crane's, but for `DocumentLatency` and `ForcedReflow`. chrome-devtools-mcp's others, and LCP, INP and CLS, are about frames that a person sees: Crane shows none and does not guess them.
+The names of the insights are Crane's, but for `DocumentLatency` and `ForcedReflow`. chrome-devtools-mcp's others, and INP and CLS, are about frames that a person sees: Crane shows none and does not guess them.
 
 ## What a page downloads
 

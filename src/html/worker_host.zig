@@ -2370,13 +2370,13 @@ pub fn deliverPortMessage(
     const holders = message.takeHolders();
     defer allocator.free(holders);
     var received = transferables.receiveAll(realm, holders, allocator) catch {
-        fire(realm, target, "messageerror", runtime.JSValue.jsUndefined, &.{});
+        fire(realm, target, "messageerror", runtime.JSValue.jsNull, &.{});
         return;
     };
     defer received.deinit();
 
     const data = engine.structuredDeserializeWithOptions(realm, message.serialized, .{ .array_buffers = message.array_buffers, .transferred = received.values, .shared_memory = message.shared_memory, .attachments = message.attachments }) catch {
-        fire(realm, target, "messageerror", runtime.JSValue.jsUndefined, &.{});
+        fire(realm, target, "messageerror", runtime.JSValue.jsNull, &.{});
         return;
     };
     defer data.release();

@@ -80,6 +80,7 @@ pub const wire_blobs = @import("wire_blobs.zig");
 pub const transferables = @import("transferables.zig");
 pub const selection = @import("selection.zig");
 pub const range_boundaries = @import("range_boundaries.zig");
+pub const highlight_paint = @import("highlight_paint.zig");
 /// A list the mutation algorithms walk while its entries may leave it: a
 /// document's live ranges and NodeIterators.
 pub const live_range_list = @import("live_range_list.zig");
@@ -117,6 +118,7 @@ pub const smooth_scrolls = @import("smooth_scrolls.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
 pub const paint_timing = @import("paint_timing.zig");
+pub const largest_paint = @import("largest_paint.zig");
 pub const frame_viewers = @import("frame_viewers.zig");
 pub const script_timing = @import("script_timing.zig");
 pub const long_tasks = @import("long_tasks.zig");

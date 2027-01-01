@@ -45,6 +45,7 @@ The library starts no process, on any system: each Browser is a thread of your p
 What that gives up: a page that ends its process ends your program, with everything that the other pages hold. A fault in Crane or in its JavaScript engine does that. What a page's script does is held back before:
 
 - **Memory.** `.js_memory_limit` (C: `js_memory_limit`) is how many bytes the scripts of one agent may hold; without one it is the engine's own ceiling. Script that goes past it ends its Browser (`CRANE_EVENT_CRASHED`) or its worker, and not your process. Give each page a Browser of its own, on one `Profile`, where one page's end is to take no other page along. `.picture_memory_limit` is how many bytes a picture or a print of a page may take for what is seen of it, 1 GB without one: a page that needs more is refused, with an error, and goes on.
+- **Files of sites.** With a `.profile_dir` what pages write with `navigator.storage.getDirectory()` is under `files/` there. Without one it is in memory, a quarter of the machine's at most, or of the container's: `.file_memory_limit` is another number. That is for one Browser or Profile; a host with many gives all of them one bound, `.file_memory`.
 - **Time.** A script that does not come to its end holds its Browser's thread, and each call that waits for that thread; no other Browser waits. An evaluation comes back after its time, 30 s unless you say another, and lets the script go on. `crane_tab_stop_script` stops it, from any thread (Zig: `browser.browserHost().abortTabScript(tab)`), and the page goes on with its next task.
 - **Depth.** A script that calls itself without end gets its `RangeError`.
 
@@ -83,6 +84,18 @@ A tab that is closed (`BrowserHost.closeTab`; from C `crane_tab_close`) goes wha
 With `prompt_unload` the page is asked first: its `beforeunload` listeners run, and a prompt that they ask for is answered by its user, or by the embedder (`answers_dialogs`), however long that takes. The listeners have half a second of their own, the wait for the answer not counted. Answered "stay", the tab stays, with its scripts as they were.
 
 `.close_wait_ms` is the time, in milliseconds (500 by default).
+
+### Gamepads
+
+Crane reads no gamepad itself: the program that it is in has its own way to its devices, and gives the Browser the whole list, as its gamepads stand now, at the pace at which it reads them (`navigator.getGamepads()`, `gamepadconnected`). From any thread:
+
+```zig
+var pad: crane.GamepadState = .{ .device = 1, .mapping = .standard, .axis_count = 4, .button_count = 17, .effects = .{ .dual_rumble = true } };
+pad.buttons[0] = .{ .value = 1, .pressed = true, .touched = true };
+try browser.setGamepads(&.{pad}); // what is in no list any more was disconnected
+```
+
+From C it is `crane_browser_set_gamepads`. A page learns of a gamepad once somebody has pressed a button or moved a stick while the page was shown, and a frame needs the `gamepad` permissions policy. When a page wants a gamepad to vibrate, the Browser's listeners hear `gamepad_effect` (C: `CRANE_EVENT_GAMEPAD_EFFECT`) with the strength and the time, and with no effect when it is to be still at once.
 
 ## Embedding Crane from C
 

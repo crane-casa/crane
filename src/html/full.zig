@@ -327,6 +327,7 @@ pub const screen_info = @import("screen_info.zig");
 pub const screen_orientation = @import("screen_orientation.zig");
 /// W3C Geolocation API: getCurrentPosition, watchPosition, clearWatch,
 /// permissions/policy/visibility checks, and §12 emulation.
+pub const gamepads = @import("gamepads.zig");
 pub const geolocation = @import("geolocation.zig");
 
 /// The time zone and the locale that a client gives a tab (GitHub #718, #1306).

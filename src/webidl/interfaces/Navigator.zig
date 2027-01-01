@@ -1673,7 +1673,7 @@ pub const Navigator = struct {
         .call_getBattery = false, // NavigatorImpl.call_getBattery is a NotImplemented stub
         .call_share = false, // NavigatorImpl.call_share is a NotImplemented stub
         .call_unregisterProtocolHandler = mixins.NavigatorContentUtils.implemented.call_unregisterProtocolHandler,
-        .call_getGamepads = false, // NavigatorImpl.call_getGamepads is a NotImplemented stub
+        .call_getGamepads = @hasDecl(NavigatorImpl, "call_getGamepads"),
         .call_javaEnabled = mixins.NavigatorPlugins.implemented.call_javaEnabled,
         .call_createHandwritingRecognizer = false, // NavigatorImpl.call_createHandwritingRecognizer is a NotImplemented stub
     };

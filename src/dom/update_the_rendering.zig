@@ -409,7 +409,7 @@ fn heardInFrames(document: *runtime.Instance) HeardAround {
 pub fn viewportIsHeard(document: *runtime.Instance) bool {
     if (style_engine.viewportIsRead(document) or @import("view_transitions.zig").isShown(document) or @import("environment_images.zig").has(document)) return true;
     const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
-    return @import("event_listener_types.zig").hasListenersOfType(window, "resize");
+    return @import("window_globals.zig").hearsOfResize(window);
 }
 
 /// The viewport of `document` is a box of the page around it, and something

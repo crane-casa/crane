@@ -21,6 +21,12 @@ const json_rpc = @import("../json_rpc.zig");
 
 pub const method = "Crane._webDriverCommand";
 
+/// The tab goes to an address of which no page comes: said by itself, to the WebDriver server alone, before the empty page that is shown in its place.
+pub const NoPage = struct {
+    pub const method = "Crane._craneNoPage";
+    pub const Params = struct { errorText: []const u8 };
+};
+
 pub const State = struct {
     remote: ?*remote_end.RemoteEnd = null,
 };

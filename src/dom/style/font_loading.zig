@@ -555,7 +555,7 @@ pub const Face = struct {
 };
 
 fn descriptorDefault(comptime name: []const u8) []const u8 {
-    return if (std.mem.eql(u8, name, "font-family")) "" else if (std.mem.eql(u8, name, "unicode-range")) "U+0-10FFFF" else if (std.mem.eql(u8, name, "font-display")) "auto" else "normal";
+    return if (std.mem.eql(u8, name, "font-family")) "" else if (std.mem.eql(u8, name, "unicode-range")) "U+0-10FFFF" else if (std.mem.eql(u8, name, "font-display")) "auto" else if (std.mem.eql(u8, name, "size-adjust")) "100%" else "normal";
 }
 
 fn documentOfRealm(realm: runtime.Context) ?*runtime.Instance {
@@ -4194,7 +4194,7 @@ pub const Set = struct {
             self.queueEvent(.loading);
         }
         // The texts that waited for it are seen.
-        if (face.status == .loaded) if (self.liveDocument()) |document| @import("../paint_timing.zig").mayShow(document);
+        if (face.status == .loaded) if (self.liveDocument()) |document| @import("../paint_timing.zig").fontCame(document);
         // The next family of the texts that chose it, or the next face of its own, may have been asked for by nobody.
         if (face.status == .failure or face.status == .loaded and face.lacks()) {
             self.othersMayBeNeeded(face);

@@ -44,6 +44,10 @@ pub const Error = error{
     /// It took longer than its timeout.
     Timeout,
     InvalidUrl,
+    /// No page came of a navigation: nobody listens there, say (`failure`).
+    NoPage,
+    /// The same, for its certificate is none that the browser trusts.
+    InsecureCertificate,
     NoSuchAlert,
     ElementNotInteractable,
     UnexpectedAlertOpen,
@@ -88,6 +92,8 @@ pub const Session = struct {
     is_deaf: bool = false,
     /// The message of the prompt that a command was refused for last (`refusedFor`). OWNED.
     refused_text: ?[]u8 = null,
+    /// Why no page came of the last navigation of `error.NoPage` or `error.InsecureCertificate`: the network's name of it. OWNED.
+    failure: ?[]u8 = null,
     /// The session as its client wanted it (7), but for the timeouts, which it may change.
     wanted: Wanted,
     /// Where the strings of `wanted` are.
@@ -98,6 +104,8 @@ pub const Session = struct {
     pub const Options = struct {
         /// The testing APIs (BrowserConfig.enable_test_utils, GitHub #601).
         enable_test_utils: bool = false,
+        /// Certificates that are trusted beside the system's (BrowserConfig.ca_bundle_path). BORROWED.
+        ca_bundle: ?[]const u8 = null,
         /// What the client asks for (7), BORROWED.
         wanted: Wanted = .{},
         /// Every window has a process of its own, started as this says. Null: all of them are
@@ -155,6 +163,8 @@ pub const Session = struct {
         has_moved: bool = false,
         /// Its page did not answer `settle`, and has said nothing since.
         is_busy: bool = false,
+        /// Why no page came of the navigation that a command waits for, by the network's name of it. OWNED.
+        failure: ?[]u8 = null,
         /// How large the client has made it (Set Window Rect), or the one that was the current one when it was opened. Null: nobody has.
         size: ?Size = null,
 
@@ -162,6 +172,7 @@ pub const Session = struct {
 
         fn destroy(self: *Window, allocator: Allocator) void {
             self.dropPrompt(allocator);
+            self.dropFailure(allocator);
             allocator.free(self.target);
             allocator.free(self.session);
             allocator.destroy(self);
@@ -170,6 +181,11 @@ pub const Session = struct {
         fn dropPrompt(self: *Window, allocator: Allocator) void {
             if (self.prompt) |prompt| prompt.deinit(allocator);
             self.prompt = null;
+        }
+
+        fn dropFailure(self: *Window, allocator: Allocator) void {
+            if (self.failure) |text| allocator.free(text);
+            self.failure = null;
         }
 
         /// "Wait for navigation to complete" (10.1), the page load strategy "normal": what was
@@ -196,6 +212,7 @@ pub const Session = struct {
             .snapshot_path = "", // Disable snapshot for faster startup in tests
             .enable_test_utils = options.enable_test_utils,
             .accept_insecure_certs = options.wanted.accept_insecure_certs,
+            .ca_bundle_path = options.ca_bundle,
             .proxy = wanted.proxy,
             // The webdriver-active flag (8.1 step 14), from the first page on.
             .enable_automation = true,
@@ -266,6 +283,7 @@ pub const Session = struct {
         for (self.windows.items) |window| window.destroy(self.allocator);
         self.windows.deinit(self.allocator);
         if (self.refused_text) |text| self.allocator.free(text);
+        if (self.failure) |text| self.allocator.free(text);
     }
 
     /// The commands of a session come one after the other, whatever threads its clients' requests are on.
@@ -360,6 +378,7 @@ pub const Session = struct {
         @"Page.javascriptDialogOpening",
         @"Page.javascriptDialogClosed",
         @"Crane._craneHeld",
+        @"Crane._craneNoPage",
         @"Inspector.targetCrashed",
         @"Inspector.targetReloadedAfterCrash",
     };
@@ -412,13 +431,11 @@ pub const Session = struct {
                 window.coming = null;
             },
             .@"Page.javascriptDialogOpening" => {
-                // 16.1: a "beforeUnload" prompt is accepted, unless the capabilities say more of it.
-                if (std.mem.eql(u8, textOf(params, "type"), "beforeunload")) switch (self.wanted.prompts.of(.beforeUnload).handler) {
-                    .ignore => {},
-                    .accept, .dismiss => |handler| return self.client.post("Page.handleJavaScriptDialog", if (handler == .accept) "{\"accept\":true}" else "{\"accept\":false}", window.session) catch |err| switch (err) {
-                        error.OutOfMemory => error.OutOfMemory,
-                        else => {},
-                    },
+                // 16: "beforeunload prompts are never shown when there's an active HTTP-only session", whatever its capabilities say: those are for a session with WebDriver BiDi, which Crane has none
+                // of yet (GitHub #297).
+                if (std.mem.eql(u8, textOf(params, "type"), "beforeunload")) return self.client.post("Page.handleJavaScriptDialog", "{\"accept\":true}", window.session) catch |err| switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => {},
                 };
                 if (self.current == window.id) self.was_prompted = true;
                 window.dropPrompt(self.allocator);
@@ -428,6 +445,11 @@ pub const Session = struct {
             .@"Crane._craneHeld" => {
                 window.held_by = if (devtools.ids.parseFrameId(textOf(params, "by"))) |token| token.navigable_id else null;
                 if (window.held_by != null and self.current == window.id) self.was_prompted = true;
+            },
+            .@"Crane._craneNoPage" => {
+                const text = try self.allocator.dupe(u8, textOf(params, "errorText"));
+                window.dropFailure(self.allocator);
+                window.failure = text;
             },
             .@"Inspector.targetCrashed" => window.has_crashed = true,
             .@"Inspector.targetReloadedAfterCrash" => window.has_crashed = false,
@@ -634,6 +656,7 @@ pub const Session = struct {
             session.was_prompted = false;
             window.has_moved = false;
             window.starts_at_top = true;
+            window.dropFailure(session.allocator);
             return .{
                 .session = session,
                 .window = window.id,
@@ -647,8 +670,19 @@ pub const Session = struct {
         }
 
         /// The navigation is done, or a prompt has opened, which the next command finds.
+        ///
+        /// 10, "post-navigation checks": where no page came, the command says why. (The browser shows an empty one. An answer of a server is a page, whatever its status.)
         fn finish(self: *const Wait) Error!void {
-            return self.until(.is_there);
+            try self.until(.is_there);
+            const window = self.session.windowById(self.window) orelse return;
+            const failure = window.failure orelse return;
+            if (self.session.was_prompted) return;
+            // (10.1, step 8.2: an address of a file is not looked at. A folder is one too, of which Crane shows nothing.)
+            if (std.mem.startsWith(u8, failure, "net::ERR_FILE_")) return;
+            window.failure = null;
+            if (self.session.failure) |old| self.session.allocator.free(old);
+            self.session.failure = failure;
+            return noPageFor(failure);
         }
 
         /// The page goes to an address that makes it crash: error.TabCrashed once the browser has said so.
@@ -669,6 +703,11 @@ pub const Session = struct {
             }
         }
     };
+
+    /// "Insecure certificate" (9) is a navigation that "caused the user agent to hit a certificate warning"; every other one that came to nothing is "unknown error".
+    fn noPageFor(failure: []const u8) Error {
+        return if (std.mem.startsWith(u8, failure, "net::ERR_CERT_")) error.InsecureCertificate else error.NoPage;
+    }
 
     /// Get Current URL (10.2), which the browser knows of each page. OWNED by `allocator`.
     pub fn currentUrl(self: *Session, allocator: Allocator) Error![]u8 {
@@ -1062,6 +1101,8 @@ pub const SessionManager = struct {
     /// (BrowserConfig.enable_test_utils, GitHub #601): the server's
     /// --enable-test-utils.
     enable_test_utils: bool = false,
+    /// The server's --ca-bundle (Session.Options.ca_bundle).
+    ca_bundle: ?[]const u8 = null,
     /// How each window's process is started (Session.Options.page_processes).
     page_processes: PageProcesses = null,
 
@@ -1084,6 +1125,7 @@ pub const SessionManager = struct {
     pub fn createSessionWith(self: *SessionManager, wanted: Wanted) !*Session {
         const session = try Session.init(self.allocator, .{
             .enable_test_utils = self.enable_test_utils,
+            .ca_bundle = self.ca_bundle,
             .wanted = wanted,
             .page_processes = self.page_processes,
         });
@@ -1127,3 +1169,11 @@ pub const SessionManager = struct {
         self.letGo(session);
     }
 };
+
+test "what is wrong with a certificate is an error of its own" {
+    const testing = std.testing;
+    try testing.expectEqual(error.InsecureCertificate, Session.noPageFor("net::ERR_CERT_AUTHORITY_INVALID"));
+    try testing.expectEqual(error.InsecureCertificate, Session.noPageFor("net::ERR_CERT_DATE_INVALID"));
+    try testing.expectEqual(error.NoPage, Session.noPageFor("net::ERR_SSL_PROTOCOL_ERROR"));
+    try testing.expectEqual(error.NoPage, Session.noPageFor("net::ERR_CONNECTION_REFUSED"));
+}

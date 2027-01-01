@@ -70,7 +70,12 @@ const scroll_parent_operation = "The CSS Working Group made scrollParent an oper
 const offsets_of_nothing = "Scroll-driven Animations 1 3.3.2 says of both 'Null when the timeline is inactive', and declares them CSSNumericValue; " ++
     "Chrome and Firefox answer null, so specs/supplementary/timeline-ranges.idl states them as nullable";
 
+/// GamepadEvent's gamepad (GitHub #276): null by its dictionary, and not in its IDL.
+const gamepad_of_nothing = "The Gamepad specification gives GamepadEventInit `Gamepad? gamepad = null` and the event a type that is never null; " ++
+    "all three browsers answer null, so specs/supplementary/gamepad-event.idl states it as nullable";
+
 pub const table = [_]Override{
+    .{ .interface = "GamepadEvent", .member = "gamepad", .file = "gamepad-event.idl", .reason = gamepad_of_nothing },
     .{ .interface = "MouseEvent", .member = "screenX", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },
     .{ .interface = "MouseEvent", .member = "screenY", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },
     .{ .interface = "MouseEvent", .member = "clientX", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },

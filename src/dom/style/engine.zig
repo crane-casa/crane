@@ -2484,7 +2484,7 @@ pub const StyleEngine = struct {
     }
 
     /// Whether a rule of the document's sheets is for a ::first-letter or a ::first-line.
-    fn stylesFirstText(self: *const StyleEngine) bool {
+    pub fn stylesFirstText(self: *const StyleEngine) bool {
         const active = if (self.active) |*a| a else return false;
         for (active.sheets.items) |*s| if (s.facts.first_text) return true;
         for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.first_text) return true;
@@ -4277,6 +4277,13 @@ pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
 fn schemeOf(container: *runtime.Instance) Error!?frame_reads.Scheme {
     const held = (try repeatedStyle(container)) orelse return null;
     defer held.release();
+    // `normal`, in a page that supports none by its own word: what the page prefers goes on to the frame (csswg-drafts#7493; Chrome 159 and Firefox 161 asked, and Safari 27.3 by
+    // css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred-nested.sub.html).
+    if (held.style.get(.color_scheme) != .color_scheme) {
+        const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
+        const engine = hooks.engineOf(document) orelse return null;
+        if (engine.page_color_schemes.eql(.none)) return if ((if (engine.active) |*active| active.media else hooks.mediaValues(document)).prefers_color_scheme == .dark) .dark else .light;
+    }
     return if (held.style.flags.used_color_scheme == .dark) .dark else .light;
 }
 
@@ -9974,7 +9981,8 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
     if (display.list_item and (outside_markers or generated_text.isInside(style) or mayMoveLine(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
-    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
+    // (A document element has none while it is fullscreen, as it stays where it is: what it has to be behind is all that there is. So in Chrome 159.)
+    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto and !@import("../layout_source.zig").isDocumentElement(element)) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
     return out;
 }
