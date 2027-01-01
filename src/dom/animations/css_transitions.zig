@@ -53,6 +53,7 @@ const effect_stack = @import("effect_stack.zig");
 const element_style = @import("../style/element_style.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
+const flatTreeParentElement = @import("../style/engine.zig").flatTreeParentElement;
 
 const Allocator = std.mem.Allocator;
 const Value = css.style_values.Value;
@@ -222,14 +223,26 @@ pub const ElementTransitions = struct {
     /// CSSTransitions, each kept alive by itself while it is a member.
     running: std.ArrayListUnmanaged(model.Link) = .empty,
     completed: std.ArrayListUnmanaged(Completed) = .empty,
+    /// The inherited properties whose value an animation of an element above made the last time that the style was made (`noteAbove`).
+    above: std.ArrayListUnmanaged(Above) = .empty,
     /// The element left the document since its transitions started (its
     /// removing steps): the next sweep cancels them.
     removed: bool = false,
+
+    /// `part`: of the element, or of which pseudo-element (`partOf`).
+    const Above = struct { part: u8, longhand: Longhand };
 
     pub fn deinit(self: *ElementTransitions, allocator: Allocator) void {
         self.running.deinit(allocator);
         for (self.completed.items) |c| c.deinit(allocator);
         self.completed.deinit(allocator);
+        self.above.deinit(allocator);
+    }
+
+    fn wasAbove(self: *const ElementTransitions, pseudo: ?[]const u8, longhand: Longhand) bool {
+        const part = partOf(pseudo);
+        for (self.above.items) |one| if (one.part == part and one.longhand == longhand) return true;
+        return false;
     }
 
     fn clearCompleted(self: *ElementTransitions, allocator: Allocator, pseudo: ?[]const u8, all: bool) void {
@@ -583,6 +596,67 @@ pub fn displayChangeEvent(element: *runtime.Instance, pseudo: ?[]const u8, event
     return changed or run.changed;
 }
 
+/// The styles of an element or a pseudo-element without an effect above it, and with it. An animation of an element gives all that inherits from it another value
+/// at each frame, and no style of these has changed: nothing begins by it, as in Chrome 159 and Firefox 162, in which the animations are brought up to date
+/// before anything else. (Safari 27.3 begins a transition of each that has one. CSS Transitions 1 3 has the declarative animations brought "updated to the
+/// current time" in the before-change style, and says nothing of one that a script began: docs/deviations.md.) That holds too where something else of the
+/// element changes at the same time, which is a style change event (GitHub #2481).
+///
+/// The value of `longhand`, an inherited one, in `style`, the one that the element is given now, as it would be without the effects of those above; null where
+/// none of them has made it.
+fn withoutAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: Longhand) ?TransitionValue {
+    const p: PropertyRef = .{ .longhand = longhand };
+    var value = valueIn(style, p);
+    var is_moved = false;
+    var at = if (pseudo != null) element else flatTreeParentElement(element);
+    while (at) |one| : (at = flatTreeParentElement(one)) {
+        const state = element_style.existingOf(one) orelse break;
+        const cached = if (state.cached) |*c| c else break;
+        // (From here up it is another one: that of the element below is its own.)
+        if (!valueIn(cached.style, p).eql(value)) break;
+        const base = cached.base orelse continue;
+        const own = valueIn(base, p);
+        if (own.eql(value)) continue;
+        value = own;
+        is_moved = true;
+    }
+    return if (is_moved) value else null;
+}
+
+/// A style of (element, pseudo) was made, `style`: which inherited values of it an effect above has made is known at its next one (`Run.isOfAbove`). Only of
+/// one that may begin a transition.
+pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) void {
+    const registry = registry_mod.of(element.ctx) orelse return;
+    const part = partOf(pseudo);
+    if (setOf(element)) |set| {
+        var i = set.above.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (set.above.items[i].part == part) _ = set.above.swapRemove(i);
+        }
+    }
+    if (registry.animations.items.len == 0 or !mayBegin(style)) return;
+    var at = if (pseudo != null) element else flatTreeParentElement(element);
+    while (at) |one| : (at = flatTreeParentElement(one)) {
+        const cached = if (element_style.existingOf(one)) |state| (if (state.cached) |*c| c else continue) else continue;
+        const base = cached.base orelse continue;
+        inline for (0..css.computed_style.groups.count) |g| {
+            const a, const b = .{ base.slots[g], cached.style.slots[g] };
+            if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
+                if (!l.inherited() or css.computed_style.identical(a[i], b[i]) or withoutAbove(element, pseudo, style, l) == null) continue;
+                // (Without memory for it, it may begin a transition.)
+                const set = ensureSet(element) catch return;
+                if (!set.wasAbove(pseudo, l)) set.above.append(element.ctx.allocator, .{ .part = part, .longhand = l }) catch return;
+            };
+        }
+    }
+}
+
+fn partOf(pseudo: ?[]const u8) u8 {
+    const name = pseudo orelse return 0;
+    return 1 + @as(u8, @truncate(std.hash.Wyhash.hash(0, name) % 255));
+}
+
 /// What a style change event has to look at; null when no property can move.
 fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed: *bool) ?Run {
     const realm = element.ctx;
@@ -788,6 +862,8 @@ const Run = struct {
                 else => {},
             }
         }
+        // (Nor is one turned round by what an animation above makes of its value: `withoutAbove`.)
+        if (match != null and p == .longhand and p.longhand.inherited() and self.isOfAbove(p.longhand)) return;
         const completed: ?usize = if (setOf(self.element)) |set| set.completedFor(self.pseudo, p) else null;
 
         // 1.
@@ -866,6 +942,18 @@ const Run = struct {
         // 4.4.
         self.cancel(animation);
         try self.start(p, current, after, current, 1, duration, delay, match.?);
+    }
+
+    /// Whether an effect of an element above alone moved the value of `longhand`, an inherited one.
+    fn isOfAbove(self: *const Run, longhand: Longhand) bool {
+        const p: PropertyRef = .{ .longhand = longhand };
+        const was = if (setOf(self.element)) |set| set.wasAbove(self.pseudo, longhand) else false;
+        if (withoutAbove(self.element, self.pseudo, self.event.after, longhand)) |own| return was or valueIn(self.before, p).eql(own);
+        // It ended: what is inherited is what it was without it.
+        if (!was) return false;
+        const above = if (self.pseudo != null) self.element else flatTreeParentElement(self.element) orelse return false;
+        const cached = if (element_style.existingOf(above)) |state| (if (state.cached) |*c| c else return false) else return false;
+        return valueIn(cached.style, p).eql(valueIn(self.event.after, p));
     }
 
     fn cancel(self: *Run, animation: *model.Animation) void {
