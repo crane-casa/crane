@@ -14,6 +14,8 @@ const Error = bytes_of.Error;
 const int = bytes_of.int;
 const is = bytes_of.is;
 const some = bytes_of.some;
+/// Inline in a release, for its speed alone.
+const hot = @import("invariant").hot;
 
 const V = @Vector(4, f32);
 pub const Matrix = [3][3]f64;
@@ -32,11 +34,11 @@ pub fn brightnessOf(brightness: *Brightness) void {
 }
 
 /// The number of a light.
-pub inline fn numberOf(brightness: *const Brightness, light: f32) u8 {
+pub fn numberOf(brightness: *const Brightness, light: f32) callconv(hot) u8 {
     return @intFromFloat(along(brightness, light) + 0.5);
 }
 
-inline fn along(line: *const [steps + 1]f32, x: f32) f32 {
+fn along(line: *const [steps + 1]f32, x: f32) callconv(hot) f32 {
     const place = std.math.clamp(x, 0, 1) * steps;
     const at: usize = @intFromFloat(place);
     const before = line[at];
@@ -98,7 +100,7 @@ pub const Table = struct {
     }
 
     /// The colour between the points around it.
-    inline fn between(self: *const Table, comptime channels: usize, pixel: [4]u8) V {
+    fn between(self: *const Table, comptime channels: usize, pixel: [4]u8) callconv(hot) V {
         var at: usize = 0;
         var parts: [channels]f32 = undefined;
         var strides: [channels]usize = undefined;
@@ -117,7 +119,7 @@ pub const Table = struct {
     }
 
     /// The colour between the points that differ in the first three channels.
-    inline fn within(cell: [*]const V, strides: [3]usize, parts: [3]f32) V {
+    fn within(cell: [*]const V, strides: [3]usize, parts: [3]f32) callconv(hot) V {
         var sides: [2]V = undefined;
         inline for (&sides, 0..) |*side, first| {
             const one = cell + first * strides[0];
@@ -127,12 +129,12 @@ pub const Table = struct {
         return toward(sides[0], sides[1], parts[0]);
     }
 
-    inline fn toward(from: V, to: V, part: f32) V {
+    fn toward(from: V, to: V, part: f32) callconv(hot) V {
         return from + (to - from) * @as(V, @splat(part));
     }
 
     /// How much red, green and blue light a colour is.
-    inline fn lightOf(self: *const Table, between_points: V) V {
+    fn lightOf(self: *const Table, between_points: V) callconv(hot) V {
         var color = if (self.after) |after| spaceOf(self.is_lab, after.is_scaled_by, after.of(between_points)) else between_points;
         if (self.is_lab) color = cubed(color);
         const x: V = @splat(color[0]);
@@ -142,13 +144,13 @@ pub const Table = struct {
     }
 
     /// CIELAB's way back (ISO 11664-4), of the three that `spaceOf` makes.
-    inline fn cubed(t: V) V {
+    fn cubed(t: V) callconv(hot) V {
         const small = (t - @as(V, @splat(16.0 / 116.0))) * @as(V, @splat(108.0 / 841.0));
         return @select(f32, t > @as(V, @splat(6.0 / 29.0)), t * t * t, small);
     }
 
     /// The space of 6.3.4 from numbers between 0 and 1: X, Y and Z as they are, and for L*, a* and b* what their cubes are made of.
-    inline fn spaceOf(is_lab: bool, scale: f32, color: V) V {
+    fn spaceOf(is_lab: bool, scale: f32, color: V) callconv(hot) V {
         if (!is_lab) return color * @as(V, @splat(scale));
         const own = color * @as(V, .{ 100.0 / 116.0, 255.0 / 500.0, -255.0 / 200.0, 0 }) * @as(V, @splat(scale)) + V{ 16.0 / 116.0, -128.0 / 500.0, 128.0 / 200.0, 0 };
         return @as(V, @splat(own[0])) + V{ own[1], 0, own[2], 0 };
@@ -197,7 +199,7 @@ const After = struct {
         return bent(self.last, own);
     }
 
-    inline fn bent(lines: [3]Line, color: V) V {
+    fn bent(lines: [3]Line, color: V) callconv(hot) V {
         return .{ along(lines[0], color[0]), along(lines[1], color[1]), along(lines[2], color[2]), 0 };
     }
 };
