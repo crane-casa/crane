@@ -1154,6 +1154,34 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expectEqual(.known, (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, failing("tests-storage", "x_test.test.y", "leak"))})).green[0].kind);
 }
 
+test "a failure whose own words have an issue is known, whatever the test and its seed, and one without them is not" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const words = "a style that is made again differs from the cascade";
+    const at = comptime "test\n+- test tests-html 3 pass, 1 fail (4 total)\nerror: 'random_test.test.pages' failed:\n       FAIL random_test.test.pages (first run: crash, batch 614 position 0, seed 0x1; alone: crash crash)\n       thread 7 panic: ";
+    const known = try t.end(arena, "tests", "words", 1, at ++ words ++ " in its flags\nfailed command: x");
+    const other = try t.end(arena, "tests", "words", 1, at ++ "index out of bounds\nfailed command: x");
+    const both = try t.end(arena, "tests", "words", 1, at ++ words ++ " in rotate\nerror: 'random_test.test.lines' failed:\n       FAIL random_test.test.lines (first run: crash, batch 1 position 0, seed 0x1; alone: crash crash)\n       thread 8 panic: index out of bounds\nfailed command: x");
+    t.known = &.{"»" ++ words ++ "«"};
+    const green = (try t.verdict(arena, &.{known})).green;
+    try testing.expectEqual(1, green.len);
+    try testing.expectEqual(.known, green[0].kind);
+    // It fails each time with its seed, and nobody is asked about it.
+    try testing.expectEqualStrings("tests@words repeated@words", try t.started(arena));
+    for ([_]jobs_.Fake.End{ other, both }) |fails| {
+        _ = try t.verdict(arena, &.{fails});
+        try testing.expect(std.mem.find(u8, try t.started(arena), "alone@") != null);
+    }
+    // The words of a failure and no others: a test that has them for its name is not meant.
+    t.known = &.{words};
+    _ = try t.verdict(arena, &.{known});
+    try testing.expect(std.mem.find(u8, try t.started(arena), "alone@") != null);
+}
+
 test "a test that came to no end is asked again with a limit from what it takes on main, and once is enough" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
