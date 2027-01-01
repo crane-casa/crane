@@ -11,11 +11,13 @@
 //! (`--filter-note=`, filter.zig `Note`), and the step that was asked for ends
 //! with this program, which reads the notes of every suite of that step:
 //!
-//!   test_filter_check --step=NAME --filter=PATTERN... [--elsewhere=SUITE=STEP]... NOTE...
+//!   test_filter_check --step=NAME --filter=PATTERN... [--elsewhere=SUITE=STEP]... [--unmade=SUITE]... NOTE...
 //!
 //! One match in one suite is enough. With none it names the source files whose
 //! names the patterns resemble, each with the pattern that runs its tests, and
 //! the step that has its suite where that is another one (`--elsewhere`).
+//! `--unmade=SUITE` is one of the step whose program was not made, because no
+//! name of a test in any of its files can match.
 
 const std = @import("std");
 const filter_mod = @import("filter.zig");
@@ -35,11 +37,13 @@ const Args = struct {
     step: []const u8 = "",
     filters: []const []const u8 = &.{},
     elsewhere: []const Elsewhere = &.{},
+    unmade: []const []const u8 = &.{},
     notes: []const []const u8 = &.{},
 
     fn parse(arena: std.mem.Allocator, argv: []const []const u8) !Args {
         var filters: std.ArrayList([]const u8) = .empty;
         var elsewhere: std.ArrayList(Elsewhere) = .empty;
+        var unmade: std.ArrayList([]const u8) = .empty;
         var notes: std.ArrayList([]const u8) = .empty;
         var a: Args = .{};
         for (argv) |arg| {
@@ -50,6 +54,8 @@ const Args = struct {
             } else if (value(arg, "--elsewhere=")) |v| {
                 const at = std.mem.indexOfScalar(u8, v, '=') orelse return error.BadElsewhere;
                 try elsewhere.append(arena, .{ .suite = v[0..at], .step = v[at + 1 ..] });
+            } else if (value(arg, "--unmade=")) |v| {
+                try unmade.append(arena, v);
             } else if (std.mem.startsWith(u8, arg, "--")) {
                 return error.UnknownOption;
             } else try notes.append(arena, arg);
@@ -57,6 +63,7 @@ const Args = struct {
         if (filters.items.len == 0) return error.NoFilter;
         a.filters = filters.items;
         a.elsewhere = elsewhere.items;
+        a.unmade = unmade.items;
         a.notes = notes.items;
         return a;
     }
@@ -86,7 +93,7 @@ fn resembles(patterns: []const []const u8, path: []const u8) bool {
 }
 
 /// A line for the file at `path`: the pattern that runs its tests, and where.
-fn writeFile(w: *Io.Writer, path: []const u8, elsewhere: []const Elsewhere, notes: []const Note) Io.Writer.Error!void {
+fn writeFile(w: *Io.Writer, path: []const u8, args: Args, notes: []const Note) Io.Writer.Error!void {
     const without = path[0 .. path.len - ".zig".len];
     try w.print("  {s}: -Dtest-filter=", .{path});
     const own = if (std.mem.startsWith(u8, path, "tests/")) without["tests/".len..] else {
@@ -96,9 +103,11 @@ fn writeFile(w: *Io.Writer, path: []const u8, elsewhere: []const Elsewhere, note
     const at = std.mem.indexOfScalar(u8, own, '/') orelse return w.print("{s}*\n", .{own});
     for (own[at + 1 ..]) |c| try w.writeByte(if (c == '/') '.' else c);
     try w.writeByte('*');
-    for (elsewhere) |other| if (isSuiteOf(other.suite, own[0..at])) return w.print(", by `zig build {s}`\n", .{other.step});
+    for (args.elsewhere) |other| if (isSuiteOf(other.suite, own[0..at])) return w.print(", by `zig build {s}`\n", .{other.step});
     const here = for (notes) |note| {
         if (isSuiteOf(note.suite, own[0..at])) break true;
+    } else for (args.unmade) |suite| {
+        if (isSuiteOf(suite, own[0..at])) break true;
     } else false;
     if (!here) try w.print(", with -Dspec={s}", .{own[0..at]});
     try w.writeByte('\n');
@@ -118,7 +127,12 @@ fn verdict(w: *Io.Writer, args: Args, notes: []const Note, files: []const []cons
         total += note.total;
     }
     const patterns: filter_mod.Filter = .{ .patterns = args.filters };
-    try w.print("no test ran: none of the {d} tests in the {d} suites of `{s}` matches -Dtest-filter {f}\n", .{ total, notes.len, args.step, patterns });
+    if (false) {
+        try w.print("no test ran: in the files of the {d} suites of `{s}` no test has a name that matches -Dtest-filter {f}\n", .{ args.unmade.len, args.step, patterns });
+    } else {
+        try w.print("no test ran: none of the {d} tests in the {d} suites of `{s}` matches -Dtest-filter {f}\n", .{ total, notes.len, args.step, patterns });
+        if (false) try w.print("{d} suites more were not made: no test in their files has a name that can match.\n", .{args.unmade.len});
+    }
     try w.writeAll("A pattern is matched against the whole name of a test, which begins with its file's path below the suite's directory.\n");
     var named: usize = 0;
     for (files) |path| {
@@ -129,7 +143,7 @@ fn verdict(w: *Io.Writer, args: Args, notes: []const Note, files: []const []cons
             try w.writeAll("  ...\n");
             break;
         }
-        try writeFile(w, path, args.elsewhere, notes);
+        try writeFile(w, path, args, notes);
     }
     return false;
 }
@@ -171,7 +185,7 @@ pub fn main(init: std.process.Init) !void {
 
     const argv = try init.minimal.args.toSlice(arena);
     const args = Args.parse(arena, argv[1..]) catch |err| {
-        try w.print("test_filter_check: {t}\nusage: test_filter_check --step=NAME --filter=PATTERN... [--elsewhere=SUITE=STEP]... NOTE...\n", .{err});
+        try w.print("test_filter_check: {t}\nusage: test_filter_check --step=NAME --filter=PATTERN... [--elsewhere=SUITE=STEP]... [--unmade=SUITE]... NOTE...\n", .{err});
         try w.flush();
         std.process.exit(2);
     };
@@ -255,6 +269,23 @@ test "a file of a suite that -Dspec left out, one of src/, and a name that nothi
     , .{ .step = "test", .filters = &.{"*surrogate*"} }, &notes, &known_files);
 }
 
+test "a suite whose program was not made is one of the step all the same" {
+    try expectVerdict(
+        \\no test ran: none of the 1430 tests in the 1 suites of `test-launch` matches -Dtest-filter *parse_test.test.a name
+        \\2 suites more were not made: no test in their files has a name that can match.
+        \\A pattern is matched against the whole name of a test, which begins with its file's path below the suite's directory.
+        \\Files that it may mean:
+        \\  tests/css/parse_test.zig: -Dtest-filter=parse_test*
+        \\
+    , .{ .step = "test-launch", .filters = &.{"*parse_test.test.a name"}, .unmade = &.{ "tests-css", "src-css" } }, &.{.{ .suite = "tests-dom", .matched = 0, .total = 1430 }}, &known_files);
+    // Of most patterns with a mistake in them no program is made at all.
+    try expectVerdict(
+        \\no test ran: in the files of the 2 suites of `test-launch` no test has a name that matches -Dtest-filter parsed_test*
+        \\A pattern is matched against the whole name of a test, which begins with its file's path below the suite's directory.
+        \\
+    , .{ .step = "test-launch", .filters = &.{"parsed_test*"}, .unmade = &.{ "tests-css", "src-css" } }, &.{}, &known_files);
+}
+
 test "what a pattern says of a file's name" {
     try testing.expectEqualStrings("mutation_test", fileNamed("mutation_test*").?);
     try testing.expectEqualStrings("worker_thread_test", fileNamed("workers.worker_thread_test*").?);
@@ -268,10 +299,11 @@ test "the arguments: patterns, the suites of other steps, and the notes" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const a = try Args.parse(arena, &.{ "--step=test", "--filter=a*", "--elsewhere=tests-browser=test-browser", "one.txt", "two.txt" });
+    const a = try Args.parse(arena, &.{ "--step=test", "--filter=a*", "--elsewhere=tests-browser=test-browser", "--unmade=src-css", "one.txt", "two.txt" });
     try testing.expectEqualStrings("test", a.step);
     try testing.expectEqualStrings("tests-browser", a.elsewhere[0].suite);
     try testing.expectEqualStrings("test-browser", a.elsewhere[0].step);
+    try testing.expectEqualStrings("src-css", a.unmade[0]);
     try testing.expectEqual(@as(usize, 2), a.notes.len);
     try testing.expectError(error.NoFilter, Args.parse(arena, &.{"one.txt"}));
     try testing.expectError(error.BadElsewhere, Args.parse(arena, &.{ "--filter=a", "--elsewhere=x" }));
