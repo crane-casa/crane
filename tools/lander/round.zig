@@ -1167,6 +1167,38 @@ test "a question asks the step of the build that has the suite, and the build kn
     }
 }
 
+test "a question is asked in the build of its check, and one run that failed is asked again" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    // The thread checker has each test once.
+    const once = "VERIFY FAIL old_test.test.x: batched 0/1 in one process, alone 0/0\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x";
+    for ([_][2][]const u8{
+        .{ "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", " -Dsanitize-thread" },
+        .{ "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-seed=random -j8 --summary line", " -Dplatform-without=page_processes" },
+    }) |c| {
+        t.checks = &.{.{ .name = "threads", .command = c[0], .minutes = 9 }};
+        // Its job has another name than the one that asks an ordinary build: what that one said is no answer here.
+        const ends = [_]jobs_.Fake.End{
+            try t.end(arena, "threads", "words", 1, once),
+            try t.end(arena, try aloneName(arena, name), "words", 1, failing("tests-html", name, "fail")),
+        };
+        const notes = (try t.verdict(arena, &ends)).green;
+        try testing.expectEqual(1, notes.len);
+        try testing.expectEqual(.chance, notes[0].kind);
+        try testing.expectEqualStrings("threads@words alone@words", try t.started(arena));
+        const asked = t.fake.started.getLast().command;
+        if (std.mem.find(u8, asked, try std.fmt.allocPrint(arena, "zig build test-launch -Dspec=html{s} -Dtest-filter=", .{c[1]})) == null) {
+            std.debug.print("{s}\n", .{asked});
+            return error.OtherBuild;
+        }
+    }
+}
+
 test "the failing tests of one suite are one question, and each has its own answer" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
