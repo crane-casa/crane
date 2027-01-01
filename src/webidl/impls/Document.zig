@@ -4582,6 +4582,7 @@ fn lifecycleAbort(document: *runtime.Instance) void {
 }
 
 fn lifecycleAbortForNavigation(document: *runtime.Instance) void {
+    @import("dom").document_rendering.leave(document);
     abortDocument(document, true);
 }
 

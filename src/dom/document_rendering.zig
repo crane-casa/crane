@@ -21,6 +21,7 @@ const document_lifecycle = @import("document_lifecycle.zig");
 const element_data = @import("element_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const Hook = @import("hook.zig").Hook;
+const content_navigables = @import("content_navigables.zig");
 
 /// Implementation policy: render blocking expires 30 seconds after the
 /// relevant global's time origin. It never changes membership or execution.
@@ -179,8 +180,29 @@ pub fn remove(document: *runtime.Instance, element: *runtime.Instance) void {
 pub fn isBlocked(document: *runtime.Instance) bool {
     const impl = document_lifecycle.renderingImplementation() orelse return false;
     const set = impl.of(document) orelse return false;
+    if (instance_bridge.getNodeBase(document)) |base| if (base.documentBits().left_blocked) {
+        if (isLeft(document)) return impl.current_time_ms(document) <= timeout_ms;
+        // (That navigation is over, and the document still here.)
+        base.documentBits().left_blocked = false;
+    };
     const loading = (interfaces.Document.get_readyState(document) catch ._loading_) == ._loading_;
     return set.isBlocked(loading and impl.allows_adding(document), impl.current_time_ms(document));
+}
+
+/// A navigation that `document`'s page began is about to cancel what it loads (HTML "navigate" step 24.3). "Abort a document" discards the tasks that would have unblocked its rendering, and so it stays
+/// blocked until it goes; here each canceled script and sheet leaves the set, and the page would be drawn without them, its `pagereveal` fired, for as long as the next page takes (GitHub #2336). A
+/// navigation that leads to no document leaves the page where it is, which is drawn then.
+pub fn leave(document: *runtime.Instance) void {
+    if (isBlocked(document)) if (instance_bridge.getNodeBase(document)) |base| {
+        base.documentBits().left_blocked = true;
+    };
+}
+
+/// Whether `document`, or one of those that it is in a frame of, is on its way to another.
+fn isLeft(document: *runtime.Instance) bool {
+    var at: ?*runtime.Instance = document;
+    while (at) |one| : (at = @import("frame_timing.zig").parentDocument(one)) if (content_navigables.isLeaving(one)) return true;
+    return false;
 }
 
 pub fn isRenderBlocking(element: *runtime.Instance) bool {
