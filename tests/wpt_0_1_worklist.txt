@@ -13090,6 +13090,12 @@ fullscreen/rendering/fullscreen-root-block-scroll.html
 fullscreen/rendering/fullscreen-root-block-size.html
 fullscreen/rendering/fullscreen-ua-stylesheet.html
 fullscreen/rendering/ua-style-iframe.html
+gamepad/gamepad-default-permissions-policy.https.sub.html
+gamepad/gamepad-permissions-policy-event-listener.html
+gamepad/gamepad-supported-by-permissions-policy.html
+gamepad/idlharness-extensions.https.window.js
+gamepad/idlharness.window.js
+gamepad/not-fully-active.html
 geolocation/PositionOptions.https.html
 geolocation/clearWatch_TypeError.https.html
 geolocation/disabled-by-permissions-policy.https.sub.html

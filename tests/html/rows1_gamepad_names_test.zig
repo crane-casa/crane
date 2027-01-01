@@ -14,7 +14,7 @@ fn withNoGamepad() !void {
         \\  GamepadEvent: ['gamepad'],
         \\})) for (const member of members) if (!(member in window[name].prototype)) throw new Error(`${name}.${member} is not there`);
         \\// No browser has the first, and only one the others, which it takes out.
-        \\for (const name of ['touches', 'hand', 'pose', 'hapticActuators']) if (name in Gamepad.prototype) throw new Error(name);
+        \\for (const name of ['touches', 'hand', 'hapticActuators']) if (name in Gamepad.prototype) throw new Error(name);
         \\if (new GamepadEvent('x').gamepad !== null) throw new Error('an event of no gamepad');
         \\if (new GamepadEvent('x', { gamepad: null }).gamepad !== null) throw new Error('an event of no gamepad, which says so');
         \\try { new GamepadEvent('x', { gamepad: {} }); throw new Error('no TypeError'); } catch (e) { if (!(e instanceof TypeError)) throw e; }

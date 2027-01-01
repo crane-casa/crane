@@ -347,7 +347,7 @@ system state (defaults allowed), console output.
 | `geolocation` | unsupported until built (CoreLocation) | unsupported | emulated: a per-Browser scripted source (src/platform/adapters/testing/protocol.zig) that answers POSITION_UNAVAILABLE until a test scripts a position with `platform.adapter.setGeolocationMode` (and, optionally, a governed permission state with `setGeolocationPermission`); the CDP / MCP emulation override (HTML geolocation 12, `setEmulatedPositionData`) is read before any platform is asked and applies on every platform | POSITION_UNAVAILABLE |
 | `sensors` (per type), `device_orientation` | unsupported | unsupported | unsupported | NotReadableError / no events |
 | `usb`, `hid`, `serial`, `bluetooth`, `nfc`, `midi` | unsupported | unsupported | unsupported | no device chosen (NotFoundError) |
-| `gamepad` | unsupported | unsupported | unsupported | no gamepads |
+| `gamepad` | emulated: the gamepads that the embedder supplies (kit/browser_state; GitHub #276); none of the system's own (GameController) | emulated (same; no evdev) | emulated (same: a test is the embedder) | no gamepads |
 | `payment`, `webauthn`, `identity_credentials`, `share`, `contacts` | unsupported | unsupported | unsupported | the API's rejection (NotSupportedError / NotAllowedError / AbortError) |
 | `fullscreen`, `pointer_lock`, `keyboard_lock`, `wake_lock` | unsupported | unsupported | unsupported | the request fails as its spec says (TypeError, pointerlockerror, NotAllowedError) |
 | `idle_detection`, `battery`, `vibration`, `badging`, `eyedropper`, `local_fonts`, `keyboard_map`, `screen_details`, `presentation`, `remote_playback`, `picture_in_picture`, `media_session`, `network_information`, `compute_pressure`, `device_posture`, `virtual_keyboard`, `protocol_handlers` | unsupported | unsupported | unsupported | each spec's default or rejection (6.10) |
@@ -1155,7 +1155,10 @@ One channel shape for every device kind, with a request union per kind:
 | `grantedDevices` | `(browser, requester, kind, reply: Reply(DeviceList))` | getDevices() / getPorts(). Unsupported: empty. |
 | `openDevice`, `closeDevice` | `(browser, device: DeviceId, reply: Reply(*DeviceHandle))`, `(handle) void` | |
 | `deviceRequest` | `(handle, request: *const DeviceRequest, reply: Reply(DeviceResponse))` | `DeviceRequest` = USB control/bulk/interrupt/isochronous transfers and configuration; HID reports and feature reports; serial read/write/signals; Bluetooth GATT discovery, read, write, notifications; NFC read/write; MIDI send. Input (HID reports, GATT notifications, NFC readings, MIDI messages, disconnects) arrives as events. |
-| `gamepads` | `(browser, out: []GamepadState) usize` | Gamepad API snapshot; connections as events. Unsupported: none. |
+| `gamepads` | `(browser, out: []GamepadState) usize` | The gamepads that are connected, as they stand now, in the Gamepad specification's terms; how many there are. A new answer is told as `gamepads_changed`. Any thread. Unsupported: none. |
+| `supplyGamepads` | `(browser, pads: []const GamepadState) Error!void` | The embedder's gamepads, all of them (`Browser.setGamepads`, `crane_browser_set_gamepads`): what `gamepads` answers from here on. Any thread. Unsupported: NotSupported. |
+| `playGamepadEffect`, `stopGamepadEffect` | `(browser, device, effect: *const GamepadEffect) bool`, `(browser, device) void` | A page's vibration, in place of the one that the pad plays, and its stop. Crane counts the time itself. |
+| `hearGamepadEffects` | `(browser, listener: ?*const GamepadEffectListener) void` | Who moves the motors of the embedder's gamepads: the Browser, which tells its host (`host_events` `gamepad_effect`, `CRANE_EVENT_GAMEPAD_EFFECT`). |
 
 #### 6.10.10 Payments, credentials, sharing, input and UI
 
@@ -1282,7 +1285,8 @@ pub const EventSink = extern struct {
 | `push_message(subscription, data)` | the service worker's `push` |
 | `position(watch, PositionResult)`, `sensor_reading(sensor, reading)`, `orientation(reading)` | the APIs' events |
 | `device_event(handle, DeviceEvent)` | HID `inputreport`, GATT `characteristicvaluechanged`, NFC `reading`, MIDI `midimessage`, disconnects |
-| `gamepad_connected(index, bool)`, `battery_changed`, `idle_changed`, `pressure_changed`, `connection_changed`, `key_session_message`, `speech_event`, `virtual_keyboard_geometry` | the APIs' events |
+| `gamepads_changed` | DELIVERED (GitHub #276). One task of the window's event loop reads `gamepads`, and each Window that it concerns gets a global task on the gamepad task source, which connects, updates and disconnects its Gamepads and fires `gamepadconnected` and `gamepaddisconnected` (src/html/gamepads.zig) |
+| `battery_changed`, `idle_changed`, `pressure_changed`, `connection_changed`, `key_session_message`, `speech_event`, `virtual_keyboard_geometry` | the APIs' events |
 | `window_rect_changed(tab, Rect)` | DELIVERED (lane life1; the integrator's ruling C, 2026-11-21: no viewport operation of its own). The rect's size, in CSS pixels, is the tab's top-level viewport - a headless window has no chrome (src/browser/viewport.zig; tab 0: every top-level traversable): innerWidth/innerHeight and the media queries read it, and a change asks for a rendering opportunity, where the resize steps fire `resize` (update the rendering step 8) and the media queries report their changes (step 10). A host's override (`viewport.setOverride`, CDP Emulation.setDeviceMetricsOverride) wins while set |
 
 ## 8. The permission model

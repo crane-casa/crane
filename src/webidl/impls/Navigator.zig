@@ -18,6 +18,12 @@ pub const ImplError = error{
 
 pub const InternalState = struct {};
 
+/// Process-wide hook installation (called once at process start by crane.Process): what a Navigator's Window has of gamepads
+/// ends with its document.
+pub fn installHooks() void {
+    @import("dom").unloading_cleanup.installDocumentOnly(&@import("html").gamepads.unloadingCleanup);
+}
+
 /// Getter for scheduling
 pub fn get_scheduling(instance: *runtime.Instance) anyerror!*runtime.Instance {
     _ = instance;
@@ -253,8 +259,7 @@ pub fn call_createHandwritingRecognizer(instance: *runtime.Instance, constraint:
 
 /// Operation: getGamepads
 pub fn call_getGamepads(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return @import("html").gamepads.getGamepads(instance);
 }
 
 /// Operation: getBattery

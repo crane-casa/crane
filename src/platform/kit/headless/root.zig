@@ -896,6 +896,24 @@ pub fn gamepads(browser: *BrowserPlatform, out: []platform.GamepadState) usize {
     return 0;
 }
 
+pub fn supplyGamepads(browser: *BrowserPlatform, pads: []const platform.GamepadState) platform.Error!void {
+    _ = .{ browser, pads };
+    return error.NotSupported;
+}
+
+pub fn playGamepadEffect(browser: *BrowserPlatform, device: u64, effect: *const platform.GamepadEffect) bool {
+    _ = .{ browser, device, effect };
+    return false;
+}
+
+pub fn stopGamepadEffect(browser: *BrowserPlatform, device: u64) void {
+    _ = .{ browser, device };
+}
+
+pub fn hearGamepadEffects(browser: *BrowserPlatform, listener: ?*const platform.GamepadEffectListener) void {
+    _ = .{ browser, listener };
+}
+
 // ---------------------------------------------------------------------------
 // 6.10.10 Payments, credentials, sharing, input and UI
 // ---------------------------------------------------------------------------

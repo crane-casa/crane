@@ -880,6 +880,7 @@ INCLUDE = [
     # "stable" there), while Gecko and WebKit have no accuracyMode in
     # PositionOptions (Firefox's standards position: negative; WebKit's:
     # support). Same results at fe0710b861 (2026-11-30).
+    ('gamepad/',                   'Gamepad: the names, the permissions policy and a document that is not active; the tests a person does are left out (GitHub #276)'),
     ('geolocation/',               'W3C Geolocation API (CR 2026-03-26) and §12 emulation'),
     # Lane rc9 Part C survey (2026-11-26): the 6 non-geometry IntersectionObserver
     # API testharness files (35/35 PASS, 0 blockers on server1; the other 144 files
@@ -2010,7 +2011,6 @@ OUT_FOLDERS = {
     'contacts': "a phone's contacts",
     'device-posture': 'a folding screen; Chrome alone',
     'digital-credentials': 'a wallet of the system',
-    'gamepad': 'a gamepad',
     'generic-sensor': 'sensors',
     'gyroscope': 'a gyroscope',
     'html-media-capture': "a phone's camera: the attribute capture",

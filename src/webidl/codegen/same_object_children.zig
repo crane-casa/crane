@@ -116,6 +116,7 @@ pub const entries = [_]Entry{
     .{ .definer = "CSSGroupingRule", .attribute = "cssRules", .made_by = "dom/style/objects.zig ruleListObject: a new CSSRuleList; its deinit unrefs only its own ref" },
     .{ .definer = "MutationRecord", .attribute = "addedNodes", .made_by = "impls/MutationRecord.zig makeList: a new static NodeList with its own counted holds" },
     .{ .definer = "MutationRecord", .attribute = "removedNodes", .made_by = "impls/MutationRecord.zig makeList: a new static NodeList with its own counted holds" },
+    .{ .definer = "Gamepad", .attribute = "vibrationActuator", .made_by = "impls/Gamepad.zig get_vibrationActuator: a new GamepadHapticActuator; its deinit frees its own slots" },
     .{ .definer = "Navigator", .attribute = "credentials", .made_by = "impls/Navigator.zig get_credentials: a new CredentialsContainer (no state)" },
     .{ .definer = "Navigator", .attribute = "geolocation", .made_by = "impls/Navigator.zig get_geolocation: a new Geolocation; its deinit removes only entries keyed by itself" },
     .{ .definer = "Navigator", .attribute = "keyboard", .made_by = "impls/Navigator.zig get_keyboard: a new Keyboard; its deinit frees its own lock state" },

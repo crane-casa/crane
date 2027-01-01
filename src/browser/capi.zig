@@ -30,6 +30,7 @@ const allocator = std.heap.c_allocator;
 // the same names; the test at the end of this file fails on an extern type
 // or ABI enum declared here instead.
 const types = @import("capi_types.zig");
+const platform = @import("platform");
 pub const TabId = types.TabId;
 pub const Status = types.Status;
 pub const Readiness = types.Readiness;
@@ -168,6 +169,29 @@ const CBrowser = struct {
                     .out_of_memory => @backingInt(CrashReason.out_of_memory),
                     .by_command, .at_crash_address, .at_kill_address => @backingInt(CrashReason.asked),
                 };
+            },
+            .gamepad_effect => |played| {
+                out.kind = @backingInt(EventKind.gamepad_effect);
+                out.gamepad = played.device;
+                const effect = played.effect orelse {
+                    callback(self.event_context, &out);
+                    return;
+                };
+                const given: types.GamepadEffect = .{
+                    .struct_size = @sizeOf(types.GamepadEffect),
+                    .kind = switch (effect.kind) {
+                        inline else => |tag| @backingInt(@field(types.GamepadEffectKind, @tagName(tag))),
+                    },
+                    .start_delay_ms = effect.start_delay,
+                    .duration_ms = effect.duration,
+                    .strong_magnitude = effect.strong_magnitude,
+                    .weak_magnitude = effect.weak_magnitude,
+                    .left_trigger = effect.left_trigger,
+                    .right_trigger = effect.right_trigger,
+                };
+                out.gamepad_effect = &given;
+                callback(self.event_context, &out);
+                return;
             },
             .window_open => |opened| {
                 out.kind = @backingInt(EventKind.window_open);
@@ -361,7 +385,7 @@ pub export fn crane_process_init(options: ?*const ProcessOptions) callconv(.c) S
     // The platform's part of the process start before any thread (glibc's
     // one shared malloc arena; docs/platform-protocol.md 6.1), then the
     // engine's, whose platform starts the engine's workers.
-    @import("platform").initializeBeforeThreadCreation();
+    platform.initializeBeforeThreadCreation();
     engine.initializeBeforeThreadCreation();
     const snapshot: ?[]const u8 = if (o.snapshot_path) |p| std.mem.span(p) else null;
     Process.ensureStarted(.{ .snapshot_path = snapshot, .system_fonts = !o.without_system_fonts }) catch return .internal;
@@ -480,6 +504,70 @@ pub export fn crane_browser_destroy(browser: ?*CBrowser) callconv(.c) void {
 pub export fn crane_browser_set_global_privacy_control(browser: ?*CBrowser, asked: bool) callconv(.c) Status {
     const self = browser orelse return .invalid_argument;
     return if (self.host.setGlobalPrivacyControl(asked)) .ok else statusOf(error.BrowserGone);
+}
+
+/// The embedder's gamepads, all of them, as they stand now (BrowserHost.setGamepads; GitHub #276). `pads` are `count`
+/// structs of the first one's struct_size, one behind the other.
+pub export fn crane_browser_set_gamepads(browser: ?*CBrowser, pads: ?[*]const u8, count: usize) callconv(.c) Status {
+    const self = browser orelse return .invalid_argument;
+    if (count == 0) return gamepadsSet(self, &.{});
+    const bytes = pads orelse return .invalid_argument;
+    if (!std.mem.isAligned(@intFromPtr(bytes), @alignOf(types.Gamepad))) return .invalid_argument;
+    const first: *const types.Gamepad = @ptrCast(@alignCast(bytes));
+    const stride = first.struct_size;
+    const states = allocator.alloc(platform.GamepadState, count) catch return .out_of_memory;
+    defer allocator.free(states);
+    for (states, 0..) |*state, i| {
+        const given: *const types.Gamepad = @ptrCast(@alignCast(bytes + i * stride));
+        if (given.struct_size != stride or stride % @alignOf(types.Gamepad) != 0) return .invalid_argument;
+        const pad = covered(types.Gamepad, given) orelse return .invalid_argument;
+        state.* = gamepadState(&pad) orelse return .invalid_argument;
+    }
+    return gamepadsSet(self, states);
+}
+
+fn gamepadsSet(self: *CBrowser, states: []const platform.GamepadState) Status {
+    self.host.setGamepads(states) catch |err| return switch (err) {
+        error.InvalidArgument => .invalid_argument,
+        else => statusOf(err),
+    };
+    return .ok;
+}
+
+/// Null where it is none.
+fn gamepadState(pad: *const types.Gamepad) ?platform.GamepadState {
+    var state: platform.GamepadState = .{
+        .device = pad.device,
+        .mapping = switch (std.enums.fromInt(types.GamepadMapping, pad.mapping) orelse return null) {
+            .none => .none,
+            .standard => .standard,
+        },
+        .effects = .{ .dual_rumble = pad.dual_rumble, .trigger_rumble = pad.trigger_rumble },
+    };
+    const id = if (pad.id) |text| std.mem.span(text) else "";
+    const axes = listed(f64, pad.axes, pad.axis_count, state.axes.len) orelse return null;
+    const buttons = listed(types.GamepadButton, pad.buttons, pad.button_count, state.buttons.len) orelse return null;
+    const touches = listed(types.GamepadTouch, pad.touches, pad.touch_count, state.touches.len) orelse return null;
+    const surfaces = listed(types.GamepadTouchSurface, pad.touch_surfaces, pad.touch_surface_count, state.touch_surfaces.len) orelse return null;
+    if (id.len > state.id.len) return null;
+    @memcpy(state.id[0..id.len], id);
+    state.id_length = @intCast(id.len);
+    @memcpy(state.axes[0..axes.len], axes);
+    state.axis_count = @intCast(axes.len);
+    for (buttons, state.buttons[0..buttons.len]) |from, *to| to.* = .{ .value = from.value, .pressed = from.pressed, .touched = from.touched };
+    state.button_count = @intCast(buttons.len);
+    for (touches, state.touches[0..touches.len]) |from, *to| to.* = .{ .id = from.id, .surface = from.surface, .x = from.x, .y = from.y };
+    state.touch_count = @intCast(touches.len);
+    for (surfaces, state.touch_surfaces[0..surfaces.len]) |from, *to| to.* = .{ .width = from.width, .height = from.height };
+    state.touch_surface_count = @intCast(surfaces.len);
+    return state;
+}
+
+/// `count` of them, or null: more than there is room for, or none where some are said to be.
+fn listed(comptime T: type, items: ?[*]const T, count: usize, most: usize) ?[]const T {
+    if (count == 0) return &.{};
+    if (count > most) return null;
+    return (items orelse return null)[0..count];
 }
 
 // ============================================================================
