@@ -27,6 +27,7 @@
 //! (Source/WebKit/WebProcess/WebStorage/StorageAreaMap.cpp, `m_pendingValueChanges`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
 const standard = @import("standard.zig");
@@ -35,6 +36,13 @@ const UserAgentStorage = standard.UserAgentStorage;
 const StorageKey = standard.StorageKey;
 
 const log = std.log.scoped(.storage);
+
+/// What a test does between two steps of the browser's end (`LocalStorageRelay.probe`), on the thread that reads the page's channel.
+pub const Probe = if (builtin.is_test) struct {
+    context: *anyopaque,
+    /// A page's writes are applied, and the area is let go.
+    applied: *const fn (context: *anyopaque) void,
+} else noreturn;
 
 fn lock(mutex: *std.Io.Mutex) void {
     std.Io.Threaded.mutexLockUncancelable(mutex);
@@ -207,6 +215,8 @@ pub const LocalStorageRelay = struct {
     mutex: std.Io.Mutex = .init,
     /// Under `mutex`: the areas whose changes the page hears. OWNED.
     keys: std.ArrayListUnmanaged(StorageKey) = .empty,
+    /// Before the page writes.
+    probe: ?Probe = null,
 
     /// Before `channel` runs. It is let go (`destroy`) once that runs no more.
     pub fn create(allocator: Allocator, storage: *UserAgentStorage, channel: *ipc.Channel) Allocator.Error!*LocalStorageRelay {
@@ -242,8 +252,8 @@ pub const LocalStorageRelay = struct {
                 for (its.ops) |op| for ([_]?[]const u8{ op.name, op.value, op.url }) |text| {
                     if (!std.unicode.wtf8ValidateSlice(text orelse continue)) return error.Malformed;
                 };
-                self.write(its.key.storageKey(), its.ops);
-                self.say(.{ .written = .{ .key = its.key, .number = its.number } });
+                self.write(its.key, its.ops, its.number);
+                if (self.probe) |probe| probe.applied(probe.context);
             },
             // (No memory for it: its windows hear nothing of the others'.)
             .hear => |key| self.hear(key.storageKey()) catch {},
@@ -266,7 +276,11 @@ pub const LocalStorageRelay = struct {
         self.channel.answerWith(.local_storage, call, Loaded, .{ .entries = entries });
     }
 
-    fn write(self: *LocalStorageRelay, key: StorageKey, ops: []const Op) void {
+    /// The page hears that its `ops`, which have this `number`, are written while the area is held. A page takes a change that it hears of before that for an earlier
+    /// one than its own, and leaves it: said behind the lock, it could come behind a change that another page had made since, which the page then never had
+    /// (GitHub #2564).
+    fn write(self: *LocalStorageRelay, of: Key, ops: []const Op, number: u64) void {
+        const key = of.storageKey();
         var is_whole = false;
         {
             self.storage.lock();
@@ -281,6 +295,7 @@ pub const LocalStorageRelay = struct {
                     if (!cached_area.applyOp(self.storage, &self.hearer, map, key, op, quota, &usage, self.allocator)) is_whole = false;
                 }
             }
+            self.say(.{ .written = .{ .key = of, .number = number } });
         }
         if (!is_whole) self.say(.{ .reload = .of(key) });
     }

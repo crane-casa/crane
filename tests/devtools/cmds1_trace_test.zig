@@ -141,6 +141,11 @@ test "a trace has what a page did, at the page's own moments, with its pages in 
             // (The page's own moment is coarser.)
             try testing.expectApproxEqAbs(painted * 1000, @as(f64, @floatFromInt(int(at, "ts") - int(begins, "ts"))), 200);
         }
+        const largest = try trace.where("largestContentfulPaint::Candidate", "args.frame", frame);
+        try testing.expectEqualStrings("text P", try page.format("{s} {s}", .{ cdp.stringAt(largest, "args.data.type").?, cdp.stringAt(largest, "args.data.nodeName").? }));
+        try testing.expect(int(largest, "args.data.size") > 0 and int(largest, "args.data.candidateIndex") == 1);
+        const described = try page.ok("DOM.describeNode", .{ .backendNodeId = int(largest, "args.data.nodeId") });
+        try testing.expectEqualStrings("p", cdp.stringAt(described, "node.localName").?);
         const committed = try trace.where("CommitLoad", "args.data.url", url);
         try testing.expect(cdp.at(committed, "args.data.isMainFrame").?.bool);
         try testing.expectEqualStrings("X", cdp.stringAt(committed, "ph").?);

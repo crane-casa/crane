@@ -92,21 +92,39 @@ fn assignedAccessKey(element: *Instance) ?u21 {
     return null;
 }
 
-/// The first HTML element in `document`'s tree order whose assigned access
-/// key is `key`.
+/// The first HTML element in `document`'s shadow-including tree order whose
+/// assigned access key is `key`: an element of a component is reached as any
+/// other is, in Chrome, Firefox and Safari alike
+/// (shadow-dom/accesskey.tentative.html).
 fn elementWithAccessKey(document: *Instance, key: u21) ?*Instance {
     const root = dom.instance_bridge.getNodeBase(document) orelse return null;
-    var current = root.firstChild();
-    while (current) |node| {
-        if (node.node_type == dom.NodeBase.ELEMENT_NODE) {
-            if (dom.instance_bridge.getInstance(node)) |raw| {
-                const element: *Instance = @ptrCast(@alignCast(raw));
-                if (isHtml(element)) if (assignedAccessKey(element)) |assigned| {
-                    if (assigned == key) return element;
-                };
-            }
+    var current = nextInShadowIncludingTreeOrder(root, root);
+    while (current) |node| : (current = nextInShadowIncludingTreeOrder(node, root)) {
+        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
+        const element: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse continue));
+        if (isHtml(element)) if (assignedAccessKey(element)) |assigned| {
+            if (assigned == key) return element;
+        };
+    }
+    return null;
+}
+
+/// What follows `node` under `root`: its shadow root, if it has one, before its children.
+fn nextInShadowIncludingTreeOrder(node: *dom.NodeBase, root: *dom.NodeBase) ?*dom.NodeBase {
+    if (node.node_type == dom.NodeBase.ELEMENT_NODE) if (dom.instance_bridge.getInstance(node)) |element| {
+        if (dom.shadow_hosts.rootForHost(@ptrCast(@alignCast(element)))) |shadow| return dom.instance_bridge.getNodeBase(shadow);
+    };
+    if (node.firstChild()) |child| return child;
+    var current = node;
+    while (current != root) {
+        if (current.next_sibling) |sibling| return sibling;
+        if (current.parent_node) |parent| {
+            current = parent;
+            continue;
         }
-        current = nextInTreeOrder(node, root);
+        // The end of a shadow tree: its host's children are next.
+        current = dom.tree_helpers.hostOfShadowRoot(current) orelse return null;
+        if (current.firstChild()) |child| return child;
     }
     return null;
 }
