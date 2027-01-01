@@ -83,6 +83,7 @@ fn answer(session: *PageSession, request: page_print.Request, as_stream: bool, r
     const file = page_print.ofTraversable(session.browser.?, session.tab, allocator, request) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoSheet => return session.fail("Page range exceeds page count"),
+        error.TooLarge => return session.fail(page_print.too_long),
         error.NoRoom => return session.failWithCode(.invalid_params, "invalid print parameters: content area is empty"),
         else => {
             log.warn("not printed: {t}", .{err});

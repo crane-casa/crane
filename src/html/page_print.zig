@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const Contexts = page_contexts.Contexts;
 const Look = page_contexts.Look;
 
-pub const Error = Allocator.Error || platform.Error || error{NoRoom};
+pub const Error = Allocator.Error || platform.Error || error{ NoRoom, TooLarge };
 
 /// What somebody asks to print on, in px. The page's own rules have a say in it: its margins are taken before these, as Chrome 160 and Firefox 161 do.
 pub const Paper = struct {
@@ -308,7 +308,7 @@ const Laying = struct {
             .tell = tell,
         };
         try out.layouts.ensureUnusedCapacity(out.allocator, 1);
-        const made = try page_picture.make(self.document, .{ .paper = .{ .sheet = sheet, .has_backgrounds = out.paper.has_backgrounds } }, out.allocator) orelse return false;
+        const made = try page_picture.make(self.document, .{ .paper = .{ .sheet = sheet, .has_backgrounds = out.paper.has_backgrounds, .budget = &out.contexts.budget } }, out.allocator) orelse return false;
         self.printed = made[1];
         out.layouts.appendAssumeCapacity(.{ .picture = made[0], .marks = made[2], .along = along, .times = made[1].times, .sheets = self.sheets.items, .known = known });
         try self.failure;

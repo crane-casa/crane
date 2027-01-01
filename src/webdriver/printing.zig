@@ -60,6 +60,7 @@ pub const Wait = struct {
             error.OutOfMemory => out_of_memory,
             error.NoRoom => .{ .code = .invalid_argument, .message = "the margins leave nothing of the page" },
             error.NoSheet => .{ .code = .invalid_argument, .message = "pageRanges names no page that there is" },
+            error.TooLarge => .{ .code = .unknown_error, .message = page_print.too_long },
             else => .{ .code = .unknown_error, .message = "the page cannot be printed" },
         });
         defer allocator.free(file);

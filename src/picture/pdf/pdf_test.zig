@@ -169,6 +169,7 @@ fn written(allocator: Allocator, lists: []const dl.List, options: root.Options) 
     root.writeLists(allocator, &out.writer, lists, options) catch |err| switch (err) {
         // (What it writes to is memory.)
         error.WriteFailed, error.OutOfMemory => return error.OutOfMemory,
+        error.TooLarge => return error.TooLarge,
     };
     return out.toOwnedSlice();
 }
@@ -570,6 +571,21 @@ test "the pictures of a very long document have no more pixels together than it 
         try testing.expect(pixels <= given + 1024 * 2 * sheets);
         try testing.expect(if (given > 1e6) largest > 15_000 else largest <= 200_000 / 32 + 200);
     }
+}
+
+test "a file has no more bytes than it may have, and none that has just as many is refused" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    for (0..100) |n| try b.add(.fill_rect, .{ .rect = .of(@floatFromInt(n * n % 97), @floatFromInt(n), 3, 1), .paint = .of(.black) });
+    var owned = try b.finish(.{ .x = 100, .y = 100 });
+    defer owned.deinit();
+    const whole = try written(allocator, &.{owned.list}, .{});
+    defer allocator.free(whole);
+    const same = try written(allocator, &.{owned.list}, .{ .most_bytes = whole.len });
+    defer allocator.free(same);
+    try testing.expectEqualSlices(u8, whole, same);
+    for ([_]usize{ 0, 100, whole.len / 2, whole.len - 1 }) |most| try testing.expectError(error.TooLarge, written(allocator, &.{owned.list}, .{ .most_bytes = most }));
 }
 
 fn numberIn(body: []const u8, what: []const u8) !f64 {

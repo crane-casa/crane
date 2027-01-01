@@ -15,10 +15,14 @@ pub const Owned = struct {
     /// The file that its tables are in, where it was read from one (file.zig).
     bytes: ?[]align(8) const u8 = null,
     /// What `Builder.keeping` gave.
-    kept: ?*std.heap.ArenaAllocator = null,
+    kept: ?*Kept = null,
+    /// What it took of a budget that it shares with others, who have that again once it is let go of.
+    budget: ?*Budget = null,
+    taken: Budget.Part = .{},
 
     pub fn deinit(self: *Owned) void {
         const allocator = self.allocator;
+        if (self.budget) |budget| budget.give(self.taken);
         free(allocator, self.kept);
         if (self.bytes) |bytes| allocator.free(bytes) else inline for (@typeInfo(root.Tables).@"struct".field_names) |name| allocator.free(@field(self.list.tables, name));
         allocator.free(self.list.images);
@@ -27,11 +31,86 @@ pub const Owned = struct {
     }
 };
 
-fn free(allocator: Allocator, kept: ?*std.heap.ArenaAllocator) void {
-    const arena = kept orelse return;
-    arena.deinit();
-    allocator.destroy(arena);
+fn free(allocator: Allocator, kept: ?*Kept) void {
+    const own = kept orelse return;
+    own.arena.deinit();
+    if (own.budget) |budget| budget.give(.{ .bytes = own.bytes });
+    allocator.destroy(own);
 }
+
+/// How much lists may take together: so many commands, and so many bytes of all that belongs to them, letters, points and pixels too. Nobody looks at a page of more, and a machine has no room for it.
+pub const Budget = struct {
+    commands: usize = 8_000_000,
+    bytes: usize = 1 << 30,
+    /// Somebody asked for more than was left: what the lists were to be made for is too large.
+    is_spent: bool = false,
+
+    pub const Part = struct { commands: usize = 0, bytes: usize = 0 };
+
+    pub fn take(self: *Budget, part: Part) error{TooLarge}!void {
+        if (part.commands > self.commands or part.bytes > self.bytes) self.is_spent = true;
+        if (self.is_spent) return error.TooLarge;
+        self.commands -= part.commands;
+        self.bytes -= part.bytes;
+    }
+
+    pub fn give(self: *Budget, part: Part) void {
+        self.commands += part.commands;
+        self.bytes += part.bytes;
+    }
+};
+
+/// The memory of `Builder.keeping`, which is a part of the list's budget where others share that.
+const Kept = struct {
+    arena: std.heap.ArenaAllocator,
+    under: Allocator,
+    budget: ?*Budget,
+    bytes: usize = 0,
+
+    fn allocator(self: *Kept) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = freed } };
+    }
+
+    /// Whether there is room for `more`, which is counted then.
+    fn grows(self: *Kept, more: usize) bool {
+        if (self.budget) |budget| budget.take(.{ .bytes = more }) catch return false;
+        self.bytes += more;
+        return true;
+    }
+
+    fn shrinks(self: *Kept, by: usize) void {
+        if (self.budget) |budget| budget.give(.{ .bytes = by });
+        self.bytes -= by;
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, from: usize) ?[*]u8 {
+        const self: *Kept = @ptrCast(@alignCast(context));
+        if (!self.grows(len)) return null;
+        return self.under.rawAlloc(len, alignment, from) orelse {
+            self.shrinks(len);
+            return null;
+        };
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, from: usize) bool {
+        const self: *Kept = @ptrCast(@alignCast(context));
+        if (len > memory.len and !self.grows(len - memory.len)) return false;
+        const is_done = self.under.rawResize(memory, alignment, len, from);
+        if (is_done and len < memory.len) self.shrinks(memory.len - len);
+        if (!is_done and len > memory.len) self.shrinks(len - memory.len);
+        return is_done;
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, from: usize) ?[*]u8 {
+        return if (resize(context, memory, alignment, len, from)) memory.ptr else null;
+    }
+
+    fn freed(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, from: usize) void {
+        const self: *Kept = @ptrCast(@alignCast(context));
+        self.under.rawFree(memory, alignment, from);
+        self.shrinks(memory.len);
+    }
+};
 
 /// Past this a number of a list is as good as this: far beyond any picture, and what is made of two of them is a number still.
 const farthest = 1e18;
@@ -98,12 +177,12 @@ pub const Builder = struct {
     path_verbs: u32 = 0,
     path_points: u32 = 0,
     /// `keeping`.
-    kept: ?*std.heap.ArenaAllocator = null,
-    /// How many commands and how many bytes in its tables a list may have: nobody looks at a page of so much. What is added after that is `error.TooLarge`, and the list is none.
-    most_commands: usize = 8_000_000,
-    most_bytes: usize = 1 << 30,
-    bytes: usize = 0,
-    is_full: bool = false,
+    kept: ?*Kept = null,
+    /// What the list may still have. What is added after that is `error.TooLarge`, and the list is none.
+    own: Budget = .{},
+    /// The same of several lists, in its place: it stands longer than they do.
+    budget: ?*Budget = null,
+    taken: Budget.Part = .{},
 
     const Making = struct { commands: std.ArrayList(root.Command), depth: u32, level: u32 };
 
@@ -155,16 +234,23 @@ pub const Builder = struct {
         self.images.deinit(allocator);
         self.fonts.deinit(allocator);
         free(allocator, self.kept);
+        if (self.budget) |budget| budget.give(self.taken);
         self.* = undefined;
+    }
+
+    /// Whether something had no room in it: there is no list of all that was to be in it.
+    pub fn isFull(self: *const Builder) bool {
+        return if (self.budget) |budget| budget.is_spent else self.own.is_spent;
     }
 
     /// Memory that stands as long as the list does, for pixels that nobody else has: a list borrows those of its pictures.
     pub fn keeping(self: *Builder) Allocator.Error!Allocator {
-        if (self.kept) |arena| return arena.allocator();
-        const arena = try self.allocator.create(std.heap.ArenaAllocator);
-        arena.* = .init(self.allocator);
-        self.kept = arena;
-        return arena.allocator();
+        if (self.kept) |kept| return kept.arena.allocator();
+        const kept = try self.allocator.create(Kept);
+        kept.* = .{ .arena = undefined, .under = self.allocator, .budget = self.budget };
+        kept.arena = .init(kept.allocator());
+        self.kept = kept;
+        return kept.arena.allocator();
     }
 
     /// The list of all that was added, for a picture of `size`. Nothing is in the builder after it.
@@ -172,16 +258,24 @@ pub const Builder = struct {
         invariant.assert(self.depth == 0 and self.outer.items.len == 0, @src());
         const allocator = self.allocator;
         const main: root.Range = .{ .start = try count(self.done.items.len), .len = try count(self.commands.items.len) };
-        try self.done.appendSlice(allocator, self.commands.items);
+        // (Mostly there is no pattern, and they are all that there is.)
+        if (self.done.items.len == 0) std.mem.swap(std.ArrayList(root.Command), &self.done, &self.commands) else {
+            try self.room(&self.done, self.commands.items.len);
+            self.done.appendSliceAssumeCapacity(self.commands.items);
+        }
+        self.give(.{ .bytes = self.commands.capacity * @sizeOf(root.Command) });
+        self.commands.clearAndFree(allocator);
         var out: Owned = .{ .allocator = allocator, .list = .{ .size = .{ .x = @max(1, held(f32, size.x)), .y = @max(1, held(f32, size.y)) }, .main = main, .title = self.title, .language = self.language } };
         errdefer out.deinit();
         out.kept = self.kept;
         self.kept = null;
-        out.list.tables.commands = try self.done.toOwnedSlice(allocator);
-        inline for (@typeInfo(Growing).@"struct".field_names) |name| @field(out.list.tables, name) = try @field(self.tables, name).toOwnedSlice(allocator);
-        out.list.images = try self.images.toOwnedSlice(allocator);
-        out.list.fonts = try self.fonts.toOwnedSlice(allocator);
-        self.commands.clearAndFree(allocator);
+        out.list.tables.commands = try self.whole(&self.done);
+        inline for (@typeInfo(Growing).@"struct".field_names) |name| @field(out.list.tables, name) = try self.whole(&@field(self.tables, name));
+        out.list.images = try self.whole(&self.images);
+        out.list.fonts = try self.whole(&self.fonts);
+        // (Until here it is the builder's, which gives it back where one of these has no room.)
+        out.budget, out.taken = .{ self.budget, self.taken };
+        self.taken = .{};
         if (std.debug.runtime_safety) if (@import("check.zig").faultOf(&out.list)) |fault| {
             std.log.scoped(.display_list).err("{s}", .{fault});
             invariant.fail(@src(), "the builder made no good list");
@@ -189,12 +283,60 @@ pub const Builder = struct {
         return out;
     }
 
+    fn left(self: *Builder) *Budget {
+        return self.budget orelse &self.own;
+    }
+
+    fn take(self: *Builder, part: Budget.Part) error{TooLarge}!void {
+        try self.left().take(part);
+        self.taken.commands += part.commands;
+        self.taken.bytes += part.bytes;
+    }
+
+    fn give(self: *Builder, part: Budget.Part) void {
+        self.left().give(part);
+        self.taken.commands -= part.commands;
+        self.taken.bytes -= part.bytes;
+    }
+
+    /// Room for `more` in `list`, a table or another list of its own. The memory is taken from what the list may have: while it grows the old one and the new one are there.
+    fn room(self: *Builder, list: anytype, more: usize) Error!void {
+        const need = std.math.add(usize, list.items.len, more) catch return error.TooLarge;
+        if (need <= list.capacity) return;
+        const size = @sizeOf(std.meta.Elem(@TypeOf(list.items)));
+        const before = list.capacity;
+        // (A large one grows by less, for what it does not use.)
+        const wanted = @max(need, before + (if (before * size < 32 << 20) before / 2 else before / 4) + 8);
+        const bytes = std.math.mul(usize, wanted, size) catch std.math.maxInt(usize);
+        try self.take(.{ .bytes = bytes });
+        list.ensureTotalCapacityPrecise(self.allocator, wanted) catch |err| {
+            self.give(.{ .bytes = bytes });
+            return err;
+        };
+        self.give(.{ .bytes = before * size });
+    }
+
+    /// What is in `list`, as long as that is, and nothing in the list.
+    fn whole(self: *Builder, list: anytype) Error![]std.meta.Elem(@TypeOf(list.items)) {
+        const size = @sizeOf(std.meta.Elem(@TypeOf(list.items)));
+        const before = list.capacity * size;
+        try self.take(.{ .bytes = list.items.len * size });
+        const out = try list.toOwnedSlice(self.allocator);
+        self.give(.{ .bytes = before });
+        return out;
+    }
+
     /// One command more. What it opens, `pop` closes.
     pub fn add(self: *Builder, comptime op: root.Op, entry: Entry(op)) Error!void {
         const table = &@field(self.tables, @tagName(op));
-        const index = std.math.cast(u24, table.items.len) orelse return error.TooLarge;
-        try self.commands.ensureUnusedCapacity(self.allocator, 1);
-        try table.append(self.allocator, if (op == .transform or op == .projection) moved: {
+        const index = std.math.cast(u24, table.items.len) orelse {
+            self.left().is_spent = true;
+            return error.TooLarge;
+        };
+        try self.room(&self.commands, 1);
+        try self.room(table, 1);
+        try self.take(.{ .commands = 1 });
+        table.appendAssumeCapacity(if (op == .transform or op == .projection) moved: {
             const numbers: *const [@divExact(@sizeOf(Entry(op)), @sizeOf(f32))]f32 = @ptrCast(&entry);
             break :moved if (isWhole(numbers)) held(Entry(op), entry) else std.mem.zeroes(Entry(op));
         } else held(Entry(op), entry));
@@ -205,7 +347,9 @@ pub const Builder = struct {
 
     pub fn pop(self: *Builder) Error!void {
         invariant.assert(self.depth != 0, @src());
-        try self.commands.append(self.allocator, .{ .op = .pop });
+        try self.room(&self.commands, 1);
+        try self.take(.{ .commands = 1 });
+        self.commands.appendAssumeCapacity(.{ .op = .pop });
         self.depth -= 1;
     }
 
@@ -257,8 +401,9 @@ pub const Builder = struct {
     fn segment(self: *Builder, verb: root.Verb, points: []const root.Point) Error!void {
         const verbs = self.tables.verbs.items[self.path_verbs..];
         invariant.assert(verb == .move or (verbs.len != 0 and verbs[verbs.len - 1] != .close), @src());
-        try self.tables.points.ensureUnusedCapacity(self.allocator, points.len);
-        try self.tables.verbs.append(self.allocator, verb);
+        try self.room(&self.tables.points, points.len);
+        try self.room(&self.tables.verbs, 1);
+        self.tables.verbs.appendAssumeCapacity(verb);
         for (points) |point| self.tables.points.appendAssumeCapacity(held(root.Point, point));
     }
 
@@ -308,7 +453,8 @@ pub const Builder = struct {
 
     /// The commands that follow are those of a pattern's tile, until `endPattern`.
     pub fn beginPattern(self: *Builder) Error!void {
-        try self.outer.append(self.allocator, .{ .commands = self.commands, .depth = self.depth, .level = self.level });
+        try self.room(&self.outer, 1);
+        self.outer.appendAssumeCapacity(.{ .commands = self.commands, .depth = self.depth, .level = self.level });
         self.commands = .empty;
         self.depth = 0;
         self.level = 0;
@@ -317,7 +463,8 @@ pub const Builder = struct {
     pub fn endPattern(self: *Builder, like: struct { tile: root.Rect, step: root.Point = .{}, matrix: root.Matrix = .identity }, alpha: f32) Error!root.Paint {
         invariant.assert(self.depth == 0, @src());
         const start = try count(self.done.items.len);
-        try self.done.appendSlice(self.allocator, self.commands.items);
+        try self.room(&self.done, self.commands.items.len);
+        self.done.appendSliceAssumeCapacity(self.commands.items);
         const level = self.level + 1;
         if (level > root.max_pattern_level) return error.TooLarge;
         const index = try self.put("patterns", .{
@@ -327,6 +474,7 @@ pub const Builder = struct {
             .matrix = like.matrix,
             .level = level,
         });
+        self.give(.{ .bytes = self.commands.capacity * @sizeOf(root.Command) });
         self.commands.deinit(self.allocator);
         const around = self.outer.pop().?;
         self.commands = around.commands;
@@ -338,7 +486,8 @@ pub const Builder = struct {
     /// `image`, whose bytes stay its owner's: the index that a `DrawImage` has. Who adds one again gets another number: the sender knows which it has added.
     pub fn picture(self: *Builder, image: root.Image) Error!u32 {
         const index = try count(self.images.items.len);
-        try self.images.append(self.allocator, image);
+        try self.room(&self.images, 1);
+        self.images.appendAssumeCapacity(image);
         return index;
     }
 
@@ -354,7 +503,9 @@ pub const Builder = struct {
             if (std.mem.eql(u8, std.mem.sliceAsBytes(settings), std.mem.sliceAsBytes(axes))) return @intCast(i);
         }
         const index = try count(self.fonts.items.len);
-        try self.fonts.append(self.allocator, .{ .data = of.data, .face = of.face, .key = of.key, .axes = try self.putAll("axes", axes) });
+        const settings = try self.putAll("axes", axes);
+        try self.room(&self.fonts, 1);
+        self.fonts.appendAssumeCapacity(.{ .data = of.data, .face = of.face, .key = of.key, .axes = settings });
         return index;
     }
 
@@ -370,7 +521,7 @@ pub const Builder = struct {
     pub fn glyphsOf(self: *Builder, letters: []const Glyph) Error!root.Range {
         const start = try count(self.tables.glyph_ids.items.len);
         const len = try count(letters.len);
-        inline for (.{ "glyph_ids", "glyph_places", "glyph_text" }) |name| try @field(self.tables, name).ensureUnusedCapacity(self.allocator, letters.len);
+        inline for (.{ "glyph_ids", "glyph_places", "glyph_text" }) |name| try self.room(&@field(self.tables, name), letters.len);
         for (letters) |letter| {
             self.tables.glyph_ids.appendAssumeCapacity(letter.id);
             self.tables.glyph_places.appendAssumeCapacity(held(root.Point, .{ .x = letter.x, .y = letter.y }));
@@ -408,7 +559,8 @@ pub const Builder = struct {
     fn put(self: *Builder, comptime table: []const u8, one: std.meta.Elem(@FieldType(root.Tables, table))) Error!u32 {
         const list = &@field(self.tables, table);
         const index = try count(list.items.len);
-        try list.append(self.allocator, held(@TypeOf(one), one));
+        try self.room(list, 1);
+        list.appendAssumeCapacity(held(@TypeOf(one), one));
         return index;
     }
 
@@ -416,7 +568,8 @@ pub const Builder = struct {
         const list = &@field(self.tables, table);
         const start = try count(list.items.len);
         const len = try count(some.len);
-        try list.appendSlice(self.allocator, some);
+        try self.room(list, some.len);
+        list.appendSliceAssumeCapacity(some);
         const Of = std.meta.Elem(@TypeOf(some));
         if (Of != u8) for (list.items[start..]) |*one| {
             one.* = held(Of, one.*);
@@ -510,7 +663,7 @@ test "a list has an end: so many commands, or so many bytes in its tables, and n
         errdefer std.debug.print("{s}\n", .{what});
         var b: Builder = .init(allocator);
         defer b.deinit();
-        if (n < 2) b.most_commands = 50 else b.most_bytes = 4096;
+        if (n < 2) b.own.commands = 50 else b.own.bytes = 4096;
         const made = for (0..200) |i| {
             (switch (n) {
                 1 => if (i == 0) b.beginPattern() else b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }),
@@ -524,8 +677,46 @@ test "a list has an end: so many commands, or so many bytes in its tables, and n
             };
         } else return error.NoEnd;
         try std.testing.expect(made > 20 or n == 3);
-        try std.testing.expect(b.is_full);
+        try std.testing.expect(b.isFull());
         try std.testing.expectError(error.TooLarge, b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }));
         try std.testing.expectError(error.TooLarge, b.numbersOf(&.{1}));
     }
+}
+
+test "lists that share a budget have its end together, with the pixels that they keep, and give back what they took" {
+    const allocator = std.testing.allocator;
+    var budget: Budget = .{ .commands = 100, .bytes = 1 << 20 };
+    const whole: Budget.Part = .{ .commands = budget.commands, .bytes = budget.bytes };
+    var lists: [2]Owned = undefined;
+    for (&lists) |*list| {
+        var b: Builder = .init(allocator);
+        defer b.deinit();
+        b.budget = &budget;
+        for (0..40) |_| try b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) });
+        const pixels = try (try b.keeping()).alloc(u8, 100_000);
+        @memset(pixels, 0);
+        _ = try b.picture(.{ .width = 100, .height = 250, .pixels = pixels });
+        list.* = try b.finish(.{ .x = 1, .y = 1 });
+    }
+    try std.testing.expectEqual(20, budget.commands);
+    try std.testing.expect(budget.bytes < whole.bytes - 200_000);
+    // One without an end of its own, that is let go of before it is a list.
+    {
+        var b: Builder = .init(allocator);
+        defer b.deinit();
+        b.budget = &budget;
+        for (0..20) |_| try b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) });
+        try std.testing.expect(!b.isFull());
+    }
+    lists[0].deinit();
+    try std.testing.expectEqual(60, budget.commands);
+    lists[1].deinit();
+    try std.testing.expectEqual(whole, Budget.Part{ .commands = budget.commands, .bytes = budget.bytes });
+    // Pixels that have no room.
+    var b: Builder = .init(allocator);
+    defer b.deinit();
+    b.budget = &budget;
+    try std.testing.expectError(error.OutOfMemory, (try b.keeping()).alloc(u8, 2 << 20));
+    try std.testing.expect(b.isFull());
+    try std.testing.expectError(error.TooLarge, b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }));
 }

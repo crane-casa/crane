@@ -68,6 +68,8 @@ pub const Margins = struct {
     numbers: std.ArrayList(*NodeBase) = .empty,
     /// The one of all sheets, where none of them says which it is.
     same: ?page_picture.Picture = null,
+    /// That of the page which they are around.
+    budget: *platform.display_list.Budget,
 
     /// Let go of behind the last list that is written: their fonts may be its own.
     pub fn deinit(self: *Margins) void {
@@ -84,7 +86,7 @@ pub const Margins = struct {
     }
 
     /// What is around the page on sheet `number`, from 1: a list as large as the paper, the caller's; null for `same`.
-    pub fn ofSheet(self: *Margins, number: u32) (Allocator.Error || platform.Error)!?page_picture.Picture {
+    pub fn ofSheet(self: *Margins, number: u32) (Allocator.Error || platform.Error || error{TooLarge})!?page_picture.Picture {
         const document = self.document.get() orelse return null;
         if (self.isSame() and self.same != null) return null;
         var making: Numbering = .{ .margins = self, .number = number };
@@ -93,6 +95,7 @@ pub const Margins = struct {
         const made = try page_picture.make(document, .{ .paper = .{
             .sheet = .{ .width = self.paper.size[0], .height = self.paper.size[1], .window = .{ .width = self.paper.size[0], .height = self.paper.size[1] }, .step = self.paper.size[1] },
             .has_backgrounds = self.has_backgrounds,
+            .budget = self.budget,
             .is_shown = false,
         } }, self.allocator) orelse return null;
         if (!self.isSame()) return made[0];
@@ -102,8 +105,8 @@ pub const Margins = struct {
 };
 
 /// Those of the sheets that `page` is printed on. The caller's, at rest: it is in no address yet that a list knows.
-pub fn make(page: *Instance, templates: Templates, paper: Paper, has_backgrounds: bool, allocator: Allocator) (Allocator.Error || platform.Error)!Margins {
-    var making: Making = .{ .page = page, .templates = templates, .margins = .{ .allocator = allocator, .paper = paper, .has_backgrounds = has_backgrounds } };
+pub fn make(page: *Instance, templates: Templates, paper: Paper, has_backgrounds: bool, budget: *platform.display_list.Budget, allocator: Allocator) (Allocator.Error || platform.Error)!Margins {
+    var making: Making = .{ .page = page, .templates = templates, .margins = .{ .allocator = allocator, .paper = paper, .has_backgrounds = has_backgrounds, .budget = budget } };
     errdefer making.margins.deinit();
     engine.runInRealm(page.ctx, Making.run, &making) catch return error.OutOfMemory;
     try making.failure;

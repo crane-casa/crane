@@ -24,7 +24,7 @@ const platform_state = @import("platform_state.zig");
 const print_margins = @import("print_margins.zig");
 
 const Allocator = std.mem.Allocator;
-const Failure = Allocator.Error || platform.Error;
+const Failure = Allocator.Error || platform.Error || error{TooLarge};
 const Instance = runtime.Instance;
 const Longhand = css.properties.Longhand;
 const NodeBase = dom.NodeBase;
@@ -111,13 +111,15 @@ pub const Contexts = struct {
     own: std.StringArrayHashMapUnmanaged(i64) = .empty,
     root_steps: [3][]const u8 = @splat(""),
     pictures: std.ArrayList(*page_picture.Picture) = .empty,
+    /// What all lists of this paper may have together, the page's own and what is in the margins of each sheet.
+    budget: platform.display_list.Budget,
     /// Who prints says what each sheet is.
     kinds: []const platform.PrintedSheet = &.{},
 
     /// Those of `page`, which is on paper now. The caller's, who lets go of it behind the last list that is written: the fonts may be its own.
     pub fn make(page: *Instance, asked: Asked, allocator: Allocator) Failure!*Contexts {
         const self = try allocator.create(Contexts);
-        self.* = .{ .allocator = allocator, .arena = .init(allocator), .page = page, .asked = asked };
+        self.* = .{ .allocator = allocator, .arena = .init(allocator), .page = page, .asked = asked, .budget = page_picture.budgetFor(page) };
         errdefer self.destroy();
         try self.inRealm(void, {}, begin);
         return self;
@@ -392,6 +394,7 @@ pub const Contexts = struct {
         const made = try page_picture.make(document, .{ .paper = .{
             .sheet = .{ .width = look.size[0], .height = look.size[1], .window = .{ .width = look.size[0], .height = look.size[1] }, .step = look.size[1] },
             .has_backgrounds = self.asked.has_backgrounds,
+            .budget = &self.budget,
             .is_shown = false,
         } }, self.allocator) orelse return null;
         const picture = try self.allocator.create(page_picture.Picture);

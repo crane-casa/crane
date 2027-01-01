@@ -69,8 +69,9 @@ pub fn awaitsImage(document: *runtime.Instance) bool {
     return false;
 }
 
-/// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it.
-pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error)!?Picture {
+/// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it. error.TooLarge where that is more than a list may
+/// have (`display_list.Budget`).
+pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?Picture {
     const made = try make(document, .{ .area = area }, allocator) orelse return null;
     return made[0];
 }
@@ -81,13 +82,45 @@ pub const Asked = union(enum) {
     paper: struct {
         sheet: platform.PrintSheet,
         has_backgrounds: bool,
+        /// What this list and the others of the same paper may have together. It stands longer than they do.
+        budget: *platform.display_list.Budget,
         /// Whether a window shows the document: none does what is printed in the margins (print_margins.zig), and no script asks that for a box.
         is_shown: bool = true,
     },
 };
 
+/// How many bytes a picture or a print of a page may take for what is seen of it: BrowserConfig.picture_memory_limit, written once, as the Browser begins.
+pub const MemoryLimit = struct {
+    bytes: ?usize = null,
+
+    pub fn init(_: Allocator) MemoryLimit {
+        return .{};
+    }
+
+    pub fn deinit(_: *MemoryLimit) void {}
+};
+
+/// What the lists that are made for `document` at a time may have together.
+pub fn budgetFor(document: *runtime.Instance) platform.display_list.Budget {
+    var out: platform.display_list.Budget = .{};
+    const scope = document.ctx.browserScope() orelse return out;
+    if (scope.existing(MemoryLimit)) |limit| if (limit.bytes) |bytes| {
+        out.bytes = bytes;
+    };
+    return out;
+}
+
+fn builderFor(document: *runtime.Instance, asked: Asked, allocator: Allocator) platform.display_list.Builder {
+    var out: platform.display_list.Builder = .init(allocator);
+    switch (asked) {
+        .area => out.own = budgetFor(document),
+        .paper => |paper| out.budget = paper.budget,
+    }
+    return out;
+}
+
 /// The list, and of paper how many sheets it has and what else is said of them, which the picture keeps.
-pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error)!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
+pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
     if (platform.capabilities.layout == .unsupported) return null;
     const is_shown = asked != .paper or asked.paper.is_shown;
     if (is_shown and !isShown(document)) return null;
@@ -109,7 +142,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     source.picturing = &picturing;
     defer source.picturing = null;
     defer picturing.deinit();
-    var to: platform.display_list.Builder = .init(allocator);
+    var to = builderFor(document, asked, allocator);
     defer to.deinit();
     var printed: platform.PrintedSheets = .{};
     var sizes_known = dom.style.engine.asksForContainers(document);
@@ -120,9 +153,9 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
             const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
             defer if (scope) |open| open.close();
             switch (asked) {
-                .area => |area| if (!try platform.displayList(browser, id, area, &to)) return null,
+                .area => |area| if (!(platform.displayList(browser, id, area, &to) catch |err| return if (to.isFull()) error.TooLarge else err)) return null,
                 .paper => |paper| {
-                    printed = try platform.printList(browser, id, paper.sheet, &to);
+                    printed = platform.printList(browser, id, paper.sheet, &to) catch |err| return if (to.isFull()) error.TooLarge else err;
                     if (printed.count == 0) return null;
                 },
             }
@@ -135,7 +168,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         if (asks and is_shown) _ = isShown(document);
         sizes_known = sizes_known or asks;
         to.deinit();
-        to = .init(allocator);
+        to = builderFor(document, asked, allocator);
         marks.headings = .empty;
     }
     if (asked == .paper) try marks.countNodes(document);

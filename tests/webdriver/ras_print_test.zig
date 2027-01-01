@@ -69,3 +69,32 @@ test "Print Page is of the frame that the page has coming, with what it has on p
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try h.onFreshThread(prints);
 }
+
+fn times(comptime text: []const u8, comptime n: usize) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (0..n) |_| out = out ++ text;
+    return out;
+}
+
+fn refusesTooLong() !void {
+    var harness = try h.Harness.startWithPictures("<!doctype html><title>A page</title><div style='position:fixed;top:0'>" ++ comptime times("abcdefghij", 20) ++ "</div><div id=long style='height:480000px'></div>", 250_000);
+    defer harness.deinit();
+    {
+        const refused = try harness.send(.print_page, "{}");
+        defer refused.deinit();
+        try testing.expectEqual(h.ErrorCode.unknown_error, try refused.errorCode());
+        try testing.expectEqualStrings("The page is too long to print", refused.failure.message);
+    }
+    // The session and its page go on.
+    const title = try harness.eval("document.getElementById('long').remove(); return document.title;");
+    defer testing.allocator.free(title);
+    try testing.expectEqualStrings("\"A page\"", title);
+    const printed = try harness.send(.print_page, "{}");
+    defer printed.deinit();
+    _ = try printed.data();
+}
+
+test "a page that is more than a print may have is refused by an error that says so, and its session goes on (18.1)" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try h.onFreshThread(refusesTooLong);
+}

@@ -412,3 +412,52 @@ test "a page is printed whatever numbers its rules have, on sheets that have an 
         try testing.expect(count(pdf, "/Type/Page/") >= 1);
     };
 }
+
+fn times(comptime text: []const u8, comptime n: usize) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (0..n) |_| out = out ++ text;
+    return out;
+}
+
+/// Five hundred sheets, and on each what `inner` is in a fixed header: of no sheet it is much.
+fn onEach(comptime css: []const u8, comptime inner: []const u8) []const u8 {
+    return "<style>body{margin:0}#h{position:fixed;top:0;left:0;width:600px;-webkit-print-color-adjust:exact}" ++ css ++ "</style><div id=h>" ++ inner ++ "</div><div style=height:480000px></div>";
+}
+
+test "a page that is more than a print may have is refused, whatever it is that it has too much of, and all goes on (the budget is of all sheets together)" {
+    var fx: events.Fixture = .{};
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    // What is in the tables of a list, and no memory that this test takes: a quarter of a million bytes.
+    try fx.start(.{ .picture_memory_limit = 250_000 }, &pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    const other = try page.another();
+    try other.go("/page");
+    const letters = comptime times("abcdefghij", 20);
+    const many = comptime times(letters, 4);
+    for ([_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "boxes", onEach("i{float:left;width:3px;height:3px;background:red}", comptime times("<i></i>", 20)), null },
+        .{ "letters", onEach("", letters), null },
+        .{ "points", onEach("", "<svg width=600 height=99><path fill=none stroke=red d='M0 0" ++ comptime times("L9 9L3 4L5 1", 50) ++ "'/></svg>"), null },
+        .{ "boxes in the margins, a list for each sheet", "<style>@page{@top-left{content:'" ++ letters ++ "' counter(page)}}</style><div style=height:480000px></div>", null },
+        .{ "a client's header, a list for each sheet", "<div style=height:480000px></div>", "<p>" ++ letters ++ "<b class=pageNumber></b>" },
+        // The whole page is laid out for each width, 60,000 bytes of it.
+        .{ "sheets of several widths", "<style>@page a{size:300px 900px}@page b{size:400px 900px}@page c{size:500px 900px}@page d{size:600px 900px}@page e{size:700px 900px}</style>" ++
+            "<p style=page:a>" ++ many ++ "<p style=page:b>" ++ many ++ "<p style=page:c>" ++ many ++ "<p style=page:d>" ++ many ++ "<p style=page:e>" ++ many, null },
+    }) |row| {
+        const what, const html, const header = row;
+        errdefer std.debug.print("{s}\n", .{what});
+        try page.run(try page.format("document.documentElement.innerHTML={f}", .{std.json.fmt(html, .{})}));
+        if (header) |template| {
+            try page.refused("Page.printToPDF", .{ .preferCSSPageSize = true, .printBackground = true, .displayHeaderFooter = true, .headerTemplate = template, .footerTemplate = "<p>" }, -32000, "The page is too long to print");
+        } else try page.refused("Page.printToPDF", .{ .preferCSSPageSize = true, .printBackground = true }, -32000, "The page is too long to print");
+        // It took nothing for good: the page answers, and prints what is no longer too much, and so does another.
+        try page.run("document.documentElement.innerHTML='<h1>short</h1>'");
+        for ([_]Tab{ page, other }) |tab| {
+            const pdf = try file(tab, .{});
+            defer testing.allocator.free(pdf);
+            try testing.expect(count(pdf, "/Type/Page/") >= 1);
+        }
+    }
+}

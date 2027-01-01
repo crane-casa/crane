@@ -7,7 +7,8 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 
-pub const Error = Allocator.Error || std.Io.Writer.Error;
+/// error.TooLarge: the file would be larger than `File.most`.
+pub const Error = Allocator.Error || std.Io.Writer.Error || error{TooLarge};
 
 /// The number of an object.
 pub const Ref = u32;
@@ -15,8 +16,9 @@ pub const Ref = u32;
 pub const File = struct {
     allocator: Allocator,
     out: *std.Io.Writer,
-    /// How much is written.
+    /// How much is written, and how much may be.
     at: u64 = 0,
+    most: u64,
     /// Where each object begins, that of object 1 first. 0: not written yet.
     places: std.ArrayList(u64) = .empty,
     /// What `ID` is made of: the bytes that are written.
@@ -30,8 +32,8 @@ pub const File = struct {
     };
 
     /// `out` is the caller's, who flushes it.
-    pub fn init(allocator: Allocator, out: *std.Io.Writer) Error!File {
-        var self: File = .{ .allocator = allocator, .out = out };
+    pub fn init(allocator: Allocator, out: *std.Io.Writer, most: u64) Error!File {
+        var self: File = .{ .allocator = allocator, .out = out, .most = most };
         // (Four bytes over 127 say to who carries the file that it is no text: 7.5.2.)
         try self.raw("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
         return self;
@@ -47,6 +49,7 @@ pub const File = struct {
     }
 
     fn raw(self: *File, bytes: []const u8) Error!void {
+        if (bytes.len > self.most - self.at) return error.TooLarge;
         try self.out.writeAll(bytes);
         self.at += bytes.len;
         for (&self.sum) |*sum| sum.update(bytes);
@@ -297,7 +300,7 @@ test "texts" {
 test "a file says where each of its objects is" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    var file: File = try .init(testing.allocator, &out.writer);
+    var file: File = try .init(testing.allocator, &out.writer, std.math.maxInt(u64));
     defer file.deinit();
     const root = try file.reserve();
     const line_ = "0 0 10 10 re f\n";

@@ -94,11 +94,13 @@ pub const Options = struct {
     /// How many pixels a CSS pixel has where a list puts something on whole ones (`Edges.snapped`, a line of text). A paper has none; this is as near as nobody sees, and keeps
     /// boxes that touch touching.
     grid: f32 = 4,
+    /// How large the file may be: more is error.TooLarge.
+    most_bytes: u64 = std.math.maxInt(u64),
     frames: []const Framed = &.{},
     headings: []const Heading = &.{},
 };
 
-pub const Error = Allocator.Error || std.Io.Writer.Error;
+pub const Error = @import("file.zig").Error;
 
 /// Writes the document that has `pages`, each list of which is a good one (`dl.check`), to `out`.
 pub fn write(allocator: Allocator, out: *std.Io.Writer, pages: []const Page, options: Options) Error!void {

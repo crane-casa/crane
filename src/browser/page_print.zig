@@ -15,6 +15,9 @@ const Browser = @import("Browser.zig").Browser;
 const Allocator = std.mem.Allocator;
 const dl = platform.display_list;
 
+/// What who asked is told where a page is more than a print may have (`display_list.Budget`), by each of the ways to ask: error.TooLarge.
+pub const too_long = "The page is too long to print";
+
 /// How many px an inch has (CSS Values 4 6.2).
 const px = 96;
 
@@ -199,7 +202,7 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
                 const own = try arena.create(Around);
                 own.paper = its;
                 try arounds.ensureUnusedCapacity(arena, 1);
-                own.margins = try html.print_margins.make(document, templates, its, request.has_backgrounds, allocator);
+                own.margins = try html.print_margins.make(document, templates, its, request.has_backgrounds, &printed.contexts.budget, allocator);
                 arounds.appendAssumeCapacity(own);
                 break :made own;
             };
@@ -231,7 +234,9 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
         .created = @divFloor(platform.wallNow().ns_since_epoch, std.time.ns_per_s),
         .draw = drawPart,
         .headings = headings.items,
-    }) catch return error.OutOfMemory;
+        // (The lists stand while the file is written: it has what they left, and where it grows there are the old one and one half as large again.)
+        .most_bytes = printed.contexts.budget.bytes / 5 * 2,
+    }) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
     return out.toOwnedSlice();
 }
 

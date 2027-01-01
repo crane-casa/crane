@@ -93,6 +93,8 @@ pub const Options = struct {
     /// folder may have, for each browser context.
     max_downloads: u32 = 100,
     max_download_bytes: u64 = 1 << 30,
+    /// BrowserConfig.picture_memory_limit, for a program that has this one in it: no switch says it.
+    picture_memory_limit: ?usize = null,
     /// chrome-devtools-mcp's `--isolated`: a profile-less in-memory Browser.
     isolated: bool = false,
     /// chrome-devtools-mcp's `--viewport=<WxH>`: the browser's window's size, which each tab has that a
@@ -1817,6 +1819,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .local_network = if (options.local_network_allowed) .allow else .permission,
         .address_space_overrides = options.address_space_overrides,
         .host_resolver_rules = options.host_resolver_rules,
+        .picture_memory_limit = options.picture_memory_limit,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;
@@ -2282,7 +2285,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             if (!crashed) browser_mod.page_print.settle(browser, tab, &request) catch {};
             if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
             browser_mod.page_print.writeTraversable(browser, tab, path, allocator, request) catch |err| {
-                try err_out.print("{s}: --print-to-pdf={s}: {t}\n", .{ program, path, err });
+                try err_out.print("{s}: --print-to-pdf={s}: {s}\n", .{ program, path, if (err == error.TooLarge) browser_mod.page_print.too_long else @errorName(err) });
                 code = 1;
             };
         };
