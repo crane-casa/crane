@@ -546,7 +546,12 @@ pub const Lander = struct {
         const before = try here.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{from}) });
         const after = try here.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{head}) });
         if (after) |commit| if (before == null or !std.mem.eql(u8, before.?, commit)) if (self.tests) |tests| {
-            if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) return error.WebTestsNotPushed;
+            if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) {
+                // git does not take a branch back to a commit that is behind its tip, and need not: on January 1, 2027
+                // a green round stood still since a lane had pushed the web tests of its next change too.
+                if ((try tests.run(arena, &.{ "fetch", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "refs/heads/{s}", .{s.tests_branch}) })) == null) return error.WebTestsNotPushed;
+                if (!try tests.isAncestor(arena, commit, "FETCH_HEAD")) return error.WebTestsNotPushed;
+            }
         };
         // Somebody may work there. git goes on over that, but for a file that the landing changes too.
         if ((try here.run(arena, &.{ "merge", "-q", "--ff-only", head })) == null) return error.MainNotMoved;
