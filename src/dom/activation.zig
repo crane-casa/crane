@@ -17,6 +17,7 @@ const std = @import("std");
 const hook = @import("hook.zig");
 const runtime = @import("runtime");
 const node_holds = @import("node_holds.zig");
+const hot = @import("invariant").hot;
 
 /// One element type's activation behaviour.
 pub const Behavior = struct {
@@ -50,7 +51,7 @@ pub const Way = struct {
     const most = 8;
 
     /// `target` is farther out on the path than the last one.
-    pub inline fn add(self: *Way, target: *runtime.Instance) void {
+    pub fn add(self: *Way, target: *runtime.Instance) callconv(hot) void {
         if (mayHave(target)) self.addFound(target);
     }
 
@@ -61,7 +62,7 @@ pub const Way = struct {
         self.len += 1;
     }
 
-    pub inline fn release(self: *Way) void {
+    pub fn release(self: *Way) callconv(hot) void {
         if (self.len != 0) self.letGo();
     }
 
@@ -94,11 +95,11 @@ var behaviors: hook.Hook(Table) = .init(.{});
 
 /// One bit for the interface that `vtable` is of. Some of them share one: of what is often around something that is clicked none shares it with an interface that
 /// has a behaviour ("the kinds of what is around most things have no behaviour").
-inline fn kindOf(vtable: *const runtime.VTable) u64 {
+fn kindOf(vtable: *const runtime.VTable) callconv(hot) u64 {
     return kindOfKey(vtable.interface_key);
 }
 
-inline fn kindOfKey(key: u32) u64 {
+fn kindOfKey(key: u32) callconv(hot) u64 {
     return @as(u64, 1) << @truncate(key >> 2);
 }
 
@@ -117,7 +118,7 @@ test "the kinds of what is around most things have no behaviour" {
 }
 
 /// Whether `target` is of a kind that may have a behaviour. No is exact.
-pub inline fn mayHave(target: *runtime.Instance) bool {
+pub fn mayHave(target: *runtime.Instance) callconv(hot) bool {
     return behaviors.read().kinds & kindOf(target.vtable) != 0;
 }
 
