@@ -65,16 +65,16 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own, and so is the machine code of each eighth of a release. The one at the link holds the most: 7 GB on Linux and 4 on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, in GB of 1,000,000,000 bytes, measured on machines with 14 to 32 cores (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once. LLVM gets a release in parts, and optimizes what runs a second time at the link. Each of these steps has processes of its own, and the one at the link holds the most: 7 GB on Linux and 4.6 on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, in GB of 1,000,000,000 bytes, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 5.7 GB | 5.8 GB | 3.9 GB |
-| `zig build crane-release` | 7.0 GB | 7.1 GB | 4.4 GB |
+| `zig build crane-release -Dstrip-programs` | 5.8 GB | 5.7 GB | 3.9 GB |
+| `zig build crane-release` | 7.1 GB | 7.1 GB | 4.7 GB |
 
-The nightly makes its program for arm64 Linux on an x86_64 host. Until December 2026 LLVM optimized all of a release at the link ([GitHub #2039](https://github.com/crane-casa/crane/issues/2039)): the last such one held 10.0 GB on Linux x86_64 and 6.9 on macOS. `-Drelease-parts=1` makes one in that way still. It holds 10.3 GB on Linux arm64, and 91.9 percent of the counts of profile 10 fit it, because that was recorded of a release in parts.
+The nightly makes its program for arm64 Linux on an x86_64 host. Until December 2026 LLVM optimized all of a release at the link ([GitHub #2039](https://github.com/crane-casa/crane/issues/2039)): the last such one held 9.8 GB on Linux x86_64, 10.1 on Linux arm64 and 6.2 on macOS. `-Drelease-parts=1` makes one in that way still. It held 10.7 GB on Linux arm64, and 92.6 percent of the counts of the profile fitted it where 97.1 fitted the release in parts, because the profile was recorded of one in parts.
 
 `-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). None of them holds more than 12 GB, which is the aim ([docs/research/compile-redesign.md](research/compile-redesign.md)). What a release holds grows with what runs, and not with all of Crane.
 
@@ -150,7 +150,7 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 LLVM works three times on a release, each time in processes of its own, so that none holds more than one of them:
 
 1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM. The build divides that into sixteen parts: everything that runs while pages do what pages do is in the first, by the list of the counted profile ([releasing.md](releasing.md), "The counted profile"), with what that calls. The rest is spread over the others, the cold parts.
-2. **LLVM's first optimization** of each part in a process of its own (`tools/llvm_parts`, `optimized`). That of a cold part ends with its machine code. After a change only the parts that have another function than before are made anew. It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
+2. **LLVM's first optimization** of each part in a process of its own (`tools/llvm_parts`, `optimized`). That of a cold part ends with its machine code. A part that is the same as in the last build is not made anew, but one changed line still changes all sixteen ([GitHub #2201](https://github.com/crane-casa/crane/issues/2201)). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
 3. **The second one, of the first part** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile"). It ends with one file of LLVM's own code.
 4. **The machine code** of that file, in eight parts, each by a process of its own, as many beside each other as the memory has room for.
 5. **The link,** which puts what runs together side by side.
@@ -173,17 +173,18 @@ The linker can do the third and the fourth as one step, and did: it held the who
 
 The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
 
-In billion instructions and GB for each process, with a counted profile that fits all of the program, December 2026:
+In billion instructions and GB for each process, with a counted profile that fits 97 percent of the counts, December 31, 2026. A release in one part is main's of that day, whose profile fitted 87 percent, so it is a little larger than it had to be:
 
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
-| the analysis | 1,700, 4.2 GB | 1,501, 4.2 GB | 1,059, 4.1 GB |
-| LLVM's first optimization of the first part | 1,673, 5.5 GB | 1,572, 5.5 GB | 1,597, 3.4 GB |
-| the same of the fifteen others, with their machine code | 1,854, up to 0.8 GB each | 1,736, up to 1.4 GB each | 1,738, up to 0.9 GB each |
-| LLVM's second optimization, of the first part | 1,111, 7.0 GB | 1,060, 7.1 GB | 1,082, 4.5 GB |
-| the machine code of that, in eight processes | 2,088, up to 2.0 GB each | 1,942, up to 2.4 GB each | 1,904, up to 1.6 GB each |
-| before, in one part: the first optimization | 2,881, 10.3 GB | 2,678, 9.8 GB | 2,729, 5.7 GB |
-| before, in one part: the second | 1,511, 10.5 GB | 1,448, 10.6 GB | 1,464, 6.0 GB |
+| the analysis | 1,724, 4.3 GB | 1,523, 4.3 GB | 1,050, 4.2 GB |
+| LLVM's first optimization of the first part | 1,736, 6.0 GB | 1,632, 6.0 GB | 1,652, 3.8 GB |
+| the same of the fifteen others, with their machine code | 1,905, up to 0.8 GB each | 1,781, up to 1.5 GB each | 1,787, up to 1.0 GB each |
+| LLVM's second optimization, of the first part | 1,088, 7.1 GB | 1,021, 7.1 GB | 1,038, 4.6 GB |
+| the machine code of that, in eight processes | 2,122, up to 2.0 GB each | 1,928, up to 2.4 GB each | 1,915, up to 1.6 GB each |
+| in one part: the first optimization | 3,170, 9.3 GB | 2,941, 9.3 GB | 2,994, 6.1 GB |
+| in one part: the second | 1,880, 10.0 GB | 1,785, 10.1 GB | 1,773, 6.2 GB |
+| in one part: the machine code, in eight processes | 3,255, up to 2.6 GB each | 3,026, up to 3.4 GB each | 2,924, up to 2.2 GB each |
 
 ## Getting V8
 

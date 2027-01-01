@@ -4540,7 +4540,7 @@ pub fn build(b: *std.Build) void {
     };
     releases.linked = engine.facts.own_functions;
     if (releases.runs != null) {
-        // 5.7 GB with debug information and 4.4 without, and 1.4 for another part.
+        // 6.0 GB with debug information and 4.8 without, and 1.5 for another part.
         releases.llvm_memory = 6_800_000_000;
         releases.llvm_memory_bare = 5_300_000_000;
         releases.rest_memory = 1_700_000_000;
