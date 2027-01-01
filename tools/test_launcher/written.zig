@@ -178,7 +178,7 @@ pub const Said = struct {
 
     /// Whether `pattern` (filter.zig) may match one of them. `begin`: what their names begin with, `dir.file.`.
     pub fn mayMatch(said: Said, arena: Allocator, pattern: []const u8, begin: []const u8) !bool {
-        if (begin.len > 0 or hasWords(pattern, begin, said.text)) return true;
+        if (said.others and hasWords(pattern, begin, said.text)) return true;
         for (0..said.unnamed) |n| if (glob(pattern, try std.fmt.allocPrint(arena, "{s}test_{d}", .{ begin, n }))) return true;
         for (said.titles) |title| if (glob(pattern, try std.mem.concat(arena, u8, &.{ begin, mark[1..], title }))) return true;
         return false;

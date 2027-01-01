@@ -22,8 +22,10 @@ const std = @import("std");
 /// Whether `pattern` can match a name that begins with `begin`: a program of which no
 /// file's names can match is not made (build.zig `unmadeSuites`).
 pub fn canBegin(pattern: []const u8, begin: []const u8) bool {
-    _ = .{ pattern, begin };
-    return true;
+    const head = pattern[0 .. std.mem.indexOfScalar(u8, pattern, '*') orelse pattern.len];
+    const both = @min(head.len, begin.len);
+    if (!std.mem.eql(u8, head[0..both], begin[0..both])) return false;
+    return head.len < pattern.len or pattern.len >= begin.len;
 }
 
 /// The patterns of one run; none selects every test.

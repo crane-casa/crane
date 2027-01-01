@@ -127,11 +127,11 @@ fn verdict(w: *Io.Writer, args: Args, notes: []const Note, files: []const []cons
         total += note.total;
     }
     const patterns: filter_mod.Filter = .{ .patterns = args.filters };
-    if (false) {
+    if (notes.len == 0) {
         try w.print("no test ran: in the files of the {d} suites of `{s}` no test has a name that matches -Dtest-filter {f}\n", .{ args.unmade.len, args.step, patterns });
     } else {
         try w.print("no test ran: none of the {d} tests in the {d} suites of `{s}` matches -Dtest-filter {f}\n", .{ total, notes.len, args.step, patterns });
-        if (false) try w.print("{d} suites more were not made: no test in their files has a name that can match.\n", .{args.unmade.len});
+        if (args.unmade.len != 0) try w.print("{d} suites more were not made: no test in their files has a name that can match.\n", .{args.unmade.len});
     }
     try w.writeAll("A pattern is matched against the whole name of a test, which begins with its file's path below the suite's directory.\n");
     var named: usize = 0;

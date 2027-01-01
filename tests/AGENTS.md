@@ -254,6 +254,10 @@ zig build test -j2 -Dtest-filter='a_test*' -Dtest-filter='b_test*'   # repeatabl
 zig build test -j2 -Dtest-filter='navigation.nav2_sync_*'            # tests/html/navigation/: "<subdir>.<stem>"
 ```
 
+A program is not made when no file of its root's directory has a test that a
+pattern can match, as far as the text of the files says: with `-Dspec=html` and
+a file of `tests/html/` that is eight programs of nine.
+
 A suite with no matching test runs nothing and passes, and its launcher line
 says so (`test_launcher: tests-css: filter mutation_test*: no test of 1674
 matches, nothing run`). When no suite of the step has one, the step fails, and
