@@ -339,6 +339,8 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
     }
     o.stream.* = stream;
     body.stream_made = true;
+    // (Its bytes are the stream's now.)
+    engine.instanceStorageChanged(o.instance);
     if (o.kind.made) |made| made(o.instance, stream);
     return stream;
 }
@@ -374,6 +376,7 @@ pub fn takeBackStream(o: Owner) !void {
     body.stream_made = false;
     o.pin.release(o.instance);
     o.stream.* = null;
+    engine.instanceStorageChanged(o.instance);
 }
 
 /// What a made stream's source had of `body`. A Request's body of bytes still
@@ -972,6 +975,7 @@ pub fn takeNow(o: Owner, allocator: std.mem.Allocator) std.mem.Allocator.Error!?
     body.markUsed();
     // Nothing reads a used body's bytes.
     body.data.clearAndFree(body.allocator);
+    engine.instanceStorageChanged(o.instance);
     return bytes;
 }
 
@@ -1426,6 +1430,7 @@ const FullRead = struct {
                 if (in_place.body) |body| if (body.reading != null) {
                     body.reading = null;
                     body.data.clearAndFree(body.allocator);
+                    engine.instanceStorageChanged(self.instance);
                 };
                 if (in_place.pipe) |pipe| pipe.release();
             },

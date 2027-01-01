@@ -145,6 +145,22 @@ pub const WindowBounds = struct {
     state: protocol.Browser.WindowState = .normal,
 };
 
+/// A tab's place, which clients are told of (TargetInfo.embedderData; GitHub #2376).
+pub const Strip = struct {
+    /// The strips of a context are its first window's, 0, and those of the tabs that were made with a window of their own.
+    window: i64 = 0,
+    /// When it came to the front, by the server's count: the last of a strip that did is the one that is seen. 0: never.
+    fronted: u64 = 0,
+    /// The members as Chrome names them, OWNED by the target; empty for what is no tab.
+    said: std.json.ObjectMap = .empty,
+
+    pub fn say(self: *Strip, allocator: Allocator, index: usize, is_active: bool) Allocator.Error!void {
+        try self.said.put(allocator, "tabActive", .{ .bool = is_active });
+        try self.said.put(allocator, "tabPinned", .{ .bool = false });
+        try self.said.put(allocator, "tabStripIndex", .{ .integer = @intCast(index) });
+    }
+};
+
 pub const Target = struct {
     id: ids.Token,
     type: TargetType,
@@ -173,6 +189,8 @@ pub const Target = struct {
     partner: ?*Target = null,
     /// The window it is shown in (one per tab).
     window_id: i64,
+    /// Where a tab target stands among its context's tabs, as a browser that shows them has them in the strip of a window (`Server.arrange`).
+    strip: Strip = .{},
     window: WindowBounds = .{},
     /// Sessions told `waitingForDebugger: true` that have not yet sent
     /// Runtime.runIfWaitingForDebugger; at zero the tab's hold is released.
@@ -466,6 +484,7 @@ pub fn targetInfo(target: *const Target) protocol.Target.TargetInfo {
         .openerFrameId = if (target.opener_frame) |*f| f.slice() else null,
         .canAccessOpener = target.opener != null and target.has_opener,
         .browserContextId = target.context.id.slice(),
+        .embedderData = if (target.type == .tab) .{ .object = target.strip.said } else null,
     };
 }
 

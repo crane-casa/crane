@@ -385,9 +385,9 @@ fn isScanned(file: []const u8) !bool {
 
 fn expectTheLibrarys(file: []const u8) !void {
     const limits: platform.ImageLimits = .{ .max_dimension = 1 << 15, .max_pixels = 1 << 20 };
-    const expected = codecs.jpegBy(testing.allocator, file, limits, .library);
+    const expected = codecs.jpegBy(testing.allocator, file, limits, .library, null);
     defer if (expected) |image| platform.DecodedImage.freePixels(testing.allocator, @constCast(image.pixels.slice())) else |_| {};
-    const got = codecs.jpegBy(testing.allocator, file, limits, .scan_first);
+    const got = codecs.jpegBy(testing.allocator, file, limits, .scan_first, null);
     defer if (got) |image| platform.DecodedImage.freePixels(testing.allocator, @constCast(image.pixels.slice())) else |_| {};
     const image = expected catch |err| return testing.expectError(err, got);
     const own = try got;

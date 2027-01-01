@@ -137,6 +137,11 @@ pub fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
     _ = .{ browser, document };
 }
 
+pub fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
+    _ = .{ browser, document, number };
+    return false;
+}
+
 pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
     _ = .{ browser, document, node };
     return null;

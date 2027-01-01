@@ -52,7 +52,7 @@ const decoders = [_]Decoder{
     .{ .essence = "image/x-bmp", .decode = bmp.decode, .metadata = bmp.metadata },
     .{ .essence = "image/x-ms-bmp", .decode = bmp.decode, .metadata = bmp.metadata },
     .{ .essence = "image/gif", .decode = gif.decode, .metadata = gif.metadata },
-    .{ .essence = "image/jpeg", .decode = image_codecs.jpeg, .metadata = image_codecs.jpegMetadata, .said = image_colors.ofJpeg },
+    .{ .essence = "image/jpeg", .decode = jpeg, .metadata = image_codecs.jpegMetadata, .said = image_colors.ofJpeg },
     .{ .essence = "image/webp", .decode = webp.decode, .metadata = image_codecs.webp.metadata, .said = image_colors.ofWebp },
     .{ .essence = "image/avif", .decode = image_codecs.avif.decode, .metadata = image_codecs.avif.metadata, .said = avifSaid },
     // MIME Sniffing has the first name, IANA the second.
@@ -74,7 +74,7 @@ pub fn decodeImage(allocator: std.mem.Allocator, mime: platform.Str, bytes: plat
         if (!std.ascii.eqlIgnoreCase(essence, decoder.essence)) continue;
         var image = try decoder.decode(allocator, bytes.slice(), limits);
         errdefer image.free(allocator);
-        if (limits.colors != .as_in_file) if (decoder.said) |said| try convert(allocator, &image, said, bytes.slice(), limits.colors);
+        if (limits.colors != .as_in_file and !image.converted) if (decoder.said) |said| try convert(allocator, &image, said, bytes.slice(), limits.colors);
         const orientation = if (limits.is_turned) saidOf(&decoder, bytes.slice(), image.width, image.height).orientation else 1;
         if (orientation != 1) {
             const turned = try image_codecs.turned(allocator, image.pixels.slice(), &image.width, &image.height, orientation);
@@ -90,11 +90,43 @@ pub fn decodeImage(allocator: std.mem.Allocator, mime: platform.Str, bytes: plat
 fn convert(allocator: std.mem.Allocator, image: *platform.DecodedImage, said: image_colors.Said.Finder, file: []const u8, takes: platform.ImageLimits.Colors) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    var plan = image_colors.planOf(try said(arena.allocator(), file), takes == .srgb_or_p3);
+    const plan = try image_colors.planOf(arena.allocator(), try said(arena.allocator(), file), takes == .srgb_or_p3);
     image.space = plan.space;
     image.converted = plan.change != null;
-    if (plan.change) |*change| change.apply(@ptrCast(@constCast(image.pixels.slice())));
+    if (plan.change) |change| change.apply(@ptrCast(@constCast(image.pixels.slice())));
 }
+
+/// A JPEG, whose rows are in four inks where it has a profile for those (GitHub #2437).
+fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.DecodedImage {
+    if (limits.colors == .as_in_file) return image_codecs.jpeg(allocator, bytes, limits);
+    var inks: Inks = .{ .arena = .init(allocator), .file = bytes, .takes_p3 = limits.colors == .srgb_or_p3 };
+    defer inks.arena.deinit();
+    var image = try image_codecs.jpegBy(allocator, bytes, limits, .scan_first, .{ .context = &inks, .knows = Inks.knows, .color = Inks.color });
+    if (inks.plan) |plan| {
+        image.space = plan.space;
+        image.converted = true;
+    }
+    return image;
+}
+
+const Inks = struct {
+    arena: std.heap.ArenaAllocator,
+    file: []const u8,
+    takes_p3: bool,
+    plan: ?image_colors.Plan = null,
+
+    fn knows(context: *anyopaque) error{OutOfMemory}!bool {
+        const self: *Inks = @ptrCast(@alignCast(context));
+        const arena = self.arena.allocator();
+        self.plan = try image_colors.planOfInks(arena, try image_colors.ofJpeg(arena, self.file), self.takes_p3);
+        return self.plan != null;
+    }
+
+    fn color(context: *anyopaque, pixels: [][4]u8) void {
+        const self: *Inks = @ptrCast(@alignCast(context));
+        self.plan.?.change.?.apply(pixels);
+    }
+};
 
 fn avifSaid(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!image_colors.Said {
     return switch (try image_codecs.avif.said(arena, file)) {

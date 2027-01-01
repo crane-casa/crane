@@ -163,7 +163,7 @@ A change waited ten hours for a landing after it was proven. A program lands now
 
 A nightly is made from the newest commit that has passed everything: the branch `proven` of the repository names it, and the program moves that. At 8 PM ET it chooses main's newest commit for the night, which every check takes next (docs/releasing.md, "Which commit a nightly is made from"). The integrator may name it earlier in the day (`night.json` of the program's state, with that day's date), and it stays.
 
-- A change whose work is speed or memory is measured by itself. All others share a pair; up to ten landings of the week are measured alone on Sunday (`lander single`), and two hidden losses on two Sundays in a row bring back a pair for each change.
+- A change whose work is speed or memory is measured by itself. For the night's commit the pairs take everything in one step; the landings that they step over are measured by themselves behind the nightly, from 4:15 to 8 AM ET, the oldest first, and what is over its bar there is told (`hidden_loss`), not taken out. All others share a pair; up to ten landings of the week are measured alone on Sunday (`lander single`), and two hidden losses on two Sundays in a row bring back a pair for each change.
 - A change of V8 handles, lifetimes or teardown still owes the regression protocol before it is handed in (tests/AGENTS.md).
 
 **A test that fails once and then passes twenty times** is a CHANCE: the round goes on, and the test gets an issue the first time. The same test again within seven days, without a repair, holds the landing until its owner has said why (`lander explain '<test>' '<why>'`).
@@ -389,7 +389,10 @@ tools/wpt_generation_hosts.txt. They are the same machines:
 | `server2` | `linux-2` | Linux, x86-64 (Ryzen AI Max+ 395, 32 threads) |
 | `chat.local` (`chat`) | `macos-1.local` (`macos-1`) | Mac, M4 Pro, 14 cores, 64 GB |
 | `chat3.local` (`chat3`) | `macos-2.local` (`macos-2`) | Mac mini, M5 Pro, 18 cores, 64 GB; the release signing Mac |
-| `chat2.local` (`chat2`) | `macos-3.local` (`macos-3`) | MacBook Air, M2, 8 cores, 24 GB |
+| `chat2.local` (`chat2`) | `macos-3.local` (`macos-3`), and `macos-4.local` (`macos-4`) since 2026-12-31 | MacBook Air, M2, 8 cores, 24 GB |
+
+The Air was renamed once more on 2026-12-31 (the user: "I want to rename macos-3 hostname to macos-4"). The name macos-3 is
+another machine's since then, which is not in the pool: what names `macos-3` from before that day means the Air.
 
 A console or base store frozen before the rename records the old name (BUILD_INFO `host=`, `copied_to=`,
 an A/B store's MANIFEST): `perf_bench window` and `wpt_ab` read an old name as its machine's
@@ -573,7 +576,7 @@ The scripts are in tmp/remote, and each has a dry self-test.
 - **Its rules:**
   1. A cache not built on this host for 3 days goes.
   2. Over the host's budget, the least recently used cache goes first. A cache used in the last 6 h is spared,
-     unless free disk is under 15%. Budgets: linux-1 150 GB, linux-2 800, macos-2 350, macos-1.local 200, macos-3 150.
+     unless free disk is under 15%. Budgets: linux-1 150 GB, linux-2 800, macos-2 350, macos-1.local 200, macos-4 150.
   3. A warm slot's cache over the mirror cap (200 GB Linux, 150 macOS) is reset between lanes, at `warm-slot.sh
      release`. At a job's start the reset is only a backstop: crane-remote's helper resets a mirror's cache past 1.5x
      the cap ([ruling pool440-5]), so an active lane just over the line is not sent cold mid-gate.

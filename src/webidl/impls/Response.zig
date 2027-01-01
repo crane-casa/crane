@@ -67,6 +67,11 @@ pub const InternalState = struct {
     signal_generation: u64 = 0,
     signal_pin: same_object.TracedAt(.{ .name = "signal" }) = .{},
 
+    /// What the engine is told of beside the block: the bytes of the body, until its stream takes them (engine.instanceStorageChanged; GitHub #1942).
+    pub fn outsideBytes(self: *const InternalState) usize {
+        return if (self.response.body) |body| body.heldBytes() else 0;
+    }
+
     /// The followed signal, if it is still the one followed.
     fn liveSignal(self: *const InternalState) ?*runtime.Instance {
         const signal = self.signal orelse return null;

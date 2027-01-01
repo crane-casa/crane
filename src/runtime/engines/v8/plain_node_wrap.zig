@@ -25,9 +25,14 @@
 //!
 //! ## What takes the long way
 //!
-//! The table names no interface whose wrapper is more than a copy: a document
-//! (its named shadows, `location`), an interface with members added per realm
-//! (interface.hasConditionalUnforgeables: none is a node's today). A table is
+//! The table names no interface whose wrapper is more than a copy: one with
+//! members added per realm (interface.hasConditionalUnforgeables: none is a
+//! node's today). A document's is a copy with its own `location`, which the
+//! prepared object has; one with a named element has a property more for each
+//! name, and says that itself (dom.tree_ordered_map `wrapHasMoreToDo`). So V8's
+//! young collections, which take no object of their own accord that has a
+//! property from birth, let go of a document that a page parsed and dropped,
+//! and of its tree (young_nodes.zig `Known`; GitHub #2423). A table is
 //! a realm's own, and open only while the realm is attached and in its
 //! agent's map; so an object of a realm that has ended, is detached or
 //! belongs to another agent finds none. An isolated world's wrapper is its

@@ -373,7 +373,7 @@ test "an emptied chunk waits before it goes back, so a free and an allocation ma
     try testing.expectEqual(PageState.inaccessible, f.model.stateOf(0));
 }
 
-test "at most 1 MiB of emptied chunks waits: the oldest go back to the OS" {
+test "what waits and what is in use are no more together than was in use at once: the oldest go back to the OS" {
     var f = try Fixture.init(32);
     defer f.deinit();
 
@@ -388,23 +388,100 @@ test "at most 1 MiB of emptied chunks waits: the oldest go back to the OS" {
     const top = try f.take(48);
     try testing.expectEqual(@as(usize, 3), f.chunkOf(top));
 
-    // The first chunk empties: 832 KiB waits.
-    try f.give(blocks[0][0]);
-    try f.give(blocks[0][1]);
-    try testing.expectEqual(@as(u64, 1), f.allocator.stats().retained_chunks);
-    try testing.expectEqual(@as(u64, 832 * 1024), f.allocator.stats().retained_bytes);
+    // All three empty and wait: they were in use at once.
+    for (blocks) |pair| for (pair) |block| try f.give(block);
+    try testing.expectEqual(@as(u64, 3), f.allocator.stats().retained_chunks);
+    try testing.expectEqual(@as(u64, 3 * 832 * 1024), f.allocator.stats().retained_bytes);
     try testing.expectEqual(@as(usize, 0), f.model.discards);
-    // The second empties: 1,664 KiB would wait, so the first goes back.
-    try f.give(blocks[1][0]);
-    try f.give(blocks[1][1]);
-    try testing.expectEqual(@as(u64, 1), f.allocator.stats().retained_chunks);
-    try testing.expectEqual(@as(usize, 1), f.model.discards);
-    try testing.expectEqual(PageState.discarded, f.model.stateOf(0));
-    try testing.expectEqual(PageState.committed, f.model.stateOf(1));
-    try testing.expectEqual(@as(u64, 1), f.allocator.stats().free_chunks);
 
-    try f.give(blocks[2][0]);
-    try f.give(blocks[2][1]);
+    // A run of 2 MiB is of new memory: two have to go for it, the oldest. (What was in use would leave 448 KiB, and one chunk may always wait.)
+    const run = try f.take(2 * chunk);
+    try testing.expectEqual(@as(u64, 1), f.allocator.stats().retained_chunks);
+    try testing.expectEqual(@as(usize, 2), f.model.discards);
+    try testing.expectEqual(PageState.discarded, f.model.stateOf(0));
+    try testing.expectEqual(PageState.discarded, f.model.stateOf(1));
+    try testing.expectEqual(PageState.committed, f.model.stateOf(2));
+
+    try f.give(run);
+    try f.give(top);
+}
+
+test "at rest nothing waits, and what was in use before is forgotten: from there on one chunk may wait" {
+    var f = try Fixture.init(32);
+    defer f.deinit();
+
+    const top = blk: {
+        var blocks: [6]sa.Block = undefined;
+        for (&blocks) |*block| block.* = try f.take(chunk);
+        const top = try f.take(48);
+        for (blocks) |block| try f.give(block);
+        break :blk top;
+    };
+    try testing.expectEqual(@as(u64, 6), f.allocator.stats().retained_chunks);
+    f.allocator.rest();
+    try f.model.check();
+    try testing.expectEqual(@as(u64, 0), f.allocator.stats().retained_chunks);
+    try testing.expectEqual(@as(usize, model_page), f.model.counted());
+
+    const a = try f.take(chunk);
+    try f.give(a);
+    try testing.expectEqual(@as(u64, 1), f.allocator.stats().retained_chunks);
+    // A run that is more than may wait goes at once, and pushes out nothing.
+    const large = try f.take(12 * chunk);
+    f.allocator.rest();
+    const b = try f.take(chunk);
+    try f.give(b);
+    try f.give(large);
+    try testing.expectEqual(@as(u64, 1), f.allocator.stats().retained_chunks);
+    try testing.expectEqual(@as(u64, chunk), f.allocator.stats().retained_bytes);
+    try f.give(top);
+}
+
+test "a page that drops 4 MB of buffers at a time has the next in the same memory: no page operation" {
+    // A stream's pieces, bodies of a little more than a chunk, and both with pieces of other sizes between them.
+    for ([_][3]usize{ .{ 64 * 1024, 64 * 1024, 64 * 1024 }, .{ chunk + 7, chunk + 7, chunk + 7 }, .{ 40 * 1024, chunk + 7, 64 * 1024 } }) |sizes| {
+        var f = try Fixture.init(64);
+        defer f.deinit();
+        const top = try f.take(48);
+        var blocks: std.ArrayList(sa.Block) = .empty;
+        defer blocks.deinit(testing.allocator);
+        var after_first: sa.Stats = undefined;
+        for (0..50) |round| {
+            var bytes: usize = 0;
+            var i: usize = 0;
+            while (bytes < 4 * chunk) : (i += 1) {
+                try blocks.append(testing.allocator, try f.take(sizes[i % sizes.len]));
+                bytes += sizes[i % sizes.len];
+            }
+            for (blocks.items) |block| try f.give(block);
+            blocks.clearRetainingCapacity();
+            if (round == 0) after_first = f.allocator.stats();
+        }
+        const end = f.allocator.stats();
+        try testing.expectEqual(after_first.grows, end.grows);
+        try testing.expectEqual(@as(u64, 0), end.discards + end.recommits + end.decommits);
+        try f.give(top);
+    }
+}
+
+test "a chunk that would push out another class's takes its place, with the pages that it has" {
+    var f = try Fixture.init(64);
+    defer f.deinit();
+    const top = try f.take(48);
+    // Two sizes in turn, 8 MiB of each at a time: more than may wait of both.
+    var blocks: [16]sa.Block = undefined;
+    for (0..20) |round| {
+        const size: usize = if (round % 2 == 0) 512 * 1024 else 448 * 1024;
+        for (&blocks) |*block| block.* = try f.take(size);
+        for (blocks) |block| try f.give(block);
+        try testing.expect(f.model.counted() <= 9 * chunk);
+    }
+    const end = f.allocator.stats();
+    // (The smaller leave the end of a chunk as it was.)
+    try testing.expect(end.discards + end.decommits <= 2);
+    f.allocator.rest();
+    try f.model.check();
+    try testing.expectEqual(@as(usize, model_page), f.model.counted());
     try f.give(top);
 }
 
@@ -418,7 +495,7 @@ test "a 1 MiB block freed and allocated again in a loop makes no system call per
     const top = try f.take(48);
     try testing.expect(first.zeroed);
     try f.give(first);
-    // The whole chunk waits: 1 MiB, the most that may.
+    // The whole chunk waits: 1 MiB.
     try testing.expectEqual(@as(u64, chunk), f.allocator.stats().retained_bytes);
     const before = f.allocator.stats();
 
@@ -435,17 +512,15 @@ test "a 1 MiB block freed and allocated again in a loop makes no system call per
     try testing.expectEqual(@as(u64, 0), after.discards + after.recommits + after.decommits);
     try testing.expectEqual(@as(usize, 0), f.model.discards + f.model.recommits + f.model.decommits);
 
-    // Two such blocks in turn: only one chunk may wait, so the other goes
-    // back - and is recommitted when taken again.
+    // Two such blocks at once: both wait, and are taken again as they are.
     const a = try f.take(chunk);
     const b = try f.take(chunk);
     try f.give(a);
     try f.give(b);
-    try testing.expectEqual(@as(u64, 1), f.allocator.stats().retained_chunks);
-    try testing.expectEqual(@as(usize, 1), f.model.discards);
+    try testing.expectEqual(@as(u64, 2), f.allocator.stats().retained_chunks);
     _ = try f.take(chunk);
     _ = try f.take(chunk);
-    try testing.expectEqual(@as(usize, 1), f.model.recommits);
+    try testing.expectEqual(@as(usize, 0), f.model.discards + f.model.recommits);
     try f.give(top);
 }
 
@@ -530,9 +605,10 @@ test "THE RULE: a chunk given back to the OS is recommitted before a block lies 
     try testing.expectEqual(@as(usize, 8), f.chunkOf(top));
     for (runs) |run| try testing.expect(run.zeroed);
 
-    // Freed below a live block: discarded at once, not decommitted.
+    // Given back below a live block: discarded, not decommitted.
     try f.give(runs[1]);
     try f.give(runs[2]);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(usize, 2), f.model.discards);
     try testing.expectEqual(@as(usize, 0), f.model.decommits);
     for (2..6) |index| try testing.expectEqual(PageState.discarded, f.model.stateOf(index));
@@ -577,6 +653,7 @@ test "a run taken from the free pool accounts the pages its block uses, not its 
     try testing.expectEqual(@as(usize, 16), f.chunkOf(top));
     try testing.expectEqual(16 * chunk + model_page, f.model.counted());
     for (runs) |run| try f.give(run);
+    f.allocator.releaseRetained();
     // Given back: nothing of them is counted, and their bytes are still there.
     try testing.expectEqual(@as(usize, model_page), f.model.counted());
 
@@ -594,8 +671,9 @@ test "a run taken from the free pool accounts the pages its block uses, not its 
     }
     try testing.expectEqual(8 * (chunk + model_page) + model_page, f.model.counted());
 
-    // Freed: everything that was counted goes back.
+    // Given back: everything that was counted goes.
     for (bodies) |body| try f.give(body);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(usize, model_page), f.model.counted());
     try f.give(top);
 }
@@ -658,8 +736,10 @@ test "free chunks at the top are decommitted, with the free ones under them, and
     // b is below c: discarded. Then c, at the top: decommitted in one
     // operation together with b's chunks.
     try f.give(b);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(usize, 1), f.model.discards);
     try f.give(c);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(usize, 1), f.model.discards);
     try testing.expectEqual(@as(usize, 1), f.model.decommits);
     try testing.expectEqual(@as(u64, 3), f.allocator.stats().high_water_chunks);
@@ -673,6 +753,7 @@ test "free chunks at the top are decommitted, with the free ones under them, and
 
     try f.give(d);
     try f.give(a);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(u64, 0), f.allocator.stats().high_water_chunks);
     for (f.model.pages) |state| try testing.expectEqual(PageState.inaccessible, state);
 }
@@ -717,6 +798,7 @@ test "the OS refuses: an allocation fails cleanly, a free keeps the chunks for l
     f.model.fail_decommit = true;
     f.allocator.releaseRetained();
     try f.give(b);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(u64, 5), f.allocator.stats().high_water_chunks);
     try testing.expectEqual(@as(u64, 3), f.allocator.stats().free_chunks);
     f.model.fail_decommit = false;
@@ -740,6 +822,7 @@ test "the OS refuses: an allocation fails cleanly, a free keeps the chunks for l
     const e = try f.take(100);
     f.model.fail_discard = true;
     try f.give(a);
+    f.allocator.releaseRetained();
     try testing.expectEqual(@as(u64, 2), f.allocator.stats().free_chunks);
     f.model.fail_discard = false;
     const g = try f.take(2 * chunk);
@@ -817,7 +900,9 @@ test "ten thousand random allocations and frees: no two live blocks overlap, eve
             try f.allocator.free(victim.block.address);
         }
         try f.model.check();
-        try testing.expect(f.allocator.stats().retained_bytes <= sa.retained_max);
+        const waits = f.allocator.stats().retained_bytes;
+        try testing.expect(waits <= sa.kept_max and waits + f.allocator.used_bytes <= @max(f.allocator.peak, f.allocator.used_bytes + sa.retained_max));
+        try testing.expect(f.model.counted() <= waits + f.allocator.used_bytes);
         try testing.expectEqual(@as(u64, live.items.len), f.allocator.stats().live_blocks);
     }
     // The page operations really happened in this run.

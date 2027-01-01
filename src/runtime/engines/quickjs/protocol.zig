@@ -40,6 +40,7 @@ pub const capabilities: engine.Capabilities = .{
     .diagnostic_counters = .unsupported,
     .script_abort = .unsupported,
     .script_interrupt = .unsupported,
+    .agent_tracing = .unsupported,
     .agent_kill = .unsupported,
     .window_agent_microtask_queues = .unsupported,
     .code_generation_checks = .unsupported,
@@ -172,6 +173,7 @@ pub fn collectAtPlace(_: *Agent, _: u32, _: bool) u32 {
 }
 // TODO(protocol): JS_RunGC(rt) once the adapter has a runtime per agent.
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
+pub fn releaseFreedBuffers() void {}
 /// Gated: no caller compiles it here.
 pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
     return error.InvalidTimeZone;
@@ -1084,6 +1086,13 @@ pub fn resumeScripts(_: *Agent) void {}
 pub fn scriptsCutShort(_: *Agent) u32 {
     return 0;
 }
+/// [agent_tracing] is unsupported: never reached (the protocol gates it).
+pub fn startTrace(_: *Agent, _: *const engine.TraceHooks, _: engine.TraceWants) bool {
+    return false;
+}
+pub fn stopSamples(_: *Agent) void {}
+pub fn stopTrace(_: *Agent) void {}
+pub fn setIdle(_: *Agent, _: bool) void {}
 /// [script_interrupt] is unsupported: never reached (the protocol gates it).
 pub fn requestInterrupt(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque) void {}
 pub fn requestInterruptLater(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque, _: u32) void {}

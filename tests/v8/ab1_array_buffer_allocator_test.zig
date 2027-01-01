@@ -206,5 +206,5 @@ test "four threads allocate and free at once: no block is given to two of them" 
     const after = try stats();
     try testing.expect(after.live_bytes <= before.live_bytes + 64 * 1024);
     // What waits to be reused is bounded.
-    try testing.expect(after.retained_bytes <= sa.retained_max);
+    try testing.expect(after.retained_bytes <= sa.kept_max);
 }
