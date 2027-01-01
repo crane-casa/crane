@@ -89,6 +89,10 @@ pub const SameSiteMode = jar.SameSiteMode;
 pub const MAX_COOKIES_PER_DOMAIN = jar.MAX_COOKIES_PER_DOMAIN;
 pub const MAX_TOTAL_COOKIES = jar.MAX_TOTAL_COOKIES;
 
+// Who below another site's page has the cookies of its own site
+pub const controls = @import("controls.zig");
+pub const CookieAccess = controls.Access;
+
 // The cookies of a page's process, which are the browser's (GitHub #691)
 pub const CookieChannel = @import("away.zig").CookieChannel;
 pub const CookieRelay = @import("away.zig").CookieRelay;

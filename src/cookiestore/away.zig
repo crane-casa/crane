@@ -50,15 +50,17 @@ const log = std.log.scoped(.cookie_jar);
 const Partition = struct {
     top_level_site: []const u8,
     has_cross_site_ancestor: bool,
+    /// Of who asks (`PartitionKey.has_storage_access`).
+    has_storage_access: bool = false,
 
     fn of(key: ?PartitionKey) ?Partition {
         const its = key orelse return null;
-        return .{ .top_level_site = its.top_level_site, .has_cross_site_ancestor = its.has_cross_site_ancestor };
+        return .{ .top_level_site = its.top_level_site, .has_cross_site_ancestor = its.has_cross_site_ancestor, .has_storage_access = its.has_storage_access };
     }
 
     fn keyOf(self: ?Partition) ?PartitionKey {
         const its = self orelse return null;
-        return .{ .top_level_site = its.top_level_site, .has_cross_site_ancestor = its.has_cross_site_ancestor };
+        return .{ .top_level_site = its.top_level_site, .has_cross_site_ancestor = its.has_cross_site_ancestor, .has_storage_access = its.has_storage_access };
     }
 };
 
@@ -88,7 +90,7 @@ const Retrieval = struct {
         if (!std.mem.eql(u8, a.host, b.host) or !std.mem.eql(u8, a.path, b.path)) return false;
         const of_a = a.partition orelse return b.partition == null;
         const of_b = b.partition orelse return false;
-        return of_a.has_cross_site_ancestor == of_b.has_cross_site_ancestor and std.mem.eql(u8, of_a.top_level_site, of_b.top_level_site);
+        return of_a.has_cross_site_ancestor == of_b.has_cross_site_ancestor and of_a.has_storage_access == of_b.has_storage_access and std.mem.eql(u8, of_a.top_level_site, of_b.top_level_site);
     }
 
     fn options(self: Retrieval) RetrieveOptions {
@@ -198,6 +200,8 @@ const FromPage = union(enum) {
     },
     /// Whether what changes is to be said (`Changed`). Not answered.
     hear: bool,
+    /// `CookieJar.blocks`: `Answer.blocked`.
+    blocks: struct { user: Partition, host: []const u8 },
     /// Nothing is asked: its answer, `Answer.set`, comes behind whatever was said before it
     /// (`CookieChannel.catchUp`).
     catch_up,
@@ -207,6 +211,7 @@ const Answer = union(enum) {
     text: Text,
     items: []const Item,
     set: Set,
+    blocked: bool,
 
     /// `number`: this answer's, one more than the last one's (`FromBrowser.stale`). `until_ms`:
     /// when the first of its cookies expires. `places`: which of them are the page's own, as it left them.
@@ -360,6 +365,16 @@ pub const CookieChannel = struct {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         _ = self.ask(.catch_up, arena.allocator()) catch return;
+    }
+
+    /// CookieJar.blocks.
+    pub fn blocks(self: *CookieChannel, user: PartitionKey, host: []const u8) Error!bool {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        return switch (try self.ask(.{ .blocks = .{ .user = Partition.of(user).?, .host = host } }, arena.allocator())) {
+            .blocked => |is_blocked| is_blocked,
+            else => error.BrowserGone,
+        };
     }
 
     /// http_integration.generateCookieHeader for script. OWNED.
@@ -595,7 +610,7 @@ pub const CookieRelay = struct {
     /// Before `channel` runs. It is let go (`destroy`) once that runs no more.
     pub fn create(allocator: Allocator, jar: *CookieJar, channel: *ipc.Channel) Allocator.Error!*CookieRelay {
         const self = try allocator.create(CookieRelay);
-        self.* = .{ .allocator = allocator, .jar = jar, .channel = channel.retain(), .hearer = .{ .hook = .{ .callback = changed, .context = self } } };
+        self.* = .{ .allocator = allocator, .jar = jar, .channel = channel.retain(), .hearer = .{ .hook = .{ .callback = changed, .context = self }, .controlled = controlled } };
         channel.listen(.cookies, .{ .context = self, .heard = heard });
         jar.hear(&self.hearer);
         return self;
@@ -746,6 +761,7 @@ pub const CookieRelay = struct {
                 else => |other| return other,
             } },
             .catch_up => return .{ .set = .done },
+            .blocks => |b| return .{ .blocked = try self.jar.blocks(Partition.keyOf(b.user), b.host) },
             // These ask nothing.
             .hear, .line => return error.Unexpected,
         }
@@ -755,6 +771,13 @@ pub const CookieRelay = struct {
     fn lineOfThisThread(self: *CookieRelay) ?*Storing {
         if (std.Thread.getCurrentId() != self.reader.load(.monotonic)) return null;
         return if (self.storing) |*line| line else null;
+    }
+
+    /// The jar's word that other documents have its cookies now, on the thread that said so.
+    fn controlled(context: ?*anyopaque) void {
+        const self: *CookieRelay = @ptrCast(@alignCast(context.?));
+        _ = self.forgets.swap(true, .acq_rel);
+        self.sayStale();
     }
 
     /// The jar's word of a change, on the thread that made it.

@@ -857,6 +857,11 @@ pub const Session = struct {
                 defer parameters.deinit();
                 return self.cookies(allocator, .{ .add = parameters.value });
             },
+            .set_storage_access => {
+                const parameters = std.json.parseFromSlice(Value, self.allocator, trimmed, .{}) catch return error.InvalidJson;
+                defer parameters.deinit();
+                return self.cookies(allocator, .{ .set_access = parameters.value });
+            },
             .set_permission => return self.setPermission(allocator, trimmed),
             else => {},
         };

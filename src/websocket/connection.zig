@@ -492,6 +492,8 @@ pub const WebSocketConnection = struct {
         /// the handshake cross-site for its cookies (Fetch "determine the
         /// same-site mode" step 4).
         client_has_cross_site_ancestor: bool = false,
+        /// And its "has storage access" (Storage Access API 3.1).
+        client_has_storage_access: bool = false,
         /// The site at the top of the client's, whose partition the
         /// handshake's cookies are of (borrowed for the call).
         client_top_level_site: ?[]const u8 = null,
@@ -522,6 +524,7 @@ pub const WebSocketConnection = struct {
             .cookie_jar = options.cookie_jar,
             .network = options.network,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
+            .client_has_storage_access = options.client_has_storage_access,
             .client_top_level_site = options.client_top_level_site,
             .keeps_text = self.listener() != null,
             .reach = self.reach,

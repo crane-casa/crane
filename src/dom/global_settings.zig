@@ -112,6 +112,8 @@ pub const Settings = struct {
     /// The user agent's cookie jar, as the global's settings object reaches
     /// it - null where there is none (a global no Browser made).
     cookie_jar: ?*const fn (global: *runtime.Instance) ?*cookiestore.CookieJar = null,
+    /// The settings object's "has storage access" (Storage Access API 3.1). Null where this kind of global never has it.
+    has_storage_access: ?*const fn (global: *runtime.Instance) bool = null,
     /// The settings object's policy container (HTML 7.1.6): a Window's
     /// associated Document's, a WorkerGlobalScope's own. Borrowed; null where
     /// the global has none.
@@ -256,6 +258,12 @@ pub fn hasCrossSiteAncestorOf(global: *runtime.Instance) error{OutOfMemory}!?boo
     return key.has_cross_site_ancestor;
 }
 
+/// Whether `global`'s settings object has storage access (Storage Access API 3.1): `document.requestStorageAccess()` was granted, or the one that made it had it.
+pub fn hasStorageAccessOf(global: *runtime.Instance) bool {
+    const settings = of(global) orelse return false;
+    return if (settings.has_storage_access) |has| has(global) else false;
+}
+
 /// The partition of the cookies that script of `global` reads and writes
 /// (CHIPS 2.2: "the site of the top-document of the document associated with
 /// the non-HTTP API"): the site at the top and whether `global` has a cross-site
@@ -263,16 +271,18 @@ pub fn hasCrossSiteAncestorOf(global: *runtime.Instance) error{OutOfMemory}!?boo
 /// opaque origin, and where the global's kind keeps no key. BORROWS the site
 /// from the global.
 pub fn cookiePartitionOf(global: *runtime.Instance) error{OutOfMemory}!?cookiestore.PartitionKey {
-    return cookiePartitionOfKey((try storageKeyForNonStoragePurposesOf(global)) orelse return null);
+    return cookiePartitionOfKey(global, (try storageKeyForNonStoragePurposesOf(global)) orelse return null);
 }
 
 /// `cookiePartitionOf` the global that `key` is of, for one who asks the key
 /// for the site for cookies too: to look it up and parse it is a twentieth of
 /// what document.cookie costs.
-pub fn cookiePartitionOfKey(key: storage.StorageKey) ?cookiestore.PartitionKey {
+pub fn cookiePartitionOfKey(global: *runtime.Instance, key: storage.StorageKey) ?cookiestore.PartitionKey {
     if (std.mem.eql(u8, key.top_level_site, "null")) return null;
     var partition: cookiestore.PartitionKey = .initBorrowed(key.top_level_site);
     partition.has_cross_site_ancestor = key.has_cross_site_ancestor;
+    // (Nobody asks for what is there anyway.)
+    partition.has_storage_access = key.has_cross_site_ancestor and hasStorageAccessOf(global);
     return partition;
 }
 
@@ -519,6 +529,7 @@ pub fn requestClient(global: *runtime.Instance) error{OutOfMemory}!Client {
     if (client.request.storage_key) |serialized| {
         if (storage.StorageKey.parse(serialized)) |key| client.request.has_cross_site_ancestor = key.has_cross_site_ancestor;
     }
+    client.request.has_storage_access = hasStorageAccessOf(global);
     if (isTopLevelWindow(global)) client.request.top_level_creation_url = global.ctx.creationUrl();
     client.request.network = @import("browser_state.zig").networkOf(global.ctx);
     // The policy container "populate request from client" step 3 clones.

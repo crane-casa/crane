@@ -571,6 +571,9 @@ pub const IFrameIntegration = struct {
     next_beginning: ?joint_history.JointHistory.Beginning = null,
     /// And what its URL had behind `:~:`, with how it was asked for (dom.text_directives): taken with it. An engine's.
     next_directive: ?*const anyopaque = null,
+
+    /// The document that the commit makes has storage access: the one that it follows had it, and loaded it itself (Storage Access API 3.3).
+    next_has_storage_access: bool = false,
     /// Whether the document the next commit makes is "initial about:blank"
     /// too: the document a navigable's synchronously committed first
     /// navigation to about:blank makes stays the initial one in all three

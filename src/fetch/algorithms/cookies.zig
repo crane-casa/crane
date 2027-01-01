@@ -26,6 +26,8 @@ const HeaderList = @import("../internal/header_list.zig").HeaderList;
 pub const Facts = struct {
     is_top_level_navigation: bool,
     client_has_cross_site_ancestor: bool,
+    /// It is made by, or for, a document that has storage access, and has not left that one's origin (Storage Access API 3.1 "determine the initial storage-access eligibility", 3.4.2).
+    has_storage_access: bool,
     /// The origin that a comparison of sites starts from (`sameSiteMode`).
     initiator: []const u8,
     /// Its URL list, the current one last; and whether another site's was in it
@@ -40,6 +42,7 @@ pub const Facts = struct {
         return .{
             .is_top_level_navigation = isTopLevelNavigation(request),
             .client_has_cross_site_ancestor = request.client_has_cross_site_ancestor,
+            .has_storage_access = request.client_has_storage_access and staysInItsOrigin(request),
             .initiator = request.top_level_navigation_initiator_origin orelse switch (request.origin) {
                 .origin => |origin| origin,
                 // A user-agent request without a client starts at its own site.
@@ -163,6 +166,7 @@ pub fn storeFrom(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *cons
         partition = try partitionBy(allocator, facts);
         break;
     }
+    if (partition == null and cookiestore.http_integration.goesByUser(jar)) partition = try partitionBy(allocator, facts);
     const options: cookiestore.StoreOptions = .{
         .is_secure = url.secure,
         .host = url.host,
@@ -189,8 +193,29 @@ pub fn storeFrom(allocator: Allocator, jar: *cookiestore.CookieJar, facts: *cons
 /// own URL, is of another. A page that is navigated to is at the top itself, whoever goes there. The key OWNS its site where it had to make one.
 pub fn partitionBy(allocator: Allocator, facts: *const Facts) !?cookiestore.PartitionKey {
     const url = facts.currentUrl();
-    if (!facts.is_top_level_navigation) return cookiestore.partitionOf(allocator, facts.top_level_site, url, facts.client_has_cross_site_ancestor);
+    if (!facts.is_top_level_navigation) {
+        var partition = (try cookiestore.partitionOf(allocator, facts.top_level_site, url, facts.client_has_cross_site_ancestor)) orelse return null;
+        partition.has_storage_access = facts.has_storage_access;
+        return partition;
+    }
     return .{ .top_level_site = (try cookiestore.siteOf(allocator, url)) orelse return null, .allocator = allocator };
+}
+
+/// Whether each URL of `request` is of the origin of the document that it is for: its client's, or a navigation's own first one (3.3 step 1.2 has compared that with the document that goes).
+fn staysInItsOrigin(request: *const InternalRequest) bool {
+    const urls = request.url_list.items;
+    const own = if (request.mode == .navigate) urls[0] else switch (request.origin) {
+        .origin => |origin| origin,
+        .client => return false,
+    };
+    for (urls) |url| if (!isOfOrigin(own, url)) return false;
+    return request.dropped_urls_site == .same_origin;
+}
+
+fn isOfOrigin(own: []const u8, url: []const u8) bool {
+    const a = RequestUrl.of(own) orelse return false;
+    const b = RequestUrl.of(url) orelse return false;
+    return a.cryptographic == b.cryptographic and a.port == b.port and std.ascii.eqlIgnoreCase(a.host, b.host);
 }
 
 /// A top-level navigation request, for SameSite cookies: mode "navigate"
@@ -300,6 +325,8 @@ pub const SocketFacts = struct {
     /// Fetch "determine the same-site mode" step 4: a client with a cross-site
     /// ancestor makes the handshake cross-site.
     client_has_cross_site_ancestor: bool,
+    /// Its client has storage access, which is for a socket of its own host.
+    client_has_storage_access: bool = false,
     /// The site at the top of the client's.
     top_level_site: ?[]const u8,
 
@@ -308,7 +335,15 @@ pub const SocketFacts = struct {
     }
 
     fn partition(self: *const SocketFacts, allocator: Allocator, url: []const u8) !?cookiestore.PartitionKey {
-        return cookiestore.partitionOf(allocator, self.top_level_site, url, self.client_has_cross_site_ancestor);
+        var key = (try cookiestore.partitionOf(allocator, self.top_level_site, url, self.client_has_cross_site_ancestor)) orelse return null;
+        // (Its port is another one often, and its scheme always: cookies go by the host.)
+        key.has_storage_access = self.client_has_storage_access and isOwnHost(self.origin orelse "", url);
+        return key;
+    }
+
+    fn isOwnHost(origin: []const u8, url: []const u8) bool {
+        const own = RequestUrl.of(origin) orelse return false;
+        return std.ascii.eqlIgnoreCase(own.host, (RequestUrl.of(url) orelse return false).host);
     }
 
     /// OWNED by `arena`.
