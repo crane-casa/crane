@@ -30,6 +30,14 @@
 //! from their owner's wrapper, which the tree walk keeps while the document is
 //! reachable: their expando and identity must survive the same collection.
 //!
+//! A dropped collection may be there still after the engine's own collections
+//! (GitHub #2593): those take every word of the native stack for a reference
+//! that looks like one (docs/lessons/debugging-cppgc-scans-the-stack-a-stale-
+//! pointer-keeps-an-object-through-a-collection.md), and one that an earlier
+//! call left there is enough. That is no fault: script then gets the very
+//! object that it marked. So each case drops several, of different names, and
+//! not all of them may be kept.
+//!
 //! tests/html is one executable: the engine may already be started.
 
 const std = @import("std");
@@ -52,7 +60,10 @@ const page_html =
     \\<select id=s><option>x</option><option>y</option></select></form>
     \\<img name=dup><img name=dup><p id=twin></p><p id=twin></p>
     \\<table id=t><tr><td>1</td></tr><tr><td>2</td></tr></table>
+    \\<div id=many></div>
     \\<script>
+    \\for (let k = 0; k < 8; k++)
+    \\  many.innerHTML += `<x${k} name=a${k} class=c${k}></x${k}>`.repeat(2) + `<img name=dup${k}>`.repeat(2) + `<p id=twin${k}></p>`.repeat(2);
     \\globalThis.collectYoung = function () {
     \\  const start = minorCollections();
     \\  let junk = null;
@@ -150,6 +161,27 @@ fn droppedAcrossCollection(comptime root: []const u8, comptime read: []const u8,
     });
 }
 
+/// The same for eight collections, each of a name of its own, which a cache
+/// owns weakly: `read` gives the one for `k`, of two elements. Each is a new
+/// one afterwards, without the mark of the dropped one, or that very object
+/// (the comment at the top says why) - and not all of them are that.
+fn droppedTogether(comptime root: []const u8, comptime read: []const u8) !void {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    var page: Page = .{ .browser = browser };
+    defer browser.deinit();
+    try page.open();
+    try page.expect("(() => { const root = " ++ root ++ ", read = (k) => " ++ read ++ ";" ++
+        \\
+        \\  const names = [0, 1, 2, 3, 4, 5, 6, 7], ok = (l) => l.length === 2 && l[0] !== l[1] && l.item(1) === l[1];
+        \\  (() => { for (const k of names) { const l = read(k); if (!ok(l)) throw new Error('first read'); l.mark = 'kept ' + k; } })();
+        \\  const collected = collectByAllocating();
+        \\  const after = names.map((k) => { const l = read(k); return !ok(l) ? 'wrong' : l.mark === undefined ? 'new' : l.mark === 'kept ' + k ? 'kept' : 'of another: ' + l.mark; });
+        \\  const others = after.filter((one) => one !== 'new' && one !== 'kept');
+        \\  return [collected >= 2, after.includes('new') ? 'some are new' : 'all are kept', ...others].join();
+        \\})()
+    , "true,some are new");
+}
+
 // ---------------------------------------------------------------------------
 // The document's weak caches (dom.tree_ordered_map)
 // ---------------------------------------------------------------------------
@@ -158,7 +190,7 @@ const by_name = "root.getElementsByName('a')";
 const by_name_shape = "l.length === 2 && l[0].id === 'i1' && l.item(1).id === 'i2'";
 
 test "getElementsByName after the engine collected the list script dropped: a new list, never the dropped one wrapped again" {
-    try droppedAcrossCollection("document", by_name, by_name_shape, .natural, .new_object);
+    try droppedTogether("document", "root.getElementsByName('a' + k)");
 }
 
 test "getElementsByName after TestUtils.gc() took the list script dropped: a new list" {
@@ -174,31 +206,31 @@ test "getElementsByTagName after the engine's young-generation collections took 
 }
 
 test "getElementsByTagName after the engine collected the collection script dropped: a new collection, never the dropped one wrapped again" {
-    try droppedAcrossCollection("document", "root.getElementsByTagName('input')", "l.length === 2 && l[1].id === 'i2'", .natural, .new_object);
+    try droppedTogether("document", "root.getElementsByTagName('x' + k)");
 }
 
 test "an element's getElementsByTagName after the engine collected the collection script dropped: a new collection" {
-    try droppedAcrossCollection("document.getElementById('f')", "root.getElementsByTagName('option')", "l.length === 2 && l[0].textContent === 'x'", .natural, .new_object);
+    try droppedTogether("document.getElementById('many')", "root.getElementsByTagName('x' + k)");
 }
 
 test "getElementsByTagNameNS after the engine collected the collection script dropped: a new collection" {
-    try droppedAcrossCollection("document", "root.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'img')", "l.length === 2 && l[0].name === 'dup'", .natural, .new_object);
+    try droppedTogether("document", "root.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'x' + k)");
 }
 
 test "getElementsByClassName after the engine collected the collection script dropped: a new collection" {
-    try droppedAcrossCollection("document", "root.getElementsByClassName('c')", "l.length === 2 && l[0].id === 'i1'", .natural, .new_object);
+    try droppedTogether("document", "root.getElementsByClassName('c' + k)");
 }
 
 test "a document's named collection after the engine collected the one script dropped: a new collection" {
-    try droppedAcrossCollection("document", "root.dup", "l instanceof HTMLCollection && l.length === 2", .natural, .new_object);
+    try droppedTogether("document", "root['dup' + k]");
 }
 
 test "a window's named collection after the engine collected the one script dropped: a new collection" {
-    try droppedAcrossCollection("window", "root.twin", "l instanceof HTMLCollection && l.length === 2", .natural, .new_object);
+    try droppedTogether("window", "root['twin' + k]");
 }
 
 test "document.all's named collection after the engine collected the one script dropped: a new collection" {
-    try droppedAcrossCollection("document.all", "root.namedItem('dup')", "l instanceof HTMLCollection && l.length === 2", .natural, .new_object);
+    try droppedTogether("document.all", "root.namedItem('dup' + k)");
 }
 
 /// A list script still holds is the same object across the collection, its
