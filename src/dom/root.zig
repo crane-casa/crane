@@ -166,6 +166,7 @@ pub const process_start = @import("process_start.zig");
 /// A hook slot: installed while the process starts, frozen after (hook.zig).
 pub const hook = @import("hook.zig");
 pub const Hook = hook.Hook;
+pub const Known = hook.Known;
 pub const event_construction = @import("event_construction.zig");
 /// An event whose attributes are the members of its init dictionary.
 pub const dictionary_event = @import("dictionary_event.zig");
@@ -551,6 +552,7 @@ pub const image_sources = @import("image_sources.zig");
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
 pub const box_paint = @import("box_paint.zig");
+pub const print_marks = @import("print_marks.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.

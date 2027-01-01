@@ -4077,6 +4077,51 @@ test "a details without a box of its own in an inline box whose style is another
     };
 }
 
+test "a table whose borders collapse is an item: its container hears that they are others, though what is in it wants the width that it did (GitHub #2472)" {
+    for ([_]bool{ false, true }) |by_style| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        // (Between two sides, so that nothing else in the page has it laid out again.)
+        var row_of = flexbox(.row);
+        row_of.position = .fixed;
+        row_of.inset = .{ LayoutLength.fixed(30), LayoutLength.fixed(200), LayoutLength.fixed(200), LayoutLength.fixed(14) };
+        const around = try f.tree.element(body, "div", row_of);
+        var table_style = test_tree.block();
+        table_style.display.inner = .table;
+        table_style.border_collapse = true;
+        const table = try f.tree.element(around, "div", table_style);
+        _ = try f.tree.text(table, "XXXX");
+        var style = test_tree.block();
+        style.display = .{ .box = .internal, .internal = .table_row };
+        style.border = .{ 0, 4, 0, 4 };
+        const row = try f.tree.element(table, "div", style);
+        try f.start();
+        try testing.expectEqual(@as(f64, 44), (try f.rect(table)).width);
+        if (by_style) {
+            f.tree.at(row).style.border = @splat(0);
+            f.restyled(row);
+        } else {
+            f.tree.remove(row);
+            f.removed(table, row);
+        }
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 40), (try f.rect(table)).width);
+    }
+}
+
+test "a fuzz round that once ended with a box that was to be laid out still (version 32, with subgrids; GitHub #2491)" {
+    try fuzzRoundWith(0x9c21b6884a347ace, 32, .{ .subgrids = true, .marks = false, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 28): how wide a list box was whose lines go down was compared with all that is in it, and not with the rows that it shows (GitHub #2451)" {
+    try fuzzRoundWith(0xc5b5f4062787a0aa, 28, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 47): the borders of a table that is an item were others, and its container was not told (GitHub #2472)" {
+    try fuzzRoundWith(0xba966352516e1821, 47, .{ .marks = true, .changes = 3 });
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -4280,35 +4325,32 @@ const Fuzz = struct {
             }
             out.around = &[1]Name{.{ .tree = 1, .name = 0 }};
             out.around_count = 1;
-            out.default = r.enumValue(Anchors.Default);
-            out.default_name = .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) };
-            if (self.elements.items.len != 0) out.implicit = .{ .id = self.elements.items[r.uintLessThan(usize, self.elements.items.len)] };
-            const questions = try room.alloc(Anchors.Question, 6);
-            var steps: std.ArrayList(platform.LayoutStep) = .empty;
-            if (s.step_count != 0) try steps.appendSlice(room, s.steps.?[0..s.step_count]);
-            for (questions, 0..) |*question, i| {
-                question.* = .{ .name = if (r.boolean()) .{} else .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) }, .what = r.enumValue(Anchors.Question.What), .part = r.float(f64) };
-                if (i > 2) question.what = @fromBackingInt(@backingInt(Anchors.Question.What.size) + r.uintLessThan(u8, 7));
-                const slots = [_]*platform.LayoutLength{ &s.width, &s.height, &s.min_width, &s.min_height, &s.max_width, &s.max_height };
-                const own = if (i < 3) &s.inset[r.uintLessThan(usize, 4)] else if (r.uintLessThan(u8, 4) == 0) &s.margin[r.uintLessThan(usize, 4)] else slots[r.uintLessThan(usize, 6)];
-                if (r.uintLessThan(u8, 3) == 0) continue;
-                const first = steps.items.len;
-                const instead = r.boolean();
-                if (instead) try steps.append(room, .{ .px = 7, .percent = if (r.boolean()) 10 else 0 });
-                try steps.append(room, .{ .kind = .question, .px = @floatFromInt(i), .count = @intFromBool(instead) });
-                if (r.boolean()) try steps.appendSlice(room, &.{ .{ .px = 20, .percent = if (r.boolean()) 30 else 0 }, .{ .kind = if (r.boolean()) .max else .add } });
-                own.* = .{ .kind = .length, .has_percent = true, .first_step = @intCast(first), .step_count = @intCast(steps.items.len - first) };
-            }
-            s.steps = steps.items.ptr;
-            s.step_count = @intCast(steps.items.len);
-            out.questions = questions.ptr;
-            out.question_count = 6;
-            if (r.boolean()) out.area = self.areaOf();
+            const plain = s.*;
+            try self.askAnchors(s, &out);
             if (r.boolean()) {
                 const options = try room.alloc(Anchors.Option, 1 + r.uintLessThan(usize, 3));
                 for (options) |*option| {
                     option.* = .{};
-                    if (r.boolean()) option.area = self.areaOf() else {
+                    // (As an `@position-try` rule has it, whose name may be nobody's: the box's style with other insets, sizes and anchors.)
+                    const way = r.uintLessThan(u8, 8);
+                    if (way < 3) {
+                        const its = try room.create(LayoutStyle);
+                        its.* = plain;
+                        for (&its.inset) |*side| if (r.boolean()) {
+                            side.* = if (r.boolean()) .{} else .fixed(@floatFromInt(r.uintLessThan(u32, 60)));
+                        };
+                        for ([_]*LayoutLength{ &its.width, &its.height }) |size| if (r.uintLessThan(u8, 3) == 0) {
+                            size.* = .fixed(@floatFromInt(r.uintLessThan(u32, 90)));
+                        };
+                        var says: Anchors = .{ .around = out.around, .around_count = out.around_count };
+                        if (r.boolean()) try self.askAnchors(its, &says);
+                        const kept = try room.create(Anchors);
+                        kept.* = says;
+                        its.anchors = kept;
+                        option.style = its;
+                    }
+                    option.is_none = way == 3;
+                    if (way == 4) option.area = self.areaOf() else if (way > 4 or r.boolean()) {
                         option.tactic_count = 1 + r.uintLessThan(u8, 3);
                         for (&option.tactics) |*tactic| tactic.* = r.enumValue(Anchors.Tactic);
                     }
@@ -4317,13 +4359,44 @@ const Fuzz = struct {
                 out.option_count = @intCast(options.len);
                 out.order = r.enumValue(Anchors.Order);
             }
-            for ([_]*platform.LayoutAlign{ &s.justify_self, &s.align_self }) |own| if (r.uintLessThan(u8, 4) == 0) {
-                own.* = .{ .position = .center, .by_anchor = true, .safe = r.uintLessThan(u8, 4) == 0 };
-            };
         }
         const kept = try room.create(Anchors);
         kept.* = out;
         s.anchors = kept;
+    }
+
+    /// What box `s` asks for as `out` says it: its default anchor, its insets, its margins and its sizes by an anchor's, an area beside it or the middle of it.
+    fn askAnchors(self: *Fuzz, s: *LayoutStyle, out: *platform.LayoutAnchors) !void {
+        const r = self.rand;
+        const room = self.grids.allocator();
+        const Anchors = platform.LayoutAnchors;
+        out.default = r.enumValue(Anchors.Default);
+        out.default_name = .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) };
+        if (self.elements.items.len != 0) out.implicit = .{ .id = self.elements.items[r.uintLessThan(usize, self.elements.items.len)] };
+        const questions = try room.alloc(Anchors.Question, 6);
+        var steps: std.ArrayList(platform.LayoutStep) = .empty;
+        if (s.step_count != 0) try steps.appendSlice(room, s.steps.?[0..s.step_count]);
+        for (questions, 0..) |*question, i| {
+            question.* = .{ .name = if (r.boolean()) .{} else .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) }, .what = r.enumValue(Anchors.Question.What), .part = r.float(f64) };
+            if (i > 2) question.what = @fromBackingInt(@backingInt(Anchors.Question.What.size) + r.uintLessThan(u8, 7));
+            const slots = [_]*platform.LayoutLength{ &s.width, &s.height, &s.min_width, &s.min_height, &s.max_width, &s.max_height };
+            const own = if (i < 3) &s.inset[r.uintLessThan(usize, 4)] else if (r.uintLessThan(u8, 4) == 0) &s.margin[r.uintLessThan(usize, 4)] else slots[r.uintLessThan(usize, 6)];
+            if (r.uintLessThan(u8, 3) == 0) continue;
+            const first = steps.items.len;
+            const instead = r.boolean();
+            if (instead) try steps.append(room, .{ .px = 7, .percent = if (r.boolean()) 10 else 0 });
+            try steps.append(room, .{ .kind = .question, .px = @floatFromInt(i), .count = @intFromBool(instead) });
+            if (r.boolean()) try steps.appendSlice(room, &.{ .{ .px = 20, .percent = if (r.boolean()) 30 else 0 }, .{ .kind = if (r.boolean()) .max else .add } });
+            own.* = .{ .kind = .length, .has_percent = true, .first_step = @intCast(first), .step_count = @intCast(steps.items.len - first) };
+        }
+        s.steps = steps.items.ptr;
+        s.step_count = @intCast(steps.items.len);
+        out.questions = questions.ptr;
+        out.question_count = 6;
+        if (r.boolean()) out.area = self.areaOf();
+        for ([_]*platform.LayoutAlign{ &s.justify_self, &s.align_self }) |own| if (r.uintLessThan(u8, 4) == 0) {
+            own.* = .{ .position = .center, .by_anchor = true, .safe = r.uintLessThan(u8, 4) == 0 };
+        };
     }
 
     fn areaOf(self: *Fuzz) platform.LayoutAnchors.Area {
@@ -5653,13 +5726,25 @@ const Painting = struct {
         return @floatCast(std.math.clamp(n, -1e9, 1e9));
     }
 
-    /// (To the layout every error of its source is a want of memory: a box that is none has its own name here.)
-    fn check(f: *Fixture, r: std.Random, on_paper: bool) !void {
-        return draw(f, r, on_paper) catch |err| if (f.has_wrong_box) error.WrongBox else err;
+    /// (Sheets of many heights, and an element in seven has a page of another name.)
+    fn sheetLook(_: ?*anyopaque, n: u32, printed: *const platform.PrintedSheet, out: *platform.PrintPage) callconv(.c) void {
+        out.height = @floatFromInt(1 + (n *% 97 +% printed.name *% 31) % 700);
+        out.around = @splat(@floatFromInt(printed.name % 3 * 10));
     }
 
-    fn draw(f: *Fixture, r: std.Random, on_paper: bool) !void {
+    fn pageName(_: ?*anyopaque, node: platform.LayoutNode) callconv(.c) u32 {
+        return if (node.id % 7 == 0) @intCast(node.id % 5) else 0;
+    }
+
+    /// (To the layout every error of its source is a want of memory: a box that is none has its own name here.)
+    fn check(f: *Fixture, r: std.Random, is_extreme: bool) !void {
+        return draw(f, r, is_extreme) catch |err| if (f.has_wrong_box) error.WrongBox else err;
+    }
+
+    /// `is_extreme`: a page as high as there can be is millions of small sheets, and what is drawn there ends sooner than it does in a program.
+    fn draw(f: *Fixture, r: std.Random, is_extreme: bool) !void {
         f.layout.source.?.paint = paint;
+        f.layout.source.?.pageName = pageName;
         {
             var to: platform.display_list.Builder = .init(testing.allocator);
             defer to.deinit();
@@ -5668,13 +5753,12 @@ const Painting = struct {
             defer list.deinit();
             try platform.display_list.check(&list.list);
         }
-        // TODO(GitHub #2417): extreme pages on paper too, when a list ends at 8 million commands: a page as high as there can be is millions of small sheets.
-        if (!on_paper) return;
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
-        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1, .first = if (r.uintLessThan(u32, 3) == 0) @floatFromInt(1 + r.uintLessThan(u32, 900)) else 0 };
-        errdefer std.debug.print("on sheets of {d} by {d}, {d} apart\n", .{ sheet.width, sheet.height, sheet.gap });
-        const made = try f.layout.printList(TestTree.document, sheet, &to);
+        if (is_extreme) to.own = .{ .commands = 100_000, .bytes = 64 << 20 };
+        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .step = 1500, .most = if (r.boolean()) 2 else 1, .window = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, 700)) }, .look = if (r.uintLessThan(u32, 3) == 0) sheetLook else null };
+        errdefer std.debug.print("on sheets of {d} by {d}\n", .{ sheet.width, sheet.height });
+        const made = f.layout.printList(TestTree.document, sheet, &to) catch |err| return if (is_extreme and to.isFull()) {} else err;
         try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);
         var list = try to.finish(.{ .x = 1, .y = 1 });
         defer list.deinit();
@@ -5786,6 +5870,8 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     for (0..30) |_| {
         if (version == 7) f.doc().report_limit = 1 + rand.uintLessThan(usize, 12);
         if (model.changes > 3) fuzz.chooseFew();
+        // (A frame, now and then.)
+        if (model.anchors != null and rand.boolean()) f.layout.noteFallbacks(TestTree.document);
         for (0..1 + rand.uintLessThan(usize, model.changes)) |_| try fuzz.mutate();
         try fuzz.read();
         f.note("read | ", .{});
@@ -5802,7 +5888,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
-        if (model.paints) Painting.check(&f, rand, model.extremes == null) catch |err| {
+        if (model.paints) Painting.check(&f, rand, model.extremes != null) catch |err| {
             f.dump(1, 0);
             std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
@@ -7885,4 +7971,79 @@ test "fuzz: boxes that are placed by anchors, whose names and places change: eve
         for (0..6) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .anchors = &asked, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3, .paints = n == 1 });
     }
     try testing.expect(asked > 100);
+}
+
+test "a table whose lines cross those of its container, with a ratio and a width in percent, says how wide its contents are and not how wide its rows are, whoever asks first (GitHub #2473)" {
+    // (max(20%, 50px), of the 800 px of the page.)
+    const steps = [_]platform.LayoutStep{ .{ .percent = 20 }, .{ .px = 50 }, .{ .kind = .max } };
+    for ([_]f64{ 100, 50, 10 }) |high| {
+        errdefer std.debug.print("{d}%\n", .{high});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var s = flexbox(.column);
+        s.writing_mode = .sideways_rl;
+        s.max_height = LayoutLength.fixed(26);
+        s.flex_wrap = .wrap;
+        const around = try f.tree.element(body, "button", s);
+        var of_table = test_tree.block();
+        of_table.display.inner = .table;
+        of_table.aspect_ratio = 2;
+        of_table.steps = &steps;
+        of_table.width = .{ .kind = .length, .has_percent = true, .first_step = 0, .step_count = 3 };
+        of_table.height = LayoutLength.percentage(high);
+        const table = try f.tree.element(around, "div", of_table);
+        const select = try f.tree.element(table, "select", test_tree.inlineBox());
+        const beside = try f.tree.element(around, "div", test_tree.block());
+        _ = try f.tree.text(beside, "X");
+        try f.start();
+        // (As high as the line, which is 26 px and not the 80 px of the ratio: Chrome 159 and Firefox 162. Safari 27.3 has 21 px for it, and for the container.)
+        const first = try f.rect(beside);
+        f.mutated(select, .attribute);
+        try f.expectWhole();
+        try testing.expectEqual(first, try f.rect(beside));
+        try testing.expectEqual(@as(f64, 26), first.height);
+    }
+}
+
+test "a fuzz round that once differed (version 29): a table in a container whose lines go down was as high as its room or as its ratio has it, by who asked first (GitHub #2473)" {
+    try fuzzRoundWith(0xeffc3ae1a3bfa514, 29, .{ .marks = false, .changes = 3 });
+}
+
+test "how wide a table is that says it to what is around it counts the percentages of its columns, or does not any more, where a cell or a container of items comes around both, or goes (GitHub #2508)" {
+    for ([_]bool{ false, true }) |is_row| for ([_]bool{ false, true }) |begins_so| for ([_]bool{ false, true }) |in_float| {
+        errdefer std.debug.print("a {s}, {s}, {s}\n", .{ if (is_row) "flex container" else "cell", if (begins_so) "at first" else "later", if (in_float) "a float" else "lines that go down" });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const plain = test_tree.block();
+        var other = plain;
+        if (is_row) other = flexbox(.row) else other.display = .{ .box = .internal, .internal = .table_cell };
+        const around = try f.tree.element(body, "div", if (begins_so) other else test_tree.contents());
+        // (It says so to a box whose lines go down, and to a float.)
+        var outer = sized(plain, if (in_float) 300 else null, null);
+        if (!in_float) outer.writing_mode = .sideways_rl;
+        var inner = plain;
+        if (in_float) inner.float = .left;
+        const holder = try f.tree.element(try f.tree.element(around, "div", outer), "div", inner);
+        var of_cell = plain;
+        of_cell.display = .{ .box = .internal, .internal = .table_cell };
+        of_cell.width = LayoutLength.percentage(20);
+        _ = try f.tree.text(try f.tree.element(holder, "div", of_cell), "XXX");
+        try f.start();
+        try testing.expectEqual(@as(f64, if (begins_so) 30 else 150), (try f.rect(holder)).width);
+        f.tree.at(around).style = if (begins_so) test_tree.contents() else other;
+        f.restyled(around);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, if (begins_so) 150 else 30), (try f.rect(holder)).width);
+    };
+}
+
+test "a fuzz round that once differed (version 53): a cell came around a table whose columns have percentages, and what was around that kept its width (GitHub #2508)" {
+    var count: usize = 0;
+    try fuzzRoundWith(0x9b0ab12b0097edae, 53, .{ .marks = true, .changes = 3, .extremes = &count });
+}
+
+test "a fuzz round that once differed (version 31): a cell came around a table in lines that go down, of which a column has a width in percent (GitHub #2509)" {
+    try fuzzRoundWith(0xf0cad4846d89d1ce, 31, .{ .marks = true, .changes = 40 });
 }

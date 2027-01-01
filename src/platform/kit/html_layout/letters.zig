@@ -81,9 +81,12 @@ pub const Letters = struct {
     /// the text is on no line then.)
     fn isNone(self: *const Letters, at: usize) bool {
         const own = self.text.own;
-        if (!self.joins_lines or at == 0 or own[at] != '\n' and own[at] != '\r' and (at + 1 == own.len or own[at + 1] > ' ')) return false;
+        if (!self.joins_lines or at == 0) return false;
+        // (A letter that is not shown may stand between the space and the line's end.)
+        const behind = self.text.shownFor(at, own.len - at);
+        if (behind.len == 0 or behind[0] != '\n' and behind[0] != '\r' and (behind.len == 1 or behind[1] > ' ')) return false;
         var ends_line = false;
-        const next_one: segment_breaks.Next = .of(self.text.shownFor(at, own.len - at), &ends_line);
+        const next_one: segment_breaks.Next = .of(behind, &ends_line);
         if (!ends_line or next_one != .letter) return false;
         return switch (segment_breaks.between(segment_breaks.lastOf(self.text.shownFor(0, at)), next_one.letter)) {
             .space => false,

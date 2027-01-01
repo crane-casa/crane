@@ -97,7 +97,6 @@ test "what a page put off is sent as it crashes, is killed or closed in the midd
 
 test "what a page put off for another origin goes out behind its preflight when the page has crashed, and not where that refuses it" {
     // (In one process nobody is there after a crash who hears the preflight's answer.)
-    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     var fx: events.Fixture = .{ .own_processes = true };
     try fx.start(.{}, &pages);
     defer fx.stop();
@@ -127,7 +126,6 @@ test "what a page put off for another origin goes out behind its preflight when 
 
 test "a request that outlives its page is sent when that is closed, or crashes, before its preflight is answered, and the preflight is the same" {
     // (One process gives it a second, if its page is closed and does not crash.)
-    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     for ([_]Way{ .asked_to, .killed, .closed }) |way| {
         errdefer std.debug.print("{t}\n", .{way});
         var fx: events.Fixture = .{ .own_processes = true };

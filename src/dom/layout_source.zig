@@ -559,6 +559,7 @@ pub const Source = struct {
             .fieldHint = fieldHint,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .pageName = pageNameOf,
             .wordsIn = wordsIn,
         };
     }
@@ -645,6 +646,37 @@ fn treesOfAnchors(resolved: Resolved, grids: std.mem.Allocator, anchors: *platfo
     }
     anchors.around = around.items.ptr;
     anchors.around_count = @intCast(around.items.len);
+}
+
+/// The styles that the `@position-try` rules make which the fallbacks in `computed` name (6.4), each in its option of `anchors`.
+fn rulesOfAnchors(resolved: Resolved, grids: std.mem.Allocator, zoom: f64, computed: *const ComputedStyle, anchors: *platform.LayoutAnchors) style_engine.Error!void {
+    const said = (Read{ .style = computed }).get(.position_try_fallbacks);
+    if (said != .try_fallbacks or anchors.option_count == 0) return;
+    const pseudo: ?[]const u8 = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    for (said.try_fallbacks.list.options, @constCast(anchors.optionsOf())) |*option, *to| {
+        if (option.* != .named) continue;
+        const rule = try css.serialize.serializeIdentifier(grids, option.named.name orelse continue);
+        const held = (try style_engine.fallbackStyle(resolved.node, pseudo, .{ .name = rule, .scope = said.try_fallbacks.scope }, true)) orelse continue;
+        defer held.release();
+        const its = try grids.create(LayoutStyle);
+        its.* = .{};
+        const steps = try grids.create(std.ArrayList(platform.LayoutStep));
+        steps.* = .empty;
+        try fill(held.style, .{ .steps = steps, .allocator = grids, .grids = grids, .zoom = zoom }, its);
+        // (The layout reads of it how large the box is and where it stands.)
+        its.grid = null;
+        its.placement = null;
+        its.fonts = null;
+        its.picture_count = 0;
+        if (its.anchors) |own| {
+            const asked = @constCast(own);
+            asked.options = null;
+            asked.option_count = 0;
+            try treesOfAnchors(resolved, grids, asked);
+        }
+        to.style = its;
+        to.is_none = false;
+    }
 }
 
 /// CSS Anchor Positioning 1 2.4.1: a pseudo-element's "is its originating element"; that of a popover is what has shown it (HTML 6.12.1, "show popover").
@@ -1891,10 +1923,22 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
-    if (out.anchors) |anchors| treesOfAnchors(resolved, source.grids.allocator(), @constCast(anchors)) catch {
-        noteOutOfMemory(source);
-        return false;
-    };
+    if (out.anchors) |anchors| {
+        const its = @constCast(anchors);
+        // (Which of them it is placed by is noted in a frame: html.layout_reads.rememberSizes.)
+        if (its.option_count != 0) if (resolved.nodeBase()) |node| if (node.documentIsLive()) if (node.documentInstance()) |document| {
+            _ = style_engine.rememberSizes(document);
+        };
+        const grids = source.grids.allocator();
+        treesOfAnchors(resolved, grids, its) catch {
+            noteOutOfMemory(source);
+            return false;
+        };
+        rulesOfAnchors(resolved, grids, zoom_of_it, held.style, its) catch {
+            noteOutOfMemory(source);
+            return false;
+        };
+    }
     if (out.fits_contents) if (resolved.nodeBase()) |node| if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
         rare.fits_controls = true;
     } else |_| {};
@@ -2367,6 +2411,24 @@ fn zoomLook(look: *platform.TextLook, zoom: f64) void {
     if (look.shadows) |thrown| for (@constCast(thrown[0..look.shadow_count])) |*shadow| {
         inline for (.{ "x", "y", "blur" }) |length| @field(shadow, length) *= zoom;
     };
+}
+
+/// LayoutSource.pageName: `page`, as `pageNameNumber` has it.
+fn pageNameOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return 0;
+    if (resolved.pseudo != .none) return 0;
+    const held = (source.heldStyleOf(id, resolved.node) catch return 0) orelse return 0;
+    defer held.release();
+    return switch (held.style.get(.page)) {
+        .text => |own| pageNameNumber(own.bytes),
+        else => 0,
+    };
+}
+
+/// The number that stands for the page name `name`, as CSS writes it, in a layout on paper: never 0. (Two names in one document with the same 32 bits would be one page.)
+pub fn pageNameNumber(its_name: []const u8) u32 {
+    return @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, its_name))));
 }
 
 /// The ::marker of a list item (LayoutSource.markerOf).
@@ -5099,9 +5161,8 @@ fn anchorsOf(computed: Read, grids: std.mem.Allocator, questions: []const platfo
         for (computed.get(.position_try_fallbacks).try_fallbacks.list.options) |option| switch (option) {
             .area => |area| try options.append(grids, .{ .area = .of(area.computed().first.name(), area.computed().second.name()) }),
             .named => |named| {
-                // TODO(GitHub #2406): the declarations of an `@position-try` rule (6.4), which the cascade has to add to the element's (6.5.2).
-                if (named.name != null) continue;
-                var its: platform.LayoutAnchors.Option = .{ .tactic_count = named.count };
+                // (The style by a rule is the element's to know: `rulesOfAnchors`.)
+                var its: platform.LayoutAnchors.Option = .{ .tactic_count = named.count, .is_none = named.name != null };
                 for (named.tactics[0..named.count], its.tactics[0..named.count]) |tactic, *to| to.* = switch (tactic) {
                     inline else => |one| @field(platform.LayoutAnchors.Tactic, @tagName(one)),
                 };

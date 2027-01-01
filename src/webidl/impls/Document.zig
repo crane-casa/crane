@@ -157,8 +157,9 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
-        // (A drawing in a picture: dom.box_paint.)
+        // (What is printed in the margins of a sheet: html.print_margins; a drawing in a picture: dom.box_paint.)
         if (@import("dom").style.placeOf(instance)) |place| {
+            if (place.is_printed) values.media_type = .print;
             values.width, values.height = .{ place.size.width, place.size.height };
             if (place.is_dark) values.prefers_color_scheme = .dark;
         }
@@ -239,7 +240,7 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
     values.device_width = @floatFromInt(screen.width);
     values.device_height = @floatFromInt(screen.height);
     values.resolution = screen.device_pixel_ratio;
-    values.color_bits = screen.color_depth / 3;
+    values.color_bits = std.math.lossyCast(u8, screen.color_depth / 3);
     if (@import("html").platform_state.of(instance.ctx)) |browser| {
         const preferences = platform.userPreferences(browser);
         values.prefers_color_scheme = if (preferences.color_scheme == .dark) .dark else .light;
@@ -309,6 +310,14 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
             .no_preference => .no_preference,
             .reduce => .reduce,
         };
+    };
+    // A page that is printed is on paper, with all of its frames, whatever the host says of the screen (html.page_print).
+    if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().printing) |printing| {
+        values.media_type = .print;
+        values.device_width, values.device_height = .{ printing.sheet.width, printing.sheet.height };
+        // (A frame is as large as its element is, and on paper too.)
+        values.sheet = if (bc.parent == null) .{ @floatCast(printing.asked.width), @floatCast(printing.asked.height) } else .{ @max(1, @as(f32, @floatCast(values.width))), @floatCast(values.height) };
+        if (bc.parent == null) values.width, values.height = .{ printing.window.width, printing.window.height };
     };
     // Media Queries 5 12.5: "embedded documents such as iframes automatically match the color scheme of the parent document rather than the user's preference": the scheme that the frame's
     // element is shown in (Chrome 160, Firefox 162 and Safari 27.3; css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred*.html).

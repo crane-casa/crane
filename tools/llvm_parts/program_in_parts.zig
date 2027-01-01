@@ -34,9 +34,11 @@ pub fn llvmMakesDebugFor(target: std.Target) bool {
 }
 
 /// What the compiler asks of LLVM for a release, in clang's words (Zig 0.17.1,
-/// src/zig_llvm.cpp `ZigLLVMTargetMachineEmitToFile`): no loop is vectorized, and
-/// functions of the same code are made one.
-const release_flags = [_][]const u8{ "-O3", "-fno-vectorize", "-Xclang", "-fmerge-functions" };
+/// src/zig_llvm.cpp `ZigLLVMTargetMachineEmitToFile`): no loop is vectorized, and functions of the
+/// same code are made one.
+const release_flags = [_][]const u8{"-O3"};
+const no_vectors = "-fno-vectorize";
+const merges = [_][]const u8{ "-Xclang", "-fmerge-functions" };
 
 /// The programs of one build that are made in parts, and what they have in common.
 pub const Programs = struct {
@@ -47,6 +49,18 @@ pub const Programs = struct {
     tool: *Compile,
     /// How many parts each is made in.
     parts: usize,
+    /// The same of a release for the first of LLVM's two optimizations (`code`), where `runs` says
+    /// how to divide it. Any other division would cost speed: LLVM copies a function only into one
+    /// that is in the same part.
+    first_parts: usize = 1,
+    /// A counted profile, which says what of a release runs (what_runs.zig). Null: a release is
+    /// one part.
+    runs: ?LazyPath = null,
+    /// What the names of the functions begin with that LLVM gets beside the first part of a release at its
+    /// link (split.zig `Choice.linked`).
+    linked: ?[]const u8 = null,
+    /// Whether a release in one part keeps the compiler's names (main.zig, `--as-it-is`).
+    as_it_is: bool = false,
     /// How many bytes of the compiler's file make a part worth its cost: main.zig's
     /// `default_least`, or this.
     least: ?usize = null,
@@ -58,6 +72,8 @@ pub const Programs = struct {
     llvm_memory: u64 = 0,
     /// The second of a release without debug information, for the first of LLVM's optimizations.
     llvm_memory_bare: u64 = 0,
+    /// The same of a part of a release that never runs.
+    rest_memory: u64 = 0,
     /// The same of a part of a release, for its machine code (`machineCode`).
     machine_code_memory: u64 = 0,
     /// The modules below one that many programs import, described once.
@@ -83,8 +99,10 @@ pub const Programs = struct {
         /// The compiler's file for LLVM in its parts, and a sum of each.
         files: []const LazyPath,
         sums: []const LazyPath,
-        /// The functions that LLVM is to copy into their callers (copied.zig).
-        copied: ?LazyPath = null,
+        /// The functions of each part that LLVM is to copy into their callers (copied.zig).
+        copied: []const LazyPath = &.{},
+        /// Of a release a sum of the name of each function that it has (what_runs.zig).
+        names: ?LazyPath = null,
     };
 
     /// Zig's analysis of `program`, for LLVM in `parts` parts; with `copied`, the functions that
@@ -99,47 +117,99 @@ pub const Programs = struct {
         // What a crash says of a release are names and lines. Its types and variables would be
         // the larger part of what LLVM holds of it, and nobody reads them.
         if (copied and program.root_module.strip != true) analysis.addArg("--lines");
+        if (copied) if (self.runs) |profile| analysis.addPrefixedFileArg("--runs=", profile);
+        if (copied) if (self.linked) |names| analysis.addArg(b.fmt("--linked={s}", .{names}));
+        if (self.as_it_is) analysis.addArg("--as-it-is");
         _ = analysis.addDepFileOutputArg2("inputs.d", .{ .prefix = "--inputs=" });
         const files = b.allocator.alloc(LazyPath, parts) catch @panic("OOM");
         const sums = b.allocator.alloc(LazyPath, parts) catch @panic("OOM");
+        const names = b.allocator.alloc(LazyPath, if (copied) parts else 0) catch @panic("OOM");
         for (files, sums, 0..) |*file, *sum, i| {
             file.* = analysis.addOutputFileArg2(b.fmt("part{d}.bc", .{i}), .{ .prefix = "--part=" });
             sum.* = analysis.addOutputFileArg2(b.fmt("part{d}.sum", .{i}), .{ .prefix = "--sum=" });
+            if (copied) names[i] = analysis.addOutputFileArg2(b.fmt("part{d}.csv", .{i}), .{ .prefix = "--copied=" });
         }
-        const names = if (copied) analysis.addOutputFileArg2("copied.csv", .{ .prefix = "--copied=" }) else null;
+        const sums_of_names = if (copied and !self.as_it_is) analysis.addOutputFileArg2("names.sums", .{ .prefix = "--names=" }) else null;
         self.say(analysis, program);
         analysis.addArg("--");
         self.arguments(analysis, program);
         analysis.expectExitCode(0);
-        return .{ .files = files, .sums = sums, .copied = names };
+        return .{ .files = files, .sums = sums, .copied = names, .names = sums_of_names };
     }
+
+    /// A release as LLVM has worked on it before its link.
+    pub const Code = struct {
+        /// LLVM's code of its parts after the first of the two optimizations, what runs in the first.
+        parts: []const LazyPath,
+        /// The machine code of every part but that one, for a program that is not recorded. LLVM
+        /// optimizes them once, in the process that makes it: the second time is for what runs, and
+        /// for what the engine's adapter is copied into.
+        rest: []const LazyPath,
+        /// `Analysed.names`.
+        names: LazyPath,
+    };
+
+    /// What LLVM is told when it makes the machine code of `Code.rest`: the target's words
+    /// (kit_build.zig `machineCodeFlags`), and whether it vectorizes loops, as it does with the rest of
+    /// a program at its link.
+    pub const ForRest = struct { flags: []const []const u8, vectorizes: bool };
 
     /// LLVM's code of `program`, a release, after the first of its two optimizations: what the one at
     /// its link takes (kit_build.zig `optimizeAtLink`). A compile step writes it too, by one process
-    /// that holds the analysis and LLVM. Here they are two, one after the other, and the functions of
-    /// `callconv(hot)` are LLVM's to copy (copied.zig).
+    /// that holds the analysis and LLVM. Here the analysis is one, and LLVM gets the program in
+    /// `first_parts` parts, a process for each. The functions of `callconv(hot)` are LLVM's to copy
+    /// (copied.zig), and each part has its own of those that it calls.
     ///
     /// `program` is read and stays as it is. Nobody asks it for a file.
-    pub fn code(self: *Programs, program: *Compile) LazyPath {
+    pub fn code(self: *Programs, program: *Compile, for_rest: ForRest) Code {
         const b = self.b;
-        const analysed = self.analyse(program, 1, true);
-        const llvm = b.addRunArtifact(self.tool);
-        llvm.setName(b.fmt("LLVM {s}, before its link", .{nameOf(program)}));
-        llvm.step.max_rss = if (program.root_module.strip == true) self.llvm_memory_bare else self.llvm_memory;
-        llvm.addArg("optimized");
-        llvm.addFileArg2(analysed.copied.?, .{ .prefix = "--copied=" });
-        llvm.addFileArg2(analysed.sums[0], .{ .prefix = "--sum=" });
-        llvm.addDirectoryArg2(analysed.files[0].dirname(), .{ .prefix = "--in=" });
-        llvm.addArg("--part=part0.bc");
-        const made = llvm.addOutputFileArg2(b.fmt("{s}.bc", .{program.name}), .{ .prefix = "--out=" });
-        llvm.addArg("--");
-        llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
-        llvm.addArgs(&.{ "clang", "--no-default-config", "-target", std.zig.llvm.Builder.tripleForTarget(b.allocator, &program.rootModuleTarget()) catch @panic("OOM") });
-        llvm.addArgs(&release_flags);
-        // Clang writes an Apple target in its own words, and says so.
-        llvm.addArgs(&.{ "-Wno-override-module", "-flto=full", "-emit-llvm", "-c" });
-        llvm.expectExitCode(0);
-        return made;
+        const said = nameOf(program);
+        const analysed = self.analyse(program, if (self.runs == null) 1 else self.first_parts, true);
+        const made = b.allocator.alloc(LazyPath, analysed.files.len) catch @panic("OOM");
+        const rest = b.allocator.alloc(LazyPath, made.len - 1) catch @panic("OOM");
+        for (0..2) |once| for (analysed.files[once..], analysed.sums[once..], analysed.copied[once..], once..) |file, sum, copied, i| {
+            const llvm = b.addRunArtifact(self.tool);
+            llvm.setName(b.fmt("LLVM {s}{s}{s}", .{ said, if (once == 1) ", what never runs" else ", before its link", if (made.len == 1) "" else b.fmt(", part {d} of {d}", .{ i + 1, made.len }) }));
+            llvm.step.max_rss = if (once == 1) self.rest_memory else if (program.root_module.strip == true) self.llvm_memory_bare else self.llvm_memory;
+            llvm.addArg("optimized");
+            llvm.addFileArg2(copied, .{ .prefix = "--copied=" });
+            llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
+            llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });
+            llvm.addArg(b.fmt("--part=part{d}.bc", .{i}));
+            const out = llvm.addOutputFileArg2(b.fmt("{s}-{d}.{s}", .{ program.name, i, if (once == 1) "o" else "bc" }), .{ .prefix = "--out=" });
+            llvm.addArg("--");
+            llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
+            llvm.addArgs(&.{ "clang", "--no-default-config", "-target", std.zig.llvm.Builder.tripleForTarget(b.allocator, &program.rootModuleTarget()) catch @panic("OOM") });
+            llvm.addArgs(&release_flags);
+            // Clang writes an Apple target in its own words, and says so.
+            llvm.addArg("-Wno-override-module");
+            if (once == 1) {
+                llvm.addArgs(&merges);
+                if (!for_rest.vectorizes) llvm.addArg(no_vectors);
+                llvm.addArgs(for_rest.flags);
+                rest[i - 1] = out;
+            } else {
+                // Functions of the same code stay apart until the link has given them their counts
+                // (tools/release/counted_profile.zig `runOptimize`): made one, all of them count under
+                // one name, and the others look like functions that never run.
+                llvm.addArgs(&.{ no_vectors, "-flto=full", "-emit-llvm" });
+                made[i] = out;
+            }
+            llvm.addArg("-c");
+            llvm.expectExitCode(0);
+        };
+        return .{ .parts = made, .rest = rest, .names = analysed.names.? };
+    }
+
+    /// What the functions of the program `said` are made of, whose code these files are (made_of.zig).
+    pub fn madeOf(self: *Programs, said: []const u8, files: []const LazyPath) LazyPath {
+        const b = self.b;
+        const run = b.addRunArtifact(self.tool);
+        run.setName(b.fmt("read what {s} is made of", .{said}));
+        run.addArg("made-of");
+        const index = run.addPrefixedOutputFileArg("--out=", b.fmt("{s}.made-of", .{said}));
+        for (files) |file| run.addPrefixedFileArg("--code=", file);
+        return index;
     }
 
     /// The machine code of a release: `whole`, the code of the program `said` after the last
@@ -201,7 +271,7 @@ pub const Programs = struct {
             llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
             llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });
             llvm.addArg(b.fmt("--part=part{d}.bc", .{number - 1}));
-            if (analysed.copied) |names| llvm.addFileArg2(names, .{ .prefix = "--copied=" });
+            if (analysed.copied.len > 0) llvm.addFileArg2(analysed.copied[number - 1], .{ .prefix = "--copied=" });
             object.* = llvm.addOutputFileArg2(b.fmt("{s}-{d}.o", .{ program.name, number }), .{ .prefix = "--out=" });
             link.addObjectFile(object.*);
             llvm.addArg("--");
@@ -220,7 +290,7 @@ pub const Programs = struct {
             // Clang adds a table to an ELF object of the functions whose address is taken, for
             // a link that folds others of the same code. The compiler's own object has none.
             llvm.addArgs(&.{ "-cflags", "-fno-addrsig" });
-            if (release) llvm.addArgs(&release_flags);
+            if (release) llvm.addArgs(&(release_flags ++ .{no_vectors} ++ merges));
             llvm.expectExitCode(0);
         }
         for (self.graph.of(root)) |module| {

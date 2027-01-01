@@ -1019,6 +1019,8 @@ pub const FontRuleData = struct {
     condition: ?u32,
 };
 
+pub const PageRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 };
+
 /// A valid @property and its enclosing media conditions. The rule tree owns
 /// the record; this ordered index borrows it until recompilation.
 pub const PropertyRuleData = struct { rule: *Rule, condition: ?u32 };
@@ -1065,6 +1067,8 @@ pub const Contents = struct {
     /// CSS Font Loading 3 §4.2: font faces in stylesheet order. Empty
     /// until a font rule is compiled; ordinary sheets allocate nothing.
     font_rules: std.ArrayList(FontRuleData) = .empty,
+    /// Its @page rules (page_rules.zig).
+    page_rules: std.ArrayList(PageRuleData) = .empty,
     /// Its @font-feature-values rules (font_features.zig).
     feature_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Properties and Values §2.1: registration order ignores layer rank.
@@ -1073,6 +1077,8 @@ pub const Contents = struct {
     keyframes_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Its @counter-style rules (CSS Counter Styles 3 2), found by name as those are.
     counter_style_rules: std.ArrayList(KeyframesRuleData) = .empty,
+    /// Its @position-try rules (CSS Anchor Positioning 1 6.4), found by name as those are.
+    position_try_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// CSS Mixins 1 §2.1: the @function rules, in order of appearance, and
     /// their bodies' declaration runs.
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
@@ -1388,10 +1394,12 @@ pub const Contents = struct {
         const a = self.allocator;
         self.style_rules.deinit(a);
         self.font_rules.deinit(a);
+        self.page_rules.deinit(a);
         self.feature_rules.deinit(a);
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
         self.counter_style_rules.deinit(a);
+        self.position_try_rules.deinit(a);
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
@@ -2058,7 +2066,12 @@ const Compiler = struct {
             .font_face => try self.contents.font_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
-            .page, .margin => self.contents.other_global_rules = true,
+            .margin => self.contents.other_global_rules = true,
+            // What it says is asked when the page is printed alone.
+            .page => {
+                self.contents.other_global_rules = true;
+                try self.contents.page_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // Fonts4 §9.2: palette descriptors contribute no selector. (Both are asked for by who shows a text: hooks.zig `visitFeatureValues`.)
             .font_feature_values, .font_palette_values => {
                 self.contents.other_global_rules = true;
@@ -2074,8 +2087,12 @@ const Compiler = struct {
             // which no navigation here starts; it styles nothing.
             .view_transition => self.contents.other_global_rules = true,
             // Anchor Position 1 §6.5 applies these only while trying a
-            // geometry-dependent fallback; they are not author rules.
-            .position_try => self.contents.other_global_rules = true,
+            // geometry-dependent fallback; they are not author rules
+            // (engine.zig `fallbackStyle`).
+            .position_try => {
+                self.contents.other_global_rules = true;
+                try self.contents.position_try_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // CSS Animations 1 §3: a @keyframes rule, for the style engine's
             // animation-name lookup (lane anim1 C2); its keyframe blocks are
             // read from the rule tree when an animation is made from it.

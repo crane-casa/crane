@@ -2800,8 +2800,10 @@ noinline fn offerOf(ctx: *Context, child: Index, offering: *const Available, par
     offer.reach = std.math.nan(f64);
     ctx.beside.box = box_tree.none;
     if (available.floats) |floats| if (floats.count > 0) {
-        if (c.style.clear != .none) {
-            offer.clears = try clearanceOf(ctx, child, floats, offered.top, available);
+        // (On paper the one that a sheet begins with is below them all: sheets.zig `findBegins`.)
+        const clear = if (tree.sheets != null and tree.sheets.?.begins.contains(child)) .both else c.style.clear;
+        if (clear != .none) {
+            offer.clears = try clearanceOf(ctx, child, clear, floats, offered.top, available);
             // CSS 2 9.5.2: below the floats that it clears, where `settle` puts
             // it, so that what is in it is beside none of them (GitHub #1128).
             if (offer.clears) |bottom_edge| {
@@ -2931,9 +2933,8 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
 /// no clearance (CSS 2 9.5.2: "its hypothetical position"). The floats that wait
 /// at that top are there then, and where the box that they are in has its top
 /// without those margins, if there is clearance: they join none above it.
-fn clearanceOf(ctx: *Context, child: Index, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
+fn clearanceOf(ctx: *Context, child: Index, clear: LayoutStyle.Clear, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
     const tree = ctx.tree;
-    const clear = tree.get(child).style.clear;
     const hypothetical = top_edge.with(marginsInside(tree, child, available.width)).at();
     try floats.moveTop(tree, ctx.allocator, hypothetical);
     const bottom_edge = floats.clearance(clear) orelse return null;
@@ -3224,9 +3225,21 @@ pub fn evenly(width: f64) Intrinsic {
 fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
     ctx.known = known;
-    const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0)) try grid.intrinsic(ctx, known.box) else try intrinsicContent(ctx, known.box);
+    const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0))
+        try grid.intrinsic(ctx, known.box)
+    else if (isOfItsRoom(ctx, known.box))
+        try turned.widths(ctx, known.box, null)
+    else
+        try intrinsicContent(ctx, known.box);
     ctx.known = before;
     return widths;
+}
+
+/// Whether box `index`, which is laid out now, has other widths for that than for who is around it: in its own layout a width in percent is one, and a table whose lines go down is no
+/// narrower than its rows, where it is as wide as its ratio makes it for a container that asks how wide its contents are. What is remembered is the answer for that one.
+fn isOfItsRoom(ctx: *const Context, index: Index) bool {
+    const style = ctx.tree.get(index).style;
+    return style.aspect_ratio > 0 and style.width.has_percent and ctx.known.around[0] != null and crossesLines(style) and holdsTable(ctx.tree, index) and !style_mod.holdsWidth(style);
 }
 
 /// The height of the content box of `index` where that is definite before

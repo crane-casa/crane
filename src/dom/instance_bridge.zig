@@ -38,7 +38,7 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const refcount_audit = @import("refcount_audit.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const runtime = @import("runtime");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 /// Placeholder type for the bridge context
 /// This will be populated when Node.zig InternalState is updated
@@ -142,10 +142,10 @@ pub const Implementation = struct {
     node_base_offset: usize = 0,
 };
 
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Node's installHooks, once, at process start.
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 
