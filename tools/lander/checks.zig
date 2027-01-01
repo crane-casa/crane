@@ -191,10 +191,11 @@ test "the list of the web tests is held against the fork's commit where a change
     try testing.expectEqual(null, try commandOf(arena, c, &programs, .{ .paths = &.{ "src/dom/node.zig", "tests/wpt_runner/main.zig" }, .tests = &.{}, .commit = "1234", .base = "0" }));
 }
 
-test "what somebody types who builds Crane from source on a Mac is compiled there" {
-    // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185).
+test "what somebody types who builds Crane from source on a Mac is compiled there, and LLVM makes nothing of it" {
+    // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185). That is
+    // the compiler's own work: LLVM's on the same program was nine tenths of the check.
     for (table) |c| {
-        if (std.mem.startsWith(u8, c.command, "zig build crane -Doptimize=ReleaseSafe ")) return testing.expect(c.system == .macos and c.stands == .behind and std.meta.activeTag(c.when) == .always);
+        if (std.mem.startsWith(u8, c.command, "zig build check-crane-whole -Doptimize=ReleaseSafe ")) return testing.expect(c.system == .macos and c.stands == .behind and std.meta.activeTag(c.when) == .always);
     }
     return error.NobodyBuildsIt;
 }

@@ -7110,6 +7110,12 @@ pub fn build(b: *std.Build) void {
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
     crane_step.dependOn(&install_crane_exe.step);
 
+    // The same program once more, and nobody asks for its binary: the compiler analyses all of it, in the order in
+    // which it does for that step, and LLVM gets nothing. That order decides who asks first for what is evaluated once,
+    // and has to pay for it ("evaluation exceeded 1000 backwards branches", GitHub #2185). `crane-check` is another
+    // program, and a release goes through the compiler apart.
+    b.step("check-crane-whole", "Compile the program of `zig build crane` as one piece, without LLVM, and write nothing: with -Doptimize=ReleaseSafe the errors that somebody meets who builds Crane from source").dependOn(&crane_cli_program.exe(b, &engine, strip_debug).step);
+
     // The shipped programs without a binary: this one and crane-webdriver
     // (src/webdriver), their code analysed as one program over the target
     // platform's graph (tools/crane_check.zig), and the engine adapter's C++
