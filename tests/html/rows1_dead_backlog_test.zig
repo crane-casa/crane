@@ -1,7 +1,8 @@
 //! What a page has dropped and a collection has found dead waits for the event loop, which frees it between two tasks by the clock
 //! (src/browser/event_loop.zig `runDeferredTeardown`). On a host that is slow enough each task makes more than goes in its turn. This is such a
 //! host at its worst: the clock gives nothing, and a turn frees what it frees whatever the clock says. What waits has to stand still then, and
-//! not to grow with the tasks (GitHub #2496).
+//! not to grow with the tasks: past 25,000 nodes a turn frees down to them, however long it takes (`DeferredTeardown.loop_low_water`). A page with tasks of 1 MB
+//! each had 3.3 MB waiting so after 200 of them and after 400, and 27 MB where each node is a text of 2 KB (GitHub #2496).
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -10,17 +11,17 @@ const runtime = h.runtime;
 
 const mb = 1024 * 1024;
 
-/// Tasks without a pause between them, each of which makes about a megabyte and drops it.
+/// What each of four hundred tasks makes and drops, with no pause between two of them: 2,000 nodes and 1,200, where a turn frees 512 at the least.
 const Kind = struct { name: []const u8, make: []const u8 };
 
 const kinds = [_]Kind{
     .{ .name = "documents", .make =
     \\const text = '<ul>' + '<li>one <b>and</b> more</li>'.repeat(100) + '</ul>';
-    \\globalThis.make = () => { for (let i = 0; i < 16; i++) new DOMParser().parseFromString(text, 'text/html').body.childNodes.length; };
+    \\globalThis.make = () => { for (let i = 0; i < 4; i++) new DOMParser().parseFromString(text, 'text/html').body.childNodes.length; };
     },
-    .{ .name = "trees of long texts", .make =
-    \\const text = 'x'.repeat(1500);
-    \\globalThis.make = () => { for (let i = 0; i < 4; i++) { const d = document.createElement('div'); for (let j = 0; j < 160; j++) d.append(text + j); d.firstChild.data.length; } };
+    .{ .name = "documents of long texts", .make =
+    \\const text = ('<p>' + 'x'.repeat(2000)).repeat(300);
+    \\globalThis.make = () => { for (let i = 0; i < 2; i++) new DOMParser().parseFromString(text, 'text/html').body.childNodes.length; };
     },
 };
 
@@ -47,7 +48,8 @@ fn standsStill(kind: Kind) !void {
     var held: [2]usize = @splat(0);
     const deadline = give_up.Deadline.default();
     while (true) {
-        const text = try page.evaluate("String(done)");
+        const context = page.browser.current_context orelse return error.NoPage;
+        const text = try context.evaluateScriptToString("done", testing.allocator);
         defer testing.allocator.free(text);
         const done = try std.fmt.parseInt(usize, text, 10);
         if (done >= tasks) break;
