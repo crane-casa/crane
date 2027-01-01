@@ -775,6 +775,12 @@ test "a change's jobs come from its files" {
     }
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
+    // A list that the tools' tests hold against the tree is asked for, though no code changed.
+    for ([_][]const u8{ "tools/merge_gate_ab_dirs.txt", "tests/wpt_0_1_worklist.txt", "tools/wpt_subset.py", "tests/wpt_guard.txt", "tests/wpt_reference_guard.txt" }) |path| {
+        const list = try plan(arena, .{ .paths = &.{ path, "src/dom/node.zig" } });
+        try testing.expectEqualStrings("tests-dom tests-html lists check", try listOf(arena, list));
+        try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
+    }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
 }
 
