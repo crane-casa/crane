@@ -30,6 +30,7 @@ const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
 const runner_globals = @import("tools/runner_globals.zig");
+const src_test_reach = @import("tools/src_test_reach.zig");
 
 /// Crane's version: build.zig.zon's `.version`, the one place it is written
 /// (docs/releasing.md, "Versions"). Everything Crane states as its version
@@ -779,7 +780,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     if (groups.len == 0) if (test_exe.root_module.root_source_file) |root| switch (root) {
         .src_path => |p| if (p.owner == b) {
             if (std.mem.startsWith(u8, p.sub_path, "src/")) {
-                addSrcTestVerify(b, launch, test_exe, name, std.fs.path.dirname(p.sub_path).?);
+                addSrcTestVerify(b, launch, test_exe, name, p.sub_path);
             } else if (isVerifyHostPath(p.sub_path)) {
                 launch.verify.hosts.append(b.allocator, .{ .exe = test_exe, .name = name, .root = p.sub_path }) catch @panic("OOM");
             }
@@ -2823,18 +2824,28 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
 }
 
 /// `addTestVerify` for an executable rooted in src/ (lane core1): every
-/// verify file under its root's directory, `dir_path`, by its test names'
-/// prefix there ("parser.tokenizer.test."). A file there may be another
-/// module's - src/html holds html_core's root.zig and html's full.zig - so a
-/// prefix this executable has no test of is not a failure
-/// (`--verify-may-miss`): the module that owns the file verifies it, and
-/// tools/src_test_reach.zig holds that one runs every src/ test.
-fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, dir_path: []const u8) void {
+/// verify file that its root, `root`, or one of the root's own files imports by its
+/// path, by its test names' prefix there ("parser.tokenizer.test."). Another
+/// module may have a file of the same directory - src/html holds html_core's
+/// root.zig and html's full.zig, and every file is below the directory of
+/// src/crane.zig and src/lib_exports.zig - and an executable that cannot have
+/// a test of the file is not made for it: those two have the whole browser in
+/// them, and 112 of a day's 158 repetitions made both. What is imported and never
+/// analyzed is no failure here (`--verify-may-miss`); tools/src_test_reach.zig
+/// holds that an executable runs every src/ test.
+fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, root: []const u8) void {
+    const dir_path = std.fs.path.dirname(root).?;
     const v = launch.verify;
     var prefixes: std.ArrayList([]const u8) = .empty;
+    var its: ?std.StringArrayHashMapUnmanaged(void) = null;
     for (v.files, v.matched) |file, *matched| {
         if (!std.mem.endsWith(u8, file, ".zig")) continue;
         if (!std.mem.startsWith(u8, file, dir_path) or file.len <= dir_path.len + 1 or file[dir_path.len] != '/') continue;
+        if (its == null) {
+            its = src_test_reach.reachedFrom(b.allocator, b.graph.io, b.root.root_dir.handle, &.{root}) catch |err| std.debug.panic("build.zig: cannot read what {s} imports: {t}", .{ root, err });
+            for (its.?.keys()) |path| launch.inputs.file(b, path);
+        }
+        if (!its.?.contains(file)) continue;
         matched.* = true;
         const rel = file[dir_path.len + 1 .. file.len - ".zig".len];
         const dotted = b.allocator.dupe(u8, rel) catch @panic("OOM");
