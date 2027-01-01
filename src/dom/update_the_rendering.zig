@@ -161,6 +161,8 @@ pub const Loop = struct {
     /// animation list, the documents' timelines and event queues), owned by
     /// that loop; null for a realm no Browser loop runs.
     animation_registry: ?*const fn (realm: runtime.Context) ?*animations.Registry = null,
+    /// The smooth scrolls of `realm`'s tab; null for a realm that no Browser loop runs.
+    smooth_scrolls: ?*const fn (realm: runtime.Context) ?*smooth_scrolls.Registry = null,
     /// The latest refresh moment at or before now (monotonic ns) on the
     /// refresh grid of `realm`'s event loop: a document timeline's time
     /// before its document's first rendering opportunity.
@@ -186,11 +188,19 @@ pub const Loop = struct {
 };
 
 const animations = @import("animations/registry.zig");
+const smooth_scrolls = @import("smooth_scrolls.zig");
 
 /// The animations of `realm`'s event loop (Loop.animation_registry).
 pub fn animationRegistry(realm: runtime.Context) ?*animations.Registry {
     const impl = loop.get() orelse return null;
     const get = impl.animation_registry orelse return null;
+    return get(realm);
+}
+
+/// The smooth scrolls of `realm`'s tab (Loop.smooth_scrolls).
+pub fn smoothScrolls(realm: runtime.Context) ?*smooth_scrolls.Registry {
+    const impl = loop.get() orelse return null;
+    const get = impl.smooth_scrolls orelse return null;
     return get(realm);
 }
 
@@ -399,7 +409,7 @@ fn heardInFrames(document: *runtime.Instance) HeardAround {
 pub fn viewportIsHeard(document: *runtime.Instance) bool {
     if (style_engine.viewportIsRead(document) or @import("view_transitions.zig").isShown(document) or @import("environment_images.zig").has(document)) return true;
     const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
-    return @import("event_listener_types.zig").hasListenersOfType(window, "resize");
+    return @import("window_globals.zig").hearsOfResize(window);
 }
 
 /// The viewport of `document` is a box of the page around it, and something

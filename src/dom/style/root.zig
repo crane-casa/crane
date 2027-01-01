@@ -18,6 +18,7 @@ pub const environment_variables = @import("environment_variables.zig");
 pub const read_environment = @import("read_environment.zig");
 pub const ua_sheet = @import("ua_sheet.zig");
 pub const engine = @import("engine.zig");
+pub const generating_names = @import("generating_names.zig");
 pub const ancestor_filter = @import("ancestor_filter.zig");
 pub const inline_style = @import("inline_style.zig");
 pub const typed_om = @import("typed_om.zig");

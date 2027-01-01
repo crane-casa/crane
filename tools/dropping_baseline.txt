@@ -135,9 +135,6 @@
 6 src/fetch/network/network_context.zig
 2 src/fetch/network/relay.zig
 7 src/fetch/network/scheduler.zig
-1 src/fs/entry.zig
-1 src/fs/file_handle.zig
-1 src/fs/writable_stream.zig
 2 src/html/animation_frame_callbacks.zig
 1 src/html/async_clipboard.zig
 1 src/html/caret_view.zig

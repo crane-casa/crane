@@ -6,17 +6,19 @@ const runtime = @import("runtime");
 const webidl = @import("webidl");
 const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
-const event_construction = @import("dom").event_construction;
+const dom = @import("dom");
+const event_construction = dom.event_construction;
 const GamepadEvent = interfaces.GamepadEvent;
 
 pub const State = GamepadEvent.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+pub const ImplError = error{OutOfMemory};
 
-/// No Gamepad-specific owned state until the GAMEPAD holder is implemented.
-pub const InternalState = struct {};
+/// The Gamepad that the event is about, which it keeps: made for an event that has one.
+pub const InternalState = struct {
+    gamepad: dom.same_object.Link,
+    edge: dom.same_object.Traced = .{ .slot = .{ .name = "gamepad" } },
+};
 
 /// Borrowed constructor inputs carried through the generated chain.
 pub const construction_args = .{ "gamepad_event_type", "gamepad_event_init" };
@@ -38,10 +40,22 @@ pub fn initOwn(
         // copies the type. WebKit's GamepadEvent constructors likewise
         // delegate inherited state to Event.
         try event_construction.innerEventCreationSteps(instance, args.gamepad_event_type, event_construction.eventInitFrom(dictionary.base));
-        // Step 4 TODO(gamepad holder): retain dictionary.gamepad when the
-        // GAMEPAD API and its approved holder are implemented. Never keep
-        // the dictionary's borrowed instance pointer without that holder.
+        // Step 4, the dictionary's own member.
+        const gamepad = dictionary.gamepad orelse return;
+        const internal = try runtime.arenaOf(instance).create(InternalState);
+        errdefer runtime.arenaOf(instance).destroy(InternalState, internal);
+        internal.* = .{ .gamepad = .to(gamepad) };
+        try internal.edge.hold(instance, gamepad);
+        instance.getState(State).own._internal = internal;
     }
+}
+
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const state = instance.getState(State);
+    const internal = state.own._internal orelse return;
+    state.own._internal = null;
+    internal.edge.release(instance);
+    runtime.arenaOf(instance).destroy(InternalState, internal);
 }
 
 /// DOM Event constructor steps 1-3, using GamepadEvent as the interface.
@@ -52,10 +66,8 @@ pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventI
     });
 }
 
-/// Getter for gamepad
-pub fn get_gamepad(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    // Step 4 TODO(gamepad holder): expose the initialized Gamepad after
-    // the GAMEPAD API supplies its lifetime-safe holder.
-    _ = instance;
-    return error.NotImplemented;
+/// Getter for gamepad: null for an event that was given none (specs/supplementary/gamepad-event.idl).
+pub fn get_gamepad(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+    const internal = (instance.stateAs(State) orelse return null).own._internal orelse return null;
+    return if (internal.gamepad.isLive()) internal.gamepad.instance else null;
 }

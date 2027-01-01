@@ -176,6 +176,8 @@ pub const EventLoop = struct {
     /// collector took, freed here between tasks, a slice at a time. Null for
     /// a loop whose agent has none.
     deferred_teardown: ?*runtime.gc.DeferredTeardown = null,
+    /// `deferred_teardown_turn_ns`; a test has it 0, and a turn frees then what it frees whatever the clock says.
+    teardown_turn_ns: i64 = deferred_teardown_turn_ns,
 
     /// The agent's fetches (its host's: AgentHost.fetches), which this loop
     /// pumps each turn - every fetch the agent's realms started, and no
@@ -1656,7 +1658,7 @@ pub const EventLoop = struct {
             if (self.heap) |h| h.purge();
             if (queue.pendingNodes() > DeferredTeardown.loop_low_water) continue;
             if (self.runnableQueued() or self.sink.hasPosted()) break;
-            if (realMonotonicNs() - start >= deferred_teardown_turn_ns) break;
+            if (realMonotonicNs() - start >= self.teardown_turn_ns) break;
         }
         // The pages that the agent's tabs have left (GitHub #2121): what is due beside what the pages make now, and the rest while
         // nobody waits. Anybody's word ends it, that of the network's thread too: an answer waits for a slice, not for a page.
@@ -1665,7 +1667,7 @@ pub const EventLoop = struct {
             while (true) {
                 if (self.heap) |h| h.purge();
                 if (!queue.leftWaits() or self.isWantedSince(wake_seen)) break;
-                if (realMonotonicNs() - start >= deferred_teardown_turn_ns) break;
+                if (realMonotonicNs() - start >= self.teardown_turn_ns) break;
                 _ = queue.runLeft(DeferredTeardown.left_slice);
             }
         }

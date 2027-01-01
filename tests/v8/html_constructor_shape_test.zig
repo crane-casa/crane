@@ -165,7 +165,8 @@ test "the [HTMLConstructor] table is the 77 interfaces HTML and its applicable s
 /// user's ruling of 2026-12-09 (#30's table emptied), is pinned 8 -> 4: its
 /// old pin (413578b8/8) less its stub members src, referrerPolicy,
 /// activate() and postMessage() (#216); onmessage, onmessageerror,
-/// constructor and @@toStringTag keep their kinds, attributes and order.
+/// constructor and @@toStringTag keep their kinds, attributes and order. HTMLElement
+/// has oncontentvisibilityautostatechange with GH #2539 (146 -> 147).
 const prototype_shapes = "{" ++
     "'HTMLAnchorElement':'1a15d3f7/28'," ++
     "'HTMLAreaElement':'3727badd/26'," ++
@@ -183,7 +184,7 @@ const prototype_shapes = "{" ++
     "'HTMLDialogElement':'85c45e20/9'," ++
     "'HTMLDirectoryElement':'1f1b9d0d/3'," ++
     "'HTMLDivElement':'8c4c7915/3'," ++
-    "'HTMLElement':'05fee9be/146'," ++
+    "'HTMLElement':'60831ec3/147'," ++
     "'HTMLEmbedElement':'770c2ddc/9'," ++
     "'HTMLFencedFrameElement':'79735475/2'," ++
     "'HTMLFieldSetElement':'8e103add/13'," ++

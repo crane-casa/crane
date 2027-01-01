@@ -30,7 +30,8 @@
 //! makes and later changes note may pass that until the next one asks. And all
 //! of them go when their Browser's loop has been idle and when the system is
 //! short of memory (`releaseAll`), and with them the room for static lists
-//! that have ended (node_holds.TreeLists; GitHub #2424).
+//! that have ended (node_holds.TreeLists; GitHub #2424) and what the
+//! document's searches hold (selector.answer).
 //!
 //! ONLY WHAT QUERIES ASK FOR, ONCE THEY PAID FOR IT ([rulings qperf1-13,
 //! sel667-33], GitHub #743). What a query visited - walking, or reading another list -
@@ -1154,11 +1155,11 @@ pub fn releaseAll(scope: *runtime.BrowserScope) void {
 }
 
 /// A collection is over, and what one before it found dead is freed: the documents that made many static lists let go of the room for those
-/// that have ended (node_holds.TreeLists). On the window agent's thread, between tasks.
+/// that have ended (node_holds.TreeLists), and of what nobody has asked again (selector.answer). On the window agent's thread, between tasks.
 pub fn collectionOver(scope: *runtime.BrowserScope) void {
     const kept = scope.existingTable(.query_indexes, Kept) orelse return;
     var next = kept.first;
-    while (next) |index| : (next = index.after) @import("tree_ordered_map.zig").letGoOfEndedLists(index.slot);
+    while (next) |index| : (next = index.after) @import("tree_ordered_map.zig").collectionOver(index);
 }
 
 /// The index's place in a document's query caches (tree_ordered_map
@@ -1173,7 +1174,7 @@ pub const Slot = struct {
     /// Frees the index: its document's end, or `releaseAll`.
     pub fn release(self: *Slot) void {
         const index = self.index orelse return;
-        @import("tree_ordered_map.zig").letGoOfEndedLists(self);
+        @import("tree_ordered_map.zig").rest(self);
         const allocator = index.allocator;
         if (index.scope.existingTable(.query_indexes, Kept)) |kept| kept.remove(index);
         index.deinit();

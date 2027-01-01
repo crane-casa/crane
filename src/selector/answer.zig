@@ -1,11 +1,14 @@
 //! What a DOM search of one text last found, kept with the text's parse (GitHub #2354): a page that asks the same again with nothing changed
 //! between is given it. Which document and which version it is of is dom.selector_matching's to say; here are the words and who frees them.
 //!
-//! IT HOLDS NOTHING. An address in it is read only while the document's version is the one that it was found at, and an element of the
-//! document is not freed before the version moved (dom.refcount DocumentCounts.version). And the array of more than a few finds is that
-//! of the lists which the page was given: it says to the answer that it goes with the last of them (`Shared.letGo`). So an answer is
-//! there as long as the page has a list of it, or has dropped it and no collection came since; a document that was asked a thousand
-//! things keeps none of them (GitHub #2424).
+//! IT HOLDS NO NODE. An address in it is read only while the document's version is the one that it was found at, and an element of the
+//! document is not freed before the version moved (dom.refcount DocumentCounts.version).
+//!
+//! THE ARRAY of more than a few finds is that of the lists which the page was given, and the last of them that goes takes the answer with
+//! it (`Shared.letGo`). So a document that was asked a thousand things keeps none of them after a collection (GitHub #2424). What the page
+//! has asked AGAIN has a hold of its own on its array (cache.SelectorQueryCache `hold`): a loop that drops each list would else look
+//! for all anew after each collection (GitHub #2479). That hold goes with the first collection since which nobody asked, or which finds the
+//! document changed, and when the page rests.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -34,6 +37,11 @@ pub const Shared = struct {
         const addresses = words.ptr + head_words;
         head(addresses).* = .{ .holders = 1, .words = @intCast(words.len), .answer = null };
         return addresses;
+    }
+
+    /// The words that the array takes.
+    pub fn wordsOf(addresses: [*]usize) usize {
+        return head(addresses).words;
     }
 
     /// `answer` is remembered of the array from now on, or none is (null).
@@ -65,7 +73,13 @@ pub const Answer = struct {
     len: u32 = 0,
     /// All that there are, which a querySelectorAll() asked for, and not the first alone.
     whole: bool = false,
+    /// It was given again since it was found, or since the last collection.
+    asked: bool = false,
+    /// Its place among those that hold their array.
+    held_at: u16 = not_held,
     found: extern union { few: [most_few]usize, shared: [*]usize } = .{ .few = @splat(0) },
+
+    pub const not_held = std.math.maxInt(u16);
 
     /// So many stand in the answer itself, and more in an array.
     pub const most_few = 2;

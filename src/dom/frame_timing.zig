@@ -8,8 +8,8 @@
 //! strictly read-only when no frame timing info is active (zero allocations and
 //! zero clock reads on idle frames).
 //!
-//! Paint Timing 10.1 and 10.2, `first-paint` and `first-contentful-paint`, are dom.paint_timing's. Sub-steps that are not there yet:
-//! - Paint Timing 5.3.2 steps 3-6, 10.3 and 10.4 (`paintedImages`, `paintedTextNodes`, Largest Contentful Paint, Element Timing; GitHub #2460).
+//! Paint Timing 10.1 to 10.3, `first-paint`, `first-contentful-paint` and the largest contentful paint, are dom.paint_timing's. Sub-steps that are not there yet:
+//! - Paint Timing 5.3.2 step 10.4, Element Timing.
 //! - Long Animation Frames (`TODO(loaf)`): `recordRenderingTime` (step 20) and
 //!   its handoff to `markPaintTiming` (step 21 steps 8–9, 10.5, 11) implement
 //!   the full rendering-time algorithm without layout/geometry; full LoAF
@@ -552,7 +552,7 @@ pub fn nearestSameOriginRoot(document: *Instance) *Instance {
 /// The document `document`'s frame is in: its navigable's container's node
 /// document. Null for a document of a top-level navigable, and for one with no
 /// window.
-fn parentDocument(document: *Instance) ?*Instance {
+pub fn parentDocument(document: *Instance) ?*Instance {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     const container = navigable_container.of(window) orelse return null;
     const parent = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
@@ -682,6 +682,7 @@ inline fn recordEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering_
     info.task_durations.append(state.allocator, .{ .start_ns = info.current_task_start_time_ns, .end_ns = unsafe_task_end_ns }) catch {};
     info.task_open = false;
     state.totals.add(.task, unsafe_task_end_ns - info.current_task_start_time_ns);
+    paint_timing.taskEnded(document, unsafe_task_end_ns);
     // 7. Set timingInfo's script initiated to false.
     info.script_initiated = false;
     // 8. No visible effect from updating the rendering: the frame ends here.
@@ -829,17 +830,16 @@ pub fn recordRenderingTime(document: *Instance, frame: update_the_rendering.Fram
 }
 
 /// HTML 8.1.7.3 step 21: Paint Timing §5.3.2 "mark paint timing" for `document`.
-/// Read-only when no frame timing info is active and the document has its first
-/// content (0 allocations, 0 clock reads).
 pub fn markPaintTiming(document: *Instance, frame: update_the_rendering.Frame) void {
     _ = frame;
     // Step 1: If document's browsing context is not paint-timing eligible, return.
     if (!isPaintTimingEligible(document)) return;
 
-    // Steps 3-6, 10.3 and 10.4 (GitHub #2460).
-
-    // Steps 2, 7, 10.1 and 10.2. (A document that has its first content asks no clock.)
-    if (paint_timing.waits(document)) paint_timing.mark(document, @intCast(update_the_rendering.loopClock(document.ctx).monotonicNow().ns));
+    // Steps 2 to 7, 10.1 to 10.3.
+    const marked_ns: i64 = @intCast(update_the_rendering.loopClock(document.ctx).monotonicNow().ns);
+    if (paint_timing.isToMark(document)) paint_timing.mark(document, marked_ns);
+    // (What the frame's own callbacks have made came with it.)
+    paint_timing.taskEnded(document, marked_ns);
 
     // Steps 8–9: Let frameTimingInfo be document's current frame timing info;
     // set document's current frame timing info to null.

@@ -264,15 +264,33 @@ pub const Painter = struct {
         return if (out.items.len > 1) out.items else null;
     }
 
-    /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
-    fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
-        const index = order[at];
+    /// What waits for its turn, as far as that is before box `index`, which is at `at` in the order.
+    fn waitingBefore(self: *Painter, index: Index, at: usize) Error!void {
         if (self.parted.items.len != 0) try self.partsBefore(index, at);
         try self.replacedBefore(index);
         try self.markersBefore(index);
         try self.outlinesBefore(index);
+    }
+
+    /// The borders of the tables whose last box is before place `before`: of all, or of those that are in box `of` or not, and of the others nothing.
+    fn edgesOf(self: *Painter, ends: *[]const TableEnd, before: usize, which: union(enum) { all, of: Index, not_of: Index }) Error!void {
+        while (ends.len != 0 and ends.*[0].place < before) : (ends.* = ends.*[1..]) {
+            const end = &ends.*[0];
+            switch (which) {
+                .all => {},
+                .of => |box| if (!isIn(self.tree, end.part orelse end.table, box)) continue,
+                .not_of => |box| if (isIn(self.tree, end.part orelse end.table, box)) continue,
+            }
+            try self.tableEdges(end);
+        }
+    }
+
+    /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
+    fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
+        const index = order[at];
+        try self.waitingBefore(index, at);
         try self.one(index);
-        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(&ends.*[0]);
+        try self.edgesOf(ends, at + 1, if (self.copy) |*copy| .{ .of = copy.box } else .all);
     }
 
     /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
@@ -298,6 +316,10 @@ pub const Painter = struct {
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
         var at: usize = 0;
         while (at < order.len) {
+            if (self.hasBackdropBehind(order[at]) and !self.tree.isSuppressed(order[at])) {
+                try self.waitingBefore(order[at], at);
+                try self.backdropBehind(order[at], &copies);
+            }
             if (copies.of(order[at])) |many| {
                 at = try self.eachOf(&copies, &many, order, at, ends);
             } else {
@@ -314,10 +336,7 @@ pub const Painter = struct {
         while (end < order.len) : (end += 1) if (copies.of(order[end])) |other| {
             if (other.box != many.box) break;
         } else break;
-        if (self.parted.items.len != 0) try self.partsBefore(order[at], at);
-        try self.replacedBefore(order[at]);
-        try self.markersBefore(order[at]);
-        try self.outlinesBefore(order[at]);
+        try self.waitingBefore(order[at], at);
         // (What waits for its turn behind all of these is there once.)
         const waiting = .{ self.parted, self.replaced_blocks, self.markers, self.outlines };
         defer self.parted, self.replaced_blocks, self.markers, self.outlines = waiting;
@@ -340,6 +359,10 @@ pub const Painter = struct {
             // (There may be ten thousand sheets, and a header on each.)
             if (self.tree.sheets != null) self.forget();
         }
+        // (A table around them has its borders once.)
+        self.copy = null;
+        ends.* = of_all;
+        try self.edgesOf(ends, end, .{ .not_of = many.box });
         return end;
     }
 
@@ -646,9 +669,9 @@ pub const Painter = struct {
     }
 
     fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
-        const part = end.part orelse return self.edgesIn(end.table, .all);
-        try self.open(try self.under(part));
-        return self.edgesIn(end.table, .{ .on = try self.placeOf(part) });
+        // (The last box in the table may be clipped by one in there, or seen through a group: they are not.)
+        try self.open(try self.under(end.part orelse end.table));
+        return self.edgesIn(end.table, if (end.part) |part| .{ .on = try self.placeOf(part) } else .all);
     }
 
     /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
@@ -782,7 +805,8 @@ pub const Painter = struct {
     fn one(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         if (self.tree.isSuppressed(index)) return;
-        if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
+        // (On paper: `onSheets`.)
+        if (self.tree.sheets == null and self.hasBackdropBehind(index)) try self.backdropBehind(index, null);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = self.tree.isLayered(index);
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
@@ -840,7 +864,8 @@ pub const Painter = struct {
     /// The ::backdrop of box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen, `content-visibility: hidden`).
     ///
     /// APPROXIMATION: it is as large as the window, whatever the page says of its place, and no pointer meets it.
-    noinline fn backdropBehind(self: *Painter, index: Index) Error!void {
+    /// On paper it is on each sheet, whether the element is or not: it is fixed, and as large as the window.
+    noinline fn backdropBehind(self: *Painter, index: Index, copies: ?*const sheets_mod.Copies) Error!void {
         for (try self.reader.children(self.tree.get(index).node)) |child| {
             if (self.reader.kind(child) != .backdrop) continue;
             var values: platform.LayoutStyle = .{};
@@ -848,9 +873,20 @@ pub const Painter = struct {
             // (It is beside the element, whose own transform and opacity it has no part in.)
             try self.close(0);
             const window_: Rect = .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
-            const opened = try self.askOf(child, .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ });
-            for (0..opened) |_| try self.to.pop();
+            const what: platform.BoxToPaint = .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ };
+            const count = if (copies) |own| own.sheets.?.count else 1;
+            for (0..count) |n| {
+                const moved_by = if (copies) |own| try self.addSheet(&own.one(.{ .box = index, .count = count }, @intCast(n))) else 0;
+                const opened = try self.askOf(child, what);
+                for (0..opened + moved_by) |_| try self.to.pop();
+            }
         }
+    }
+
+    /// Whether what box `index` has behind it in the top layer is in no box: nothing that it has in it is.
+    fn hasBackdropBehind(self: *const Painter, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text;
     }
 
     /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.
@@ -1805,8 +1841,7 @@ pub const Painter = struct {
                 try ends.append(self.scratch(), try .writtenBothWays(words, shown.style, x, line.top + line.baseline, shown.style.direction == .rtl, self.scratch()));
             };
         }
-        if (look.part_count != 0) try self.highlighted(&lines, &font, space, look.parts.?[0..look.part_count]);
-        try self.writeAlong(space, &lines, &font, shown.style, look);
+        if (hasBackgrounds(look)) try self.writeMarked(space, null, &lines, &font, shown.style, look, null) else try self.writeAlong(space, &lines, &font, shown.style, look);
         for (ends.items) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
     }
@@ -1859,11 +1894,12 @@ pub const Painter = struct {
             }
             look.parts = parts.ptr;
         }
-        if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
         // (A block is under its letter, "so that the character it overlaps with is not obscured", and a line over all: CSS UI 4 5.2.3.)
         const caret: ?platform.TextCaret = if (self.caret) |its| (if (its.where == .in_text and its.node.id == node.id) its else null) else null;
         const plain = text;
-        if (caret) |*its| if (its.shape == .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
+        const block: ?Block = if (caret) |its| (if (its.shape == .block) .{ .caret = its, .start = start } else null) else null;
+        const is_marked = hasBackgrounds(&look);
+        if (block != null and !is_marked) try self.caretIn(&plain, &font, self.tree.spaceOf(index), &block.?.caret, start);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
             // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
@@ -1872,12 +1908,14 @@ pub const Painter = struct {
             if (wide > square and square > 0) {
                 const by = square / wide;
                 const left = (try self.placeOf(self.tree.get(index).parent)).x;
-                try self.to.add(.transform, .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 });
+                const narrow: dl.Matrix = .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 };
+                if (is_marked) return self.writeMarked(self.tree.spaceOf(index), narrow, &text, &font, text.style, &look, block);
+                try self.to.add(.transform, narrow);
                 try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
                 return self.to.pop();
             }
         }
-        try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
+        if (is_marked) try self.writeMarked(self.tree.spaceOf(index), null, &text, &font, text.style, &look, block) else try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
         if (caret) |*its| if (its.shape != .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
     }
 
@@ -1886,6 +1924,52 @@ pub const Painter = struct {
         try self.alongLines(space, text);
         try self.text.write(text, font, style, look);
         return self.alongPage(space);
+    }
+
+    /// Whether a part of the text has a background of its own.
+    fn hasBackgrounds(look: *const platform.TextLook) bool {
+        if (look.part_count != 0) for (look.parts.?[0..look.part_count]) |*part| if (part.background.alpha != 0) return true;
+        return false;
+    }
+
+    /// Where a caret as large as a letter stands in a text with highlighted parts, which begins at byte `start` of its own.
+    const Block = struct { caret: platform.TextCaret, start: usize };
+
+    /// `text`, of which parts are highlighted: their backgrounds are over the letters beside them that hang over into them, and under their own (CSS Pseudo-Elements 4 3.6.1, where they are
+    /// over all but positioned boxes, and 3.6.3; Chrome 159 the same, Firefox 162 and Safari 27.3 have them under all letters). A letter that ends where a background begins shares a pixel with
+    /// it, and is seen there as it is beside an element's own background: over it. APPROXIMATION: a letter of another element that hangs over into one is over it. A line under all of the text
+    /// goes on over the backgrounds. `narrow`: what the letters alone are under (`lettersOf`).
+    noinline fn writeMarked(self: *Painter, space: Turn, narrow: ?dl.Matrix, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, block: ?Block) Error!void {
+        const plain = text.*;
+        const backgrounds = try self.backgroundsOf(&plain, font, space, look.parts.?[0..look.part_count]);
+        try self.turnLines(space, text);
+        const placed = try self.text.placeLetters(text, font, style, look);
+        const hanging = try self.text.hangingOf(text, placed, look, backgrounds);
+        if (hanging) |which| {
+            // (The caret is under its letter, which may be in no part, and over what is under that.)
+            if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+            try self.writeShare(space, narrow, .hanging, which, text, placed, font, style, look);
+        }
+        for (backgrounds) |*own_background| {
+            try self.to.add(.fill_rect, .{ .rect = own_background.rect, .paint = .of(own_background.color) });
+            if (hanging == null or look.line_count == 0 and block == null) continue;
+            try self.to.add(.clip_rect, .{ .shape = .{ .rect = own_background.rect } });
+            if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+            if (!space.isNone()) try self.turnTo(space);
+            try self.text.writeLinesUnder(own_background.row, text, placed, font, style, look);
+            try self.alongPage(space);
+            try self.to.pop();
+        }
+        if (hanging == null) if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+        try self.writeShare(space, narrow, if (hanging == null) .all else .others, hanging orelse &.{}, text, placed, font, style, look);
+    }
+
+    fn writeShare(self: *Painter, space: Turn, narrow: ?dl.Matrix, share: text_writer.Writer.Share, hanging: []const bool, text: *const page_text.Drawn, placed: anytype, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        if (narrow) |matrix| try self.to.add(.transform, matrix);
+        if (!space.isNone()) try self.turnTo(space);
+        try self.text.writeParts(share, hanging, text, placed, font, style, look);
+        try self.alongPage(space);
+        if (narrow != null) try self.to.pop();
     }
 
     /// Of an inline box on several lines, which is at `place` with all of them, its part on the first one: a clip path is about that (Chrome 160 and Firefox 162: WPT css/css-masking/clip-path/
@@ -1901,17 +1985,29 @@ pub const Painter = struct {
     /// have them, whose tops are where the next line is (`Turn.overIsLast`): so the lines of `text`, which is one of these, are told from the other end there.
     fn alongLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
         if (space.isNone()) return;
+        try self.turnLines(space, text);
+        return self.turnTo(space);
+    }
+
+    /// The lines of `text` as they are where the page is turned for them (`turnTo`), and how its letters lie there.
+    fn turnLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
+        if (space.isNone()) return;
         if (space.overIsLast()) {
             const lines = try self.scratch().dupe(@TypeOf(text.lines[0]), text.lines);
             for (lines) |*line| line.top = -line.top - line.height;
             text.lines = lines;
         }
-        return self.turnTo(space);
+        _ = self.wayOf(space);
+    }
+
+    fn wayOf(self: *Painter, space: Turn) Turn {
+        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
+        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        return way;
     }
 
     fn turnTo(self: *Painter, space: Turn) Error!void {
-        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
-        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        const way = self.wayOf(space);
         const across = way.point(.{ .x = 1 });
         const down = way.point(.{ .y = 1 });
         return self.to.add(.transform, .{ .a = number(across.x), .b = number(across.y), .c = number(down.x), .d = number(down.y), .e = 0, .f = 0 });
@@ -2120,19 +2216,23 @@ pub const Painter = struct {
         return true;
     }
 
+    const Background = text_writer.Writer.Background;
+
     /// The backgrounds of the parts of a text that are highlighted: as high as its letters are, as an inline box's is.
-    fn highlighted(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error!void {
+    fn backgroundsOf(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error![]const Background {
+        var out: std.ArrayList(Background) = .empty;
         for (parts) |*part| {
             if (part.background.alpha == 0) continue;
-            for (text.lines) |*line| {
+            for (text.lines, 0..) |*line, i| {
                 const from, const to = .{ @max(part.from, line.first), @min(part.to, line.last) };
                 if (from >= to) continue;
                 const edges = text.edgesOn(line, from, to);
                 const high = font.ascent() + font.descent();
                 const top = if (space.overIsLast()) line.top + line.height - line.baseline - font.descent() else line.top + line.baseline - font.ascent();
-                try self.to.add(.fill_rect, .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .paint = .of(part.background) });
+                try out.append(self.scratch(), .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .color = part.background, .row = i, .from = @min(edges[0], edges[1]), .to = @max(edges[0], edges[1]) });
             }
         }
+        return out.items;
     }
 
     /// `caret` stands in `text`, which is all of its own from byte `start` on; in another part of that it is not painted here.

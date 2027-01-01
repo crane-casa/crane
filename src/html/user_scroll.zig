@@ -172,7 +172,10 @@ fn scrollElement(element: *Instance, way: Way, does: Does) Outcome {
     switch (does) {
         .move => {
             const rest = scroll_snap.restingPlace(element, before, .{ .x = to_x, .y = to_y }, way.intent());
-            if (scrolling.scrollElement(element, rest.x, rest.y)) return .scrolled;
+            if (scrolling.scrollElement(element, rest.x, rest.y)) {
+                dom.paint_timing.interacted(element);
+                return .scrolled;
+            }
         },
         // The renderer alone knows how far a box goes: there and back, and no event tells of it.
         .ask => {
@@ -199,7 +202,7 @@ fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
         const after = switch (does) {
             .move => after: {
                 const rest = scroll_snap.restingPlace(document, before, .{ .x = to_x, .y = to_y }, way.intent());
-                dom.window_globals.performScroll(window, rest.x, rest.y, .user);
+                dom.window_globals.performScroll(window, rest.x, rest.y, .user, .instant);
                 break :after layout_reads.viewportScrollPosition(document);
             },
             .ask => after: {
@@ -207,7 +210,10 @@ fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
                 break :after layout_reads.scrollViewportTo(document, to_x, to_y);
             },
         } orelse return .kept;
-        if (after.x != before.x or after.y != before.y) return .scrolled;
+        if (after.x != before.x or after.y != before.y) {
+            if (does == .move) dom.paint_timing.interacted(document);
+            return .scrolled;
+        }
     }
     return lets.atItsEnd(x, y);
 }

@@ -2715,21 +2715,21 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
 pub fn set_scrollTop(instance: *runtime.Instance, value: f64) anyerror!void {
     dom.style.engine.updateStyleForRead(instance);
     const window = viewportWindowOf(instance) orelse {
-        _ = @import("html").scrolling.scrollElement(instance, null, normalizeNonFinite(value) * dom.zoom.used(instance));
+        _ = @import("html").scrolling.scrollElementWith(instance, null, normalizeNonFinite(value) * dom.zoom.used(instance), .auto);
         return;
     };
     // Step 2: "Normalize non-finite values for y."
-    dom.window_globals.performScroll(window, try interfaces.Window.get_scrollX(window), normalizeNonFinite(value), .script);
+    dom.window_globals.performScroll(window, try interfaces.Window.get_scrollX(window), normalizeNonFinite(value), .script, .auto);
 }
 
 /// Setter for scrollLeft: as scrollTop, the x axis.
 pub fn set_scrollLeft(instance: *runtime.Instance, value: f64) anyerror!void {
     dom.style.engine.updateStyleForRead(instance);
     const window = viewportWindowOf(instance) orelse {
-        _ = @import("html").scrolling.scrollElement(instance, normalizeNonFinite(value) * dom.zoom.used(instance), null);
+        _ = @import("html").scrolling.scrollElementWith(instance, normalizeNonFinite(value) * dom.zoom.used(instance), null, .auto);
         return;
     };
-    dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window), .script);
+    dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window), .script, .auto);
 }
 
 /// Operation: getAttributeNS
@@ -2815,7 +2815,7 @@ pub fn call_computedStyleMap(instance: *runtime.Instance) anyerror!*runtime.Inst
 /// top]." Then `scrollElement`.
 pub fn call_scroll(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
     const opts: dictionaries.ScrollToOptions = if (options.wasPassed()) options.getValue() else .{ .base = .{} };
-    return scrollElement(instance, normalizedOrNull(opts.left), normalizedOrNull(opts.top));
+    return scrollElement(instance, normalizedOrNull(opts.left), normalizedOrNull(opts.top), opts.base.behavior);
 }
 
 /// Operation: scroll(x, y) - step 2: "If invoked with two arguments: ...
@@ -2823,7 +2823,7 @@ pub fn call_scroll(instance: *runtime.Instance, options: webidl.Opt(dictionaries
 /// for x and y. Let the left dictionary member of options have the value x.
 /// Let the top dictionary member of options have the value y."
 pub fn call_scroll__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
-    return scrollElement(instance, normalizeNonFinite(x), normalizeNonFinite(y));
+    return scrollElement(instance, normalizeNonFinite(x), normalizeNonFinite(y), null);
 }
 
 /// CSSOM View "normalize non-finite values": NaN and the infinities become 0.
@@ -2838,7 +2838,7 @@ fn normalizedOrNull(value: ?f64) ?f64 {
 /// The scroll() method, steps 3-12, with `left`/`top` as options has them
 /// (null: absent), already normalized. It returns the promise the scroll
 /// resolves: Promise<ScrollResult> (w3c/csswg-drafts PR #12355, #14556).
-fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JSValue {
+fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64, behavior: ?enums.ScrollBehavior) !runtime.JSValue {
     dom.style.engine.updateStyleForRead(instance);
     // Steps 3-7: not active, no window, or the root element of a quirks-mode
     // document: nothing scrolls, and the promise says that nothing came
@@ -2860,19 +2860,20 @@ fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JS
             // viewport's: golden rule 2, [ruling codegen1-7].
             const x = left orelse try interfaces.Window.get_scrollX(window);
             const y = top orelse try interfaces.Window.get_scrollY(window);
-            return interfaces.Window.call_scroll__1(window, x, y);
+            return interfaces.Window.call_scroll(window, .passed(.{ .base = .{ .behavior = behavior }, .left = x, .top = y }));
         }
         // Step 9: the body element of a quirks-mode document, not
         // potentially scrollable (`viewportWindowOf`): "return the Promise
         // returned by scroll() on window after the method is invoked with
         // options as the only argument".
-        return interfaces.Window.call_scroll(window, webidl.Opt(dictionaries.ScrollToOptions).passed(.{ .base = .{}, .left = left, .top = top }));
+        return interfaces.Window.call_scroll(window, webidl.Opt(dictionaries.ScrollToOptions).passed(.{ .base = .{ .behavior = behavior }, .left = left, .top = top }));
     }
     // Step 10: an element that has no box, or nothing to scroll in it, stays
-    // where it is; and 11: any other goes to that place, at once.
+    // where it is; and 11: any other goes to that place.
     const zoom = dom.zoom.used(instance);
-    _ = @import("html").scrolling.scrollElement(instance, if (left) |x| x * zoom else null, if (top) |y| y * zoom else null);
-    return dom.scroll_promises.settled(instance);
+    const call = dom.smooth_scrolls.openCall(instance);
+    _ = @import("html").scrolling.scrollElementWith(instance, if (left) |x| x * zoom else null, if (top) |y| y * zoom else null, .of(behavior));
+    return dom.smooth_scrolls.promiseOf(instance, call);
 }
 
 /// Operation: getClientRects - CSSOM View 6: "1. If the element on which
@@ -2944,21 +2945,21 @@ fn clientRectsOf(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]c
 /// then, as Window's scrollBy reads it.
 pub fn call_scrollBy(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
     const opts: dictionaries.ScrollToOptions = if (options.wasPassed()) options.getValue() else .{ .base = .{} };
-    return scrollElementBy(instance, normalizeNonFinite(opts.left orelse 0), normalizeNonFinite(opts.top orelse 0));
+    return scrollElementBy(instance, normalizeNonFinite(opts.left orelse 0), normalizeNonFinite(opts.top orelse 0), opts.base.behavior);
 }
 
 /// Operation: scrollBy(x, y) - as scrollBy(options) with left x and top y.
 pub fn call_scrollBy__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
-    return scrollElementBy(instance, normalizeNonFinite(x), normalizeNonFinite(y));
+    return scrollElementBy(instance, normalizeNonFinite(x), normalizeNonFinite(y), null);
 }
 
-fn scrollElementBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSValue {
-    if (viewportWindowOf(instance)) |window| return interfaces.Window.call_scrollBy__1(window, dx, dy);
+fn scrollElementBy(instance: *runtime.Instance, dx: f64, dy: f64, behavior: ?enums.ScrollBehavior) !runtime.JSValue {
+    if (viewportWindowOf(instance)) |window| return interfaces.Window.call_scrollBy(window, .passed(.{ .base = .{ .behavior = behavior }, .left = dx, .top = dy }));
     const left = try interfaces.Element.get_scrollLeft(instance);
     const top = try interfaces.Element.get_scrollTop(instance);
     // One that snaps goes in this direction, or stays (CSS Scroll Snap 1 6.1).
     const rest = @import("html").scroll_snap.restingPlace(instance, .{ .x = left, .y = top }, .{ .x = left + dx, .y = top + dy }, .by);
-    return scrollElement(instance, rest.x, rest.y);
+    return scrollElement(instance, rest.x, rest.y, behavior);
 }
 
 /// Operation: setAttributeNodeNS
@@ -3558,7 +3559,7 @@ pub fn call_streamPrependHTMLUnsafe(instance: *runtime.Instance, options: webidl
 /// Crane's renderer lays out at the read (html.layout_reads). Step 8
 /// scrolls every scrolling box around it (html.scrolling.intoView); the
 /// promise (Promise<ScrollResult>, w3c/csswg-drafts PR #12355, #14556)
-/// settles as every instant scroll's does.
+/// settles when the last of them is there.
 pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs.BooleanOrScrollIntoViewOptions)) anyerror!runtime.JSValue {
     dom.style.engine.updateStyleForRead(instance);
     // 1. "Let behavior be "auto"." 2. "Let block be "start"." 3. "Let inline
@@ -3566,12 +3567,13 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
     var block: enums.ScrollLogicalPosition = ._start_;
     var @"inline": enums.ScrollLogicalPosition = ._nearest_;
     var nearest_only = false;
+    var behavior: dom.smooth_scrolls.Behavior = .auto;
     if (arg.wasPassed()) switch (arg.getValue()) {
         // 5. "If arg is a ScrollIntoViewOptions dictionary": its behavior,
         // block and inline, and "if arg["container"] is "nearest", set
-        // container to the element". Every scroll is instant: behavior
-        // changes nothing here.
+        // container to the element".
         .scroll_into_view_options => |options| {
+            behavior = .of(options.base.behavior);
             if (options.block) |value| block = value;
             if (options.@"inline") |value| @"inline" = value;
             if (options.container) |value| {
@@ -3587,10 +3589,11 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
     // available to user-agent features, return a resolved Promise" - and 8.
     // "Scroll the element into view with behavior, block, inline, and
     // container."
-    @import("html").scrolling.intoView(instance, alignOf(block), alignOf(@"inline"), nearest_only, .script);
+    const call = dom.smooth_scrolls.openCall(instance);
+    @import("html").scrolling.intoView(instance, alignOf(block), alignOf(@"inline"), nearest_only, .script, behavior);
     // The promise of either step, settled in a DOM manipulation task
-    // ([ruling codegen1-5], dom.scroll_promises).
-    return dom.scroll_promises.settled(instance);
+    // ([ruling codegen1-5], dom.scroll_promises) once every box is there.
+    return dom.smooth_scrolls.promiseOf(instance, call);
 }
 
 /// Operation: scrollIntoViewIfNeeded - what no specification has, but Chrome and Safari
@@ -3989,7 +3992,10 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
     };
     if (use_body) {
         const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
-        context = try interfaces.Document.call_createElementNS(document, runtime.DOMString.initInterned(infra.namespaces.HTML_NAMESPACE), runtime.DOMString.initInterned("body"), .notPassed());
+        // (With the registry of this, null too: its nodes are of the same tree. Step 4 names none; Chrome, Firefox and Safari:
+        // custom-elements/registries/Element-innerHTML.html, docs/deviations.md.)
+        const own = getInternal(instance) orelse return error.InvalidStateError;
+        context = try dom.custom_elements.create(.{ .document = document, .local_name = "body", .namespace = infra.namespaces.HTML_NAMESPACE, .registry = .{ .explicit = customElementRegistryOf(instance, own) } });
         temporary_body = context;
     }
 
