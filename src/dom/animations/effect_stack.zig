@@ -91,9 +91,11 @@ pub const TargetIndex = struct {
     /// not fully active has no time, so none of its effects applies, and nothing is said of each of them.
     activity: u64 = 0,
 
-    pub const Key = struct { address: usize, generation: u64 };
+    /// `pseudo`: of a pseudo-element in the tree of a view transition, by its name; 0 for an element with all others of its own. The document element has four of those for each name, most of them with an
+    /// animation, and each that began made the styles of all the others be made again, and every animation of the tab be gone through: with fifty names a billion instructions.
+    pub const Key = struct { address: usize, generation: u64, pseudo: u64 = 0 };
 
-    /// The effects on one element and on its pseudo-elements.
+    /// The effects on one element and on its pseudo-elements, or on one of the tree of a view transition.
     pub const Stack = struct {
         /// Effects as generation-checked links: an effect collected since the
         /// index was built is skipped, never read.
@@ -163,8 +165,8 @@ pub const TargetIndex = struct {
     pub fn give(self: *TargetIndex, allocator: Allocator, effect: *const model.Effect) void {
         if (self.whole) return;
         const animation = effect.animationModel() orelse return self.moved();
-        // The order of a CSS animation is its place among the animation-names of its element, which moves with those of the others.
-        if (animation.class == .css_animation or self.given.items.len == given_max) return self.moved();
+        // The order of a CSS animation is its place among the animation-names of its element, which moves with those of the others. (Those of one that has a key of its own are put in order with it.)
+        if (animation.class == .css_animation and numberOf(effect.pseudo) == 0 or self.given.items.len == given_max) return self.moved();
         // Most is given to the one that is being started.
         if (self.given.getLastOrNull()) |last| if (last.instance == effect.instance) return;
         self.given.append(allocator, model.Link.to(effect.instance)) catch self.moved();
@@ -360,11 +362,11 @@ fn mixed(number: u64, part: u64) callconv(hot) u64 {
 /// The effects of `key`'s target are not where they were when `stack` was made of them, or are others: the layout hears of it, and
 /// `component` says so. (A commit's stack is evaluated for the commit, and again after it.)
 fn stackMoves(registry: *const registry_mod.Registry, key: TargetIndex.Key, stack: *TargetIndex.Stack) void {
-    if (registry.commit) |commit| if (keyOf(commit.target).address == key.address) {
+    if (registry.commit) |commit| if (keyOf(commit.target).address == key.address and key.pseudo == 0) {
         stack.made_from = 0;
         stack.set = 0;
         stack.since = registry.values_revision;
-        return layoutHears(key, .boxes);
+        return layoutHears(key, stack.effects.items, .boxes);
     };
     const made = madeFrom(stack.effects.items);
     if (made.all == stack.made_from) return;
@@ -372,7 +374,7 @@ fn stackMoves(registry: *const registry_mod.Registry, key: TargetIndex.Key, stac
     stack.made_from = made.all;
     stack.set = made.set;
     stack.since = registry.values_revision;
-    layoutHears(key, if (has_moved_alone) movedBy(key, stack.effects.items) else .boxes);
+    layoutHears(key, stack.effects.items, if (has_moved_alone) movedBy(key, stack.effects.items) else .boxes);
 }
 
 /// What the time of `effects`, all those of `key`'s target, moves for a layout from one frame of them to the next. Nobody reads the
@@ -428,12 +430,11 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
         const animation = hooks.animationOf(instance) orelse continue;
         const effect = animation.effectModel() orelse continue;
         if (!isIndexed(registry, animation, effect)) continue;
-        const target = effect.targetElement().?;
-        index.add(registry.allocator, keyOf(target), model.Link.to(effect.instance)) catch return null;
+        index.add(registry.allocator, keyIn(effect.targetElement().?, effect.pseudo), model.Link.to(effect.instance)) catch return null;
     }
     // Before those that no effect targets any more leave it.
     var gone = index.map.iterator();
-    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) layoutHears(entry.key_ptr.*, .boxes);
+    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) layoutHears(entry.key_ptr.*, &.{}, .boxes);
     index.finish(registry.allocator, {}, linkLessThan) catch return null;
     var stacks = index.map.iterator();
     while (stacks.next()) |entry| stackMoves(registry, entry.key_ptr.*, entry.value_ptr);
@@ -458,7 +459,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
         if (activityOf(instance) != index.activity) return false;
         const effect = hooks.effectOf(instance) orelse return false;
         const animation = effect.animationModel() orelse return false;
-        const key = keyOf(effect.targetElement() orelse return false);
+        const key = keyIn(effect.targetElement() orelse return false, effect.pseudo);
         const had = if (index.map.getPtr(key)) |stack| had: {
             // Out of its place, and with it what was collected since: an effect, or its animation alone, where a script holds the effect.
             var kept: usize = 0;
@@ -478,7 +479,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
         const stack = index.map.getPtr(key) orelse continue;
         if (stack.effects.items.len == 0) {
             index.drop(registry.allocator, key);
-            layoutHears(key, .boxes);
+            layoutHears(key, &.{}, .boxes);
             continue;
         }
         if (stack.effects.items.len > 1) sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
@@ -497,7 +498,7 @@ fn auditGiven(registry: *registry_mod.Registry, index: *const TargetIndex) void 
         const effect = animation.effectModel() orelse continue;
         if (!isIndexed(registry, animation, effect)) continue;
         walked += 1;
-        const found = for (index.effectsOf(keyOf(effect.targetElement().?)) orelse &.{}) |held| {
+        const found = for (index.effectsOf(keyIn(effect.targetElement().?, effect.pseudo)) orelse &.{}) |held| {
             if (held.instance == effect.instance and held.generation == runtime.SlabAllocator.generationOf(effect.instance)) break true;
         } else false;
         invariant.assert(found, @src());
@@ -526,7 +527,7 @@ pub fn assertIndexed(registry: *registry_mod.Registry, animation: *model.Animati
     const index = &registry.targets;
     if (index.revision != registry.values_revision) return;
     const target = effect.targetElement() orelse return;
-    const found = for (index.effectsOf(keyOf(target)) orelse &.{}) |link| {
+    const found = for (index.effectsOf(keyIn(target, effect.pseudo)) orelse &.{}) |link| {
         if (link.instance == effect.instance) break true;
     } else false;
     invariant.assert(found == isIndexed(registry, animation, effect), @src());
@@ -567,13 +568,19 @@ pub const Applying = struct {
 /// RequestRestyle, WebKit's KeyframeEffect::invalidate.)
 ///
 /// Where the time of its effects has moved and nothing else, it hears of what they move (`movedBy`).
-fn layoutHears(key: TargetIndex.Key, what: layout_source.Made) void {
+///
+/// `effects`: those of the target now.
+fn layoutHears(key: TargetIndex.Key, effects: []const Link, what: layout_source.Made) void {
     const link: model.Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
-    if (link.get()) |element| layout_source.changed(element, switch (what) {
+    const element = link.get() orelse return;
+    const reason: @import("platform").InvalidationReason = switch (what) {
         .nothing => return,
         .place => .transform,
         .boxes => .style,
-    });
+    };
+    // (One that has a box of its own has a name too. Where none of its effects is left to say that, all of them are looked at.)
+    if (key.pseudo != 0) for (effects) |its| if (liveEffect(its)) |effect| if (effect.pseudo) |pseudo| return layout_source.pseudoChanged(element, std.mem.trimStart(u8, pseudo, ":"), reason);
+    layout_source.changed(element, reason);
 }
 
 /// The layout of a document of `realm` is about to be read: what the
@@ -598,12 +605,12 @@ fn samePseudo(effect: *const model.Effect, pseudo: ?[]const u8) bool {
     return std.ascii.eqlIgnoreCase(bare, wanted);
 }
 
-/// The effects on `element` and on its pseudo-elements, in their order: until the next change of one, or of what animates.
-pub fn effectsOf(element: *runtime.Instance) ?[]const Link {
+/// The effects on `element` and on its pseudo-elements, in their order: until the next change of one, or of what animates. Those on a pseudo-element of a view transition are had for that one alone.
+pub fn effectsOf(element: *runtime.Instance, pseudo: ?[]const u8) ?[]const Link {
     const registry = registry_mod.of(element.ctx) orelse return null;
     if (registry.animations.items.len == 0) return null;
     const index = current(registry) orelse return null;
-    return index.effectsOf(keyOf(element));
+    return index.effectsOf(keyIn(element, pseudo));
 }
 
 /// A serial for a style the engine just resolved in a document of `realm`
@@ -687,7 +694,7 @@ pub const Reader = struct {
     /// as the element the reader was made for.
     pub fn component(self: Reader, element: *runtime.Instance, pseudo: ?[]const u8) u64 {
         const index = self.index orelse return 0;
-        const stack = index.stackOf(keyOf(element)) orelse return 0;
+        const stack = index.stackOf(keyIn(element, pseudo)) orelse return 0;
         for (stack.effects.items) |link| {
             const effect = liveEffect(link) orelse continue;
             if (samePseudo(effect, pseudo)) return stack.since;
@@ -714,6 +721,23 @@ pub fn readerOn(found: ?*registry_mod.Registry) Reader {
 
 fn keyOf(element: *runtime.Instance) TargetIndex.Key {
     return .{ .address = @intFromPtr(element), .generation = runtime.SlabAllocator.generationOf(element) };
+}
+
+/// The key that the effects on `pseudo` of `element` are under, or on the element itself.
+fn keyIn(element: *runtime.Instance, pseudo: ?[]const u8) TargetIndex.Key {
+    var key = keyOf(element);
+    if (pseudo != null) key.pseudo = numberOf(pseudo);
+    return key;
+}
+
+/// `TargetIndex.Key.pseudo` of the pseudo-element `pseudo`, with its "::" or without.
+fn numberOf(pseudo: ?[]const u8) u64 {
+    const own = std.mem.trimStart(u8, pseudo orelse return 0, ":");
+    if (own.len == 0 or (own[0] | 0x20) != 'v' or !std.ascii.startsWithIgnoreCase(own, "view-transition")) return 0;
+    // (As `samePseudo` has them.)
+    var hash: u64 = own.len;
+    for (own) |byte| hash = mixed(hash, std.ascii.toLower(byte));
+    return hash | 1;
 }
 
 // ============================================================================
@@ -1055,7 +1079,7 @@ pub fn endKeep(element: *runtime.Instance, number: u64, base: *const ComputedSty
 /// Where the keyframes of `effect` are kept, which are being computed.
 fn openKept(found: ?*registry_mod.Registry, effect: *const model.Effect) ?*TargetIndex.Kept {
     const registry = found orelse return null;
-    const stack = registry.targets.map.getPtr(keyOf(effect.targetElement() orelse return null)) orelse return null;
+    const stack = registry.targets.map.getPtr(keyIn(effect.targetElement() orelse return null, effect.pseudo)) orelse return null;
     return if (stack.kept.open) &stack.kept else null;
 }
 
@@ -1558,7 +1582,7 @@ pub fn animated(effects: []const Link, pseudo: ?[]const u8) css.computed_style.A
 
 /// `level`: of effects of that one alone.
 fn drives(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8, level: ?Level) bool {
-    const effects = effectsOf(element) orelse return false;
+    const effects = effectsOf(element, pseudo) orelse return false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
         if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.? or onlyWaits(effect)) continue;

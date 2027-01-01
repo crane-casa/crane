@@ -30,6 +30,7 @@ const std = @import("std");
 const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const hot = @import("invariant").hot;
 const foreign = @import("foreign.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
@@ -132,6 +133,18 @@ pub const Moves = struct {
 pub const Matrices = struct {
     tree: *const Tree,
     frame: fragments.Frame,
+    /// For who paints a page with captured elements: what is captured is flat, and in nobody's space (CSS View Transitions 1 4), for its picture is shown somewhere else. (Where a box is, for a script, is
+    /// what the page says.) One bit, for all boxes of all other pages: this is asked of each box and of each one around it.
+    has_apart: bool = false,
+
+    /// Whether what is in box `index` is in one space with it.
+    pub fn joins(self: Matrices, index: Index) callconv(hot) bool {
+        return self.tree.get(index).style.preserves_3d and !self.isApart(index);
+    }
+
+    fn isApart(self: Matrices, index: Index) callconv(hot) bool {
+        return self.has_apart and self.tree.captured_boxes.contains(index);
+    }
 
     /// The matrix that takes the plane of `index`'s box to the viewport; null
     /// where neither it nor a box around it is transformed.
@@ -157,7 +170,7 @@ pub const Matrices = struct {
             if (sum) |inner| if (self.around(at, .contents)) |seen_through| {
                 sum = multiply(&seen_through, &inner);
             };
-            if (outer.style.preserves_3d) continue;
+            if (self.joins(at)) continue;
             if (end == .flat) return sum;
             if (sum) |*inner| flatten(inner);
         }
@@ -329,11 +342,11 @@ pub const Matrices = struct {
     }
 
     /// Whether `index`'s box is one of its own in the space of the box around it.
-    pub fn isInSpace(self: Matrices, index: Index) bool {
+    pub fn isInSpace(self: Matrices, index: Index) callconv(hot) bool {
         if (!self.tree.get(index).isTransformable()) return false;
         var parent = self.tree.get(index).parent;
         while (parent != box_tree.none and self.tree.get(parent).node.id == 0) parent = self.tree.get(parent).parent;
-        return parent != box_tree.none and self.tree.get(parent).style.preserves_3d;
+        return parent != box_tree.none and self.joins(parent) and !self.isApart(index);
     }
 
     /// How near `point` of the plane of `index`'s box is, seen from the plane that

@@ -1378,17 +1378,50 @@ pub const Layout = struct {
         if (src.paint == null) return false;
         // (A document whose element is gone, or not displayed, shows its white canvas.)
         if (doc.tree.root == box_tree.none) return true;
-        try self.paintInto(document, doc, canvas, to);
+        // (Painted by who is in it, it would be painted without an end.)
+        if (doc.is_painted) return true;
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
+        try self.paintInto(document, doc, canvas, box_tree.none, to);
         return true;
     }
 
-    fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!void {
-        const src = self.sourceNow().?;
-        // (Painted by who is in it, it would be painted without an end.)
-        if (doc.is_painted) return;
-        doc.is_painted = true;
-        defer doc.is_painted = false;
+    /// Protocol 6.9 elementList: asked in the middle of a picture of the document too, of what is shown in that.
+    pub fn elementList(self: *Layout, document: LayoutNode, element: LayoutNode, to: *platform.display_list.Builder) platform.Error!bool {
+        const doc = self.ensure(document) orelse return false;
+        const src = self.sourceNow() orelse return false;
+        if (src.paint == null) return false;
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
+        const index = doc.tree.of(element) orelse return false;
+        if (!doc.tree.captured_boxes.contains(index)) return false;
+        try self.paintInto(document, doc, .{ .width = doc.frame.viewport.width, .height = doc.frame.viewport.height }, index, to);
+        return true;
+    }
+
+    /// Protocol 6.9 boxPieces.
+    pub fn boxPieces(self: *Layout, document: LayoutNode, node: LayoutNode) platform.BoxPieces {
+        const doc, const index = self.boxOf(document, node) orelse return .no_box;
+        const pieces = doc.tree.piecesOf(index) orelse return .one;
+        return if (pieces.len > 1) .several else .one;
+    }
+
+    /// Protocol 6.9 paintPlaces.
+    pub fn paintPlaces(self: *Layout, document: LayoutNode, nodes: []const LayoutNode, places: []u32) bool {
+        const doc = self.ensure(document) orelse return false;
+        self.bringOrder(document, &doc.tree) catch return false;
+        const order = doc.tree.paint_order orelse return false;
+        for (nodes, places) |node, *place| {
+            const index = doc.tree.of(node) orelse box_tree.none;
+            place.* = if (std.mem.indexOfScalar(box_tree.Index, order, index)) |at| @intCast(at + 1) else 0;
+        }
+        return true;
+    }
+
+    /// `alone`: the box of a captured element, whose picture it is; `none` for the page's.
+    fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, alone: box_tree.Index, to: *platform.display_list.Builder) platform.Error!void {
+        const src = self.sourceNow().?;
+        const was_painted = doc.is_painted;
+        doc.is_painted = true;
+        defer doc.is_painted = was_painted;
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
@@ -1409,13 +1442,16 @@ pub const Layout = struct {
             .doc = doc,
             .doc_allocator = self.allocator,
             .canvas = canvas,
+            .alone = alone,
             .corners = .{ .tree = &doc.tree, .allocator = kept },
         };
         var caret: platform.TextCaret = .{};
         if (src.caret) |ask| if (ask(src.context, document, &caret)) {
             painter.caret = caret;
         };
-        painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
+        const tree = &doc.tree;
+        const order = if (alone != box_tree.none) tree.captured_boxes.get(alone).? else if (tree.captured_boxes.count() != 0) tree.uncaptured else tree.paint_order.?;
+        painter.page(order) catch return error.OutOfMemory;
     }
 
     /// Protocol 6.9 printList (sheets.zig).
@@ -1462,7 +1498,8 @@ pub const Layout = struct {
         seen.in_pass = false;
         // (All that is painted is on one of the sheets: a clip ends where the last one does.)
         try its.tellAll(&doc.tree);
-        try self.paintInto(document, doc, its.canvas(&doc.tree), to);
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
+        try self.paintInto(document, doc, its.canvas(&doc.tree), box_tree.none, to);
         out.count, out.is_vertical = .{ its.count, doc.tree.page.crosses };
         return out;
     }
@@ -1682,12 +1719,14 @@ pub const Layout = struct {
     /// move no box: the source is asked where a box is in it, and which those are.
     fn bringOrder(self: *Layout, document: LayoutNode, tree: *box_tree.Tree) Allocator.Error!void {
         const src = self.source;
-        var some: [2]Some = undefined;
+        var some: [3]Some = undefined;
         const top_layer = try self.nodesOf(document, if (src != null and tree.has_top_layer) src.?.topLayer else null, &some[0]);
         defer if (top_layer.len > some[0].len) self.allocator.free(top_layer);
         const animated = try self.nodesOf(document, if (src != null) src.?.animatedLayers else null, &some[1]);
         defer if (animated.len > some[1].len) self.allocator.free(animated);
-        if (tree.paint_order != null and !(areSame(top_layer, tree.top_order.items) and areSame(animated, tree.animated.items))) tree.invalidatePaintOrder(self.allocator);
+        const captured = try self.nodesOf(document, if (src != null) src.?.captured else null, &some[2]);
+        defer if (captured.len > some[2].len) self.allocator.free(captured);
+        if (tree.paint_order != null and !(areSame(top_layer, tree.top_order.items) and areSame(animated, tree.animated.items) and areSame(captured, tree.captured.items))) tree.invalidatePaintOrder(self.allocator);
         if (tree.paint_order != null) return;
         dropping.all(&tree.top_order);
         try tree.top_order.appendSlice(self.allocator, top_layer);
@@ -1695,7 +1734,14 @@ pub const Layout = struct {
         dropping.all(&tree.animated_boxes);
         try tree.animated.appendSlice(self.allocator, animated);
         for (animated) |node| if (tree.of(node)) |index| try tree.animated_boxes.put(self.allocator, index, {});
+        dropping.all(&tree.captured);
+        dropping.all(&tree.captured_boxes);
+        try tree.captured.appendSlice(self.allocator, captured);
+        tree.shows_captured = if (captured.len == 0) box_tree.none else tree.of(captured[0]) orelse box_tree.none;
+        for (captured[@min(1, captured.len)..]) |node| if (tree.of(node)) |index| try tree.captured_boxes.put(self.allocator, index, &.{});
         tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);
+        errdefer tree.invalidatePaintOrder(self.allocator);
+        try tree.partOrder(self.allocator);
     }
 
     const Some = [16]LayoutNode;
@@ -1979,6 +2025,18 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
             return layoutOf(browser).displayList(document, canvas, to);
+        }
+
+        pub fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *platform.display_list.Builder) platform.Error!bool {
+            return layoutOf(browser).elementList(document, element, to);
+        }
+
+        pub fn boxPieces(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.BoxPieces {
+            return layoutOf(browser).boxPieces(document, node);
+        }
+
+        pub fn paintPlaces(browser: *BrowserPlatform, document: LayoutNode, nodes: []const LayoutNode, places: []u32) bool {
+            return layoutOf(browser).paintPlaces(document, nodes, places);
         }
 
         pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {

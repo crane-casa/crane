@@ -36,8 +36,8 @@ pub fn serializeTracks(element: *runtime.Instance, pseudo: ?[]const u8, style: *
         .shorthand => return false,
     };
     if (!css.used_values.asksForTracks(style, l)) return false;
-    const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return false else .none;
-    const tracks = (try @import("html").layout_reads.gridTracks(element, which, if (l == .grid_template_columns) .columns else .rows, allocator)) orelse return false;
+    const which = layout_source.boxOf(element, pseudo) orelse return false;
+    const tracks = (try @import("html").layout_reads.gridTracksOf(element, which, if (l == .grid_template_columns) .columns else .rows, allocator)) orelse return false;
     defer allocator.free(tracks.sizes);
     const zoom = @import("../zoom.zig").used(element);
     if (zoom != 1) for (@constCast(tracks.sizes)) |*size| {
@@ -55,10 +55,10 @@ pub fn boxOf(element: *runtime.Instance, pseudo: ?[]const u8) ?UsedBox {
 /// `with_reference`: for a transform or an origin too, which of an element in a drawing
 /// are by a box of the drawing's (GitHub #1405).
 noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_reference: bool) ?UsedBox {
-    const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return null else .none;
+    const which = layout_source.boxOf(element, pseudo) orelse return null;
     const reads = @import("html").layout_reads;
     const reference = if (with_reference and pseudo == null) reads.referenceBoxOf(element) else null;
-    var box = reads.usedBox(element, which) orelse return inDrawing(reference, if (pseudo == null) reads.sizeInDrawing(element) else null);
+    var box = reads.usedBoxOf(element, which) orelse return inDrawing(reference, if (pseudo == null) reads.sizeInDrawing(element) else null);
     // (Resolved values are in px of the element's own.)
     const zoom = @import("../zoom.zig").used(element);
     if (zoom != 1) {
@@ -91,9 +91,4 @@ fn inDrawing(reference: ?[2]f64, size: ?[2]f64) ?UsedBox {
     box.reference = reference;
     if (size) |sides| box.width, box.height = sides;
     return box;
-}
-
-/// The pseudo-element whose box a layout names; no other one's has a name.
-fn pseudoOf(name: []const u8) ?layout_source.Pseudo {
-    return std.meta.stringToEnum(layout_source.Pseudo, name);
 }
