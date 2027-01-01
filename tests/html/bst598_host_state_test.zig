@@ -164,8 +164,7 @@ const random_page =
 fn keptAsMade() !void {
     const a = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1263);
-    // Others in each run, of which a day has more than three hundred.
-    for (0..3) |_| {
+    for (0..6) |_| {
         const seed = prng.random().int(u31) | 1;
         const page = try helpers.Page.open();
         defer page.close();
