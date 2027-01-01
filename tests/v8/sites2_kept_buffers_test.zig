@@ -17,7 +17,7 @@ fn stats() !sa.Stats {
     return out;
 }
 
-test "four bodies at a time, one after the other: the first alone are given new memory, and at rest it goes back" {
+test "four bodies at a time, one after the other: the first alone are given new memory" {
     var agent: test_process.TestAgent = .{};
     const isolate = try agent.open(.{});
     defer agent.close();
