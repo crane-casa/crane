@@ -143,3 +143,75 @@ test "the browser's process holds no more of a tab than its sites may have there
     try two.expect(1, key, "one", text);
     try two.expect(1, key, "two", null);
 }
+
+test "the two processes that a tab has for a while have one session storage: each reads what the other has written, and both the same when they rest (GitHub #2559)" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var old: Two = undefined;
+    try old.start();
+    defer old.stop();
+    var new: Two = undefined;
+    try new.start();
+    defer new.stop();
+    var sheds: [2]storage.StorageShed = .{ old.shed(1, false), undefined };
+    defer sheds[0].deinit();
+    const before = (try storage.obtainSessionStorageBottleMap(&sheds[0], key, .sessionStorage)).?;
+    try before.set("one", "the old one's");
+    try old.heard();
+    try new.relay.give(1, old.relay.share(1).?);
+    sheds[1] = new.shed(1, true);
+    defer sheds[1].deinit();
+    const areas: [2]storage.StorageProxyMap = .{ before, (try storage.obtainSessionStorageBottleMap(&sheds[1], key, .sessionStorage)).? };
+    try testing.expectEqualStrings("the old one's", areas[1].get("one").?);
+
+    // One after the other: what the one has written is the other's at its next look. An area that only the new one has used is there for the old one too.
+    for (0..200) |i| {
+        const writes = i % 2;
+        var text: [20]u8 = undefined;
+        const value = try std.fmt.bufPrint(&text, "{d}", .{i});
+        if (i % 7 == 0) areas[writes].clear() else try areas[writes].set(if (i % 3 == 0) "one" else "two", value);
+        // (What the one says is heard, and with it what the other is told.)
+        for ([_]usize{ writes, 1 - writes }) |which| try ([_]*Two{ &old, &new })[which].heard();
+        for ([_][]const u8{ "one", "two" }) |name| try testing.expectEqualDeep(areas[writes].get(name), areas[1 - writes].get(name));
+        try testing.expectEqual(areas[0].count(), areas[1].count());
+    }
+    try (try storage.obtainSessionStorageBottleMap(&sheds[1], framed, .sessionStorage)).?.set("one", "the new one's");
+    for ([_]*Two{ &new, &old }) |two| try two.heard();
+    try testing.expectEqualStrings("the new one's", (try storage.obtainSessionStorageBottleMap(&sheds[0], framed, .sessionStorage)).?.get("one").?);
+
+    // Both at once: who has written last in the browser's process has it, in all three.
+    const Writes = struct {
+        fn run(area: storage.StorageProxyMap, seed: u64) void {
+            var prng: std.Random.DefaultPrng = .init(seed);
+            const random = prng.random();
+            for (0..2000) |i| {
+                var name: [1]u8 = .{'a' + random.uintLessThan(u8, 4)};
+                var text: [20]u8 = undefined;
+                switch (random.uintLessThan(u8, 20)) {
+                    0 => area.clear(),
+                    1...4 => if (area.get(&name) != null) {
+                        _ = area.delete(&name);
+                    },
+                    else => {
+                        _ = area.get(&name);
+                        area.set(&name, std.fmt.bufPrint(&text, "{d}", .{i * 2 + seed % 2}) catch unreachable) catch @panic("no memory");
+                    },
+                }
+            }
+        }
+    };
+    var threads: [2]std.Thread = undefined;
+    for (&threads, areas, 0..) |*thread, area, i| thread.* = try .spawn(.{}, Writes.run, .{ area, testing.random_seed +% i });
+    for (threads) |thread| thread.join();
+    // (And the other way round.)
+    for ([_]*Two{ &old, &new, &old, &new }) |two| try two.heard();
+    for ([_][]const u8{ "a", "b", "c", "d" }) |name| {
+        errdefer std.debug.print("seed {d}, {s}\n", .{ testing.random_seed, name });
+        try testing.expectEqualDeep(areas[0].get(name), areas[1].get(name));
+        if (areas[0].get(name)) |value| try new.expect(1, key, name, value) else try new.expect(1, key, name, null);
+    }
+    // The old one goes, and the new one has all that it had.
+    const count = areas[1].count();
+    old.relay.forget(1);
+    try testing.expectEqual(count, areas[1].count());
+    try testing.expectEqual(1, new.relay.held().tabs);
+}

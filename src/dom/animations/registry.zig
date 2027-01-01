@@ -1200,12 +1200,38 @@ fn sendEvents(document: *runtime.Instance) void {
     }
     // 6. A stable sort: scheduled event time (unresolved first), then
     // composite order.
+    onePositionEach(registry.allocator, events.items);
     sorting.stable(QueuedEvent, events.items, {}, eventLessThan);
     // 7.
     while (next < events.items.len) {
         const queued = &events.items[next];
         next += 1;
         dispatch(queued);
+    }
+}
+
+/// The composite order is one of animations, and an animation has one position in it: what waits of one is sorted by the position that it had when the last of that was
+/// queued. One that was cancelled is among the cancelled then with its beginning too, which was queued before. (By the position that each event was queued with, the end of
+/// a transition was told before its beginning: GitHub #2600. To keep the queue's order between the events of one animation alone would be none: its beginning stands behind
+/// an animation of the same element that its cancel stands in front of.) Without memory for it they stay as they were queued with.
+fn onePositionEach(allocator: Allocator, events: []QueuedEvent) void {
+    for (events) |*queued| {
+        if (queued.key.canceled) break;
+    } else return;
+    var last: std.AutoHashMapUnmanaged(Link, usize) = .empty;
+    defer last.deinit(allocator);
+    var at = events.len;
+    while (at != 0) {
+        at -= 1;
+        const found = last.getOrPut(allocator, events[at].animation) catch return;
+        if (!found.found_existing) {
+            found.value_ptr.* = at;
+            continue;
+        }
+        const its = &events[found.value_ptr.*];
+        events[at].class = its.class;
+        events[at].key = its.key;
+        events[at].sequence = its.sequence;
     }
 }
 

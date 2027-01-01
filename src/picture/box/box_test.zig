@@ -390,6 +390,25 @@ test "where a background's image is, how large and how often" {
     try two.expect(50, 30, 0x0000FF);
 }
 
+test "an image that is as large as its box is there once, wherever in a pixel the box ends" {
+    for ([_]root.Box{ boxAt(10, 10, 40, 20.3, 0, 0), boxAt(10.4, 10.3, 40, 20, 0, 0), boxAt(10, 10.6, 40.3, 20.2, 0, 0) }) |box| {
+        for ([_][]const u8{ "", " no-repeat", " 0 0 / 100% 100%", " 0 0 / cover" }) |how| {
+            var buffer: [100]u8 = undefined;
+            var seen = try shown(try std.fmt.bufPrint(&buffer, "background: linear-gradient(red, blue 50%){s}", .{how}), box, .decorations);
+            defer seen.deinit();
+            try testing.expectEqual(0, seen.list.list.tables.patterns.len);
+            // (One that is all of the box, and no smaller one in a clip.)
+            try testing.expectEqual(1, seen.list.list.tables.fill_rect.len);
+            try testing.expectEqual(0, seen.list.list.tables.clip_rect.len);
+            try testing.expectEqual(box.border, seen.list.list.tables.fill_rect[0].rect);
+        }
+    }
+    // One that is smaller begins again where it ends.
+    var tiles = try shown("background: linear-gradient(red, blue 50%) 0 0 / 100% 10px", boxAt(10, 10, 40, 20.3, 0, 0), .decorations);
+    defer tiles.deinit();
+    try testing.expectEqual(1, tiles.list.list.tables.patterns.len);
+}
+
 test "an image in the middle of two boxes that have one middle is in one place, whatever parts of a pixel they begin at" {
     const css_text = "background: linear-gradient(red, red) center / 18.5px 20px no-repeat";
     var one = try shown(css_text, boxAt(23.75, 10, 47.5, 40, 0, 0), .decorations);
