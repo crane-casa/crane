@@ -78,9 +78,21 @@
 //!   against 0.01 s. One chunk's worth is also what a loop needs that frees
 //!   a block and takes one of the same size again - a 1 MiB buffer included
 //!   - to make no system call per round.
-//! - **A large block is its own mapping, given back when freed**
-//!   (partition_root.cc, direct maps): a block over 1 MiB is a run of whole
-//!   chunks, discarded at its free.
+//! - **While a page takes and frees buffers, what it freed is kept for the
+//!   next** (GitHub #2429). A body that is read as a stream makes as much
+//!   garbage as it is long, and the young collections free 4 MB of it at a
+//!   time (young_rounds.zig): with one chunk kept, the next 4 MB were faulted
+//!   in again, 4 KiB at a time - a third of the cycles that the page's thread
+//!   had for the stream. So up to `kept_max` waits, and never so much that it
+//!   and what is in use are together more than was in use at once since the
+//!   page last rested (`peak`): what is kept raises no peak. `rest` gives it
+//!   all back, where the allocator of the C library gives its own back
+//!   (src/browser/memory_release.zig). What must go meanwhile is the oldest,
+//!   and a chunk that another class needs takes its place instead: its pages
+//!   are there already.
+//! - **A large block is a run of whole chunks** (partition_root.cc, direct
+//!   maps). A freed one waits as an emptied chunk does, for a block of as
+//!   many chunks.
 //! - **Nothing the allocator trusts is inside the sandbox.** PartitionAlloc
 //!   hardens the free list of its in-sandbox pool (pool-offset free-list
 //!   entries); here every record - a chunk's class, its free bitmap, the free
@@ -140,10 +152,14 @@ pub const slot_max: usize = chunk_size;
 /// Every block's alignment (PartitionAlloc's on 64-bit; V8's default gives
 /// 128). Enough for the widest typed-array element and for malloc's users.
 pub const alignment: usize = 16;
-/// The dirty bytes of emptied slot chunks that may wait before they go back
+/// The dirty bytes of emptied chunks and freed runs that may always wait before they go back
 /// to the OS, in total, counted in whole pages: one whole chunk, so any one
 /// emptied chunk can wait.
 pub const retained_max: usize = chunk_size;
+/// And while as much was in use at once since the last `rest`: twice what the
+/// page's buffers grow by between two young collections (young_rounds.zig
+/// most_grown), which is what one of them frees and what is made meanwhile.
+pub const kept_max: usize = 8 * chunk_size;
 
 /// The number of size classes: multiples of 16 up to 128, then 8 to each
 /// power of two up to `slot_max`.
@@ -187,7 +203,7 @@ pub const Stats = extern struct {
     high_water_chunks: u64 = 0,
     /// Accessible chunks in the free pool (their memory given back).
     free_chunks: u64 = 0,
-    /// Emptied slot chunks that wait, and their dirty bytes (whole pages).
+    /// Emptied slot chunks and freed runs that wait, and their dirty bytes (whole pages).
     retained_chunks: u64 = 0,
     retained_bytes: u64 = 0,
     /// Live blocks and the bytes of their slots and runs.
@@ -231,7 +247,7 @@ const Chunk = struct {
     kind: Kind = .free,
     /// slots: the size class.
     class: u8 = 0,
-    /// slots: empty, and waiting to be used again or to go back to the OS.
+    /// slots: empty, run_head: freed; and waiting to be used again or to go back to the OS.
     waiting: bool = false,
     /// slots: the slots at and above `touched` have read zero since the OS
     /// made the chunk's memory.
@@ -247,16 +263,19 @@ const Chunk = struct {
     /// slots: the class's list of chunks with a free slot.
     next: u32 = none,
     prev: u32 = none,
-    /// slots: the list of waiting chunks, while `waiting`.
+    /// The list of waiting chunks, while `waiting`, and since which of them.
     wait_next: u32 = none,
     wait_prev: u32 = none,
+    wait_since: u64 = 0,
+    /// slots: the bytes from its start that were accounted when it was another class's.
+    had: u32 = 0,
     /// slots: one bit per slot, set while a touched slot is free. Words at
     /// and above `touched / 64` (rounded up) are not initialised yet.
     bits: []u64 = &.{},
     /// run_head: the bytes from the run's start its block may write - the
-    /// size asked for, in whole pages. What is accounted while the run is
-    /// live and what goes back to the OS when it is freed; the rest of its
-    /// last chunk is as the free pool left it.
+    /// size asked for, in whole pages, or what a block before it had. What is
+    /// accounted while the run is live and what goes back to the OS when it is
+    /// given back; the rest of its last chunk is as the free pool left it.
     extent: usize = 0,
 };
 
@@ -296,18 +315,24 @@ pub fn Allocator(comptime Pages: type) type {
         tails: [class_count]u32 = @splat(none),
         /// The OS page size: what a chunk's dirty bytes are counted in.
         page_size: usize,
-        /// The empty slot chunks that wait, the one that emptied first at
-        /// the head.
-        wait_head: u32 = none,
-        wait_tail: u32 = none,
+        /// The empty slot chunks that wait, and the freed runs, the one that
+        /// began to wait first at the head of each.
+        waiting: [2]Waiting = @splat(.{}),
+        waits: u64 = 0,
         retained_bytes: usize = 0,
         retained_chunks: u32 = 0,
+        /// The dirty bytes of what does not wait, and the most of them since
+        /// the last `rest`.
+        used_bytes: usize = 0,
+        peak: usize = 0,
         live_blocks: u64 = 0,
         live_bytes: u64 = 0,
         grows: u64 = 0,
         recommits: u64 = 0,
         discards: u64 = 0,
         decommits: u64 = 0,
+
+        const Waiting = struct { head: u32 = none, tail: u32 = none };
 
         /// An allocator over the reserved, inaccessible range `[base, base +
         /// size)`: `base` a multiple of `chunk_size`, `size` cut down to
@@ -338,14 +363,26 @@ pub fn Allocator(comptime Pages: type) type {
         /// A `size` of zero is a block of one byte.
         pub fn allocate(self: *Self, size: usize) ?Block {
             const bytes = @max(size, 1);
+            if (self.allocateNow(bytes)) |block| return block;
+            // What waits may be all that the reservation, or the OS, lacks.
+            if (self.retained_chunks == 0) return null;
+            self.releaseRetained();
+            return self.allocateNow(bytes);
+        }
+
+        fn allocateNow(self: *Self, bytes: usize) ?Block {
             if (bytes <= slot_max) return self.allocateSlot(classOf(bytes));
             if (bytes > @as(usize, self.max_chunks) << chunk_shift) return null;
             const count: u32 = @intCast((bytes + chunk_size - 1) >> chunk_shift);
             const extent = std.mem.alignForward(usize, bytes, self.page_size);
-            const taken = self.takeChunks(count, extent) orelse return null;
-            const run = self.chunks.items[taken.first..][0..count];
-            run[0] = .{ .kind = .run_head, .used = count, .extent = extent };
-            for (run[1..]) |*body| body.* = .{ .kind = .run_body };
+            const taken: Taken = self.waitingRun(count, extent) orelse taken: {
+                const taken = self.takeChunks(count, extent) orelse return null;
+                const run = self.chunks.items[taken.first..][0..count];
+                run[0] = .{ .kind = .run_head, .used = count, .extent = extent };
+                for (run[1..]) |*body| body.* = .{ .kind = .run_body };
+                self.takesMore(extent);
+                break :taken taken;
+            };
             self.live_blocks += 1;
             self.live_bytes += @as(u64, count) << chunk_shift;
             return .{ .address = self.addressOf(taken.first), .zeroed = taken.fresh };
@@ -386,19 +423,24 @@ pub fn Allocator(comptime Pages: type) type {
                     }
                 },
                 .run_head => {
-                    if (within != 0) return error.InvalidFree;
-                    const count = chunk.used;
+                    if (within != 0 or chunk.waiting) return error.InvalidFree;
                     self.live_blocks -= 1;
-                    self.live_bytes -= @as(u64, count) << chunk_shift;
-                    self.releaseChunks(index, count, chunk.extent);
+                    self.live_bytes -= @as(u64, chunk.used) << chunk_shift;
+                    self.startWaiting(index);
                 },
                 .run_body, .free => return error.InvalidFree,
             }
         }
 
-        /// Give back every emptied chunk that waits.
+        /// Give back every emptied chunk and every freed run that waits.
         pub fn releaseRetained(self: *Self) void {
-            while (self.wait_head != none) self.evict(self.wait_head);
+            while (self.oldestWaiting()) |index| self.evict(index);
+        }
+
+        /// The page rests: nothing waits any longer, and what is in use now is the most there was.
+        pub fn rest(self: *Self) void {
+            self.releaseRetained();
+            self.peak = self.used_bytes;
         }
 
         pub fn stats(self: *const Self) Stats {
@@ -443,25 +485,24 @@ pub fn Allocator(comptime Pages: type) type {
                 slot = word * 64 + bit;
             } else {
                 slot = chunk.touched;
-                if (!chunk.fresh) {
-                    // THE RULE, for a slot: the chunk came from the free
-                    // pool, and the pages this slot adds to those of the
-                    // slots before it are recommitted before it is handed
-                    // out - no page past the one it ends on.
-                    const from = self.dirtyBytes(chunk);
-                    const to = @min(chunk_size, std.mem.alignForward(usize, (@as(usize, slot) + 1) * size, self.page_size));
-                    if (to > from) {
-                        if (!self.pages.recommit(self.addressOf(index) + from, to - from)) {
-                            // A chunk with no slot handed out yet was taken
-                            // for this block: back to the free pool.
-                            if (chunk.touched == 0) self.abandon(index);
-                            return null;
-                        }
-                        self.recommits += 1;
+                // THE RULE, for a slot: where the chunk came from the free
+                // pool, the pages this slot adds to those of the slots
+                // before it are recommitted before it is handed out - no
+                // page past the one it ends on.
+                const from = self.dirtyBytes(chunk);
+                const to = @min(chunk_size, std.mem.alignForward(usize, (@as(usize, slot) + 1) * size, self.page_size));
+                if (to > from and !chunk.fresh) {
+                    if (!self.pages.recommit(self.addressOf(index) + from, to - from)) {
+                        // A chunk with no slot handed out yet was taken
+                        // for this block: back to the free pool.
+                        if (chunk.touched == 0) self.abandon(index);
+                        return null;
                     }
+                    self.recommits += 1;
                 }
                 if (slot % 64 == 0) chunk.bits[slot / 64] = 0;
                 chunk.touched += 1;
+                if (to > from) self.takesMore(to - from);
                 zeroed = chunk.fresh;
             }
             chunk.used += 1;
@@ -476,6 +517,15 @@ pub fn Allocator(comptime Pages: type) type {
         /// slot it hands out.
         fn assign(self: *Self, class: u8) ?u32 {
             const bits = self.meta.alloc(u64, (slotsOf(class) + 63) / 64) catch return null;
+            if (self.replacedChunk()) |index| {
+                const had = self.dirtyBytes(&self.chunks.items[index]);
+                self.stopWaiting(index);
+                self.unlink(index);
+                self.meta.free(self.chunks.items[index].bits);
+                self.chunks.items[index] = .{ .kind = .slots, .class = class, .had = @intCast(had), .bits = bits };
+                self.linkFirst(index);
+                return index;
+            }
             const taken = self.takeChunks(1, 0) orelse {
                 self.meta.free(bits);
                 return null;
@@ -581,55 +631,132 @@ pub fn Allocator(comptime Pages: type) type {
         /// from the free pool these are also the pages recommitted so far.
         fn dirtyBytes(self: *const Self, chunk: *const Chunk) usize {
             const touched = @as(usize, chunk.touched) * class_sizes[chunk.class];
-            return @min(chunk_size, std.mem.alignForward(usize, touched, self.page_size));
+            return @max(chunk.had, @min(chunk_size, std.mem.alignForward(usize, touched, self.page_size)));
         }
 
-        /// The chunk at `index` has just become empty: it waits, the newest
-        /// of those that do, and the oldest go back to the OS while more
-        /// than `retained_max` dirty bytes wait (never this one: a chunk
-        /// holds no more than that). A chunk that empties and fills in a
-        /// loop is always the newest, so it does not push itself out, and
-        /// what goes back first is what was idle longest.
+        /// The bytes of a waiting slot chunk or run that go back to the OS with it.
+        fn waitingBytes(self: *const Self, chunk: *const Chunk) usize {
+            return if (chunk.kind == .slots) self.dirtyBytes(chunk) else chunk.extent;
+        }
+
+        /// How many bytes may wait now.
+        fn mayWait(self: *const Self) usize {
+            return @max(retained_max, @min(kept_max, self.peak - self.used_bytes));
+        }
+
+        /// `bytes` more are in use, of memory that nothing had: what waits makes room for them.
+        fn takesMore(self: *Self, bytes: usize) void {
+            self.used_bytes += bytes;
+            self.peak = @max(self.peak, self.used_bytes);
+            self.trimWaiting();
+        }
+
+        fn trimWaiting(self: *Self) void {
+            while (self.retained_bytes > self.mayWait()) self.evict(self.oldestWaiting().?);
+        }
+
+        fn oldestWaiting(self: *const Self) ?u32 {
+            const slots = self.waiting[0].head;
+            const run = self.waiting[1].head;
+            if (slots == none) return if (run == none) null else run;
+            if (run == none) return slots;
+            return if (self.chunks.items[run].wait_since < self.chunks.items[slots].wait_since) run else slots;
+        }
+
+        /// A freed run of `count` chunks that waits, for a block of `extent` bytes: the newest, whose memory was used last.
+        fn waitingRun(self: *Self, count: u32, extent: usize) ?Taken {
+            var index = self.waiting[1].tail;
+            while (index != none) : (index = self.chunks.items[index].wait_prev) if (self.chunks.items[index].used == count) break;
+            if (index == none) return null;
+            const chunk = &self.chunks.items[index];
+            const had = chunk.extent;
+            if (extent > had) {
+                if (!self.pages.recommit(self.addressOf(index) + had, extent - had)) return null;
+                self.recommits += 1;
+            }
+            self.stopWaiting(index);
+            if (extent > had) {
+                chunk.extent = extent;
+                self.takesMore(extent - had);
+            }
+            return .{ .first = index, .fresh = false };
+        }
+
+        /// The slot chunk that has waited the longest, where another as large would push it out when it empties: its pages are taken over then, and not given back
+        /// and faulted in again.
+        fn replacedChunk(self: *const Self) ?u32 {
+            const index = self.waiting[0].head;
+            if (index == none) return null;
+            return if (self.retained_bytes + self.dirtyBytes(&self.chunks.items[index]) > self.mayWait()) index else null;
+        }
+
+        /// The chunk at `index` has just become empty, or the run that begins
+        /// there was freed: it waits, the newest of those that do, and the
+        /// oldest go back to the OS while more waits than may (`mayWait`). A
+        /// chunk that empties and fills in a loop is always the newest, so it
+        /// does not push itself out, and what goes back first is what was
+        /// idle longest. A run that is more than may wait goes at once, and
+        /// pushes nothing out.
         fn startWaiting(self: *Self, index: u32) void {
             const chunk = &self.chunks.items[index];
+            const bytes = self.waitingBytes(chunk);
+            self.used_bytes -= bytes;
+            if (bytes > self.mayWait()) return self.releaseChunks(index, chunk.used, bytes);
+            const list = &self.waiting[@intFromBool(chunk.kind == .run_head)];
             chunk.waiting = true;
             chunk.wait_next = none;
-            chunk.wait_prev = self.wait_tail;
-            if (self.wait_tail != none) self.chunks.items[self.wait_tail].wait_next = index else self.wait_head = index;
-            self.wait_tail = index;
-            self.retained_bytes += self.dirtyBytes(chunk);
+            chunk.wait_prev = list.tail;
+            self.waits += 1;
+            chunk.wait_since = self.waits;
+            if (list.tail != none) self.chunks.items[list.tail].wait_next = index else list.head = index;
+            list.tail = index;
+            self.retained_bytes += bytes;
             self.retained_chunks += 1;
-            while (self.retained_bytes > retained_max and self.wait_head != index) self.evict(self.wait_head);
+            self.trimWaiting();
         }
 
-        /// A waiting chunk is used again, or goes back: it waits no more.
+        /// A waiting chunk or run is used again, or goes back: it waits no more.
         fn stopWaiting(self: *Self, index: u32) void {
             const chunk = &self.chunks.items[index];
-            if (chunk.wait_prev != none) self.chunks.items[chunk.wait_prev].wait_next = chunk.wait_next else self.wait_head = chunk.wait_next;
-            if (chunk.wait_next != none) self.chunks.items[chunk.wait_next].wait_prev = chunk.wait_prev else self.wait_tail = chunk.wait_prev;
+            const list = &self.waiting[@intFromBool(chunk.kind == .run_head)];
+            if (chunk.wait_prev != none) self.chunks.items[chunk.wait_prev].wait_next = chunk.wait_next else list.head = chunk.wait_next;
+            if (chunk.wait_next != none) self.chunks.items[chunk.wait_next].wait_prev = chunk.wait_prev else list.tail = chunk.wait_prev;
             chunk.wait_next = none;
             chunk.wait_prev = none;
             chunk.waiting = false;
-            self.retained_bytes -= self.dirtyBytes(chunk);
+            const bytes = self.waitingBytes(chunk);
+            self.retained_bytes -= bytes;
             self.retained_chunks -= 1;
+            self.used_bytes += bytes;
+            self.peak = @max(self.peak, self.used_bytes);
         }
 
-        /// A waiting chunk leaves its class and the used memory: to the free
-        /// pool.
+        /// A waiting chunk leaves its class and the used memory, or a waiting
+        /// run: to the free pool.
         fn evict(self: *Self, index: u32) void {
+            const peak = self.peak;
             self.stopWaiting(index);
-            self.unlink(index);
-            const dirty = self.dirtyBytes(&self.chunks.items[index]);
-            self.meta.free(self.chunks.items[index].bits);
-            self.releaseChunks(index, 1, dirty);
+            // (Not in use again.)
+            self.peak = peak;
+            const chunk = &self.chunks.items[index];
+            const bytes = self.waitingBytes(chunk);
+            self.used_bytes -= bytes;
+            const count = if (chunk.kind == .slots) 1 else chunk.used;
+            if (chunk.kind == .slots) {
+                self.unlink(index);
+                self.meta.free(chunk.bits);
+            }
+            self.releaseChunks(index, count, bytes);
         }
 
         /// A slot chunk no slot was handed out of leaves its class: to the
         /// free pool, with no page of it to give back.
         fn abandon(self: *Self, index: u32) void {
+            const had = self.chunks.items[index].had;
+            self.used_bytes -= had;
             self.unlink(index);
             self.meta.free(self.chunks.items[index].bits);
-            self.releaseChunks(index, 1, 0);
+            self.releaseChunks(index, 1, had);
         }
 
         fn linkFirst(self: *Self, index: u32) void {
