@@ -230,7 +230,7 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscrip
         .vertical = own.zero_vertical_advance.present or own.ideographic_vertical_advance.present or hasTable(ct_font, "vhea"),
     }) catch own;
     // (CoreText says nothing of the other baselines, which the font may.)
-    inline for (.{ "hanging_baseline", "ideographic_baseline", "ideographic_over_baseline", "ideographic_ink_over", "ideographic_ink_under", "mathematical_baseline", "alphabetic_baseline", "has_colours" }) |name| @field(font.metrics, name) = @field(own, name);
+    inline for (.{ "hanging_baseline", "ideographic_baseline", "ideographic_over_baseline", "ideographic_ink_over", "ideographic_ink_under", "mathematical_baseline", "alphabetic_baseline", "has_colours", "script_scale", "script_script_scale" }) |name| @field(font.metrics, name) = @field(own, name);
     return font;
 }
 

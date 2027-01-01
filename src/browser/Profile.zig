@@ -374,6 +374,8 @@ pub const Profile = struct {
                 .some => registry.joinThoseThatEnd(),
             }
         }
+        // What is downloaded without a page is over, and nothing is left of its files.
+        if (comptime @import("ipc").built_in) if (self.scope.existing(html.downloads.Store)) |store| store.carrier.end();
         // What pages' processes have left to it goes: a beacon of a page that a client closed with its context (GitHub #691, #1549).
         if (self.scope.existing(fetch.network.NetworkContext)) |network| network.sendKept(self.send_wait_ms);
         // Its thread next: no commit runs from here, and a timer still

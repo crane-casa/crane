@@ -10,7 +10,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ipc = @import("ipc");
 const platform = @import("platform");
+const Carrier = @import("carried.zig").Carrier;
 const Str = platform.Str;
 
 const log = std.log.scoped(.downloads);
@@ -22,7 +24,9 @@ pub const Store = struct {
     allocator: Allocator,
     /// In a page's process (GitHub #691): who has the folder. None of what follows is
     /// used then. BORROWED for the store's life, and set before anything is downloaded.
-    away: ?@import("ipc").Only(*@import("away.zig").DownloadChannel) = null,
+    away: ?ipc.Only(*@import("away.zig").DownloadChannel) = null,
+    /// In the browser's, where its pages are such processes: the downloads that need no page any more.
+    carrier: if (ipc.built_in) Carrier else void,
     lock: std.Io.Mutex = .init,
     /// What a client has said last.
     asked: ?Asked = null,
@@ -72,10 +76,11 @@ pub const Store = struct {
     };
 
     pub fn init(allocator: Allocator) Store {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .carrier = if (comptime ipc.built_in) .init(allocator) else {} };
     }
 
     pub fn deinit(self: *Store) void {
+        if (comptime ipc.built_in) self.carrier.deinit();
         if (self.asked) |asked| self.allocator.free(asked.folder);
         for (self.owns.items) |given| if (given.own.folder) |folder| self.allocator.free(folder);
         self.owns.deinit(self.allocator);

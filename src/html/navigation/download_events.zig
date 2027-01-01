@@ -33,7 +33,11 @@ pub const Change = struct {
 
     /// Each download `begins`, and is `completed` or `canceled` once - by a client, by the
     /// user agent, or by an error - and nothing is told of it after that.
-    pub const State = enum { begins, in_progress, completed, canceled };
+    ///
+    /// A hyperlink's is `asked` for before that, as its request goes out, or `given_up` if no download
+    /// comes of it. That is the host's to know, which keeps what it is on its way in (GitHub #2196), and
+    /// no user's: there is no name yet, and no response.
+    pub const State = enum { asked, given_up, begins, in_progress, completed, canceled };
 };
 
 /// The Browser's hook (`Navigables.downloads`).

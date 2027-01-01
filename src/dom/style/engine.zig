@@ -7959,7 +7959,7 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    if (view_transition_tree.around(p)) |outer| {
+    if (view_transition_tree.around(element, p)) |outer| {
         // CSS View Transitions 1 3.2: one that is in another "inherits from" that, as an element from the one around it.
         const name = try outer.allocName(res.allocator);
         defer res.allocator.free(name);
@@ -8399,6 +8399,15 @@ fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascad
     return if (selector_matching.isPopupOfMany(element_data.of(element) orelse return .picker)) .always else .picker;
 }
 
+/// Which element of MathML `context` is (css.cascade.Context.math_part).
+fn mathPart(context: *const anyopaque) css.cascade.MathPart {
+    const element: *runtime.Instance = @ptrCast(@alignCast(@constCast(context)));
+    const name = (element_data.of(element) orelse return .none).name;
+    if (name.namespace != .mathml) return .none;
+    const parts = std.StaticStringMap(css.cascade.MathPart).initComptime(.{ .{ "mtable", .table }, .{ "mtr", .row }, .{ "mtd", .cell } });
+    return parts.get(name.local_name) orelse .other;
+}
+
 /// The entries of a read's lineage kept on the stack (`appendLineage`):
 /// deeper than most pages' elements are.
 pub const inline_lineage = 32;
@@ -8595,6 +8604,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .families_keep_trees = false,
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
+        .math_part = mathPart,
         .slot = if (pseudo == null) userAgentSlot(providers.container.node) else .none,
         // Position 4 §3.1: an element in the top layer, or its ::backdrop.
         .top_layer = res.inTopLayer(element, pseudo),
@@ -9986,7 +9996,7 @@ fn queryContainer(subject: QuerySubject, name: []const u8, needs: css.container_
 /// The pseudo-elements an element generates boxes for, of those CDP's DOM
 /// domain reports (Blink keeps a PseudoElement node for each:
 /// ForEachSupportedPseudo's before, after, marker, backdrop).
-pub const GeneratedPseudos = packed struct(u7) {
+pub const GeneratedPseudos = packed struct(u8) {
     before: bool = false,
     after: bool = false,
     marker: bool = false,
@@ -9996,6 +10006,8 @@ pub const GeneratedPseudos = packed struct(u7) {
     picker_icon: bool = false,
     /// The select has no button of the page's: it shows a text of its own.
     label: bool = false,
+    /// What a details element shows in the place of its summary, where it has none (HTML 4.11.1).
+    legend: bool = false,
 };
 
 /// Which pseudo-elements `element` has now, as Blink decides at its style
@@ -10069,6 +10081,9 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // (A document element has none while it is fullscreen, as it stays where it is: what it has to be behind is all that there is. So in Chrome 159; Firefox 162 and Safari 27.3 were not asked.)
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto and !@import("../layout_source.zig").isDocumentElement(element)) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
+    if (element.vtable == &interfaces.HTMLDetailsElement.vtable) if (instance_bridge.getNodeBase(element)) |node| {
+        if (details_contents.firstSummary(node) == null) out.legend = pseudoGenerates(element, "-internal-legend", true, reader, failed);
+    };
     return out;
 }
 
@@ -11047,7 +11062,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         // The heading bucket's rules (B2b): an HTML h1-h6, the elements
         // :heading can match (html.pseudo_classes `heading`).
         .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
-        .is_svg = pseudo == null and data.name.namespace == .svg,
+        .foreign = if (pseudo == null) .in(data.name.namespace) else .none,
         .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
@@ -11286,8 +11301,7 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
 /// GitHub #522), those of a list and its items that number them (15.3.7;
 /// list_hints.zig), and an SVG element's presentation attributes (SVG 2 6.6).
 fn hintKindsOf(data: element_data.View, has_quirk_table: bool) match_sharing.HintKinds {
-    if (data.name.namespace == .svg) return .{ .svg = true };
-    if (!data.name.isHtml()) return .{};
+    if (!data.name.isHtml()) return .{ .svg = data.name.namespace == .svg, .mathml = data.name.namespace == .mathml };
     const local = data.localName();
     return .{
         .background = resource_loading.hasBackgroundHint(local),
@@ -11308,7 +11322,7 @@ const HintAttributes = struct {
 
     fn of(data: element_data.View, kinds: match_sharing.HintKinds) HintAttributes {
         var self: HintAttributes = .{};
-        if (kinds.svg) return self;
+        if (kinds.svg or kinds.mathml) return self;
         var it = data.attributeIterator();
         while (it.nextName()) |entry| self.take(kinds, entry, &it);
         return self;
@@ -11317,7 +11331,7 @@ const HintAttributes = struct {
     /// `entry`, the attribute that `it` is at. A style attribute gives no hint,
     /// and its value is left as it is.
     inline fn take(self: *HintAttributes, kinds: match_sharing.HintKinds, entry: *const attribute_names.QualifiedName, it: anytype) void {
-        if (kinds.svg or entry.namespace_uri != null or std.mem.eql(u8, entry.local_name, "style")) return;
+        if (kinds.svg or kinds.mathml or entry.namespace_uri != null or std.mem.eql(u8, entry.local_name, "style")) return;
         const value = it.value();
         if (kinds.font) self.font.take(entry.local_name, value);
         if (kinds.dimension) self.dimension.take(entry.local_name, value);
@@ -11348,7 +11362,7 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
     if (kinds.table_color) try appendHint(res, if (res.engine.rare.?.table_color) |*block| block else null, .{});
     // (Few items of a list have any, and few had.)
     if (kinds.list and (given.list.any() or state.hint != null)) try appendHint(res, try list_hints.listHint(state, local, given.list), .{ .serial = own_scope });
-    if (kinds.svg) try appendHint(res, try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document), .{ .serial = own_scope });
+    if (kinds.svg or kinds.mathml) try appendHint(res, try svg_hints.svgHint(if (kinds.svg) .svg else .mathml, element, state, data, local, res.engine.svgHintCache(), res.document), .{ .serial = own_scope });
 }
 
 fn appendHint(res: *Resolution, hint: ?*const css.declarations.DeclarationBlock, scope: @FieldType(css.cascade.Source, "tree_scope")) Error!void {

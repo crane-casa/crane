@@ -680,6 +680,16 @@ details > summary:first-of-type {
 details[open] > summary:first-of-type {
  list-style-type: disclosure-open;
 }
+/* "If there is no child summary element, the user agent should provide its own legend (e.g., "Details")" (4.11.1). */
+details::-internal-legend {
+ content: "Details";
+ display: list-item;
+ counter-increment: list-item 0;
+ list-style: disclosure-closed inside;
+}
+details[open]::-internal-legend {
+ list-style-type: disclosure-open;
+}
 details::details-content {
  display: block;
  content-visibility: hidden;
@@ -940,8 +950,7 @@ select:-internal-list-box {
 }
 
 /* CSS View Transitions 2 §7: the global view transition user agent style
- * sheet, at the user-agent origin. ::view-transition-group-children() (not
- * parsed yet) is left out. */
+ * sheet, at the user-agent origin. */
 :root {
  view-transition-name: root;
 }
@@ -973,7 +982,18 @@ select:-internal-list-box {
  block-size: auto;
 }
 
+::view-transition-group-children(*) {
+ position: absolute;
+ inset: 0;
+ border-style: solid;
+ border-color: transparent;
+}
+
+/* ::view-transition-group-children() is not in this rule there: what cuts the
+ * groups in it off would have the edges of the end from the start (row in
+ * docs/deviations.md). */
 ::view-transition-image-pair(*),
+::view-transition-group-children(*),
 ::view-transition-old(*),
 ::view-transition-new(*) {
  animation-duration: inherit;

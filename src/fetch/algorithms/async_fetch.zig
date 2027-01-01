@@ -405,6 +405,17 @@ pub const AsyncFetch = struct {
         self.destroy();
     }
 
+    /// The transfer that the rest of this fetch's body comes by, by the number that the browser's process knows it by, where that one
+    /// has the network and the bytes are the network's as they come. Null otherwise.
+    pub fn transferAway(self: *const AsyncFetch) ?u64 {
+        const transfer = self.transfer orelse return null;
+        if (self.source == null) return null;
+        return switch (transfer.exchange.far) {
+            .thread => null,
+            .channel => transfer.exchange.id,
+        };
+    }
+
     /// Whether this fetch fills an entry its document keeps
     /// (FetchJob.keepForDocument) and has not handed its response over: a
     /// client that lets go of it may leave it running for the document

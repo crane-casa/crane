@@ -1224,7 +1224,7 @@ test "what a page's thread stands in is answered in its process: a held request,
     try popup.expect(client, loaded ++ "document.body.textContent + (opener !== null))", "a popuptrue");
 }
 
-test "what a page downloads is the browser's to save: its client hears of it, cancels it, and hears of its end when the process goes" {
+test "what a page downloads is the browser's to save: its client hears of it, and cancels it" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
     const site = try events.Site.start(allocator, &.{ .{ "/", "a page", "" }, .{ "/long.bin", "twenty bytes and more of them", "Content-Disposition: attachment\r\n" } });
@@ -1259,20 +1259,16 @@ test "what a page downloads is the browser's to save: its client hears of it, ca
     defer allocator.free(saved);
     try testing.expectEqualStrings("hello", saved);
 
-    // Two that are on their way: a client cancels the one, and the other ends with its process.
+    // One that is on its way, which a client cancels. (procs691_downloads_test.zig has those whose process goes.)
     site.holdHalf("/long.bin", false);
-    for ([_]bool{ true, false }) |cancels| {
-        try tab.expect(client, "save('/long.bin', ''), 'clicked'", "clicked");
-        const long = try client.waitEvent("Browser.downloadWillBegin");
-        defer long.deinit();
-        const its = cdp.stringAt(long.value, "params.guid").?;
-        var buffer: [96]u8 = undefined;
-        if (cancels) {
-            (try send(client, "Browser.cancelDownload", try std.fmt.bufPrint(&buffer, "{{\"guid\":\"{s}\"}}", .{its}), "")).deinit();
-        } else platform.killPageProcess(try processOf(fixture.server, tab.target));
-        (try waitDownload(client, its, "canceled")).deinit();
-    }
-    // Nothing is left of either.
+    try tab.expect(client, "save('/long.bin', ''), 'clicked'", "clicked");
+    const long = try client.waitEvent("Browser.downloadWillBegin");
+    defer long.deinit();
+    const its = cdp.stringAt(long.value, "params.guid").?;
+    var buffer: [96]u8 = undefined;
+    (try send(client, "Browser.cancelDownload", try std.fmt.bufPrint(&buffer, "{{\"guid\":\"{s}\"}}", .{its}), "")).deinit();
+    (try waitDownload(client, its, "canceled")).deinit();
+    // Nothing is left of it.
     var files: usize = 0;
     var entries = tmp.dir.iterate();
     while (try entries.next(testing.io)) |_| files += 1;
