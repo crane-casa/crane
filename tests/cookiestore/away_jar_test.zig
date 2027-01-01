@@ -363,7 +363,10 @@ fn expectSameInEachOf(seed: u32) !void {
     var is_secure = true;
     var name = names[0];
     var attribute = attributes[1];
-    for (0..10_000) |_| {
+    var steps: usize = 0;
+    // (About 1,300 of 7,500 texts are the copy's. A row says something of it with a thousand, and how soon it has those is chance.)
+    while (steps < 10_000 or from_the_copy < 1_000) : (steps += 1) {
+        if (steps == 100_000) return error.TheCopySaysNothing;
         switch (random.uintLessThan(u8, 40)) {
             0 => host = hosts[random.uintLessThan(usize, hosts.len)],
             1 => path = paths[random.uintLessThan(usize, paths.len)],
@@ -387,6 +390,83 @@ fn expectSameInEachOf(seed: u32) !void {
         try expectSame(&alone, &two.away, .{ .host = host, .path = path, .is_secure = is_secure });
         from_the_copy += @intFromBool(two.page.sent.load(.monotonic) == before);
     }
-    // (Of about 7,500 texts.)
-    try testing.expect(from_the_copy > 1_000);
+}
+
+/// What the browser's own network sets while a page does something else: lines drawn with `seed`.
+const Network = struct {
+    jar: *CookieJar,
+    seed: u64,
+    failed: ?anyerror = null,
+
+    fn run(self: *Network) void {
+        self.set() catch |err| {
+            self.failed = err;
+        };
+    }
+
+    fn set(self: *Network) !void {
+        var prng: std.Random.DefaultPrng = .init(self.seed);
+        const random = prng.random();
+        var buffer: [128]u8 = undefined;
+        for (0..random.uintLessThan(usize, 30)) |_| _ = try cookiestore.parseAndStoreCookie(testing.allocator, self.jar, try drawnLine(random, &buffer), "/", .{ .is_secure = random.boolean(), .host = drawnHost(random), .http_only_allowed = true });
+    }
+};
+
+fn drawnHost(random: std.Random) []const u8 {
+    return if (random.boolean()) "www.example.com" else "example.com";
+}
+
+fn drawnLine(random: std.Random, buffer: []u8) ![]const u8 {
+    const names = [_][]const u8{ "a", "b", "c" };
+    const attributes = [_][]const u8{ "; path=/", "; path=/", "; path=/a", "; domain=example.com; path=/", "; Secure; path=/", "; Max-Age=0; path=/", "; HttpOnly; path=/" };
+    return std.fmt.bufPrint(buffer, "{s}={d}{s}", .{ names[random.uintLessThan(usize, names.len)], random.uintLessThan(u32, 1000), attributes[random.uintLessThan(usize, attributes.len)] });
+}
+
+test "a page that sets and reads cookies while the network sets others has what the browser has once it has caught up" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    const seed = testing.random_seed;
+    errdefer std.debug.print("the lines are drawn with seed {d}; their order is the threads'\n", .{seed});
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    var buffer: [128]u8 = undefined;
+    var rounds: usize = 0;
+    // How often the page had the text already, and had been told of nothing since.
+    var from_the_copy: usize = 0;
+    while (rounds < 200 or from_the_copy < 20) : (rounds += 1) {
+        if (rounds == 10_000) return error.TheCopySaysNothing;
+        var network: Network = .{ .jar = &two.jar, .seed = random.int(u64) };
+        const thread: std.Thread = try .spawn(.{}, Network.run, .{&network});
+        const line = drawnLine(random, &buffer);
+        const host = drawnHost(random);
+        const is_secure = random.boolean();
+        const lines = random.uintLessThan(usize, 20);
+        const page = page: {
+            defer thread.join();
+            break :page sets(&two.away, try line, host, is_secure, lines, random);
+        };
+        try page;
+        if (network.failed) |err| return err;
+        two.channel.catchUp();
+        const before = two.page.sent.load(.monotonic);
+        try expectSame(&two.jar, &two.away, .{ .host = host, .path = "/a", .is_secure = is_secure });
+        from_the_copy += @intFromBool(two.page.sent.load(.monotonic) == before);
+        for ([_][]const u8{ "www.example.com", "example.com" }) |each| for ([_]bool{ false, true }) |secured| for ([_][]const u8{ "/", "/a" }) |path| {
+            try expectSame(&two.jar, &two.away, .{ .host = each, .path = path, .is_secure = secured });
+        };
+    }
+}
+
+/// A script of the document at `host` says one line `lines` times, each with another value, and reads what there is now and then.
+fn sets(away: *CookieJar, line: []const u8, host: []const u8, is_secure: bool, lines: usize, random: std.Random) !void {
+    const name = line[0..std.mem.indexOfScalar(u8, line, '=').?];
+    const attributes = line[std.mem.indexOfScalar(u8, line, ';').?..];
+    for (0..lines) |i| {
+        var buffer: [128]u8 = undefined;
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, away, try std.fmt.bufPrint(&buffer, "{s}={d}{s}", .{ name, i, attributes }), "/", .{ .is_secure = is_secure, .host = host, .http_only_allowed = false });
+        if (random.uintLessThan(u8, 3) == 0) continue;
+        testing.allocator.free(try cookiestore.generateCookieHeader(testing.allocator, away, .{ .host = host, .path = "/a", .is_secure = is_secure }));
+    }
 }
